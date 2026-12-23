@@ -1,9 +1,9 @@
 export const states = {
-  working: { label: "작업 중", color: "#23684c", lamp: 0x72eaaf },
-  waiting: { label: "대기", color: "#78511d", lamp: 0xffcf77 },
-  blocked: { label: "막힘", color: "#963f32", lamp: 0xff946c },
-  done: { label: "완료", color: "#455b67", lamp: 0xa2c6d9 },
-  unknown: { label: "미확인", color: "#5a5665", lamp: 0xc5b6d6 },
+  working: { label: "작업 중", color: "#307259" },
+  waiting: { label: "입력 대기", color: "#9b640d" },
+  blocked: { label: "막힘", color: "#a14533" },
+  done: { label: "완료", color: "#477332" },
+  unknown: { label: "미확인", color: "#66615e" },
 };
 
 export interface Desk {

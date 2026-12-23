@@ -58,7 +58,7 @@ function setFallback(enabled: boolean) {
 }
 
 try {
-  scene = new OfficeScene(canvas, placards, selectDesk, setFallback);
+  scene = new OfficeScene(canvas, placards, element("terminal-dialog"), selectDesk, setFallback);
 } catch (error) {
   console.warn("WebGL unavailable", error);
   setFallback(true);
