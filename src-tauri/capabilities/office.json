@@ -1,0 +1,13 @@
+{
+  "identifier": "office",
+  "description": "Read local Orca sessions and control the office window's PTY",
+  "windows": ["office"],
+  "permissions": [
+    "allow-office-snapshot",
+    "allow-terminal-open",
+    "allow-terminal-read",
+    "allow-terminal-write",
+    "allow-terminal-resize",
+    "allow-terminal-close"
+  ]
+}

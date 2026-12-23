@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agent Office</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <h1>Agent Office</h1>
+      </div>
+      <div class="connection">
+        <span id="connection" role="status">Orca 확인 중</span>
+        <button id="refresh" class="icon-button" type="button" aria-label="Orca 세션 새로고침" title="새로고침">↻</button>
+      </div>
+    </header>
+    <main class="office">
+      <div class="office-toolbar">
+        <div>
+          <h2>사무실</h2>
+          <p id="counts">로컬 Orca 세션</p>
+        </div>
+        <label class="room-picker">워크트리
+          <select id="room-select" aria-label="워크트리 이동" disabled>
+            <option>워크트리 선택</option>
+          </select>
+        </label>
+      </div>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="stage" class="stage">
+        <canvas id="floor" aria-hidden="true"></canvas>
+        <div id="placards" aria-label="사무실 책상"></div>
+        <div id="desk-list" class="desk-list" aria-label="사무실 책상 목록" hidden></div>
+        <div id="empty" class="empty" role="status" hidden></div>
+      </div>
+      <footer class="floor-footer">
+        <div id="legend" class="legend" aria-label="세션 상태"></div>
+        <nav class="pagination" aria-label="사무실 구역">
+          <button id="previous" class="icon-button" type="button" aria-label="이전 구역">‹</button>
+          <span id="page" aria-live="polite">0 / 0</span>
+          <button id="next" class="icon-button" type="button" aria-label="다음 구역">›</button>
+        </nav>
+        <p class="tip"><kbd>Tab</kbd> 책상 이동 <kbd>↵</kbd> 열기</p>
+      </footer>
+    </main>
+    <dialog id="terminal-dialog" aria-labelledby="terminal-title">
+      <header class="terminal-header">
+        <div>
+          <h2 id="terminal-title">터미널</h2>
+          <p id="terminal-cwd"></p>
+        </div>
+        <button id="terminal-close" class="icon-button" type="button" aria-label="터미널 닫기">×</button>
+      </header>
+      <div class="terminal-toolbar">
+        <p id="terminal-status" role="status"></p>
+        <button id="terminal-retry" type="button" hidden>터미널 다시 열기</button>
+      </div>
+      <div id="terminal-output" aria-label="워크트리 터미널"></div>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
