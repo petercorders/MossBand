@@ -35,25 +35,50 @@ export class WorktreeTerminal {
   private readonly status = byId("terminal-status");
   private readonly output = byId("terminal-output");
   private readonly closeButton = byId<HTMLButtonElement>("terminal-close");
+  private readonly filesButton = byId<HTMLButtonElement>("terminal-files");
   private readonly retry = byId<HTMLButtonElement>("terminal-retry");
   private readonly observer: ResizeObserver;
   private selection?: { room: Room; desk: Desk };
   private attempt?: Attempt;
   private closing?: Promise<void>;
 
-  constructor(private readonly restoreFocus: (desk: Desk) => void) {
+  constructor(
+    private readonly restoreFocus: (desk: Desk) => void,
+    openFiles: (room: Room) => Promise<void>,
+  ) {
     this.closeButton.addEventListener("click", () => this.close());
     this.dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
       this.close();
     });
     this.retry.addEventListener("click", () => void this.start());
+    this.filesButton.addEventListener("click", async () => {
+      const selection = this.selection;
+      if (!selection) return;
+      this.filesButton.disabled = true;
+      try {
+        await openFiles(selection.room);
+      } catch (error) {
+        if (this.selection === selection) this.status.textContent = errorText(error);
+      } finally {
+        this.filesButton.disabled = false;
+        if (this.selection === selection && document.activeElement === this.dialog) this.filesButton.focus();
+      }
+    });
     this.observer = new ResizeObserver(() => {
       const attempt = this.attempt;
       if (!attempt) return;
       attempt.fit.fit();
     });
     this.observer.observe(this.output);
+  }
+
+  hasRoom(room: Room) {
+    return this.selection?.room === room;
+  }
+
+  focusFiles() {
+    this.filesButton.focus();
   }
 
   open(room: Room, desk: Desk) {
@@ -118,7 +143,7 @@ export class WorktreeTerminal {
       this.cwd.textContent = result.cwd;
       this.status.textContent = "로컬 PTY 연결됨";
       terminal.options.disableStdin = false;
-      terminal.focus();
+      if (!document.querySelector("dialog.editor[open]")) terminal.focus();
       await invoke("terminal_resize", { id: result.id, cols: terminal.cols, rows: terminal.rows });
       await this.read(attempt, result.id);
     } catch (error) {
@@ -184,7 +209,7 @@ export class WorktreeTerminal {
     await this.release(attempt);
     if (selection && this.selection === selection && !this.attempt) {
       this.retry.hidden = false;
-      this.retry.focus();
+      if (!document.querySelector("dialog.editor[open]")) this.retry.focus();
     }
   }
 

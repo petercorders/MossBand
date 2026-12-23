@@ -32,11 +32,27 @@ let problem = "";
 let eventMessage = "";
 let gridFallback = false;
 let scene: OfficeScene | undefined;
+let editor: import("./editor").WorktreeEditor | undefined;
 
-const terminal = new WorktreeTerminal((desk) => {
+function restoreDeskFocus(desk?: Desk) {
   const buttons = (gridFallback ? deskList : placards).querySelectorAll<HTMLButtonElement>(".desk");
-  const match = Array.from(buttons).find((button) => button.dataset.desk === desk.id);
+  const match = desk && Array.from(buttons).find((button) => button.dataset.desk === desk.id);
   (match ?? (picker.disabled ? refresh : picker)).focus();
+}
+
+const terminal = new WorktreeTerminal(restoreDeskFocus, async (room) => {
+  const { WorktreeEditor } = await import("./editor");
+  if (!terminal.hasRoom(room)) return;
+  editor ??= new WorktreeEditor((closedRoom) => {
+    scene?.setEditing(false);
+    if (terminal.hasRoom(closedRoom)) terminal.focusFiles();
+    else restoreDeskFocus();
+  });
+  await editor.ready;
+  if (terminal.hasRoom(room)) {
+    editor.open(room);
+    scene?.setEditing(true);
+  }
 });
 
 function selectDesk(room: Room, desk: Desk) {

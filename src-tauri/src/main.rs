@@ -1,16 +1,91 @@
+mod editor;
 mod orca;
 mod terminal;
 
 use std::sync::{Mutex, MutexGuard};
 use tauri::{
-    ipc::Response, webview::NewWindowResponse, Manager, RunEvent, State, WebviewWindowBuilder,
+    ipc::Response,
+    menu::{Menu, MenuItemBuilder, MenuItemKind},
+    webview::NewWindowResponse,
+    Manager, RunEvent, State, WebviewWindowBuilder,
 };
 use terminal::{Opened, TerminalSlot};
 
 #[derive(Default)]
 struct Office {
     discovery: Mutex<()>,
+    editor: editor::Editor,
     terminal: Mutex<TerminalSlot>,
+}
+
+async fn editor_operation<T: Send + 'static>(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    operation: impl FnOnce(&Office, &std::path::Path) -> Result<T, editor::Error> + Send + 'static,
+) -> Result<T, editor::Error> {
+    if worktree_id.is_empty() || worktree_id.len() > 4096 {
+        return Err(editor::Error::new(
+            "blocked",
+            "워크트리 ID를 확인해 주세요.",
+        ));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let office = app.state::<Office>();
+        let root = {
+            let _discover = office
+                .discovery
+                .lock()
+                .map_err(|_| editor::Error::new("io", "Orca 조회 상태를 읽을 수 없습니다."))?;
+            orca::directory(&worktree_id).map_err(|error| editor::Error::new("worktree", error))?
+        };
+        operation(&office, &root)
+    })
+    .await
+    .map_err(|_| editor::Error::new("unknown", "요청 결과를 확인할 수 없습니다."))?
+}
+
+#[tauri::command]
+async fn editor_list(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    path: String,
+) -> Result<editor::Listing, editor::Error> {
+    editor_operation(app, worktree_id, move |_, root| editor::list(root, &path)).await
+}
+
+#[tauri::command]
+async fn editor_read(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    path: String,
+) -> Result<editor::Document, editor::Error> {
+    editor_operation(app, worktree_id, move |_, root| editor::read(root, &path)).await
+}
+
+#[tauri::command]
+async fn editor_version(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    path: String,
+) -> Result<String, editor::Error> {
+    editor_operation(app, worktree_id, move |_, root| {
+        editor::read(root, &path).map(|doc| doc.version)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn editor_save(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    path: String,
+    version: String,
+    text: String,
+) -> Result<String, editor::Error> {
+    editor_operation(app, worktree_id, move |office, root| {
+        office.editor.save(root, &path, &version, &text)
+    })
+    .await
 }
 
 impl Office {
@@ -87,6 +162,27 @@ async fn terminal_close(app: tauri::AppHandle, id: u32) -> Result<(), String> {
 fn main() {
     tauri::Builder::default()
         .manage(Office::default())
+        .menu(|app| {
+            let menu = Menu::default(app)?;
+            if let Some(MenuItemKind::Submenu(application)) = menu.items()?.first() {
+                // Route the app menu's Quit through the same unsaved-file guard as window close.
+                let quit = application.items()?.len() - 1;
+                application.remove_at(quit)?;
+                application.append(
+                    &MenuItemBuilder::with_id("office-quit", "Quit Agent Office")
+                        .accelerator("CmdOrCtrl+Q")
+                        .build(app)?,
+                )?;
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == "office-quit" {
+                if let Some(window) = app.get_webview_window("office") {
+                    let _ = window.close();
+                }
+            }
+        })
         .setup(|app| {
             let window = &app.config().app.windows[0];
             WebviewWindowBuilder::from_config(app, window)?
@@ -101,6 +197,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             office_snapshot,
+            editor_list,
+            editor_read,
+            editor_version,
+            editor_save,
             terminal_open,
             terminal_read,
             terminal_write,

@@ -221,6 +221,17 @@ kbd {
 .terminal-header h2 { margin: 0 0 6px; font-size: 18px; }
 .terminal-header p { margin: 0; color: #ced8ca; font: 11px Menlo, monospace; overflow-wrap: anywhere; }
 .terminal-header button { flex: none; }
+.terminal-actions { display: flex; gap: 8px; align-items: center; }
+#terminal-files {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid #90a390;
+  border-radius: 8px;
+  background: #2c4638;
+  color: #f4ecdd;
+  font-size: 12px;
+}
+#terminal-files:hover:not(:disabled) { background: #3a5748; }
 .terminal-toolbar { padding: 7px 20px; min-height: 43px; display: flex; align-items: center; gap: 12px; }
 .terminal-toolbar p { color: #c3cec0; font-size: 12px; margin: 0; }
 .terminal-toolbar button {

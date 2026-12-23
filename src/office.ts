@@ -21,6 +21,7 @@ export class OfficeScene {
   private frame = 0;
   private timer = 0;
   private lost = false;
+  private editing = false;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -118,13 +119,18 @@ export class OfficeScene {
     this.invalidate();
   }
 
+  setEditing(editing: boolean) {
+    this.editing = editing;
+    this.invalidate();
+  }
+
   private addPlacard(element: HTMLElement, x: number, y: number, z: number) {
     this.overlay.append(element);
     this.placards.push({ element, point: new T.Vector3(x, y, z) });
   }
 
   private canAnimate() {
-    return !document.hidden && document.hasFocus() && !this.terminal.open && !this.reducedMotion.matches;
+    return !document.hidden && document.hasFocus() && !this.terminal.open && !this.editing && !this.reducedMotion.matches;
   }
 
   private invalidate() {

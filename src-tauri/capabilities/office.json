@@ -1,9 +1,16 @@
 {
   "identifier": "office",
-  "description": "Read local Orca sessions and control the office window's PTY",
+  "description": "Read local Orca sessions, edit local worktree files, and control the office window's PTY",
   "windows": ["office"],
   "permissions": [
     "allow-office-snapshot",
+    "allow-editor-list",
+    "allow-editor-read",
+    "allow-editor-version",
+    "allow-editor-save",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-destroy",
     "allow-terminal-open",
     "allow-terminal-read",
     "allow-terminal-write",
