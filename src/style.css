@@ -170,9 +170,8 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; }
 }
 #placards .desk {
   position: absolute;
-  transform: translateX(-50%);
-  width: max(30px, calc(var(--robot-hit-height) * .85));
-  height: var(--robot-hit-height);
+  top: 0;
+  left: 0;
 }
 #placards .desk-label {
   position: absolute;

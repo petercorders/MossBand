@@ -35,6 +35,7 @@ const roomOrderKey = "agent-office.village-room-order";
 
 const fallbackDesks = new Map<string, { group: HTMLElement; button: HTMLButtonElement }>();
 let sections: Section[] = [];
+let sectionsById = new Map<string, Section>();
 let snapshot: Snapshot | undefined;
 let roomOrder = readRoomOrder();
 let locationId: string | undefined;
@@ -62,7 +63,7 @@ function readRoomOrder(): string[] {
 }
 
 function findSection(id: string | undefined) {
-  return sections.find(({ room }) => room.id === id);
+  return id === undefined ? undefined : sectionsById.get(id);
 }
 
 function findButton(id: string) {
@@ -142,7 +143,7 @@ function renderSelection() {
   bubble.hidden = false;
   button.setAttribute("aria-expanded", "true");
 
-  // Clamp the card independently of its tail so the tip stays on the robot.
+  // Clamp the card independently of its tail so the tip stays on the resident.
   const width = bubble.offsetWidth;
   const height = bubble.offsetHeight + 10;
   const below = y - height < edge;
@@ -229,7 +230,7 @@ for (const state of Object.values(states)) {
 function renderNotice() {
   const message = [
     problem, eventMessage, ...(snapshot?.warnings ?? []),
-    gridFallback ? "3D를 사용할 수 없어 책상을 목록으로 표시합니다." : "",
+    gridFallback ? "3D를 사용할 수 없어 주민을 목록으로 표시합니다." : "",
   ].filter(Boolean).join("\n");
   notice.hidden = !message;
   if (notice.textContent !== message) notice.textContent = message;
@@ -306,6 +307,7 @@ function renderSnapshot(data: Snapshot) {
     room,
     desk: { id: room.id, title: room.branch, agent: "Codex", state: room.state },
   }));
+  sectionsById = new Map(sections.map((section) => [section.room.id, section]));
   if (!findSection(locationId)) locationId = sections[0]?.room.id;
   const options = sections.map((section) =>
     [section.room.id, [section.room.project, sectionName(section), section.room.branch].join(" / ")],
@@ -323,7 +325,7 @@ function renderSnapshot(data: Snapshot) {
   empty.hidden = sections.length > 0;
   empty.textContent = data.projectCount
     ? "열 수 있는 Git 워크트리가 없습니다."
-    : "로컬 Git 폴더를 등록해 사무실을 시작하세요.";
+    : "로컬 Git 폴더를 등록해 숲에 워크트리를 추가하세요.";
   renderNavigation();
   renderMap();
 }
