@@ -31,19 +31,33 @@
       </div>
       <div id="notice" class="notice" role="status" hidden></div>
       <div id="stage" class="stage">
-        <canvas id="floor" aria-hidden="true"></canvas>
-        <div id="placards" aria-label="사무실 책상"></div>
+        <div id="map" class="village-map" tabindex="0" role="region" aria-label="사무실 지도">
+          <div id="map-track">
+            <div class="map-view">
+              <canvas id="floor" aria-hidden="true"></canvas>
+              <div id="placards" aria-label="사무실 책상"></div>
+            </div>
+          </div>
+        </div>
         <div id="desk-list" class="desk-list" aria-label="사무실 책상 목록" hidden></div>
         <div id="empty" class="empty" role="status" hidden></div>
+        <div id="robot-bubble" class="robot-bubble" role="group" aria-labelledby="robot-title" hidden>
+          <div class="robot-card">
+            <h3 id="robot-title"></h3>
+            <p class="robot-status"><i id="robot-dot" class="status-dot" aria-hidden="true"></i><span id="robot-status"></span></p>
+            <button id="robot-open" type="button" aria-haspopup="dialog">창에서 보기 <span aria-hidden="true">↗</span></button>
+          </div>
+          <span class="robot-tail" aria-hidden="true"></span>
+        </div>
       </div>
       <footer class="floor-footer">
         <div id="legend" class="legend" aria-label="세션 상태"></div>
-        <nav class="pagination" aria-label="사무실 구역">
-          <button id="previous" class="icon-button" type="button" aria-label="이전 구역">‹</button>
-          <span id="page" aria-live="polite">0 / 0</span>
-          <button id="next" class="icon-button" type="button" aria-label="다음 구역">›</button>
+        <nav class="map-controls" aria-label="사무실 지도 이동">
+          <button id="previous" class="icon-button" type="button" aria-label="이전 사무실">‹</button>
+          <span id="map-position" aria-live="polite">0 / 0</span>
+          <button id="next" class="icon-button" type="button" aria-label="다음 사무실">›</button>
         </nav>
-        <p class="tip"><kbd>Tab</kbd> 책상 이동 <kbd>↵</kbd> 열기</p>
+        <p class="tip"><kbd>Tab</kbd> 책상 이동 <kbd>↵</kbd> 선택</p>
       </footer>
     </main>
     <dialog id="terminal-dialog" aria-labelledby="terminal-title">
@@ -55,7 +69,7 @@
         <div class="terminal-actions">
           <button id="terminal-create" type="button" hidden>새 워크트리</button>
           <button id="terminal-files" hidden type="button">파일 편집</button>
-          <button id="terminal-close" class="icon-button" type="button" aria-label="터미널 보기 닫기">×</button>
+          <button id="terminal-close" class="icon-button" type="button" aria-label="작업 창 닫기" autofocus>×</button>
         </div>
       </header>
       <div class="terminal-toolbar">

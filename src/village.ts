@@ -60,35 +60,6 @@ function radialTexture() {
   return new T.CanvasTexture(canvas);
 }
 
-function woodGrain() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 256;
-  const ink = canvas.getContext("2d")!;
-  const shades = ["#ba7d4a", "#d09358", "#d39b63", "#bf8453"];
-  for (let row = 0; row < 8; row++) {
-    const top = row * 32;
-    const seam = (row * 137) % 512;
-    ink.fillStyle = shades[row % shades.length];
-    ink.fillRect(0, top, 512, 32);
-    ink.fillStyle = shades[(row + 1) % shades.length];
-    ink.fillRect(seam, top, 512 - seam, 32);
-    ink.fillStyle = "#74492980";
-    ink.fillRect(0, top, 512, 2);
-    ink.fillRect(seam, top, 2, 32);
-    for (let grain = 2; grain < 30; grain++) {
-      ink.fillStyle = grain % 3 === 0 ? "#54351d18" : "#fbd9a429";
-      ink.fillRect((grain * 79 + row * 37) % 512, top + grain, 20 + (grain * 31) % 126, 1);
-    }
-  }
-  const map = new T.CanvasTexture(canvas);
-  map.colorSpace = T.SRGBColorSpace;
-  map.wrapS = map.wrapT = T.RepeatWrapping;
-  map.repeat.set(2, 2);
-  map.anisotropy = 4;
-  return new T.MeshStandardMaterial({ map, roughness: 0.93 });
-}
-
 function grassMaterial(lawn: boolean) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 512;
@@ -132,25 +103,6 @@ function plant(parent: T.Group, x: number, y: number, z: number, scale: number, 
   }
 }
 
-function fence(parent: T.Group, x: number, z: number, length: number, alongZ = false) {
-  const rail = new T.Group();
-  rail.position.set(x, 0.10, z);
-  if (alongZ) rail.rotation.y = Math.PI / 2;
-  parent.add(rail);
-  const bays = Math.ceil(length / 2.2);
-  for (let index = 0; index < bays; index++) {
-    const bay = length / bays;
-    const middle = -length / 2 + bay * (index + 0.5);
-    piece(rail, rounded, honey, [bay + 0.035, 0.24, 0.11], [middle, 0.3, 0]);
-    piece(rail, rounded, blond, [bay + 0.04, 0.105, 0.14], [middle, 0.74, 0]);
-  }
-  for (let index = 0; index <= bays; index++) {
-    const offset = length * (index / bays - 0.5);
-    piece(rail, rounded, wood, [0.18, 0.85, 0.18], [offset, 0.43, 0]);
-    piece(rail, oval, blond, [0.11, 0.073, 0.11], [offset, 0.86, 0]);
-  }
-}
-
 function flower(parent: T.Group, x: number, y: number, z: number, size: number, flat = false) {
   const bloom = new T.Group();
   bloom.position.set(x, y, z);
@@ -169,9 +121,9 @@ function flower(parent: T.Group, x: number, y: number, z: number, size: number, 
   parent.add(bloom);
 }
 
-function cottage(parent: T.Group) {
+function cottage(parent: T.Group, x: number) {
   const house = new T.Group();
-  house.position.set(-12.1, -0.5, -3.88);
+  house.position.set(x, -0.54, -4.48);
   house.rotation.y = 0.26;
   parent.add(house);
   piece(house, rounded, wood, [2.6, 1.98, 1.48], [0, 0.99, 0]);
@@ -190,9 +142,9 @@ function cottage(parent: T.Group) {
   plant(house, -0.87, 0.03, 0.86, 0.8);
 }
 
-function garden(parent: T.Group) {
+function garden(parent: T.Group, x: number) {
   const bed = new T.Group();
-  bed.position.set(10.65, -0.41, -6.3);
+  bed.position.set(x, -0.54, -3.81);
   parent.add(bed);
   piece(bed, rounded, wood, [2.65, 0.3, 1.46], [0, 0.1, 0]);
   piece(bed, rounded, soil, [2.44, 0.05, 1.23], [0, 0.25, 0], false);
@@ -204,58 +156,113 @@ function garden(parent: T.Group) {
 
 export const roomOffset = 6.3;
 
-export function buildVillage() {
-  const base = new T.Group();
-  piece(base, ground, matte(0x9ca567), [160, 160, 1], [0, -0.55, 0], false)
-    .rotation.x = -Math.PI / 2;
-  const grass = piece(base, ground, grassMaterial(false), [44, 36, 1], [0, -0.54, 0], false);
+const meadow = grassMaterial(false);
+meadow.map!.wrapS = T.MirroredRepeatWrapping;
+const lawn = grassMaterial(true);
+const officeGround = new T.Shape();
+for (let index = 0; index <= 40; index++) {
+  const angle = 2 * Math.PI * index / 40;
+  const radius = 1 + 0.045 * Math.sin(angle * 3) + 0.05 * Math.cos(angle * 5);
+  const x = radius * Math.cos(angle);
+  const y = radius * Math.sin(angle);
+  if (index === 0) officeGround.moveTo(x, y);
+  else officeGround.lineTo(x, y);
+}
+const officeGrass = new T.ShapeGeometry(officeGround);
+const grassUV = officeGrass.getAttribute("uv");
+for (let index = 0; index < grassUV.count; index++) {
+  grassUV.setXY(index, (grassUV.getX(index) + 1.1) / 2.2, (grassUV.getY(index) + 1.1) / 2.2);
+}
+
+export function buildMeadow() {
+  const group = new T.Group();
+  const grass = piece(group, ground, meadow, [44, 36, 1], [0, -0.54, 0], false);
   grass.rotation.x = -Math.PI / 2;
-  const lawn = grassMaterial(true);
-  piece(base, rounded, earth, [23.08, 0.54, 10.96], [0, -0.27, 0]);
-  piece(base, box, woodGrain(), [23, 0.10, 10.88], [0, 0.008, 0]);
-  for (let row = 0; row < 8; row++) {
-    const z = -4.74 + row * 1.35;
-    const seam = row % 2 ? 0.19 : -0.19;
-    piece(base, rounded, paving[row % 3], [1.27 + seam, 0.082, 1.32], [(seam - 1.30) / 2, 0.094, z]);
-    piece(base, rounded, paving[(row + 1) % 3], [1.27 - seam, 0.082, 1.32], [(seam + 1.30) / 2, 0.094, z]);
-    if (row % 2 === 0) flower(base, seam - 0.55, 0.14, z, 0.64, true);
+  return {
+    group,
+    resize(width: number) {
+      grass.scale.x = width;
+      meadow.map!.repeat.x = width / 44;
+    },
+  };
+}
+
+export const stationHeight = -0.51;
+const trailDepth = 5.15;
+const trailStep = 0.91;
+
+export function signPosition(center: number): XYZ {
+  return [center + 2.85, 0.57, -1.95];
+}
+
+function trailZ(x: number) {
+  return trailDepth + Math.sin(x * 0.235) * 0.51;
+}
+
+export function buildParcel(parent: T.Group, x: number, origin: number, heading: number) {
+  piece(parent, officeGrass, lawn, [4.5, 2.85, 1], [x, -0.53, -0.18], false).rotation.x = -Math.PI / 2;
+  const [signX, signY, signZ] = signPosition(x);
+  piece(parent, rounded, wood, [0.16, 1.05, 0.16], [signX, signY - 0.56, signZ]);
+  plant(parent, signX + 0.45, -0.53, signZ + 0.33, 0.82);
+  plant(parent, x - 2.72, -0.53, -1.43, 1.12);
+  plant(parent, x + 3.26, -0.54, 1.67, 1.64, true);
+  plant(parent, x - 3.03, -0.54, 1.89, 0.9, true);
+  piece(parent, rounded, honey, [1.93, 0.15, 0.49], [x - 2.5, -0.09, 0.5]);
+  for (const end of [-0.72, 0.72]) {
+    piece(parent, rounded, wood, [0.17, 0.42, 0.36], [x - 2.5 + end, -0.33, 0.5]);
   }
-  piece(base, rounded, honey, [2.72, 0.2, 0.55], [0, -0.23, 5.58]);
-  piece(base, rounded, wood, [3.08, 0.19, 0.48], [0, -0.42, 5.94]);
-  for (let row = 0; row < 5; row++) {
-    const stone = piece(base, oval, paving[row % 3], [0.48, 0.09, 0.27],
-      [Math.sin(row * 1.25) * 0.59, -0.49, 6.43 + row * 0.62]);
-    stone.rotation.y = Math.sin(row) * 0.64;
+  piece(parent, rounded, cream, [0.60, 0.12, 0.54], [x - 2.73, -0.01, 0.5]);
+  for (let i = 0; i < 9; i++) {
+    const angle = 0.7 + i * 0.71;
+    const fx = x + (3.25 + Math.sin(i) * 0.48) * Math.cos(angle);
+    const fz = (2.26 + Math.cos(i) * 0.32) * Math.sin(angle);
+    flower(parent, fx, -0.49, fz, 0.27 + 0.045 * (i % 4), true);
   }
-  for (const side of [-1, 1]) {
-    const x = side * roomOffset;
-    piece(base, rounded, lawn, [9.76, 0.055, 9.37], [x, 0.079, 0]);
-    fence(base, x, -5.06, 9.8);
-    fence(base, side * 11.22, -0.18, 9.76, true);
-    fence(base, side * 1.41, -3.9, 2.32, true);
-    fence(base, side * 1.41, 3.79, 2.12, true);
-    plant(base, side * 10.28, 0.10, -4.32, 1.13);
-    plant(base, side * 1.97, 0.10, 4.39, 0.93);
-    plant(base, side * 10.65, 0.10, 4.18, 0.85);
-    const bench = x + side * 2.6;
-    piece(base, rounded, honey, [2.08, 0.15, 0.51], [bench, 0.48, 4.96]);
-    for (const end of [-0.78, 0.78]) piece(base, rounded, wood, [0.17, 0.42, 0.36], [bench + end, 0.28, 4.96]);
-    piece(base, rounded, cream, [0.61, 0.14, 0.56], [bench - 0.2, 0.55, 4.96]);
-    for (let index = 0; index < 12; index++) {
-      const front = index < 8;
-      const fx = side * (front ? 2.3 + 1.23 * index : 11.82 + 0.22 * (index % 3));
-      const fz = front ? 5.82 + Math.sin(index * 1.9) * 0.37 : -2.8 + (index - 8) * 1.8;
-      flower(base, fx, -0.31, fz, 0.23 + 0.055 * (index % 3));
-      if (index % 3 === 0) plant(base, fx + 0.42, -0.55, fz + 0.24, 0.48, true);
+
+  if (x < 0 && origin === 0) cottage(parent, x - 4.65);
+  else if (x < 0) {
+    garden(parent, x - 2.3);
+    plant(parent, x - 0.15, -0.54, -3.85, 2.0, true);
+  }
+  else garden(parent, x + 3.4);
+  plant(parent, x - 4.55, -0.54, -0.66, 1.52, true);
+  plant(parent, x + 4.2, -0.54, -2.57, 1.8, true);
+
+  // Join this desk to the shared path in the path’s own coordinate system.
+  const pathX = x * Math.cos(heading) + 0.58;
+  const endZ = trailZ(pathX + origin) - 0.44;
+  const startZ = x * Math.sin(heading) + 1.48;
+  const spur = new T.Group();
+  spur.rotation.y = heading;
+  parent.add(spur);
+  const steps = Math.max(1, Math.ceil((endZ - startZ) / 0.72));
+  for (let step = 0; step < steps; step++) {
+    const z = startZ + (endZ - startZ) * step / steps;
+    const sway = 0.17 * Math.sin(step * 1.45);
+    piece(spur, oval, paving[step % 3], [0.41, 0.035, 0.31], [pathX + sway, -0.515, z], false)
+      .rotation.y = sway;
+  }
+}
+
+export function buildVillageTrail(origin: number, start: number, end: number, heading: number) {
+  const path = new T.Group();
+  path.rotation.y = heading;
+  for (let index = Math.ceil(start / trailStep); index * trailStep < end; index++) {
+    const x = index * trailStep;
+    const z = trailZ(x);
+    const slope = (trailZ(x + 0.2) - z) / 0.2;
+    for (const side of [-1, 1]) {
+      const seam = (side < 0 ? -0.11 : 0.11) * (index % 2 === 0 ? 1 : -1);
+      const color = ((index + Number(side > 0)) % 3 + 3) % 3;
+      piece(path, rounded, paving[color], [0.87, 0.065, 0.53], [x - origin + seam, -0.52, z + side * 0.275], false)
+        .rotation.y = -slope;
     }
-    for (const [x, z, size] of [[12.6, 5.2, 1.6], [11.5, 6.45, 1.15], [13.6, 2.1, 1.4]]) {
-      plant(base, side * x, -0.54, z, size, true);
+    if (index % 5 === 0) {
+      flower(path, x - origin + 0.27, -0.50, z + 1.10, 0.29, true);
+      flower(path, x - origin - 0.18, -0.50, z + 0.92, 0.24, true);
     }
   }
-  plant(base, 0.66, 0.12, -4.69, 0.83);
-  cottage(base);
-  garden(base);
-  return batchStatic(base);
+  return batchStatic(path);
 }
 
 export function deskFurniture(parent: T.Group, spacious: boolean) {

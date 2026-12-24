@@ -25,7 +25,7 @@ export interface Room {
 
 export interface Section {
   room: Room;
-  desks: Desk[];
+  desk: Desk;
 }
 
 export interface Snapshot {
