@@ -433,9 +433,9 @@ mod tests {
         serde_json::to_value(terminals.activity(room).unwrap()).unwrap()
     }
 
-    fn wait_for_task(terminals: &Terminals, room: &str, task: &str) {
+    fn wait_until(terminals: &Terminals, room: &str, activity: &str) {
         let deadline = Instant::now() + Duration::from_secs(4);
-        while shown(terminals, room)["task"]["text"] != task {
+        while shown(terminals, room) != activity {
             assert!(Instant::now() < deadline, "{}", shown(terminals, room));
             thread::sleep(Duration::from_millis(5));
         }
@@ -443,7 +443,10 @@ mod tests {
 
     #[test]
     fn codex_pty_lifecycle_is_local_interactive_and_isolated_by_worktree() {
-        use crate::{activity::tests::deliver, workspace::tests::Fixture};
+        use crate::{
+            activity::tests::{deliver, event},
+            workspace::tests::Fixture,
+        };
         use std::fs;
 
         let f = Fixture::new(true);
@@ -534,32 +537,28 @@ done
             let path = output.split("socket=").nth(1).unwrap();
             PathBuf::from(path.split(';').next().unwrap())
         };
-        let request = |turn: &str, prompt: &str| {
-            serde_json::json!({
-                "hook_event_name": "UserPromptSubmit", "session_id": turn, "turn_id": turn, "prompt": prompt,
-            })
-        };
         let first = socket(&mut terminals, &room.id, one.id);
         let other = socket(&mut terminals, &second.id, two.id);
         assert_ne!(first, other);
-        assert_eq!(shown(&terminals, &room.id)["phase"], "none");
-        deliver(&first, request("1", "로그인 화면 수정해줘"));
-        deliver(&other, request("1", "검색 속도 개선"));
-        wait_for_task(&terminals, &room.id, "로그인 화면 수정");
-        wait_for_task(&terminals, &second.id, "검색 속도 개선");
+        assert_eq!(shown(&terminals, &room.id), "none");
+        for socket in [&first, &other] {
+            deliver(socket, event("UserPromptSubmit", "1", "", "hunter2"));
+        }
+        deliver(&first, event("PreToolUse", "1", "a", "npm test"));
+        deliver(&other, event("PreToolUse", "1", "a", "rg login"));
+        wait_until(&terminals, &room.id, "test");
+        wait_until(&terminals, &second.id, "read");
         terminals.write(&room.id, one.id, b"title\r").unwrap();
         wait_for_packet(&mut terminals, &room.id, one.id, Some("titled"));
-        deliver(&first, request("2", "결제 오류 조사"));
-        wait_for_task(&terminals, &room.id, "결제 오류 조사");
+        assert_eq!(shown(&terminals, &room.id), "test");
+        deliver(&first, event("UserPromptSubmit", "2", "", "hunter2"));
+        deliver(&first, event("PreToolUse", "2", "b", "npm run build"));
+        wait_until(&terminals, &room.id, "build");
         terminals.attach(&resolve(&room.id)).unwrap().unwrap();
-        assert_eq!(
-            shown(&terminals, &room.id)["task"]["text"],
-            "결제 오류 조사"
-        );
-        assert_eq!(
-            shown(&terminals, &second.id)["task"]["text"],
-            "검색 속도 개선"
-        );
+        assert_eq!(shown(&terminals, &room.id), "build");
+        deliver(&first, event("Stop", "2", "", ""));
+        wait_until(&terminals, &room.id, "done");
+        assert_eq!(shown(&terminals, &second.id), "read");
 
         terminals.write(&room.id, one.id, b"exit\r").unwrap();
         assert!(wait_for_packet(&mut terminals, &room.id, one.id, None).contains("last-output"));
@@ -576,8 +575,8 @@ done
             .start_with(resolve(&room.id), Some(one.id), 80, 24, launch)
             .unwrap();
         assert_ne!(restarted.id, one.id);
-        deliver(&first, request("3", "이전 PTY 의 늦은 신호"));
-        assert_eq!(shown(&terminals, &room.id)["phase"], "none");
+        deliver(&first, event("UserPromptSubmit", "3", "", ""));
+        assert_eq!(shown(&terminals, &room.id), "none");
         assert!(terminals.write(&room.id, one.id, b"stale\r").is_err());
 
         let renamed = second.path.with_file_name("unavailable");

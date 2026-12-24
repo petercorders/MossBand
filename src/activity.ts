@@ -1,62 +1,41 @@
 import type { SessionState } from "./model";
 
-type Step = "test" | "build" | "install" | "git" | "read" | "edit" | "command" | "plan" | "delegate" | "external" | "tool";
+// Every sentence the bubble can show. The app receives only one of these names for a PTY's
+// Codex session, never the request, a command or a path.
+const sentences = {
+  request: "요청 확인 중",
+  working: "다음 단계 진행 중",
+  test: "테스트 실행 중",
+  build: "빌드하는 중",
+  install: "패키지 설치 중",
+  git: "Git 작업 중",
+  read: "관련 코드 찾는 중",
+  edit: "파일 수정 중",
+  command: "명령 실행 중",
+  plan: "계획 정리 중",
+  delegate: "보조 작업 맡기는 중",
+  external: "연결 도구 사용 중",
+  tool: "도구 사용 중",
+  done: "응답을 마치고 대기 중",
+  interrupted: "중단되어 대기 중",
+  quiet: "새 활동 신호 없음",
+  checking: "확인 중…",
+  failed: "확인할 수 없음",
+};
 
-// What the app learned from the hooks of one PTY's Codex session.
-export interface Report {
-  phase: "none" | "working" | "done" | "interrupted";
-  task: { kind: "text"; text: string } | { kind: "continue" | "private" | "unclear" } | null;
-  step: Step | null;
-  age: number;
-}
+export type Report = Exclude<keyof typeof sentences, "checking" | "failed"> | "none";
 
 // "checking" has no answer yet, "failed" could not be read, and null has no signal source.
 export type Activity = Report | null | "checking" | "failed";
 
-const steps: Record<Step, string> = {
-  test: "테스트",
-  build: "빌드",
-  install: "패키지 설치",
-  git: "Git 작업",
-  read: "코드 살펴보기",
-  edit: "파일 수정",
-  command: "명령 실행",
-  plan: "계획 정리",
-  delegate: "보조 작업",
-  external: "연결 도구",
-  tool: "도구 사용",
-};
-
-const tasks = {
-  continue: "이전 작업 이어서 진행",
-  private: "비공개 정보가 포함된 요청",
-  unclear: "요약할 수 없는 요청",
-};
-
-// Codex sends no event when a turn ends in an error, so an old signal is not called current.
-const freshSeconds = 10 * 60;
-
-function ago(seconds: number) {
-  const minutes = Math.floor(seconds / 60);
-  return minutes < 60 ? `${minutes}분 전` : `${Math.floor(minutes / 60)}시간 전`;
-}
-
 export function describeActivity(activity: Activity, state: SessionState) {
-  if (activity === "checking") return { label: "지금 작업", text: "확인 중…", hint: "" };
-  if (activity === "failed") return { label: "지금 작업", text: "확인할 수 없음", hint: "" };
-  if (!activity?.task) {
-    return state === "running"
-      ? { label: "지금 작업", text: "작업 정보 없음", hint: "Codex에서 Mossband hook을 신뢰하고 요청을 보내면 표시됩니다." }
-      : { label: "마지막 작업", text: "작업 정보 없음", hint: "" };
-  }
-  const { phase, task, step, age } = activity;
-  const text = task.kind === "text" ? task.text : tasks[task.kind];
-  const label = phase === "done" ? "마지막 작업 · 응답 완료"
-    : phase === "interrupted" ? "마지막 작업 · 중단됨"
-    : state !== "running" ? "마지막 작업"
-    : age >= freshSeconds ? `마지막 확인 작업 · ${ago(age)}`
-    : step ? `지금 작업 · ${steps[step]}` : "지금 작업";
-  return { label, text, hint: text };
+  if (state === "exited") return { text: "세션 종료됨", hint: "" };
+  const known = state === "running" && activity !== null && Object.hasOwn(sentences, activity);
+  if (known) return { text: sentences[activity as keyof typeof sentences], hint: "" };
+  return {
+    text: "작업 정보 없음",
+    hint: state === "running" ? "Codex에서 Mossband hook을 신뢰하고 요청을 보내면 표시됩니다." : "",
+  };
 }
 
 // Follows the one resident whose bubble is open, with one request at a time.
@@ -78,7 +57,7 @@ export class ActivityWatch {
     this.interval = interval;
   }
 
-  // Returns what is known now. Another resident never sees the previous one's work.
+  // Returns what is known now. Another resident never sees the previous one's activity.
   watch(id: string | undefined): Activity {
     if (id !== this.id) {
       this.id = id;
@@ -97,7 +76,7 @@ export class ActivityWatch {
       const activity = await this.ask(id).catch(() => "failed" as const);
       this.asking = false;
       if (this.id !== id) return void this.poll();
-      const changed = JSON.stringify(activity) !== JSON.stringify(this.activity);
+      const changed = activity !== this.activity;
       this.activity = activity;
       if (changed) this.changed();
       // The bubble may have closed or moved on while it was drawn again.

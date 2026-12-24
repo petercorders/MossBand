@@ -30,7 +30,6 @@ const robotStatus = element("robot-status");
 const robotDot = element("robot-dot");
 const robotPlace = element("robot-place");
 const robotTask = element("robot-task");
-const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
 const createDialog = element<HTMLDialogElement>("create-dialog");
@@ -180,7 +179,6 @@ function renderSelection() {
   const started = section.desk.state !== "idle";
   const work = describeActivity(activity.watch(started ? section.room.id : undefined), section.desk.state);
   robotTask.hidden = !started;
-  setText(robotTaskLabel, work.label);
   setText(robotTaskText, work.text);
   robotTask.title = work.hint;
   robotDot.style.backgroundColor = state.color;
