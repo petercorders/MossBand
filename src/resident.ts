@@ -1,7 +1,8 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, piece } from "./forest";
-import { departmentColors, type ResidentPosition, type WorkSlot } from "./commons";
+import { departmentColors, type WorkSlot } from "./commons";
+import type { ResidentPosition } from "./motion";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];

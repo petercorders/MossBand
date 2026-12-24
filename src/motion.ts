@@ -1,0 +1,378 @@
+import {
+  benchSpot, bridgeLift, bridgeX, logBench, logPlace, restPlaces, shelterPlaces, siteLength, walkZ, workPlace,
+  type Place, type Step, type WorkSlot,
+} from "./commons.ts";
+import type { SessionState } from "./model";
+
+export type ResidentPosition = {
+  x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" | "stand";
+  stride?: number; carrying?: boolean;
+};
+
+export interface Resident {
+  id: string;
+  slot: WorkSlot;
+  state: SessionState;
+}
+
+// Closest that two residents may come, including while one passes in front of a log seat.
+export const clearance = 0.95;
+const sampleSeconds = 0.1;
+const gridStep = 0.6;
+const wanderReach = siteLength * 2 + 1;
+const haulCycle = 6;
+const outingSpeed = 1.4;
+const outingRest = 3.5;
+const returnSpeeds = [2.2, 1.7, 1.25, 0.9];
+const settleSpeeds = [1.8, 1.4, 1];
+
+// Where a resident is at a given time. The last frame holds until a new walk replaces it.
+interface Frame extends Step {
+  at: number;
+  place?: Place;
+}
+
+interface Walker extends Resident {
+  frames: Frame[];
+  work: Place;
+  goal?: "work" | "rest";
+  next: number;
+  recent: string[];
+  strolls: number;
+}
+
+const same = (a: Step, b: Step) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.z - b.z) < 1e-6;
+const isSeat = ({ kind }: Place) => kind === "log" || kind === "shelter";
+// Someone standing here is in the way of the shared trail or the bridge.
+const blocksWay = ({ kind }: Place) => kind === "trail" || kind === "bridge" || kind === "bank";
+const between = (low: number, high: number, random: number) => low + (high - low) * random;
+
+// Paths form a tree, so removing every turn back leaves the direct way.
+export function withoutBacktracking(steps: Step[]) {
+  const path: Step[] = [];
+  for (const step of steps) {
+    for (;;) {
+      const last = path.at(-1);
+      const before = path.at(-2);
+      const turnsBack = last && before && (same(before, step) ||
+        (before.trail && last.trail && step.trail && (last.x - before.x) * (step.x - last.x) < 0));
+      if (!turnsBack) break;
+      path.pop();
+    }
+    if (!path.length || !same(path.at(-1)!, step)) path.push(step);
+  }
+  return path;
+}
+
+export function pathBetween(from: Place, to: Place): Step[] {
+  const start = from.approach[0].x;
+  const end = to.approach[0].x;
+  const trail: Step[] = [];
+  const direction = Math.sign(end - start);
+  for (let index = Math.round(start / gridStep) - direction; direction; index += direction) {
+    const x = index * gridStep;
+    if ((end - x) * direction <= 1e-6) break;
+    if ((x - start) * direction > 1e-6) trail.push({ x, z: walkZ(x), trail: true });
+  }
+  return withoutBacktracking([...[...from.approach].reverse(), ...trail, ...to.approach]);
+}
+
+function walk(steps: Step[], start: number, speed: number, place: Place): Frame[] {
+  let at = start;
+  const frames = steps.map((step, index): Frame => {
+    const before = steps[index - 1];
+    if (before) at += Math.hypot(step.x - before.x, step.z - before.z) / speed;
+    return { x: step.x, z: step.z, trail: step.trail, at };
+  });
+  frames.at(-1)!.place = place;
+  return frames;
+}
+
+const arrival = (frames: Frame[]) => frames.at(-1)!.at;
+
+function legAt(frames: Frame[], time: number, from = 0) {
+  let leg = from;
+  while (leg < frames.length - 1 && frames[leg + 1].at <= time) leg++;
+  return leg;
+}
+
+function pointAt(frames: Frame[], leg: number, time: number) {
+  const from = frames[leg];
+  const to = frames[leg + 1];
+  if (!to) return from;
+  const fraction = Math.max(0, (time - from.at) / (to.at - from.at));
+  return { x: from.x + (to.x - from.x) * fraction, z: from.z + (to.z - from.z) * fraction };
+}
+
+function meets(a: Frame[], b: Frame[], start: number) {
+  const end = Math.max(arrival(a), arrival(b)) + sampleSeconds;
+  let legA = 0, legB = 0;
+  let limit = clearance;
+  for (let time = start; time <= end; time += sampleSeconds) {
+    legA = legAt(a, time, legA);
+    legB = legAt(b, time, legB);
+    const p = pointAt(a, legA, time);
+    const q = pointAt(b, legB, time);
+    const distance = Math.hypot(p.x - q.x, p.z - q.z);
+    // Two residents who already stand too close may still walk apart.
+    if (time === start) limit = Math.min(clearance, distance);
+    if (distance < limit - 1e-6) return true;
+  }
+  return false;
+}
+
+function reachOf(frames: Frame[], from: number) {
+  let low = Infinity, high = -Infinity;
+  for (let index = from; index < frames.length; index++) {
+    low = Math.min(low, frames[index].x);
+    high = Math.max(high, frames[index].x);
+  }
+  return [low, high];
+}
+
+function atWork({ slot, state, frames, work }: Walker, time: number, steady: boolean): ResidentPosition {
+  const { worker, target, origin } = slot;
+  const { x, z } = frames.at(-1)!;
+  const { face } = work;
+  const phase = time % haulCycle;
+  // After a walk, wait for the next pickup instead of joining in the middle of a haul.
+  const waiting = time < Math.ceil(arrival(frames) / haulCycle) * haulCycle;
+  if (slot.kind !== "haul" || steady || state !== "running" || waiting || phase < 0.55) {
+    return { x, z, face, y: 0, action: "work" };
+  }
+  const outward = Math.min(1, Math.max(0, (phase - 0.55) / 2.15));
+  const returning = Math.min(1, Math.max(0, (phase - 3.3) / 2.15));
+  const progress = outward - returning;
+  const moving = (outward > 0 && outward < 1) || (returning > 0 && returning < 1);
+  return {
+    x: origin + worker.x + (target.x - worker.x + Math.sign(worker.x) * 0.56) * progress, z, y: 0,
+    face: phase > 3.3 && phase < 5.45 ? face - Math.PI : face,
+    action: "work", stride: moving ? Math.sin(time * 8.7) * 0.54 : 0,
+    carrying: phase >= 0.55 && phase < 3.18,
+  };
+}
+
+function atPlace({ kind, face }: Place, { x, z }: Step): ResidentPosition {
+  if (kind === "log" || kind === "shelter") {
+    return { x, z, face, y: (kind === "log" ? logBench : benchSpot).height - 0.66, action: "rest" };
+  }
+  return { x, z, face, y: kind === "bridge" ? bridgeLift(z) : 0, action: "stand" };
+}
+
+// Every resident's walk is settled here. A walk starts only if it stays clear of all walks
+// already under way and of everyone who has stopped, so residents never meet on the way.
+export class Grove {
+  private readonly walkers = new Map<string, Walker>();
+  private places: Place[] = [];
+  private nextOuting = 18;
+  private lastVisitor = -1;
+  private readonly random: () => number;
+
+  constructor(random: () => number = Math.random) {
+    this.random = random;
+  }
+
+  update(residents: Resident[], time: number, reduced: boolean) {
+    const ids = new Set(residents.map(({ id }) => id));
+    for (const id of this.walkers.keys()) if (!ids.has(id)) this.walkers.delete(id);
+    this.places = restPlaces(residents.map(({ slot }) => slot.site));
+    const open = new Set(this.places.map(({ key }) => key));
+    for (const { id, slot, state } of residents) {
+      const walker = this.walkers.get(id);
+      if (!walker || walker.slot.index !== slot.index || walker.slot.kind !== slot.kind) {
+        this.add({ id, slot, state }, time);
+        continue;
+      }
+      if (state !== walker.state) {
+        this.leaveWork(walker, time);
+        walker.state = state;
+        walker.goal = state === "exited" ? "rest" : "work";
+        walker.next = time;
+      }
+      const last = walker.frames.at(-1)!;
+      if (last.place!.kind !== "work" && !open.has(last.place!.key)) {
+        // The bench went away with its worksite.
+        last.place = { ...last.place!, kind: "trail" };
+        walker.next = Math.min(walker.next, Math.max(time, last.at));
+      }
+    }
+    if (reduced) this.settle(time);
+    else for (const walker of this.walkers.values()) this.pursue(walker, time);
+  }
+
+  // Reduced motion keeps each resident at their own work spot or log seat.
+  settle(time: number) {
+    for (const walker of this.walkers.values()) {
+      const place = walker.state === "exited" ? logPlace(walker.slot.site, walker.slot.bench) : walker.work;
+      if (walker.frames.length > 1 || walker.frames[0].place!.key !== place.key) this.stop(walker, place, time);
+      walker.goal = undefined;
+      walker.next = time + between(1, 7, this.random());
+    }
+  }
+
+  // Residents outside the view keep still, but never where they would be in someone's way.
+  advance(time: number, inView: (id: string) => boolean) {
+    for (const walker of this.walkers.values()) {
+      if (walker.goal) this.pursue(walker, time);
+      else if (walker.state === "exited" && time >= walker.next && time >= arrival(walker.frames) &&
+          (blocksWay(walker.frames.at(-1)!.place!) || inView(walker.id))) this.stroll(walker, time);
+    }
+    if (time >= this.nextOuting) this.startOuting(time, inView);
+  }
+
+  moving(id: string, time: number) {
+    const walker = this.walkers.get(id);
+    return !!walker && (walker.goal !== undefined || time < arrival(walker.frames));
+  }
+
+  workStarted(id: string) {
+    return arrival(this.walkers.get(id)!.frames);
+  }
+
+  position(id: string, time: number, steady = false): ResidentPosition {
+    const walker = this.walkers.get(id)!;
+    const { frames } = walker;
+    const leg = legAt(frames, time);
+    const from = frames[leg];
+    const to = frames[leg + 1];
+    if (!to) {
+      if (from.place!.kind !== "work") return atPlace(from.place!, from);
+      if (walker.state !== "exited") return atWork(walker, time, steady);
+      return { x: from.x, z: from.z, y: 0, face: walker.work.face, action: "stand" };
+    }
+    if (from.place) return atPlace(from.place, from);
+    const { x, z } = pointAt(frames, leg, time);
+    const y = Math.abs(x - bridgeX) < 0.55 ? bridgeLift(z) : 0;
+    return { x, z, y, face: Math.atan2(to.x - from.x, to.z - from.z), action: "walk" };
+  }
+
+  private add(resident: Resident, time: number) {
+    const work = workPlace(resident.slot);
+    const walker: Walker = {
+      ...resident, work, frames: [], next: time + between(2, 8, this.random()), recent: [], strolls: 0,
+    };
+    this.stop(walker, work, time);
+    const seat = logPlace(resident.slot.site, resident.slot.bench);
+    this.walkers.set(resident.id, walker);
+    // A visitor may be using the seat of a resident who appears after their session ended.
+    if (resident.state === "exited" && this.isClear(walker, [{ ...seat.approach.at(-1)!, at: time, place: seat }], time)) {
+      this.stop(walker, seat, time);
+    }
+  }
+
+  private stop(walker: Walker, place: Place, time: number) {
+    walker.frames = [{ ...place.approach.at(-1)!, at: time, place }];
+  }
+
+  // A carrier may be halfway to the stack. Their own row is always free, so walk back along it first.
+  private leaveWork(walker: Walker, time: number) {
+    const last = walker.frames.at(-1)!;
+    if (last.place !== walker.work || time < last.at) return;
+    const { x, z } = atWork(walker, time, false);
+    if (!same({ x, z }, last)) walker.frames = walk([{ x, z }, last], time, outingSpeed, walker.work);
+  }
+
+  private isClear(walker: Walker, frames: Frame[], time: number) {
+    const [low, high] = reachOf(frames, 0);
+    for (const other of this.walkers.values()) {
+      if (other === walker) continue;
+      const [otherLow, otherHigh] = reachOf(other.frames, legAt(other.frames, time));
+      if (otherLow > high + clearance || otherHigh < low - clearance) continue;
+      if (meets(frames, other.frames, time)) return false;
+    }
+    return true;
+  }
+
+  // The way from wherever the resident is now, even in the middle of another walk.
+  private route({ frames }: Walker, to: Place, time: number) {
+    const leg = legAt(frames, time);
+    const from = frames[leg];
+    const ahead = frames[leg + 1];
+    const here: Step = { ...pointAt(frames, leg, time), trail: from.trail && (!ahead || ahead.trail) };
+    const rest = withoutBacktracking([...frames.slice(leg), ...pathBetween(frames.at(-1)!.place!, to)]);
+    if (ahead && rest[1] && same(rest[1], ahead)) rest.shift();
+    return withoutBacktracking([here, ...rest]);
+  }
+
+  private go(walker: Walker, place: Place, time: number, speeds: number[]) {
+    const steps = this.route(walker, place, time);
+    for (const speed of speeds) {
+      const frames = walk(steps, time, speed, place);
+      if (!this.isClear(walker, frames, time)) continue;
+      walker.frames = frames;
+      return true;
+    }
+    return false;
+  }
+
+  // Until the way is clear, finish the walk already under way: nobody else will cross it.
+  private pursue(walker: Walker, time: number) {
+    if (!walker.goal || time < walker.next) return;
+    if (walker.goal === "work") {
+      if (this.go(walker, walker.work, time, returnSpeeds)) {
+        walker.goal = undefined;
+        walker.strolls = 0;
+      }
+    } else {
+      const own = logPlace(walker.slot.site, walker.slot.bench);
+      const seats = this.places.filter(({ key, kind }) => kind === "log" && key.startsWith(`log/${walker.slot.site}/`));
+      for (const seat of [own, ...seats.filter(({ key }) => key !== own.key)]) {
+        if (!this.go(walker, seat, time, settleSpeeds)) continue;
+        walker.goal = undefined;
+        this.arrive(walker, seat);
+        return;
+      }
+    }
+    walker.next = time + 0.25;
+  }
+
+  private arrive(walker: Walker, place: Place) {
+    const seated = isSeat(place);
+    const [low, high] = seated ? [5, 14] : place.kind === "side" ? [2.5, 7] : [1.5, 4];
+    walker.next = arrival(walker.frames) + between(low, high, this.random());
+    walker.strolls = seated ? 0 : walker.strolls + 1;
+    walker.recent = [place.key, ...walker.recent].slice(0, 3);
+  }
+
+  private stroll(walker: Walker, time: number) {
+    const here = walker.frames.at(-1)!;
+    const seated = isSeat(here.place!);
+    const options = this.places.flatMap((place) => {
+      const distance = Math.abs(place.approach[0].x - walker.slot.origin);
+      if (distance > wanderReach || walker.recent.includes(place.key)) return [];
+      let weight = { log: 1, shelter: 2, side: 2, trail: 2, bridge: 3, bank: 2, work: 0 }[place.kind];
+      if (isSeat(place)) weight *= seated ? 0.1 : walker.strolls > 2 ? 6 : 1;
+      weight /= 1 + Math.abs(place.approach[0].x - here.x) / siteLength;
+      return [{ place, order: Math.log(1 - this.random()) / weight }];
+    }).sort((a, b) => b.order - a.order);
+    for (const { place } of options.slice(0, 6)) {
+      if (!this.go(walker, place, time, [between(1, 1.4, this.random())])) continue;
+      this.arrive(walker, place);
+      return;
+    }
+    walker.next = time + between(0.6, 1.5, this.random());
+  }
+
+  // Residents working beside the bridge take turns visiting the shared shelter.
+  private startOuting(time: number, inView: (id: string) => boolean) {
+    this.nextOuting = time + 0.5;
+    const ready = [...this.walkers.values()].filter((walker) => {
+      const { slot, state, goal, frames, work, id } = walker;
+      return slot.site === 0 && state === "running" && !goal && frames.at(-1)!.place === work &&
+        time >= arrival(frames) + 12 && inView(id) && same(atWork(walker, time, false), frames.at(-1)!);
+    }).sort((a, b) => a.slot.seat - b.slot.seat);
+    const turn = ready.findIndex(({ slot }) => slot.seat > this.lastVisitor);
+    const walker = ready[Math.max(0, turn)];
+    if (!walker) return;
+    for (const shelter of shelterPlaces) {
+      const out = walk(this.route(walker, shelter, time), time, outingSpeed, shelter);
+      const back = walk(pathBetween(shelter, walker.work), arrival(out) + outingRest, outingSpeed, walker.work);
+      const frames = [...out, ...back];
+      if (!this.isClear(walker, frames, time)) continue;
+      walker.frames = frames;
+      this.lastVisitor = walker.slot.seat;
+      this.nextOuting = arrival(frames) + 3;
+      return;
+    }
+  }
+}

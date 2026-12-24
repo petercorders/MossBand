@@ -362,7 +362,8 @@ export function buildForestEdge(parent: T.Group, origin: number, start: number, 
     const scale = 0.95 + random(seed + 2) * 0.71;
     if (index % 4 === 0) groveTree(parent, x, z, scale, seed);
     else pine(parent, x, z, scale, seed);
-    if (index % 3 === 1) groveTree(parent, x + 0.6, 7.7 + random(seed + 1) * 1.2, scale * 0.68, seed + 5);
+    // Leave the front of the shared shelter open so residents resting there can be seen.
+    if (index % 3 === 1 && index !== 1) groveTree(parent, x + 0.6, 7.7 + random(seed + 1) * 1.2, scale * 0.68, seed + 5);
   }
   if (origin === 0) {
     pine(parent, -9.3, -2.6, 1.11, 34);

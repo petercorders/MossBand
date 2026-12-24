@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
-import { errorText, isSeated, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
+import { errorText, isSeated, sectionName, sessionTitle, states, type Desk, type Room, type Section, type Snapshot } from "./model";
 import { workSlot } from "./commons";
 import { parseReservations, reserveSeats } from "./seats";
 import { WorktreeTerminal } from "./terminal";
@@ -27,6 +27,10 @@ const bubble = element("robot-bubble");
 const robotTitle = element("robot-title");
 const robotStatus = element("robot-status");
 const robotDot = element("robot-dot");
+const robotPlace = element("robot-place");
+const robotTask = element("robot-task");
+const robotTaskLabel = element("robot-task-label");
+const robotTaskTitle = element("robot-task-title");
 const robotOpen = element<HTMLButtonElement>("robot-open");
 const createDialog = element<HTMLDialogElement>("create-dialog");
 const createForm = element<HTMLFormElement>("create-form");
@@ -78,6 +82,10 @@ function findButton(id: string) {
   return gridFallback ? fallbackDesks.get(id)?.button : waitingDesks.get(id) ?? scene?.button(id);
 }
 
+function setText(target: HTMLElement, text: string) {
+  if (target.textContent !== text) target.textContent = text;
+}
+
 function restoreDeskFocus(desk?: Desk) {
   if (desk && selectedId === desk.id) {
     if (bubble.hidden) {
@@ -102,7 +110,9 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
   });
   await editor.ready;
   if (isCurrent()) editor.open(room);
-}, openCreate, () => void update());
+}, openCreate, () => void update(), (roomId) => {
+  if (roomId === selectedId) renderSelection();
+});
 
 function selectDesk(id: string, anchor?: HTMLButtonElement) {
   if (!findSection(id)) return;
@@ -110,7 +120,7 @@ function selectDesk(id: string, anchor?: HTMLButtonElement) {
   selectedResident?.setAttribute("aria-expanded", "false");
   selectedResident = anchor;
   selectedId = locationId = id;
-  if (!gridFallback) scene?.keepInView(id);
+  if (!gridFallback) scene?.keepInView(id, !!anchor);
   renderNavigation();
   renderSelection();
   robotOpen.focus({ preventScroll: true });
@@ -122,6 +132,7 @@ function clearSelection(restoreFocus = false) {
   selectedResident?.setAttribute("aria-expanded", "false");
   selectedResident = undefined;
   selectedId = undefined;
+  scene?.stopFollowing();
   bubble.hidden = true;
   if (restoreFocus) restoreDeskFocus(section?.desk);
 }
@@ -155,7 +166,14 @@ function renderSelection() {
   if (robotTitle.textContent !== section.room.name) {
     robotTitle.textContent = robotTitle.title = section.room.name;
   }
-  if (robotStatus.textContent !== state.label) robotStatus.textContent = state.label;
+  setText(robotPlace, `${section.room.project} · ${section.room.branch}`);
+  robotPlace.title = section.room.path;
+  setText(robotStatus, `${section.desk.agent} · ${state.label}`);
+  const task = sessionTitle(terminal.sessionTitle(section.room.id), section.room);
+  robotTask.hidden = !task || section.desk.state === "idle";
+  setText(robotTaskLabel, section.desk.state === "running" ? "터미널 제목" : "마지막 터미널 제목");
+  setText(robotTaskTitle, task);
+  robotTaskTitle.title = task;
   robotDot.style.backgroundColor = state.color;
   bubble.hidden = false;
   button.setAttribute("aria-expanded", "true");

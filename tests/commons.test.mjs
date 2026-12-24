@@ -1,29 +1,95 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  bridgeLift, bridgeX, creekWidth, creekZ, logBench, logSeat, ResidentMotion, residentPosition, siteLength,
-  trailZ, workSlot,
+  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, logBench, logPlace, restPlaces, siteLength, trailZ, walkZ,
+  workPlace, workSlot,
 } from "../src/commons.ts";
+import { clearance, Grove, pathBetween } from "../src/motion.ts";
+import { sessionTitle } from "../src/model.ts";
 import { seatsPerSite, workKinds } from "../src/seats.ts";
 
 const slotAt = (index, kind = "chop") =>
   workSlot({ kind, site: Math.floor(index / seatsPerSite), seat: index % seatsPerSite });
+const kindAt = (index) => workKinds[Math.floor(index / seatsPerSite) % 3];
 const apart = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const everywhere = () => true;
+
+function seeded(seed) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Runs the forest the way the scene does, and hands every step to the check.
+function forest(states, { seed = 1, reduced = false, kind = kindAt, step = 0.05, inView = everywhere } = {}) {
+  const residents = states.map((state, index) => ({ id: `r${index}`, slot: slotAt(index, kind(index)), state }));
+  const grove = new Grove(seeded(seed));
+  const world = {
+    grove, residents, time: 0,
+    at: (index) => grove.position(`r${index}`, world.time, reduced),
+    all: () => residents.map(({ id }) => grove.position(id, world.time, reduced)),
+    set(index, state) {
+      residents[index] = { ...residents[index], state };
+      grove.update(residents, world.time, reduced);
+    },
+    run(seconds, check = () => {}) {
+      for (const end = world.time + seconds; world.time < end;) {
+        world.time += step;
+        grove.advance(world.time, inView);
+        if (check(world.all(), world.time) === "stop") return true;
+      }
+      return false;
+    },
+  };
+  grove.update(residents, 0, reduced);
+  return world;
+}
+
+function assertGround({ x, z, y, action }) {
+  if (Math.abs(z - creekZ(x)) < creekWidth(x)) {
+    assert(Math.abs(x - bridgeX) < 0.05, `in the water at ${x}, ${z}`);
+    assert.equal(y, bridgeLift(z));
+    assert(y > 0.1);
+  }
+  const site = Math.round(x / siteLength) * siteLength;
+  // The bench is entered only from the front, straight onto a seat.
+  if (Math.abs(z - logBench.z) < 0.6 && Math.abs(x - site) < logBench.length / 2) {
+    assert([0.58, 1.74].some((seat) => Math.abs(Math.abs(x - site) - seat) < 1e-6), `through the log bench at ${x}, ${z}`);
+    assert(z >= logBench.z - 1e-6);
+  }
+  if (Math.abs(x - benchSpot.x) < benchSpot.length / 2 + 0.3 && z > 4.7) {
+    assert(Math.abs(Math.abs(x - benchSpot.x) - 0.52) < 1e-6 || Math.abs(z - benchSpot.z) > 0.7, `through the shelter at ${x}, ${z}`);
+    assert(z >= benchSpot.z - 1e-6);
+  }
+  assert(action !== "rest" || y < 0);
+}
+
+function assertApart(positions) {
+  for (const [index, a] of positions.entries()) {
+    for (const b of positions.slice(index + 1)) {
+      if (Math.abs(a.x - b.x) < 1) assert(apart(a, b) > clearance - 0.15, `${JSON.stringify(a)} meets ${JSON.stringify(b)}`);
+    }
+  }
+}
 
 test("four seats of every kind share one site without touching each other or the log bench", () => {
   for (const kind of workKinds) {
     const slots = Array.from({ length: seatsPerSite }, (_, seat) => workSlot({ kind, site: 3, seat }));
     assert.equal(new Set(slots.map(({ shade }) => shade)).size, seatsPerSite);
     assert.equal(new Set(slots.map(({ bench }) => bench)).size, seatsPerSite);
-    for (let time = 0; time < 12; time += 0.1) {
-      const positions = slots.map((slot) => residentPosition(slot, time, 0, false));
-      for (const [index, position] of positions.entries()) {
+    const world = forest(Array(16).fill("running"), { kind: () => kind });
+    world.run(12, (positions) => {
+      const site = positions.slice(12);
+      for (const [index, position] of site.entries()) {
         assert.equal(position.action, "work");
-        assert(Math.abs(position.x) < siteLength / 2 - 1);
+        assert(Math.abs(position.x - 3 * siteLength) < siteLength / 2 - 1);
         assert(position.z < logBench.z - 1.4);
-        for (const other of positions.slice(index + 1)) assert(apart(position, other) > 1.6);
+        for (const other of site.slice(index + 1)) assert(apart(position, other) > 1.6);
       }
-    }
+    });
   }
 });
 
@@ -33,156 +99,240 @@ test("the path stays on dry ground from one chunk to the next", () => {
   }
 });
 
-test("residents start at their own sites and stay there with reduced motion", () => {
-  for (let index = 0; index < 16; index++) {
-    const slot = slotAt(index, workKinds[index % 3]);
-    const working = residentPosition(slot, 0, 0, false);
-    assert.equal(working.x, slot.worker.x);
-    assert.equal(working.action, "work");
-    assert.deepEqual(residentPosition(slot, 157, 0, true), working);
-    assert.deepEqual(residentPosition(slot, 151.2, 151, false), working);
-    assert.equal(residentPosition(slot, 157, 151, false).action, "work");
+test("every way between two resting places or a worksite keeps out of the water and the furniture", () => {
+  const places = [...restPlaces([0, 1, 57]), ...[0, 1, 2, 3, 5, 230].map((index) => workPlace(slotAt(index)))]
+    .filter(({ approach: [{ x }] }) => x < 20 || x > 540);
+  assert.equal(new Set(places.map(({ key }) => key)).size, places.length);
+  for (const from of places) {
+    for (const to of places) {
+      if (Math.abs(from.approach[0].x - to.approach[0].x) > 25) continue;
+      const path = pathBetween(from, to);
+      assert.deepEqual([path[0].x, path.at(-1).x], [from.approach.at(-1).x, to.approach.at(-1).x]);
+      for (const [index, a] of path.slice(0, -1).entries()) {
+        const b = path[index + 1];
+        for (let t = 0; t <= 1; t += 0.05) {
+          const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+          assertGround({ x, z, y: Math.abs(x - bridgeX) < 0.55 ? bridgeLift(z) : 0 });
+        }
+      }
+    }
   }
-  const nearBridge = slotAt(0);
-  assert.equal(residentPosition(nearBridge, 20, 0, false).action, "walk");
-  assert.deepEqual(residentPosition(nearBridge, 20, 0, true), residentPosition(nearBridge, 0, 0, false));
+  for (let x = -5; x < 600; x += 0.1) assert(creekZ(x) - creekWidth(x) - walkZ(x) > 0.39);
+  const ends = places.map(({ approach }) => approach.at(-1));
+  for (const [index, a] of ends.entries()) for (const b of ends.slice(index + 1)) assert(apart(a, b) > clearance);
 });
 
 test("wood carriers in both columns walk to the shared stack and back along their own row", () => {
+  const world = forest(Array(8).fill("running"), { kind: () => "haul" });
+  const seen = [];
+  world.run(6.02, (positions, time) => seen.push([time, positions.slice(4)]));
+  const at = (time) => seen.find(([moment]) => moment >= time - 1e-6)[1];
   for (let seat = 0; seat < seatsPerSite; seat++) {
-    const slot = slotAt(seat, "haul");
-    const at = (time) => residentPosition(slot, time, 0, false);
-    const reach = (time) => Math.abs(at(time).x);
+    const reach = (time) => Math.abs(at(time)[seat].x - siteLength);
     assert(reach(1.5) < reach(0) && reach(1.5) > reach(3));
     assert(reach(4.5) < reach(0) && reach(4.5) > reach(3));
     assert(reach(3) > 1.4);
-    assert.equal(at(1.5).carrying, true);
-    assert.equal(at(4.5).carrying, false);
-    assert.equal(at(6).x, at(0).x);
-    assert.equal(at(3).z, slot.worker.z);
+    assert.equal(at(1.5)[seat].carrying, true);
+    assert.equal(at(4.5)[seat].carrying, false);
+    assert.equal(at(3)[seat].z, slotAt(4 + seat, "haul").worker.z);
   }
 });
 
-test("nearby residents cross the creek only on the bridge and pause at the shared shelter", () => {
-  let crossings = 0;
+test("working neighbors take turns crossing the bridge to the shelter and only they leave their site", () => {
+  const world = forest(Array(5).fill("running"));
   const visitors = new Set();
-  for (let time = 0; time < 240; time += 0.1) {
-    const positions = Array.from({ length: 5 }, (_, index) => residentPosition(slotAt(index), time, 0, false));
+  let crossings = 0;
+  world.run(240, (positions) => {
     assert.equal(positions[4].action, "work");
     assert(positions.filter(({ action }) => action !== "work").length <= 1);
-    for (const [index, { x, z, y, action }] of positions.entries()) {
-      if (Math.abs(z - creekZ(x)) < creekWidth(x)) {
-        assert(Math.abs(x - bridgeX) < 0.2);
-        assert.equal(y, bridgeLift(z));
-        assert(y > 0.1);
-        crossings++;
-      }
-      if (action === "rest") visitors.add(index);
+    for (const [index, position] of positions.entries()) {
+      assertGround(position);
+      if (position.y > 0.1) crossings++;
+      if (position.action === "rest") visitors.add(index);
     }
-  }
+  });
   assert(crossings > 20);
   assert.equal(visitors.size, 4);
 });
 
-test("only a confirmed exit sends a resident to the log, even when a quiet session has run for a long time", () => {
-  const slot = slotAt(25);
-  const motion = new ResidentMotion(slot, "running", 0);
-  assert.equal(motion.position(120, 120, false).action, "work");
-  motion.setState("unknown", 120, 120, false);
-  assert.equal(motion.position(120, 120, false).action, "work");
-  motion.setState("exited", 121, 121, false);
-  assert.equal(motion.position(121, 121.5, false).action, "walk");
-  assert(motion.moving(121.5));
-  assert.deepEqual(motion.position(123, 140, false), logSeat(slot));
-  assert(!motion.moving(140));
-});
-
-test("each resident has a separate log seat at their own site, including far beyond the first bridge", () => {
-  const seats = Array.from({ length: 240 }, (_, index) => {
-    const slot = slotAt(index);
-    const motion = new ResidentMotion(slot, "exited", 0);
-    const seat = motion.position(0, 0, true);
-    assert.deepEqual(seat, logSeat(slot));
-    assert.equal(seat.action, "rest");
-    assert(seat.z < creekZ(slot.origin + seat.x) - creekWidth(slot.origin + seat.x));
-    assert(Math.abs(seat.x) < logBench.length / 2);
-    return slot.origin + seat.x;
-  }).sort((a, b) => a - b);
-  for (let index = 1; index < seats.length; index++) {
-    assert(seats[index] - seats[index - 1] > 1);
-  }
-});
-
-test("restarting while walking reverses from the current location and returns to the original site", () => {
-  const slot = slotAt(17);
-  const motion = new ResidentMotion(slot, "running", 0);
-  const work = motion.position(0, 0, true);
-  motion.setState("exited", 3, 3, false);
-  const before = motion.position(3.4, 3.4, false);
-  motion.setState("running", 3.4, 3.4, false);
-  const after = motion.position(3.4, 3.4, false);
-  assert.equal(after.action, "walk");
-  assert.equal(after.x, before.x);
-  assert.equal(after.z, before.z);
-  const closer = motion.position(3.5, 3.5, false);
-  assert(Math.hypot(closer.x - work.x, closer.z - work.z) < Math.hypot(after.x - work.x, after.z - work.z));
-  assert.deepEqual(motion.position(20, 20, false), work);
-});
-
-test("exit and restart trips in expanded sections stay on the local dry bank at ground level", () => {
-  for (let index = 4; index < 80; index++) {
-    const slot = slotAt(index, workKinds[index % 3]);
-    const motion = new ResidentMotion(slot, "running", 0);
-    for (const [state, start] of [["exited", 1], ["running", 20]]) {
-      motion.setState(state, 1, start, false);
-      for (let now = start; motion.moving(now); now += 0.1) {
-        const { x, y, z } = motion.position(1, now, false);
-        assert(z < creekZ(slot.origin + x) - creekWidth(slot.origin + x));
-        assert.equal(y, 0);
-        // Pass around the bench, not through it, and keep to the resident's own half.
-        if (z > logBench.z - 0.35 && z < logBench.z + 0.6 && Math.abs(x) < logBench.length / 2) {
-          assert(Math.abs(x - logSeat(slot).x) < 1e-9);
+test("resting residents keep leaving their log for different places without meeting anyone or getting stuck", () => {
+  for (const seed of [1, 2, 3]) {
+    // Three full sites with every mix, down to a site where all four sessions ended.
+    const states = Array.from({ length: 12 }, (_, index) => index >= 8 || index % 2 ? "exited" : "running");
+    const world = forest(states, { seed });
+    const visits = states.map(() => []);
+    const lastMove = states.map(() => 0);
+    let walking = 0;
+    world.run(420, (positions, time) => {
+      assertApart(positions);
+      for (const [index, position] of positions.entries()) {
+        assertGround(position);
+        if (states[index] !== "exited") continue;
+        if (position.action === "walk") {
+          lastMove[index] = time;
+          walking = Math.max(walking, positions.filter(({ action }, n) => states[n] === "exited" && action === "walk").length);
+          continue;
         }
-        assert(x * slot.x > 0);
+        assert(time - lastMove[index] < 60, `r${index} is stuck at ${time}`);
+        const stop = `${position.action} ${position.x.toFixed(1)} ${position.z.toFixed(1)}`;
+        if (visits[index].at(-1) !== stop) visits[index].push(stop);
       }
+    });
+    assert(walking >= 2);
+    const routes = visits.filter((_, index) => states[index] === "exited");
+    for (const route of routes) {
+      assert(new Set(route).size >= 6, route.join(" / "));
+      assert(route.filter((stop) => stop.startsWith("rest")).length >= 2);
+      assert(route.some((stop) => stop.startsWith("stand")));
     }
+    assert.equal(new Set(routes.map((route) => route.slice(0, 5).join())).size, routes.length);
+    const stops = routes.flat();
+    assert(stops.some((stop) => stop.startsWith(`stand ${bridgeX.toFixed(1)}`)));
   }
 });
 
-test("reduced motion seats and returns the resident immediately, including a change during travel", () => {
-  const slot = slotAt(2);
-  const motion = new ResidentMotion(slot, "running", 0);
-  const work = motion.position(0, 0, true);
-  motion.setState("exited", 1, 1, false);
-  assert.equal(motion.position(1, 1.1, false).action, "walk");
-  motion.settle(1);
-  assert.deepEqual(motion.position(1, 1.1, true), logSeat(slot));
-  assert(!motion.moving(1.1));
-  motion.setState("running", 2, 2, true);
-  assert(!motion.inTransit);
-  assert.deepEqual(motion.position(2, 2, true), work);
+test("only a confirmed exit starts a rest, even when a quiet session has run for a long time", () => {
+  const world = forest(Array(8).fill("running"));
+  world.run(300, (positions) => assert(positions.slice(4).every(({ action }) => action === "work")));
+  world.set(5, "unknown");
+  world.run(60, (positions) => assert.equal(positions[5].action, "work"));
+  world.set(5, "exited");
+  world.run(0.5);
+  assert.equal(world.at(5).action, "walk");
+  assert(world.run(30, (positions) => positions[5].action === "rest" ? "stop" : undefined));
+  const { slot } = world.residents[5];
+  assert.equal(world.at(5).x, logPlace(slot.site, slot.bench).approach.at(-1).x);
 });
 
-test("exiting during an outing leaves the south bank via the existing bridge", () => {
-  const slot = slotAt(0);
-  const motion = new ResidentMotion(slot, "running", 0);
-  let time = 18;
-  while (time < 40 && motion.position(time, time, false).action !== "rest") time += 0.1;
-  assert(time < 40);
-  const atShelter = motion.position(time, time, false);
-  motion.setState("exited", time, time, false);
-  const leaving = motion.position(time, time, false);
-  assert.equal(leaving.x, atShelter.x);
-  assert.equal(leaving.z, atShelter.z);
-  let crossings = 0;
-  for (let now = time; motion.moving(now); now += 0.05) {
-    const { x, y, z } = motion.position(time, now, false);
-    if (Math.abs(z - creekZ(x)) < creekWidth(x)) {
-      assert(Math.abs(x - bridgeX) < 0.12);
-      assert(y > 0.1);
-      crossings++;
-    }
+test("restarting anywhere on a walk turns back from that very spot to the resident's own site", () => {
+  for (let seed = 1; seed <= 12; seed++) {
+    const world = forest(["exited", "running", "running", "running", "running"], { seed });
+    world.run(seed * 7.3);
+    world.run(60, (positions) => positions[0].action === "walk" ? "stop" : undefined);
+    world.run(0.8);
+    const before = world.at(0);
+    world.set(0, "running");
+    assert(apart(world.at(0), before) < 1e-9);
+    let last = before;
+    assert(world.run(60, (positions) => {
+      assertApart(positions);
+      assertGround(positions[0]);
+      assert(apart(positions[0], last) < 0.2, "jumped");
+      last = positions[0];
+      return positions[0].action === "work" ? "stop" : undefined;
+    }));
+    const { worker } = world.residents[0].slot;
+    assert(apart(world.at(0), worker) < 1e-6);
   }
-  assert(crossings > 10);
-  assert.deepEqual(motion.position(time, time + 60, false), logSeat(slot));
+});
+
+test("a lone resident's way back to work never leads further along the abandoned walk", () => {
+  const world = forest(["exited"], { seed: 5 });
+  assert(world.run(600, ([position]) => position.action === "walk" && position.x < -2 && position.z > 4 ? "stop" : undefined));
+  const from = world.at(0);
+  world.set(0, "running");
+  let last = from;
+  assert(world.run(30, ([position]) => {
+    if (position.z > 4.6) assert(position.x >= last.x - 1e-9);
+    last = position;
+    return position.action === "work" ? "stop" : undefined;
+  }));
+});
+
+test("a restart on the bridge keeps going when work is already ahead", () => {
+  const world = forest(["exited"], { seed: 2 });
+  let last;
+  assert(world.run(900, ([position]) => {
+    const north = last && position.action === "walk" && position.z < last.z - 1e-3 && position.y > 0.2;
+    last = position;
+    return north ? "stop" : undefined;
+  }));
+  world.set(0, "running");
+  assert(world.run(3, ([position]) => {
+    assert(position.z < last.z, "stepped back");
+    last = position;
+    return position.y === 0 ? "stop" : undefined;
+  }));
+});
+
+test("exits and restarts in crowded sites always settle without a collision", () => {
+  const random = seeded(9);
+  const world = forest(Array(16).fill("running"), { seed: 4 });
+  const since = Array(16).fill(0);
+  let slowest = 0;
+  for (let round = 0; round < 150; round++) {
+    const index = Math.floor(random() * 16);
+    world.set(index, world.residents[index].state === "running" ? "exited" : "running");
+    since[index] = world.time;
+    world.run(4, (positions, time) => {
+      assertApart(positions);
+      for (const [index, position] of positions.entries()) {
+        assertGround(position);
+        // The shelter visits of the first site are the only walks of a running resident.
+        if (index >= 4 && world.residents[index].state === "running" && position.action !== "work") {
+          slowest = Math.max(slowest, time - since[index]);
+        }
+      }
+    });
+  }
+  assert(slowest < 45, `${slowest}`);
+});
+
+test("reduced motion holds residents at their own log seat or work spot, also when switched on mid-walk", () => {
+  const states = Array.from({ length: 12 }, (_, index) => index % 3 ? "exited" : "running");
+  const home = (world, index) => {
+    const { slot, state } = world.residents[index];
+    return (state === "exited" ? logPlace(slot.site, slot.bench) : workPlace(slot)).approach.at(-1);
+  };
+  const still = forest(states, { reduced: true });
+  const before = still.all();
+  still.time = 500;
+  assert.deepEqual(still.all(), before);
+  before.forEach((position, index) => assert(apart(position, home(still, index)) < 1e-9));
+  still.set(1, "running");
+  assert(apart(still.at(1), home(still, 1)) < 1e-9);
+  assert.equal(still.at(1).action, "work");
+
+  const world = forest(states, { seed: 8 });
+  world.run(90);
+  assert(world.all().some(({ action }) => action === "walk"));
+  world.grove.settle(world.time);
+  assertApart(world.all());
+  world.all().forEach((position, index) => {
+    assert(!world.grove.moving(`r${index}`, world.time));
+    if (states[index] === "exited") assert(apart(position, home(world, index)) < 1e-9);
+  });
+  world.run(120, assertApart);
+});
+
+test("residents out of view stay where they are and leave the shared way free", () => {
+  let near = true;
+  const world = forest(Array(12).fill("exited"), { seed: 6, inView: () => near });
+  world.run(60);
+  near = false;
+  world.run(120);
+  const before = world.all();
+  for (const { z, x } of before) assert(Math.abs(z - walkZ(x)) > 0.5);
+  world.run(60);
+  assert.deepEqual(world.all(), before);
+});
+
+test("a visitor leaves when the worksite they are resting at is removed", () => {
+  const world = forest(["exited", "running", "running", "running", "running"], { seed: 3 });
+  const visiting = ([position]) => position.action === "rest" && Math.abs(position.x - siteLength) < 3 ? "stop" : undefined;
+  assert(world.run(2000, visiting));
+  world.residents.pop();
+  world.grove.update(world.residents, world.time, false);
+  assert.equal(world.at(0).action, "stand");
+  assert(world.run(30, ([position]) => position.action === "walk" ? "stop" : undefined));
+});
+
+test("the bubble title is what the session sent, without its spinner or a repeated name", () => {
+  const room = { id: "1", name: "fix-login", project: "shop", branch: "fix-login", path: "/x", state: "running" };
+  assert.equal(sessionTitle("\u280b Fix the login redirect", room), "Fix the login redirect");
+  assert.equal(sessionTitle("\u2819 shop", room), "");
+  assert.equal(sessionTitle("fix-login", room), "");
+  assert.equal(sessionTitle("", room), "");
+  assert.equal(sessionTitle("line\u0007\nbreak \u202eabc", room), "line break abc");
+  assert.equal([...sessionTitle("가".repeat(500), room)].length, 160);
 });
