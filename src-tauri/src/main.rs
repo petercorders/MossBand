@@ -213,8 +213,9 @@ fn main() {
                 // Route the app menu's Quit through the same unsaved-file guard as window close.
                 let quit = application.items()?.len() - 1;
                 application.remove_at(quit)?;
+                let quit_label = format!("Quit {}", app.package_info().name);
                 application.append(
-                    &MenuItemBuilder::with_id("office-quit", "Quit Agent Office")
+                    &MenuItemBuilder::with_id("office-quit", quit_label)
                         .accelerator("CmdOrCtrl+Q")
                         .build(app)?,
                 )?;
@@ -255,7 +256,7 @@ fn main() {
             terminal_resize
         ])
         .build(tauri::generate_context!())
-        .expect("build Agent Office")
+        .expect("initialize Mossband")
         .run(|app, event| {
             if matches!(event, RunEvent::ExitRequested { .. }) {
                 if let Ok(mut terminal) = app.state::<Office>().terminal() {

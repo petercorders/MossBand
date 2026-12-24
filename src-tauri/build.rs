@@ -15,5 +15,5 @@ fn main() {
             "terminal_resize",
         ]),
     ))
-    .expect("build Agent Office permissions");
+    .expect("build Mossband permissions");
 }

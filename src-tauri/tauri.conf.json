@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Agent Office",
+  "productName": "Mossband",
   "version": "0.1.0",
   "identifier": "local.agentoffice.desktop",
   "build": {
@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "label": "office", "create": false, "title": "Agent Office", "width": 1280, "height": 840, "minWidth": 720, "minHeight": 560 }],
+    "windows": [{ "label": "office", "create": false, "title": "Mossband", "width": 1280, "height": 840, "minWidth": 720, "minHeight": 560 }],
     "security": {
       "capabilities": ["office"],
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",

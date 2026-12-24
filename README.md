@@ -1,10 +1,10 @@
-# Agent Office
+# Mossband
 
-macOS에서 로컬 Git 워크트리와 Codex CLI 세션을 관리하는 3D 사무실입니다. Tauri, Three.js, xterm.js, CodeMirror를 사용합니다.
+Mossband(모스밴드)는 macOS에서 로컬 Git 워크트리와 Codex CLI 세션을 관리하는 3D 사무실입니다. Tauri, Three.js, xterm.js, CodeMirror를 사용합니다.
 
 ## 시작하기
 
-1. Git과 Codex CLI를 설치하고 터미널에서 `git --version`, `codex --version`을 확인합니다. Finder에서 실행할 때도 Agent Office는 실행 환경의 절대 PATH 디렉터리와 Homebrew, `~/.local/bin`, `~/.codex/bin`, `~/.volta/bin`, `/usr/local/bin`에서 `codex` 실행 파일을 찾습니다. [Codex CLI 설치와 로그인](https://developers.openai.com/codex/cli)
+1. Git과 Codex CLI를 설치하고 터미널에서 `git --version`, `codex --version`을 확인합니다. Finder에서 실행할 때도 Mossband는 실행 환경의 절대 PATH 디렉터리와 Homebrew, `~/.local/bin`, `~/.codex/bin`, `~/.volta/bin`, `/usr/local/bin`에서 `codex` 실행 파일을 찾습니다. [Codex CLI 설치와 로그인](https://developers.openai.com/codex/cli)
 2. **프로젝트 등록**을 누르고 Git 워크트리의 최상위 폴더를 고릅니다. 워크트리마다 사무실 하나가 표시되며 하나의 산책길이 사무실을 잇습니다. 지도를 스크롤하거나 상단의 워크트리 목록에서 이동할 수 있습니다. 폴더가 이동했으면 현재 폴더를 다시 등록하거나 **새로고침**을 눌러 변경을 확인합니다.
 3. 로봇을 클릭하거나 Tab과 Enter로 책상을 선택합니다. 로봇 위 말풍선에서 **창에서 보기**를 누르면 마을 오른쪽에 세션 패널이 열립니다. 좁은 창에서는 패널이 마을 아래에 놓입니다. **Codex 시작**을 누르면 앱은 검증된 워크트리를 현재 디렉터리로 사용해 `codex --cd <워크트리 경로>`를 대화형 PTY로 실행합니다. 초기 프롬프트 없이 시작하고 Codex의 일반 로그인, 샌드박스, 승인 설정을 사용합니다. [Codex CLI 명령과 옵션](https://developers.openai.com/codex/cli/reference)
 4. 패널을 연 채 마을을 탐색하고, 다른 로봇의 **창에서 보기**로 해당 세션에 들어갈 수 있습니다. **세션 패널 닫기**를 누르면 마을로 포커스가 돌아갑니다. **창에서 보기**를 다시 누르면 실행 중이던 PTY와 터미널 화면이 이어집니다. Codex에서 `/exit`을 입력하면 해당 세션을 종료할 수 있으며, 종료 상태는 프로세스에서 직접 확인합니다.
@@ -24,7 +24,7 @@ npm run tauri dev
 npm run tauri build -- --bundles app
 ```
 
-빌드 결과는 `src-tauri/target/release/bundle/macos/Agent Office.app`에 있습니다.
+빌드 결과는 `src-tauri/target/release/bundle/macos/Mossband.app`에 있습니다.
 
 ```sh
 npm run typecheck
