@@ -1,6 +1,6 @@
 import * as T from "three";
 import {
-  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, departmentColors, southTrailZ, trailZ, type RoomSlot,
+  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, southTrailZ, trailZ, workSites, type RoomSlot,
 } from "./commons";
 
 export const box = new T.BoxGeometry();
@@ -46,10 +46,9 @@ const bank = matte(0x92966e);
 const creekEdge = matte(0x60928e);
 const creek = matte(0x3c8588);
 const ripple = [matte(0x7aa9a1), matte(0x52928e), matte(0x92b6a9)];
-const slate = matte(0x3f5351);
-const screen = matte(0xb4c8a1);
-const workGround = matte(0xa59565);
-const textiles = departmentColors.map(matte);
+const workGround = matte(0xa5966a);
+const soil = matte(0x72523d);
+const iron = matte(0x526064);
 const blooms = [matte(0xe8818c), matte(0xedb553), matte(0xf4dfaa), matte(0xbdb5e5)];
 const pistil = matte(0xe8aa54);
 const clearingShape = new T.CircleGeometry(1, 56).rotateX(-Math.PI / 2);
@@ -229,25 +228,19 @@ export function buildCommons(parent: T.Group) {
 }
 
 export function buildWorkArea(parent: T.Group, slot: RoomSlot) {
-  const { x, z, index, origin } = slot;
-  const accent = textiles[index % textiles.length];
+  const { x, z, index, origin, kind } = slot;
+  const [dx, dz] = workSites[kind].target;
   const y = forestFloor;
-  const tableZ = z + 0.42;
-  piece(parent, clearingShape, workGround, [1.41, 1, 0.90], [x, y + 0.012, z], false);
-  piece(parent, box, wood, [1.98, 0.115, 0.72], [x, y + 0.84, tableZ]);
-  for (const side of [-1, 1]) {
-    for (const end of [-1, 1]) {
-      piece(parent, box, timber, [0.12, 0.77, 0.12], [x + side * 0.82, y + 0.39, tableZ + end * 0.24]);
-    }
+  if (kind === "chop") {
+    piece(parent, clearingShape, workGround, [1.26, 1, 0.91], [x + 0.12, y + 0.012, z + 0.13], false);
+    choppingBlock(parent, x + dx, z + dz, index);
+  } else if (kind === "haul") {
+    piece(parent, clearingShape, workGround, [1.65, 1, 0.68], [x, y + 0.013, z], false);
+    woodStore(parent, x + dx, z + dz, x, z);
+  } else {
+    flowerBed(parent, x + dx, z + dz, index);
   }
-  piece(parent, box, accent, [0.61, 0.031, 0.45], [x - 0.38, y + 0.91, tableZ + 0.03]).rotation.y = 0.11;
-  piece(parent, box, slate, [0.48, 0.043, 0.34], [x + 0.07, y + 0.92, tableZ]);
-  piece(parent, box, slate, [0.48, 0.32, 0.044], [x + 0.07, y + 1.08, tableZ + 0.16]).rotation.x = 0.25;
-  piece(parent, box, screen, [0.41, 0.25, 0.015], [x + 0.07, y + 1.08, tableZ + 0.135]).rotation.x = 0.25;
-  piece(parent, cylinder, blooms[(index + 2) % blooms.length], [0.084, 0.17, 0.084], [x + 0.73, y + 0.98, tableZ - 0.10]);
-  piece(parent, cylinder, bark, [0.22, 0.39, 0.22], [x + 1.1, y + 0.194, z + 0.14]);
   fern(parent, x - 1.40, z - 0.55, 0.63, index);
-  flower(parent, x + 1.45, y + 0.33, z - 0.47, 0.091, index % blooms.length);
   for (let step = 1; step <= 3; step++) {
     const fraction = step / 4;
     const px = x - 0.87 - fraction * 0.34;
@@ -255,6 +248,76 @@ export function buildWorkArea(parent: T.Group, slot: RoomSlot) {
     piece(parent, stone, rocks[step % 3], [0.22, 0.041, 0.19], [px, y + 0.022, pz], false)
       .rotation.y = random(index + step) * 2.2;
   }
+}
+
+function choppingBlock(parent: T.Group, x: number, z: number, seed: number) {
+  const y = forestFloor;
+  piece(parent, cylinder, bark, [0.40, 0.45, 0.36], [x, y + 0.225, z]);
+  piece(parent, cylinder, wood, [0.37, 0.027, 0.33], [x, y + 0.451, z]);
+  piece(parent, cylinder, endgrain, [0.25, 0.013, 0.23], [x - 0.037, y + 0.468, z]);
+  piece(parent, cylinder, wood, [0.20, 0.014, 0.18], [x - 0.045, y + 0.474, z]);
+  for (let root = 0; root < 5; root++) {
+    const angle = root * Math.PI * 0.4 + seed;
+    piece(parent, oval, bark, [0.115, 0.11, 0.31],
+      [x + 0.30 * Math.sin(angle), y + 0.072, z + 0.30 * Math.cos(angle)]).rotation.y = angle;
+  }
+  piece(parent, cylinder, bark, [0.14, 0.25, 0.13], [x, y + 0.60, z]);
+  piece(parent, cylinder, wood, [0.132, 0.018, 0.123], [x, y + 0.727, z]);
+  for (let chip = 0; chip < 8; chip++) {
+    const angle = chip * 2.4;
+    const reach = 0.46 + random(seed + chip) * 0.31;
+    piece(parent, box, chip % 2 ? wood : endgrain, [0.08, 0.032, 0.036],
+      [x + Math.sin(angle) * reach, y + 0.03, z + Math.cos(angle) * reach], false).rotation.y = angle;
+  }
+}
+
+function firewood(parent: T.Group, x: number, y: number, z: number, length: number, radius: number, angle: number) {
+  const log = new T.Group();
+  log.position.set(x, y, z);
+  log.rotation.y = angle;
+  parent.add(log);
+  piece(log, cylinder, bark, [radius, length, radius], [0, 0, 0]).rotation.x = Math.PI / 2;
+  for (const end of [-1, 1]) {
+    piece(log, cylinder, wood, [radius * 0.91, 0.014, radius * 0.91], [0, 0, end * length / 2])
+      .rotation.x = Math.PI / 2;
+    piece(log, cylinder, endgrain, [radius * 0.49, 0.014, radius * 0.49], [0.012, 0, end * (length / 2 + 0.007)])
+      .rotation.x = Math.PI / 2;
+  }
+}
+
+function woodStore(parent: T.Group, x: number, z: number, originX: number, originZ: number) {
+  const y = forestFloor;
+  for (let row = 0; row < 3; row++) {
+    for (let column = 0; column < 3 - row; column++) {
+      firewood(parent, x + (column - (2 - row) / 2) * 0.26, y + 0.15 + row * 0.215, z + 0.26,
+        0.79 + (row + column) % 3 * 0.09, 0.145, 0.13 - column * 0.10);
+    }
+  }
+  firewood(parent, originX - 1.05, y + 0.13, originZ + 0.60, 0.91, 0.13, 1.17);
+  firewood(parent, originX - 0.80, y + 0.31, originZ + 0.68, 0.79, 0.12, 1.48);
+}
+
+function flowerBed(parent: T.Group, x: number, z: number, seed: number) {
+  const y = forestFloor;
+  piece(parent, clearingShape, soil, [1.01, 1, 0.58], [x, y + 0.015, z], false);
+  for (let index = 0; index < 14; index++) {
+    const angle = index * Math.PI / 7;
+    const scale = 0.10 + random(index + seed) * 0.055;
+    piece(parent, stone, rocks[index % 3], [scale, scale * 0.55, scale * 0.78],
+      [x + Math.cos(angle), y + 0.052, z + 0.55 * Math.sin(angle)]).rotation.y = angle;
+  }
+  for (let index = 0; index < 10; index++) {
+    const px = x + (index % 5 - 2) * 0.34;
+    const pz = z + (index < 5 ? -0.22 : 0.22);
+    flower(parent, px, y + 0.29 + random(seed + index) * 0.30, pz, 0.11, (seed + Math.floor(index / 3)) % blooms.length);
+  }
+  const barrelX = x + 0.81;
+  const barrelZ = z - 0.74;
+  piece(parent, cylinder, timber, [0.26, 0.40, 0.26], [barrelX, y + 0.20, barrelZ]);
+  for (const height of [0.10, 0.35]) {
+    piece(parent, cylinder, iron, [0.27, 0.055, 0.27], [barrelX, y + height, barrelZ]);
+  }
+  piece(parent, cylinder, creekEdge, [0.225, 0.025, 0.225], [barrelX, y + 0.40, barrelZ]);
 }
 
 export function buildForestEdge(parent: T.Group, origin: number, start: number, end: number) {

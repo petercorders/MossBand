@@ -1,6 +1,6 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { box, cylinder, forestFloor, oval } from "./forest";
+import { box, cylinder, forestFloor, matte, oval, piece } from "./forest";
 import { departmentColors, residentPosition, type RoomSlot } from "./commons";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
@@ -11,6 +11,47 @@ const hair = 0x4d342b;
 const linen = 0xf3dca5;
 const shadow = new T.MeshBasicMaterial({ color: 0x233a36, transparent: true, opacity: 0.21, depthWrite: false });
 const shadowShape = new T.CircleGeometry(1, 14).rotateX(-Math.PI / 2);
+const handleWood = matte(0xb27449);
+const axeIron = matte(0x607478);
+const axeEdge = matte(0xc2d4cc);
+const logBark = matte(0x654735);
+const logEnd = matte(0xdaaa70);
+const canPaint = matte(0x40899b);
+const water = matte(0x9ed9df);
+const canHandle = new T.TorusGeometry(0.135, 0.028, 5, 9, Math.PI);
+const down = new T.Vector3(0, -1, 0);
+
+function axe(group: T.Group) {
+  piece(group, cylinder, handleWood, [0.035, 0.89, 0.033], [0, 0.24, 0]);
+  piece(group, box, axeIron, [0.122, 0.17, 0.31], [0, 0.60, 0.07]);
+  piece(group, box, axeEdge, [0.088, 0.205, 0.065], [0, 0.60, 0.236]);
+}
+
+function armful(group: T.Group) {
+  for (const [y, z, length] of [[-0.02, -0.075, 0.73], [0, 0.10, 0.80], [0.125, 0.019, 0.68]]) {
+    piece(group, cylinder, logBark, [0.096, length, 0.096], [0, y, z]).rotation.z = Math.PI / 2;
+    for (const end of [-1, 1]) {
+      piece(group, cylinder, logEnd, [0.085, 0.019, 0.085], [end * length / 2, y, z]).rotation.z = Math.PI / 2;
+    }
+  }
+}
+
+function wateringCan(group: T.Group) {
+  piece(group, cylinder, canPaint, [0.164, 0.25, 0.14], [0, -0.20, 0.075]);
+  piece(group, canHandle, canPaint, [0.9, 0.77, 1], [0, -0.108, 0.075]).rotation.y = Math.PI / 2;
+  piece(group, cylinder, canPaint, [0.045, 0.33, 0.048], [0, -0.13, 0.27]).rotation.x = 1.14;
+  piece(group, cylinder, axeEdge, [0.076, 0.045, 0.068], [0, -0.062, 0.43]).rotation.x = 1.14;
+}
+
+function ease(t: number) {
+  return T.MathUtils.smoothstep(t, 0, 1);
+}
+
+function chopLift(phase: number) {
+  if (phase < 0.38) return ease(phase / 0.38);
+  if (phase < 0.54) return 1;
+  return 1 - ease((phase - 0.54) / 0.15);
+}
 
 type XYZ = [number, number, number];
 type Piece = [T.BufferGeometry, number, XYZ, XYZ, number?];
@@ -100,25 +141,69 @@ export function buildResident(slot: RoomSlot) {
     return { hip, shin };
   });
   const offset = slot.index * 2.08;
+  const tool = joint(upper, 0, 0, 0);
+  if (slot.kind === "chop") axe(tool);
+  else if (slot.kind === "haul") armful(tool);
+  else wateringCan(tool);
+  const drops = slot.kind === "water" ? Array.from({ length: 8 }, () =>
+    piece(root, oval, water, [0.029, 0.057, 0.028], [0, 0, 0], false)) : [];
+  const direction = new T.Vector3();
+  const aim = (arm: T.Group, x: number, y: number, z: number) => {
+    direction.set(x, y, z).sub(arm.position);
+    arm.scale.y = T.MathUtils.clamp(direction.length() / 0.365, 0.82, 1.48);
+    arm.quaternion.setFromUnitVectors(down, direction.normalize());
+  };
 
   return {
     group, crown, feet,
     pose(time: number, started: number, steady: boolean) {
-      const { x, y, z, face, action } = residentPosition(slot, time, started, steady);
+      const { x, y, z, face, action, stride: localStride, carrying } = residentPosition(slot, time, started, steady);
       const walking = action === "walk";
       const resting = action === "rest";
       const working = action === "work";
-      const stride = walking ? Math.sin(time * 8.7 + offset) * 0.54 : 0;
-      const typing = steady ? 0 : Math.sin(time * 9.3 + offset) * 0.06;
+      const stride = walking ? Math.sin(time * 8.7 + offset) * 0.54 : localStride ?? 0;
+      const phase = ((time - started) / 1.78 + slot.index * 0.27) % 1;
 
       contact.position.set(x, forestFloor + (resting ? 0 : y) + 0.035, z);
       root.position.set(x, forestFloor + y + Math.abs(stride) * 0.088, z);
       root.rotation.y = face;
-      upper.rotation.x = working ? 0.15 : resting ? 0.07 : 0;
-      head.rotation.x = working ? 0.19 : resting ? -0.08 : 0;
+      upper.rotation.x = resting ? 0.07 : 0;
+      head.rotation.x = resting ? -0.08 : 0;
       head.rotation.y = resting ? Math.sin(time * 0.75 + offset) * 0.17 : 0;
-      left.rotation.set(working ? -0.89 + typing : resting ? -0.48 : stride, 0, -0.11);
-      right.rotation.set(working ? -1.12 - typing : resting ? -0.54 : -stride, 0, 0.11);
+      left.scale.y = right.scale.y = 1;
+      left.rotation.set(resting ? -0.48 : stride, 0, -0.11);
+      right.rotation.set(resting ? -0.54 : -stride, 0, 0.11);
+      tool.visible = working && (slot.kind !== "haul" || !!carrying);
+      for (const drop of drops) drop.visible = false;
+      if (tool.visible) {
+        if (slot.kind === "chop") {
+          const lift = steady ? 0.18 : chopLift(phase);
+          upper.rotation.x = 0.20 - 0.29 * lift;
+          head.rotation.x = 0.16 - 0.17 * lift;
+          tool.position.set(0.01, 0.16 + 0.59 * lift, 0.42 - 0.36 * lift);
+          tool.rotation.x = 1.44 - 2.07 * lift;
+          aim(left, tool.position.x - 0.049, tool.position.y, tool.position.z + 0.024);
+          aim(right, tool.position.x + 0.056, tool.position.y + 0.066 * lift, tool.position.z);
+        } else if (slot.kind === "haul") {
+          tool.position.set(0, 0.22, 0.31);
+          tool.rotation.x = 0;
+          aim(left, -0.24, 0.145, 0.34);
+          aim(right, 0.24, 0.145, 0.34);
+        } else {
+          const pour = steady ? 0 : ease(phase * 6 - 0.6) * ease(4.6 - phase * 6);
+          upper.rotation.x = 0.18 * pour;
+          head.rotation.x = 0.19 * pour;
+          tool.position.set(0.16, 0.23 + 0.13 * pour, 0.34 + 0.12 * pour);
+          tool.rotation.x = 0.77 * pour;
+          aim(right, tool.position.x, tool.position.y, tool.position.z);
+          for (const [index, drop] of drops.entries()) {
+            const fall = (phase * 6 + index / drops.length) % 1;
+            drop.visible = pour > 0.80;
+            drop.position.set(0.16 + Math.sin(index * 3.1) * fall * 0.12,
+              0.68 - fall * fall * 0.60, 0.86 + fall * 0.57);
+          }
+        }
+      }
       legs.forEach(({ hip, shin }, index) => {
         const step = index ? stride : -stride;
         hip.rotation.x = resting ? -Math.PI * 0.5 : step;

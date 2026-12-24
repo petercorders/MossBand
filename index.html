@@ -29,7 +29,7 @@
               <option>워크트리 선택</option>
             </select>
           </label>
-          <button id="add-desk" type="button" disabled>작업대 추가</button>
+          <button id="add-desk" type="button" disabled>숲 일터 추가</button>
         </div>
       </div>
       <div id="notice" class="notice" role="status" hidden></div>
@@ -38,11 +38,11 @@
           <div id="map-track">
             <div class="map-view">
               <canvas id="floor" aria-hidden="true"></canvas>
-              <div id="placards" aria-label="숲 작업대와 주민"></div>
+              <div id="placards" aria-label="숲 일터와 주민"></div>
             </div>
           </div>
         </div>
-        <div id="desk-list" class="desk-list" aria-label="숲 작업대 목록" hidden></div>
+        <div id="desk-list" class="desk-list" aria-label="숲 일터 목록" hidden></div>
         <div id="empty" class="empty" role="status" hidden></div>
         <div id="robot-bubble" class="robot-bubble" role="group" aria-labelledby="robot-title" hidden>
           <div class="robot-card">
@@ -60,7 +60,7 @@
           <span id="map-position" aria-live="polite">0 / 0</span>
           <button id="next" class="icon-button" type="button" aria-label="다음 워크트리">›</button>
         </nav>
-        <p class="tip"><kbd>Tab</kbd> 작업대 이동 <kbd>↵</kbd> 선택</p>
+        <p class="tip"><kbd>Tab</kbd> 숲 일터 이동 <kbd>↵</kbd> 선택</p>
       </footer>
     </main>
     <aside id="terminal-panel" aria-labelledby="terminal-title" hidden>
@@ -84,7 +84,7 @@
     </aside>
     <dialog id="create-dialog" aria-labelledby="create-title">
       <form id="create-form">
-        <h2 id="create-title">작업대 추가</h2>
+        <h2 id="create-title">숲 일터 추가</h2>
         <p id="create-base"></p>
         <label for="create-name">새 브랜치 이름</label>
         <input id="create-name" type="text" maxlength="64" required

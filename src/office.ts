@@ -147,10 +147,10 @@ export class OfficeScene {
       let parcel = this.parcels.get(id);
       if (!parcel) {
         const button = deskButton(id, this.select);
-        button.classList.add("workbench");
+        button.classList.add("worksite");
         const residentButton = deskButton(id, () => this.select(id, residentButton));
         residentButton.classList.add("resident");
-        residentButton.tabIndex = -1; // The workbench is the keyboard entry for this same session.
+        residentButton.tabIndex = -1; // The worksite is the keyboard entry for this same session.
         button.hidden = residentButton.hidden = true;
         this.overlay.append(button, residentButton);
         parcel = { section, button, residentButton, started: this.time };
@@ -304,7 +304,7 @@ export class OfficeScene {
       for (const station of square.stations) {
         const { slot, parcel } = station;
         const point = square.group.localToWorld(this.point.set(...signPosition(slot))).project(this.camera);
-        this.placeWorkbench(parcel.button, point, size);
+        this.placeWorksite(parcel.button, point, size);
         const { state } = parcel.section.desk;
         const connected = state === "running" || state === "unknown";
         const near = Math.abs(distance + slot.x - this.offset) < halfWidth + 3 || index === 0;
@@ -353,12 +353,12 @@ export class OfficeScene {
     return { key, group, paths, stations };
   }
 
-  private placeWorkbench(button: HTMLButtonElement, point: T.Vector3, size: { width: number; height: number }) {
+  private placeWorksite(button: HTMLButtonElement, point: T.Vector3, size: { width: number; height: number }) {
     const x = (point.x + 1) * size.width / 2;
     const y = (1 - point.y) * size.height / 2;
     button.hidden = x < 0 || x > size.width || y < 0 || y > size.height;
     if (button.hidden) return;
-    button.style.setProperty("--workbench-label-width", `${Math.max(72, this.pixelsPerUnit * 3.85)}px`);
+    button.style.setProperty("--worksite-label-width", `${Math.max(72, this.pixelsPerUnit * 3.85)}px`);
     const halfWidth = button.offsetWidth / 2;
     button.style.left = `${T.MathUtils.clamp(x, halfWidth + 3, size.width - halfWidth - 3)}px`;
     button.style.top = `${y}px`;
@@ -438,7 +438,7 @@ export function updateDeskButton(
 ) {
   const state = states[desk.state];
   button.title = `${room.name} · ${desk.title} · ${desk.agent} · ${state.label}`;
-  button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${state.label}, ${resident ? "주민" : "작업대"} 선택`);
+  button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${state.label}, ${resident ? "주민" : "숲 일터"} 선택`);
   button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = state.color;
   button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? room.name : state.label;
 }

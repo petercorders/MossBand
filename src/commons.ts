@@ -1,21 +1,29 @@
-const desksPerSquare = 4;
-const deskSpacing = 4.4;
-export const squareLength = desksPerSquare * deskSpacing;
+const sitesPerSquare = 4;
+const siteSpacing = 4.4;
+export const squareLength = sitesPerSquare * siteSpacing;
 export const departmentColors = [0xb64d46, 0xeab750, 0x657296, 0x4e8a7f];
 export const bridgeX = -0.35;
 export const benchSpot = { x: 2.15, z: 6.46, height: 0.49 };
 
+type Point = readonly [x: number, z: number];
+export const workSites = {
+  chop: { worker: [-0.45, -0.22], target: [0.48, 0.31] },
+  haul: { worker: [-0.84, -0.26], target: [1.05, -0.23] },
+  water: { worker: [-0.62, -0.32], target: [0.54, 0.47] },
+} as const satisfies Record<string, { worker: Point; target: Point }>;
+const siteOrder = ["chop", "haul", "water", "chop", "water", "haul", "chop", "haul", "water"] as const;
+
 export function squareRange(square: number) {
-  const start = square * desksPerSquare;
-  return [start, start + desksPerSquare] as const;
+  const start = square * sitesPerSquare;
+  return [start, start + sitesPerSquare] as const;
 }
 
 export function roomSlot(index: number) {
-  const square = Math.floor(index / desksPerSquare);
-  const x = (index % desksPerSquare - 1.5) * deskSpacing;
+  const square = Math.floor(index / sitesPerSquare);
+  const x = (index % sitesPerSquare - 1.5) * siteSpacing;
   const origin = square * squareLength;
   const z = -2.55 + (index % 2 ? 0.64 : -0.28) + 0.32 * Math.sin((origin + x) * 0.39);
-  return { x, z, index, square, origin };
+  return { x, z, index, square, origin, kind: siteOrder[index % siteOrder.length] };
 }
 
 export type RoomSlot = ReturnType<typeof roomSlot>;
@@ -37,8 +45,10 @@ export function bridgeLift(z: number) {
   return Math.max(0, 0.36 * (1 - radius * radius));
 }
 
-type Point = readonly [x: number, z: number];
-type ResidentPosition = { x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" };
+type ResidentPosition = {
+  x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest";
+  stride?: number; carrying?: boolean;
+};
 
 function riverPath(from: number, to: number, center: (x: number) => number): Point[] {
   const steps = Math.max(1, Math.ceil(Math.abs(to - from) / 0.68));
@@ -53,8 +63,9 @@ export function southTrailZ(x: number) {
 }
 
 function makeOuting(index: number) {
-  const { x, z } = roomSlot(index);
-  const start: Point = [x - 0.47, z - 0.22];
+  const { x, z, kind } = roomSlot(index);
+  const [dx, dz] = workSites[kind].worker;
+  const start: Point = [x + dx, z + dz];
   const approachX = x - 1.25;
   const targets: Point[] = [
     start, [approachX, z + 0.12], [approachX, trailZ(approachX)],
@@ -72,25 +83,50 @@ function makeOuting(index: number) {
   return { total, legs };
 }
 
-const outings = Array.from({ length: desksPerSquare }, (_, index) => makeOuting(index));
+const outings = Array.from({ length: sitesPerSquare }, (_, index) => makeOuting(index));
 const restSeconds = 3.5;
 const walkSpeed = 1.40;
-const outingWindow = Math.ceil(Math.max(...outings.map(({ total }) => total)) * 2 / walkSpeed + restSeconds + 3);
+const haulCycle = 6;
+// Depart when the wood carrier is back at the pickup point.
+const outingWindow = haulCycle * Math.ceil((Math.max(...outings.map(({ total }) => total))
+  * 2 / walkSpeed + restSeconds + 3) / haulCycle);
+
+function atWork(slot: RoomSlot, time: number, steady: boolean): ResidentPosition {
+  const { worker: [dx, dz], target: [tx, tz] } = workSites[slot.kind];
+  const x = slot.x + dx;
+  const z = slot.z + dz;
+  const face = Math.atan2(tx - dx, tz - dz);
+  const phase = time % haulCycle;
+  if (slot.kind !== "haul" || steady || phase < 0.55) return { x, z, face, y: 0, action: "work" };
+  const outward = Math.min(1, Math.max(0, (phase - 0.55) / 2.15));
+  const returning = Math.min(1, Math.max(0, (phase - 3.3) / 2.15));
+  const progress = outward - returning;
+  const moving = (outward > 0 && outward < 1) || (returning > 0 && returning < 1);
+  return {
+    x: x + (tx - dx - 0.56) * progress, z, y: 0,
+    face: phase > 3.3 && phase < 5.45 ? face - Math.PI : face,
+    action: "work", stride: moving ? Math.sin(time * 8.7) * 0.54 : 0,
+    carrying: phase >= 0.55 && phase < 3.18,
+  };
+}
 
 export function residentPosition(slot: RoomSlot, time: number, started: number, steady: boolean): ResidentPosition {
-  const atDesk: ResidentPosition = { x: slot.x - 0.47, z: slot.z - 0.22, y: 0, face: 0.46, action: "work" };
+  // Wait for the next pickup if the session starts in the middle of a haul.
+  const work = (pause = false) => atWork(slot, time, steady || pause || time < Math.ceil(started / haulCycle) * haulCycle);
   const outing = outings[slot.index];
-  if (steady || !outing) return atDesk;
+  if (steady || !outing) return work();
 
-  // Neighbors take turns using the bridge and bench. A new resident always begins at the desk.
+  // Neighbors take turns using the bridge and the shared shelter.
   const schedule = time - 18 - slot.index * outingWindow;
   const cycle = outingWindow * outings.length;
-  if (schedule < 0) return atDesk;
+  if (schedule < 0) return work();
   const elapsed = schedule % cycle;
-  if (elapsed >= outingWindow) return atDesk;
-  if (time - elapsed < started + 12) return atDesk;
+  if (elapsed >= outingWindow || time - elapsed < started + 12) return work();
   const walkSeconds = outing.total / walkSpeed;
-  if (elapsed >= walkSeconds * 2 + restSeconds) return atDesk;
+  if (elapsed >= walkSeconds * 2 + restSeconds) {
+    const finished = time - elapsed + walkSeconds * 2 + restSeconds;
+    return work(time < Math.ceil(finished / haulCycle) * haulCycle);
+  }
   if (elapsed >= walkSeconds && elapsed < walkSeconds + restSeconds) {
     return { x: benchSpot.x, z: benchSpot.z, y: benchSpot.height - 0.66, face: 0, action: "rest" };
   }

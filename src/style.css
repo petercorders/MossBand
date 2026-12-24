@@ -158,13 +158,13 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   top: 0;
   left: 0;
 }
-#placards .workbench {
+#placards .worksite {
   transform: translate(-50%, -50%);
   z-index: 2000;
 }
-#placards .workbench .desk-label {
+#placards .worksite .desk-label {
   min-height: 31px;
-  max-width: min(152px, 24vw, var(--workbench-label-width, 152px));
+  max-width: min(152px, 24vw, var(--worksite-label-width, 152px));
   border: 1px solid #bfab78;
   border-left: 4px solid var(--department-color);
   border-radius: 8px;
@@ -187,7 +187,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 }
 #placards .desk-label > :last-child { overflow: hidden; text-overflow: ellipsis; }
 #placards .resident:is(:hover, [data-outing]) .desk-label { display: inline-flex; }
-#placards .workbench:is(:hover, :focus-visible) .desk-label { background: #3f654c; }
+#placards .worksite:is(:hover, :focus-visible) .desk-label { background: #3f654c; }
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
 #placards .resident[aria-expanded=true] .desk-label { visibility: hidden; }
 .desk[aria-expanded=true] { box-shadow: 0 0 0 2px #36664c, 0 0 0 4px #fff3d591; }

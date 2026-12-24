@@ -419,7 +419,7 @@ createForm.addEventListener("submit", async (event) => {
     createDialog.close();
     terminal.close();
     clearSelection();
-    eventMessage = `${room.name} 작업대를 추가했습니다.`;
+    eventMessage = `${room.name} 숲 일터를 추가했습니다.`;
     const existing = snapshot?.rooms ?? [];
     snapshot = {
       rooms: [...existing.filter(({ id }) => id !== room.id), room],
