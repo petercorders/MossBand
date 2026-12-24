@@ -1,4 +1,7 @@
 import * as T from "three";
+import {
+  benchSpot, commonsSign, departmentColors, gardenSpot, restSeats, trailZ, type RoomSlot,
+} from "./commons";
 
 export const box = new T.BoxGeometry();
 export const oval = new T.SphereGeometry(1, 8, 5);
@@ -8,7 +11,6 @@ const stone = new T.DodecahedronGeometry();
 const pineTier = new T.CylinderGeometry(0.06, 1, 1, 7);
 
 export const forestFloor = -0.54;
-export const roomOffset = 6.3;
 
 export function matte(color: number) {
   return new T.MeshStandardMaterial({ color, roughness: 0.93, flatShading: true });
@@ -42,9 +44,19 @@ const rocks = [matte(0x817e6e), matte(0x9b9682), matte(0xb1a386)];
 const mulch = matte(0x66513b);
 const soil = matte(0x594332);
 const trail = matte(0xc4a475);
-const spur = matte(0xb89c70);
+const clearingEdge = matte(0x9da56d);
+const clearingGround = matte(0xbca87a);
+const workGround = matte(0xa59565);
+const textiles = departmentColors.map(matte);
 const blooms = [matte(0xe8818c), matte(0xedb553), matte(0xf4dfaa), matte(0xbdb5e5)];
 const pistil = matte(0xe8aa54);
+const clearingShape = new T.CircleGeometry(1, 56).rotateX(-Math.PI / 2);
+const edgePoints = clearingShape.getAttribute("position");
+for (let index = 1; index < edgePoints.count; index++) {
+  const angle = index * Math.PI / 28;
+  const edge = 1 + 0.057 * Math.sin(angle * 3) + 0.028 * Math.cos(angle * 7);
+  edgePoints.setXYZ(index, edgePoints.getX(index) * edge, 0, edgePoints.getZ(index) * edge);
+}
 
 function random(seed: number) {
   const value = Math.sin(seed * 27.183 + 16) * 43758.5453;
@@ -145,29 +157,24 @@ function flower(parent: T.Group, x: number, y: number, z: number, size: number, 
   piece(parent, oval, pistil, [size * 0.38, size * 0.23, size * 0.38], [x, y + 0.021, z], false);
 }
 
-export const gardenSpot = { x: -2.24, z: 0.36 };
-export const benchSpot = { x: 2.13, z: -1.27, height: 0.49 };
-
-function garden(parent: T.Group, center: number, seed: number) {
-  const { x: offset, z } = gardenSpot;
-  const x = center + offset;
+function garden(parent: T.Group) {
+  const { x, z } = gardenSpot;
   piece(parent, stone, soil, [1.13, 0.20, 0.68], [x, forestFloor + 0.026, z], false);
   for (const side of [-1, 1]) {
     piece(parent, box, timber, [1.78, 0.18, 0.13], [x, forestFloor + 0.09, z + side * 0.55]).rotation.y = side * 0.04;
     piece(parent, box, timber, [0.13, 0.18, 1.02], [x + side * 0.88, forestFloor + 0.09, z]);
   }
   for (let index = 0; index < 12; index++) {
-    const px = x + (index % 6 - 2.5) * 0.27 + 0.10 * random(seed + index);
-    const pz = z + (index < 6 ? -0.23 : 0.25) + 0.09 * random(seed - index);
-    flower(parent, px, forestFloor + 0.37 + random(seed + index * 4) * 0.24, pz,
-      0.105 + random(seed - index * 6) * 0.04, (index + seed) % blooms.length);
+    const px = x + (index % 6 - 2.5) * 0.27 + 0.10 * random(index);
+    const pz = z + (index < 6 ? -0.23 : 0.25) + 0.09 * random(-index);
+    flower(parent, px, forestFloor + 0.37 + random(index * 4) * 0.24, pz,
+      0.105 + random(-index * 6) * 0.04, index % blooms.length);
   }
 }
 
-function shelter(parent: T.Group, center: number) {
-  const x = center + benchSpot.x;
+function shelter(parent: T.Group) {
+  const { x, z } = benchSpot;
   const y = forestFloor;
-  const z = benchSpot.z;
   const roofZ = z - 0.90;
   for (const side of [-1, 1]) {
     for (const post of [-0.63, 0.63]) {
@@ -196,62 +203,108 @@ function shelter(parent: T.Group, center: number) {
   }
 }
 
-export function signPosition(center: number): XYZ {
-  return [center + 0.52, 0.40, -1.74];
+export function signPosition(slot: RoomSlot): XYZ {
+  return [slot.x - 0.10, 0.87, slot.z - 0.89];
 }
 
-export function trailZ(x: number) {
-  return 3.19 + 0.31 * Math.sin(x * 0.235);
+function signPost(parent: T.Group, [x, y, z]: readonly [number, number, number], material: T.Material) {
+  piece(parent, box, timber, [0.12, y - forestFloor, 0.12], [x, (y + forestFloor) / 2, z]);
+  piece(parent, box, material, [0.56, 0.17, 0.15], [x, y - 0.16, z]);
+  piece(parent, stone, mulch, [0.27, 0.03, 0.22], [x, forestFloor + 0.006, z], false);
 }
 
-export function walkPosition(center: number, origin: number, angle: number) {
-  const x = center + 1.62 * Math.sin(angle);
-  return [x, trailZ(x + origin) - 1.40 * (1 - Math.cos(angle))] as const;
-}
-
-export function buildParcel(parent: T.Group, center: number, origin: number, seed: number) {
-  garden(parent, center, seed);
-  shelter(parent, center);
-  const [x, y, z] = signPosition(center);
-  piece(parent, box, timber, [0.13, y - forestFloor, 0.13], [x, (y + forestFloor) / 2, z]);
-  piece(parent, stone, mulch, [0.45, 0.034, 0.38], [x, forestFloor + 0.006, z], false);
-
-  for (const side of [-1, 1]) {
-    for (let step = 0; step < 3; step++) {
-      piece(parent, stone, rocks[step], [0.34, 0.033, 0.23],
-        [center + side * (0.95 + step * 0.20), forestFloor + 0.02, 0.3 - step * 0.36], false)
-        .rotation.y = random(seed + step) * 2.2;
-    }
+export function buildCommons(parent: T.Group) {
+  piece(parent, clearingShape, clearingEdge, [7.01, 1, 4.57], [0, forestFloor + 0.007, 1.41], false);
+  piece(parent, clearingShape, clearingGround, [6.44, 1, 4.10], [0, forestFloor + 0.009, 1.42], false);
+  garden(parent);
+  shelter(parent);
+  signPost(parent, commonsSign, endgrain);
+  const openBench = restSeats.slice(2);
+  piece(parent, box, wood, [2.05, 0.13, 0.52], [-0.04, forestFloor + benchSpot.height - 0.065, openBench[0].z]);
+  for (const seat of openBench) {
+    piece(parent, cylinder, bark, [0.21, 0.40, 0.21], [seat.x, forestFloor + 0.20, seat.z]);
   }
-
-  for (let index = 0; index < 10; index++) {
-    const treeSeed = index * 11 + seed * 17;
-    const tx = center - 5.55 + (index % 5) * 2.48 + random(treeSeed) * 1.3;
-    const tz = -6.9 + Math.floor(index / 5) * 2.13 + random(treeSeed + 1) * 0.92;
-    const scale = 0.74 + random(treeSeed + 2) * 0.79;
-    if ((index + seed * 3) % 5 === 2) groveTree(parent, tx, tz, scale, treeSeed);
-    else pine(parent, tx, tz, scale, treeSeed);
-  }
-  pine(parent, center - 4.78, 1.12, 0.84, seed);
-  pine(parent, center + 4.65, 0.16, 1.03, seed + 5);
-  if (seed % 2 === 0) pine(parent, center + 3.92, 6.13, 0.96, seed + 6);
-  else groveTree(parent, center - 3.83, 5.93, 0.83, seed + 23);
-
+  // Fragments of stone mark the edge of the clearing, leaving the approaches open.
   for (let index = 0; index < 23; index++) {
-    const tuft = index * 9 + seed * 31;
-    const px = center + (random(tuft) - 0.5) * 11.6;
-    const pz = index % 3 ? -2.85 - random(tuft + 1) * 5.4 : 4.25 + random(tuft + 1) * 2.8;
+    const angle = 0.61 + index * 0.225;
+    const x = Math.cos(angle) * (6.40 + random(index) * 0.45);
+    const z = 1.43 + Math.sin(angle) * 4.07;
+    if (Math.abs(z - trailZ(x)) < 1.05) continue;
+    const size = 0.10 + random(index * 4) * 0.15;
+    piece(parent, stone, rocks[index % 3], [size, size * 0.37, size * 0.76],
+      [x, forestFloor + 0.053, z], false).rotation.y = angle;
+  }
+}
+
+export function buildWorkArea(parent: T.Group, slot: RoomSlot) {
+  const { x, z, index, shared } = slot;
+  const accent = textiles[index % textiles.length];
+  const groundY = forestFloor;
+  const tableZ = z - 0.37;
+  const narrow = index % 2 === 0;
+  signPost(parent, signPosition(slot), accent);
+  piece(parent, clearingShape, workGround, [1.75, 1, 1.10], [x, groundY + 0.012, z], false);
+  piece(parent, box, wood, [narrow ? 1.70 : 1.99, 0.12, 0.73], [x, groundY + 0.84, tableZ]);
+  for (const side of [-1, 1]) {
+    piece(parent, box, timber, [0.16, 0.77, narrow ? 0.17 : 0.60],
+      [x + side * 0.66, groundY + 0.39, tableZ]);
+  }
+  piece(parent, box, accent, [0.58, 0.041, 0.51], [x - 0.27, groundY + 0.92, tableZ + 0.06]).rotation.y = -0.14;
+  if (narrow) {
+    piece(parent, box, blooms[2], [0.40, 0.033, 0.27], [x - 0.18, groundY + 0.95, tableZ + 0.03]).rotation.y = 0.19;
+    piece(parent, cylinder, bark, [0.23, 0.43, 0.23], [x + 0.30, groundY + 0.22, z + 0.56]);
+  } else {
+    for (const [side, book] of [wood, accent, blooms[2]].entries()) {
+      piece(parent, box, book, [0.12, 0.30 + side * 0.04, 0.30], [x + 0.38 + side * 0.12, groundY + 1.04, tableZ - 0.13]);
+    }
+    piece(parent, box, timber, [0.70, 0.39, 0.38], [x + 0.46, groundY + 0.20, z + 0.59]);
+  }
+  if (!shared) {
+    piece(parent, cylinder, bark, [0.27, 0.46, 0.27], [x - 1.12, groundY + 0.23, z + 0.66]);
+    piece(parent, cylinder, timber, [0.23, 0.25, 0.23], [x + 1.15, groundY + 0.125, z - 0.26]);
+    flower(parent, x + 1.15, groundY + 0.58, z - 0.26, 0.129, index % blooms.length);
+  }
+  // Stepping stones open toward the common path.
+  const edgeX = shared && z < -3 ? x * 0.70 : x;
+  for (let step = 1; step <= 4; step++) {
+    const fraction = step / 5;
+    const px = T.MathUtils.lerp(x + (narrow ? 0.12 : -0.12), edgeX, fraction);
+    const pz = T.MathUtils.lerp(z + 1.0, z < -3 ? -2.45 : trailZ(slot.origin + edgeX) - 0.43, fraction);
+    piece(parent, stone, rocks[step % 3], [0.23 + step * 0.024, 0.036, 0.22],
+      [px, groundY + 0.029, pz], false).rotation.y = random(index + step) * 2.2;
+  }
+}
+
+export function buildForestEdge(parent: T.Group, origin: number, start: number, end: number) {
+  for (let index = Math.ceil(start / 1.88); index * 1.88 < end; index++) {
+    const seed = index * 11;
+    const x = index * 1.88 - origin;
+    const z = -8.05 - random(seed) * 2.6;
+    const scale = 0.95 + random(seed + 2) * 0.71;
+    if (index % 4 === 0) groveTree(parent, x, z, scale, seed);
+    else pine(parent, x, z, scale, seed);
+    if (index % 3 === 1) groveTree(parent, x + 0.6, 7.7 + random(seed + 1) * 1.2, scale * 0.68, seed + 5);
+  }
+  if (origin === 0) {
+    pine(parent, -10.82, -2.45, 1.21, 34);
+    groveTree(parent, -11.52, 1.05, 1.12, 14);
+    pine(parent, -8.65, 6.17, 1.10, 72);
+    groveTree(parent, 8.18, 6.68, 0.99, 59);
+  }
+
+  for (let index = Math.ceil(start / 0.61); index * 0.61 < end; index++) {
+    const tuft = index * 9;
+    const px = index * 0.61 - origin;
+    const pz = index % 3 ? -6.81 - random(tuft + 1) * 3.90 : 6.0 + random(tuft + 1) * 2.9;
     fern(parent, px, pz, 0.50 + random(tuft + 2) * 0.60, tuft);
     if (index % 4 === 0) {
       piece(parent, stone, rocks[index % 3], [0.31, 0.21, 0.23], [px + 0.37, forestFloor + 0.10, pz])
         .rotation.y = random(tuft + 3) * 3;
     }
-  }
-  for (let index = 0; index < 16; index++) {
-    const scatter = index + seed * 41;
-    const px = center + (random(scatter) - 0.5) * 10.2;
-    const pz = trailZ(px + origin) + 0.91 + random(scatter + 3) * 0.45;
-    flower(parent, px, forestFloor + 0.16 + random(scatter + 1) * 0.23, pz, 0.071, index % 4);
+    if (index % 2 === 0) {
+      const pz = 6.08 + random(tuft + 3) * 0.50;
+      flower(parent, px + 0.16, forestFloor + 0.18 + random(tuft + 1) * 0.23, pz, 0.074, Math.abs(index % 4));
+    }
   }
 }
 
@@ -283,17 +336,6 @@ export function buildForestTrail(
     const taper = Math.sqrt(T.MathUtils.clamp(fromEnd / 0.58, 0, 1));
     const width = (0.64 + 0.068 * Math.sin(x * 3.18)) * taper;
     return [x - origin, forestFloor + 0.016, trailZ(x) + side * width];
-  });
-}
-
-export function buildWalkLoop(parent: T.Group, center: number, origin: number) {
-  return ribbon(parent, spur, 52, (fraction, side) => {
-    const angle = T.MathUtils.lerp(0.38, Math.PI * 2 - 0.38, fraction);
-    const [x, z] = walkPosition(center, origin, angle);
-    const [nextX, nextZ] = walkPosition(center, origin, angle + 0.01);
-    const length = Math.hypot(nextX - x, nextZ - z);
-    const spread = side * (0.33 + 0.027 * Math.cos(angle * 7)) / length;
-    return [x - (nextZ - z) * spread, forestFloor + 0.011, z + (nextX - x) * spread];
   });
 }
 

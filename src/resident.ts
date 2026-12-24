@@ -1,10 +1,10 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { benchSpot, box, cylinder, forestFloor, gardenSpot, oval, walkPosition } from "./forest";
+import { box, cylinder, forestFloor, oval } from "./forest";
+import { benchSpot, departmentColors, gardenPosition, restPosition, walkPosition, type RoomSlot } from "./commons";
 import type { SessionState } from "./model";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
-const coatColors = [0xb64d46, 0xeab750, 0x657296, 0x4e8a7f];
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
 const trouser = 0x363e49;
 const shoes = 0x56392d;
@@ -48,9 +48,9 @@ function joint(parent: T.Group, x: number, y: number, z: number) {
   return group;
 }
 
-export function buildResident(center: number, origin: number, variant: number) {
-  const shade = variant % coatColors.length;
-  const coat = coatColors[shade];
+export function buildResident(slot: RoomSlot) {
+  const shade = slot.index % departmentColors.length;
+  const coat = departmentColors[shade];
   const skin = skinColors[shade];
   const group = new T.Group();
   const contact = new T.Mesh(shadowShape, shadow);
@@ -121,33 +121,30 @@ export function buildResident(center: number, origin: number, variant: number) {
   });
   const source = new T.Vector3();
   const ahead = new T.Vector3();
-  const offset = variant * 2.08;
+  const offset = slot.index * 2.08;
+  const garden = gardenPosition(slot);
 
   return {
     group, crown, feet,
-    pose(state: SessionState, time: number, steady: boolean) {
+    pose(state: SessionState, time: number, steady: boolean, seat: number) {
       const walking = state === "idle";
       const resting = state === "exited";
       const tending = state === "running";
-      const angle = steady ? 2.11 : time * 0.53 + offset;
       const stride = steady ? 0 : Math.sin(time * 8.7 + offset) * 0.54;
       const pour = steady ? 0.83 : (0.5 + 0.5 * Math.sin(time * 1.56 + offset)) ** 1.5;
 
-      let x = center + 0.16;
-      let z = -0.31;
+      let x = slot.x - 0.43;
+      let z = slot.z + 0.55;
       let face = 0.19;
       if (walking) {
-        [x, z] = walkPosition(center, origin, angle);
-        const [nextX, nextZ] = walkPosition(center, origin, angle + 0.01);
+        const routeTime = steady ? 0 : time;
+        [x, z] = walkPosition(slot, routeTime);
+        const [nextX, nextZ] = walkPosition(slot, routeTime + 0.02);
         face = Math.atan2(nextX - x, nextZ - z);
       } else if (tending) {
-        x = center + gardenSpot.x + 1.16;
-        z = gardenSpot.z - 0.78;
-        face = -0.90;
+        ({ x, z, face } = garden);
       } else if (resting) {
-        x = center + benchSpot.x;
-        z = benchSpot.z + 0.10;
-        face = -0.12;
+        ({ x, z, face } = restPosition(slot, seat));
       }
 
       contact.position.x = x;
@@ -164,7 +161,8 @@ export function buildResident(center: number, origin: number, variant: number) {
         hip.rotation.x = resting ? -Math.PI * 0.5 : walking ? step : 0;
         shin.rotation.x = resting ? Math.PI * 0.5 : walking ? Math.max(0, -step) * 0.70 : 0;
       });
-      feet.position.set(x, forestFloor + (resting ? 0.17 : 0.03), z + (resting ? 0.38 : 0));
+      feet.position.set(x + (resting ? Math.sin(face) * 0.38 : 0), forestFloor + (resting ? 0.17 : 0.03),
+        z + (resting ? Math.cos(face) * 0.38 : 0));
       pail.visible = tending;
       pail.rotation.x = tending ? 0.79 + pour * 1.13 : 0;
       const flowing = tending && !steady && pour > 0.45;
