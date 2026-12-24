@@ -1,6 +1,6 @@
 mod editor;
-mod orca;
 mod terminal;
+mod workspace;
 
 use std::sync::{Mutex, MutexGuard};
 use tauri::{
@@ -9,36 +9,42 @@ use tauri::{
     webview::NewWindowResponse,
     Manager, RunEvent, State, WebviewWindowBuilder,
 };
-use terminal::{Opened, TerminalSlot};
+use tauri_plugin_dialog::DialogExt;
+use terminal::{Opened, Terminals};
+use workspace::Workspace;
 
 #[derive(Default)]
 struct Office {
-    discovery: Mutex<()>,
     editor: editor::Editor,
-    terminal: Mutex<TerminalSlot>,
+    terminal: Mutex<Terminals>,
+}
+
+fn workspace(app: &tauri::AppHandle) -> Result<Workspace, String> {
+    app.path()
+        .app_data_dir()
+        .map(Workspace::new)
+        .map_err(|error| error.to_string())
+}
+
+async fn blocking<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|_| "요청 결과를 확인할 수 없습니다. 새로고침해 주세요.".to_owned())?
 }
 
 async fn editor_operation<T: Send + 'static>(
     app: tauri::AppHandle,
     worktree_id: String,
-    operation: impl FnOnce(&Office, &std::path::Path) -> Result<T, editor::Error> + Send + 'static,
+    operation: impl FnOnce(&Office, editor::Root<'_>) -> Result<T, editor::Error> + Send + 'static,
 ) -> Result<T, editor::Error> {
-    if worktree_id.is_empty() || worktree_id.len() > 4096 {
-        return Err(editor::Error::new(
-            "blocked",
-            "워크트리 ID를 확인해 주세요.",
-        ));
-    }
     tauri::async_runtime::spawn_blocking(move || {
         let office = app.state::<Office>();
-        let root = {
-            let _discover = office
-                .discovery
-                .lock()
-                .map_err(|_| editor::Error::new("io", "Orca 조회 상태를 읽을 수 없습니다."))?;
-            orca::directory(&worktree_id).map_err(|error| editor::Error::new("worktree", error))?
-        };
-        operation(&office, &root)
+        let tree = workspace(&app)
+            .and_then(|workspace| workspace.resolve(&worktree_id))
+            .map_err(|error| editor::Error::new("worktree", error))?;
+        operation(&office, editor::Root::worktree(&tree))
     })
     .await
     .map_err(|_| editor::Error::new("unknown", "요청 결과를 확인할 수 없습니다."))?
@@ -89,7 +95,7 @@ async fn editor_save(
 }
 
 impl Office {
-    fn terminal(&self) -> Result<MutexGuard<'_, TerminalSlot>, String> {
+    fn terminal(&self) -> Result<MutexGuard<'_, Terminals>, String> {
         self.terminal
             .lock()
             .map_err(|_| "터미널 상태를 읽을 수 없습니다.".into())
@@ -97,71 +103,110 @@ impl Office {
 }
 
 #[tauri::command]
-async fn office_snapshot(app: tauri::AppHandle) -> Result<orca::Snapshot, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+async fn office_snapshot(app: tauri::AppHandle) -> Result<workspace::Snapshot, String> {
+    blocking(move || {
+        let mut snapshot = workspace(&app)?.snapshot()?;
         let office = app.state::<Office>();
-        let _discover = office
-            .discovery
-            .lock()
-            .map_err(|_| "Orca 조회 상태를 읽을 수 없습니다.")?;
-        orca::snapshot()
+        let mut terminals = office.terminal()?;
+        for room in &mut snapshot.rooms {
+            room.state = terminals.status(&room.id);
+        }
+        if terminals.has_unavailable_session(&snapshot.rooms) {
+            snapshot.warnings.push("경로를 확인할 수 없는 워크트리에 Codex 세션이 남아 있습니다. 앱을 종료하면 세션도 정리됩니다.".into());
+        }
+        Ok(snapshot)
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn terminal_open(
+async fn project_register(window: tauri::WebviewWindow) -> Result<bool, String> {
+    blocking(move || {
+        let Some(folder) = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_can_create_directories(false)
+            .set_title("로컬 Git 작업 폴더 선택")
+            .blocking_pick_folder()
+        else {
+            return Ok(false);
+        };
+        let path = folder.into_path().map_err(|error| error.to_string())?;
+        workspace(window.app_handle())?.register(&path)?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn worktree_create(
     app: tauri::AppHandle,
     worktree_id: String,
+    name: String,
+) -> Result<workspace::Room, String> {
+    blocking(move || workspace(&app)?.create(&worktree_id, &name)).await
+}
+
+#[tauri::command]
+async fn terminal_attach(
+    app: tauri::AppHandle,
+    worktree_id: String,
+) -> Result<Option<Opened>, String> {
+    blocking(move || {
+        let tree = workspace(&app)?.resolve(&worktree_id)?;
+        app.state::<Office>().terminal()?.attach(&tree)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn terminal_start(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    previous_id: Option<u32>,
     cols: u16,
     rows: u16,
 ) -> Result<Opened, String> {
-    if worktree_id.len() > 4096 {
-        return Err("워크트리 ID가 너무 깁니다.".into());
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let office = app.state::<Office>();
-        let _discover = office
-            .discovery
-            .lock()
-            .map_err(|_| "Orca 조회 상태를 읽을 수 없습니다.")?;
-        let cwd = orca::directory(&worktree_id)?;
-        let mut terminal = office.terminal()?;
-        terminal.open(cwd, cols, rows)
+    blocking(move || {
+        let tree = workspace(&app)?.resolve(&worktree_id)?;
+        app.state::<Office>()
+            .terminal()?
+            .start(tree, previous_id, cols, rows)
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn terminal_read(office: State<Office>, id: u32) -> Result<Response, String> {
-    office.terminal()?.read(id)
+fn terminal_read(office: State<Office>, worktree_id: String, id: u32) -> Result<Response, String> {
+    office.terminal()?.read(&worktree_id, id)
 }
 
 #[tauri::command]
-fn terminal_write(office: State<Office>, id: u32, bytes: Vec<u8>) -> Result<usize, String> {
-    office.terminal()?.write(id, &bytes)
+fn terminal_write(
+    office: State<Office>,
+    worktree_id: String,
+    id: u32,
+    bytes: Vec<u8>,
+) -> Result<usize, String> {
+    office.terminal()?.write(&worktree_id, id, &bytes)
 }
 
 #[tauri::command]
-fn terminal_resize(office: State<Office>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
-    office.terminal()?.resize(id, cols, rows)
-}
-
-#[tauri::command]
-async fn terminal_close(app: tauri::AppHandle, id: u32) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Office>().terminal()?.close(id);
-        Ok(())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+fn terminal_resize(
+    office: State<Office>,
+    worktree_id: String,
+    id: u32,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    office.terminal()?.resize(&worktree_id, id, cols, rows)
 }
 
 fn main() {
     tauri::Builder::default()
         .manage(Office::default())
+        .plugin(tauri_plugin_dialog::init())
         .menu(|app| {
             let menu = Menu::default(app)?;
             if let Some(MenuItemKind::Submenu(application)) = menu.items()?.first() {
@@ -197,15 +242,17 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             office_snapshot,
+            project_register,
+            worktree_create,
             editor_list,
             editor_read,
             editor_version,
             editor_save,
-            terminal_open,
+            terminal_attach,
+            terminal_start,
             terminal_read,
             terminal_write,
-            terminal_resize,
-            terminal_close
+            terminal_resize
         ])
         .build(tauri::generate_context!())
         .expect("build Agent Office")

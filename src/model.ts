@@ -1,37 +1,44 @@
 export const states = {
-  working: { label: "작업 중", color: "#307259" },
-  waiting: { label: "입력 대기", color: "#9b640d" },
-  blocked: { label: "막힘", color: "#a14533" },
-  done: { label: "완료", color: "#477332" },
-  unknown: { label: "미확인", color: "#66615e" },
+  idle: { label: "시작 전", color: "#66615e" },
+  running: { label: "프로세스 실행 중", color: "#307259" },
+  exited: { label: "프로세스 종료", color: "#9b640d" },
+  unknown: { label: "상태 미확인", color: "#a14533" },
 };
+
+export type SessionState = keyof typeof states;
 
 export interface Desk {
   id: string;
   title: string;
   agent: string;
-  state: keyof typeof states;
+  state: SessionState;
 }
 
 export interface Room {
   id: string;
   name: string;
-  project: string | null;
-  desks: Desk[];
+  project: string;
+  branch: string;
+  path: string;
+  state: SessionState;
 }
 
 export interface Section {
   room: Room;
   desks: Desk[];
-  part: number;
-  parts: number;
 }
 
 export interface Snapshot {
   rooms: Room[];
-  partial: boolean;
+  projectCount: number;
+  warnings: string[];
 }
 
-export function sectionName({ room, part, parts }: Section) {
-  return parts > 1 ? `${room.name} (${part + 1}/${parts})` : room.name;
+export function sectionName({ room }: Section) {
+  return room.name;
+}
+
+export function errorText(error: unknown) {
+  return typeof error === "string" && error ? error
+    : error instanceof Error ? error.message : "요청 결과를 확인할 수 없습니다.";
 }

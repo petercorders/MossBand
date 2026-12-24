@@ -2,30 +2,38 @@ import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import type { Desk, Room } from "./model";
+import { errorText, type Desk, type Room, type SessionState } from "./model";
 
 interface Opened {
   id: number;
-  cwd: string;
+  state: Exclude<SessionState, "idle">;
 }
 
-interface Attempt {
+interface Session extends Opened {
+  roomId: string;
   terminal: Terminal;
   fit: FitAddon;
-  opened: Promise<Opened>;
-  id?: number;
+  host: HTMLDivElement;
   timer?: number;
+  reading: boolean;
+  drained: boolean;
+  unavailable: boolean;
   pending: Uint8Array[];
   pendingBytes: number;
   writing: boolean;
+  error: string;
+}
+
+interface Selection {
+  room: Room;
+  desk: Desk;
+  checking: boolean;
+  verified: boolean;
+  error: string;
 }
 
 function byId<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T;
-}
-
-function errorText(error: unknown) {
-  return typeof error === "string" ? error : error instanceof Error ? error.message : "상태를 확인할 수 없습니다.";
 }
 
 export class WorktreeTerminal {
@@ -36,79 +44,184 @@ export class WorktreeTerminal {
   private readonly output = byId("terminal-output");
   private readonly closeButton = byId<HTMLButtonElement>("terminal-close");
   private readonly filesButton = byId<HTMLButtonElement>("terminal-files");
-  private readonly retry = byId<HTMLButtonElement>("terminal-retry");
-  private readonly observer: ResizeObserver;
-  private selection?: { room: Room; desk: Desk };
-  private attempt?: Attempt;
-  private closing?: Promise<void>;
+  private readonly createButton = byId<HTMLButtonElement>("terminal-create");
+  private readonly startButton = byId<HTMLButtonElement>("terminal-start");
+  private readonly checkButton = byId<HTMLButtonElement>("terminal-check");
+  private readonly sessions = new Map<string, Session>();
+  private readonly starts = new Map<string, Promise<void>>();
+  private selection?: Selection;
 
   constructor(
     private readonly restoreFocus: (desk: Desk) => void,
     openFiles: (room: Room) => Promise<void>,
+    openCreate: (room: Room) => void,
+    private readonly changed: () => void,
   ) {
     this.closeButton.addEventListener("click", () => this.close());
     this.dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
       this.close();
     });
-    this.retry.addEventListener("click", () => void this.start());
+    this.startButton.addEventListener("click", () => this.start());
+    this.checkButton.addEventListener("click", () => {
+      if (this.selection) void this.attach(this.selection);
+    });
     this.filesButton.addEventListener("click", async () => {
       const selection = this.selection;
-      if (!selection) return;
+      if (!selection?.verified) return;
       this.filesButton.disabled = true;
       try {
         await openFiles(selection.room);
       } catch (error) {
-        if (this.selection === selection) this.status.textContent = errorText(error);
+        if (this.selection === selection) {
+          selection.error = errorText(error);
+          this.render();
+        }
       } finally {
         this.filesButton.disabled = false;
-        if (this.selection === selection && document.activeElement === this.dialog) this.filesButton.focus();
       }
     });
-    this.observer = new ResizeObserver(() => {
-      const attempt = this.attempt;
-      if (!attempt) return;
-      attempt.fit.fit();
+    this.createButton.addEventListener("click", () => {
+      if (this.selection?.verified) openCreate(this.selection.room);
     });
-    this.observer.observe(this.output);
+    new ResizeObserver(() => {
+      const session = this.visibleSession();
+      if (session && !session.unavailable) session.fit.fit();
+    }).observe(this.output);
   }
 
   hasRoom(room: Room) {
-    return this.selection?.room === room;
+    return this.selection?.verified && this.selection.room === room;
   }
 
   focusFiles() {
-    this.filesButton.focus();
+    (this.filesButton.hidden ? this.closeButton : this.filesButton).focus();
   }
 
   open(room: Room, desk: Desk) {
     if (this.selection) return;
-    this.selection = { room, desk };
+    const selection = { room, desk, checking: true, verified: false, error: "" };
+    this.selection = selection;
     this.title.textContent = room.name;
-    this.title.title = desk.title;
+    this.cwd.textContent = room.path;
     this.dialog.showModal();
-    void this.start();
+    void this.attach(selection);
   }
 
-  verify(rooms: Room[]) {
-    const target = this.selection;
-    if (!target) return;
-    const room = rooms.find((room) => room.id === target.room.id);
-    if (!room?.desks.some((desk) => desk.id === target.desk.id)) {
-      this.close();
-      return "선택한 Orca 세션 또는 워크트리가 닫혀 터미널을 종료했습니다.";
+  verify(valid: ReadonlySet<string>) {
+    for (const session of this.sessions.values()) {
+      if (!valid.has(session.roomId)) this.suspend(session);
+    }
+    const selection = this.selection;
+    if (selection?.verified && !valid.has(selection.room.id)) {
+      selection.verified = false;
+      selection.error = "워크트리 경로 또는 Git 정보가 변경되었습니다. 열린 파일의 편집 내용은 파일 편집기에서 계속 볼 수 있습니다.";
+      this.render();
     }
   }
 
-  private async start() {
+  close() {
     const selection = this.selection;
-    if (!selection || this.attempt) return;
-    this.retry.hidden = true;
-    this.cwd.textContent = selection.desk.title;
-    this.status.textContent = "로컬 워크트리를 확인하는 중…";
-    this.disposeView();
-    await this.closing;
-    if (this.selection !== selection || this.attempt) return;
+    if (!selection) return;
+    this.selection = undefined;
+    this.output.replaceChildren();
+    this.dialog.close();
+    this.restoreFocus(selection.desk);
+  }
+
+  private visibleSession() {
+    return this.selection && this.sessions.get(this.selection.room.id);
+  }
+
+  private render() {
+    const selection = this.selection;
+    if (!selection) return;
+    const session = this.visibleSession();
+    const busy = selection.checking || this.starts.has(selection.room.id);
+    this.filesButton.hidden = this.createButton.hidden = !selection.verified;
+    this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");
+    this.startButton.hidden = busy || !selection.verified || (!!session && session.state !== "exited");
+    this.startButton.textContent = session || selection.error ? "Codex 다시 시작" : "Codex 시작";
+    const state = session && {
+      running: "Codex 프로세스 실행 중 · 창을 닫아도 세션은 유지됩니다.",
+      exited: "Codex 프로세스가 종료되었습니다.",
+      unknown: "Codex 프로세스 상태를 확인할 수 없습니다.",
+    }[session.state];
+    this.status.textContent = busy
+      ? (selection.checking ? "로컬 워크트리 확인 중…" : "Codex 시작 중…")
+      : selection.error || session?.error || state || "이 워크트리에서 Codex를 시작할 수 있습니다.";
+  }
+
+  private async attach(selection: Selection) {
+    selection.checking = true;
+    selection.error = "";
+    this.render();
+    try {
+      await this.starts.get(selection.room.id);
+      if (this.selection !== selection) return;
+      const opened = await invoke<Opened | null>("terminal_attach", { worktreeId: selection.room.id });
+      if (this.selection !== selection) return;
+      selection.verified = true;
+      if (opened) this.show(this.accept(selection.room.id, opened));
+    } catch (error) {
+      if (this.selection === selection) {
+        selection.verified = false;
+        selection.error = errorText(error);
+      }
+    } finally {
+      if (this.selection === selection) {
+        selection.checking = false;
+        this.render();
+        if (!this.startButton.hidden && document.activeElement === this.closeButton) this.startButton.focus();
+      }
+    }
+  }
+
+  private start() {
+    const selection = this.selection;
+    if (!selection?.verified || this.starts.has(selection.room.id)) return;
+    const task = this.launch(selection);
+    this.starts.set(selection.room.id, task);
+    this.render();
+  }
+
+  private async launch(selection: Selection) {
+    const worktreeId = selection.room.id;
+    const previous = this.sessions.get(worktreeId);
+    selection.error = "";
+    try {
+      const opened = await invoke<Opened>("terminal_start", {
+        worktreeId, previousId: previous?.id ?? null,
+        cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
+      });
+      const session = this.accept(worktreeId, opened);
+      if (this.selection?.room.id === worktreeId) this.show(session);
+    } catch (error) {
+      if (this.selection?.room.id === worktreeId) this.selection.error = errorText(error);
+    } finally {
+      this.starts.delete(worktreeId);
+      this.render();
+      this.changed();
+    }
+  }
+
+  private accept(roomId: string, opened: Opened) {
+    const previous = this.sessions.get(roomId);
+    const session = previous?.id === opened.id ? previous : this.newSession(roomId, opened);
+    if (!session.drained) session.state = opened.state;
+    session.unavailable = false;
+    session.error = "";
+    session.terminal.options.disableStdin = session.state !== "running";
+    if (!session.drained) this.scheduleRead(session, 0);
+    return session;
+  }
+
+  private newSession(roomId: string, opened: Opened): Session {
+    const previous = this.sessions.get(roomId);
+    if (previous) {
+      this.suspend(previous);
+      previous.terminal.dispose();
+    }
     const terminal = new Terminal({
       fontFamily: "Menlo, Monaco, monospace",
       fontSize: 13,
@@ -120,128 +233,116 @@ export class WorktreeTerminal {
       theme: { background: "#15251d", foreground: "#e8e5d7", cursor: "#f6cf92", selectionBackground: "#526f5d" },
     });
     const fit = new FitAddon();
+    const host = document.createElement("div");
+    host.className = "terminal-screen";
     terminal.loadAddon(fit);
-    terminal.open(this.output);
-    this.visibleTerminal = terminal;
-    fit.fit();
-
-    const opened = invoke<Opened>("terminal_open", { worktreeId: selection.room.id, cols: terminal.cols, rows: terminal.rows });
-    const attempt: Attempt = { terminal, fit, opened, pending: [], pendingBytes: 0, writing: false };
-    this.attempt = attempt;
+    const session: Session = {
+      ...opened, roomId, terminal, fit, host, reading: false, drained: false, unavailable: false,
+      pending: [], pendingBytes: 0, writing: false, error: "",
+    };
+    this.sessions.set(roomId, session);
     terminal.onResize(({ cols, rows }) => {
-      if (attempt.id === undefined) return;
-      void invoke("terminal_resize", { id: attempt.id, cols, rows }).catch((error: unknown) => {
-        if (this.attempt === attempt) void this.finish(attempt, errorText(error));
+      if (session.state !== "running" || session.unavailable) return;
+      void invoke("terminal_resize", { id: session.id, worktreeId: roomId, cols, rows }).catch((error: unknown) => {
+        this.report(session, error);
       });
     });
-    terminal.onData((data) => this.queue(attempt, new TextEncoder().encode(data)));
-    terminal.onBinary((data) => this.queue(attempt, Uint8Array.from(data, (byte) => byte.charCodeAt(0))));
-    try {
-      const result = await opened;
-      if (this.attempt !== attempt) return;
-      attempt.id = result.id;
-      this.cwd.textContent = result.cwd;
-      this.status.textContent = "로컬 PTY 연결됨";
-      terminal.options.disableStdin = false;
-      if (!document.querySelector("dialog.editor[open]")) terminal.focus();
-      await invoke("terminal_resize", { id: result.id, cols: terminal.cols, rows: terminal.rows });
-      await this.read(attempt, result.id);
-    } catch (error) {
-      if (this.attempt === attempt) await this.finish(attempt, errorText(error));
+    terminal.onData((data) => this.queue(session, new TextEncoder().encode(data)));
+    terminal.onBinary((data) => this.queue(session, Uint8Array.from(data, (byte) => byte.charCodeAt(0))));
+    this.output.append(host);
+    terminal.open(host);
+    if (this.selection?.room.id !== roomId) host.remove();
+    return session;
+  }
+
+  private show(session: Session) {
+    this.output.replaceChildren(session.host);
+    session.fit.fit();
+    if (session.state === "running" && !document.querySelector("dialog.editor[open], #create-dialog[open]")) {
+      session.terminal.focus();
     }
   }
 
-  private async read(attempt: Attempt, id: number) {
-    if (this.attempt !== attempt) return;
+  private scheduleRead(session: Session, delay: number) {
+    if (session.reading || session.unavailable || session.drained) return;
+    clearTimeout(session.timer);
+    session.timer = window.setTimeout(() => void this.read(session), delay);
+  }
+
+  private async read(session: Session) {
+    if (session.unavailable || this.sessions.get(session.roomId) !== session) return;
+    session.reading = true;
+    let nextRead = document.hidden ? 200 : this.visibleSession() === session ? 40 : 120;
     try {
-      const result = await invoke<ArrayBuffer>("terminal_read", { id });
-      if (this.attempt !== attempt) return;
-      const bytes = new Uint8Array(result);
+      const bytes = new Uint8Array(await invoke<ArrayBuffer>("terminal_read", { id: session.id, worktreeId: session.roomId }));
+      if (this.sessions.get(session.roomId) !== session) return;
       if (bytes[0] === 1) {
-        await this.finish(attempt, "셸이 종료되었습니다.");
-        return;
-      }
-      if (bytes.length > 1) {
+        session.drained = true;
+        session.state = "exited";
+        session.error = "";
+        session.terminal.options.disableStdin = true;
+        if (this.visibleSession() === session) this.render();
+        this.changed();
+      } else if (bytes.length > 1) {
         // Wait for xterm's parser before pulling more output.
-        attempt.terminal.write(bytes.subarray(1), () => void this.read(attempt, id));
-      } else {
-        attempt.timer = window.setTimeout(() => void this.read(attempt, id), document.hidden ? 200 : 40);
+        await new Promise<void>((resolve) => session.terminal.write(bytes.subarray(1), resolve));
+        nextRead = 0;
       }
     } catch (error) {
-      if (this.attempt === attempt) await this.finish(attempt, errorText(error));
+      this.report(session, error);
+      this.suspend(session);
+    } finally {
+      session.reading = false;
+      this.scheduleRead(session, nextRead);
     }
   }
 
-  private queue(attempt: Attempt, bytes: Uint8Array) {
-    if (attempt.id === undefined || this.attempt !== attempt) return;
-    if (attempt.pendingBytes + bytes.length > 128 * 1024) {
-      this.status.textContent = "입력이 너무 큽니다. 나누어 입력해 주세요.";
+  private suspend(session: Session) {
+    session.unavailable = true;
+    session.terminal.options.disableStdin = true;
+    clearTimeout(session.timer);
+    session.pending.length = 0;
+    session.pendingBytes = 0;
+  }
+
+  private report(session: Session, error: unknown) {
+    if (this.sessions.get(session.roomId) !== session) return;
+    session.error = errorText(error);
+    if (this.visibleSession() === session) this.render();
+  }
+
+  private queue(session: Session, bytes: Uint8Array) {
+    if (session.state !== "running" || session.unavailable || this.sessions.get(session.roomId) !== session) return;
+    if (session.pendingBytes + bytes.length > 128 * 1024) {
+      this.report(session, "입력이 너무 큽니다. 나누어 입력해 주세요.");
       return;
     }
-    attempt.pending.push(bytes);
-    attempt.pendingBytes += bytes.length;
-    if (!attempt.writing) void this.write(attempt, attempt.id);
+    session.pending.push(bytes);
+    session.pendingBytes += bytes.length;
+    if (!session.writing) void this.write(session);
   }
 
-  private async write(attempt: Attempt, id: number) {
-    attempt.writing = true;
+  private async write(session: Session) {
+    session.writing = true;
     try {
-      while (this.attempt === attempt && attempt.pending.length) {
-        const bytes = attempt.pending[0];
-        const written = await invoke<number>("terminal_write", { id, bytes: Array.from(bytes.subarray(0, 8192)) });
-        attempt.pendingBytes -= written;
-        if (written === bytes.length) attempt.pending.shift();
-        else attempt.pending[0] = bytes.subarray(written);
+      while (!session.unavailable && session.pending.length) {
+        const bytes = session.pending[0];
+        const written = await invoke<number>("terminal_write", {
+          id: session.id, worktreeId: session.roomId, bytes: Array.from(bytes.subarray(0, 8192)),
+        });
+        if (session.pending[0] !== bytes) break;
+        session.pendingBytes -= written;
+        if (written === bytes.length) session.pending.shift();
+        else session.pending[0] = bytes.subarray(written);
         if (written === 0) await new Promise((resolve) => setTimeout(resolve, 25));
       }
     } catch (error) {
-      if (this.attempt === attempt) await this.finish(attempt, errorText(error));
+      session.pending.length = 0;
+      session.pendingBytes = 0;
+      this.report(session, error);
     } finally {
-      attempt.writing = false;
+      session.writing = false;
+      if (!session.unavailable && session.pending.length) void this.write(session);
     }
   }
-
-  private async finish(attempt: Attempt, message: string) {
-    const selection = this.selection;
-    this.status.textContent = message;
-    attempt.terminal.options.disableStdin = true;
-    // Preserve shell output until the dialog is closed or a new shell is requested.
-    await this.release(attempt);
-    if (selection && this.selection === selection && !this.attempt) {
-      this.retry.hidden = false;
-      if (!document.querySelector("dialog.editor[open]")) this.retry.focus();
-    }
-  }
-
-  private release(attempt: Attempt) {
-    this.attempt = undefined;
-    clearTimeout(attempt.timer);
-    const closing = attempt.opened.then(
-      ({ id }) => invoke<void>("terminal_close", { id }),
-      () => undefined,
-    ).catch((error: unknown) => {
-      if (this.selection) this.status.textContent = errorText(error);
-    });
-    this.closing = closing;
-    return closing;
-  }
-
-  private close() {
-    const selection = this.selection;
-    if (!selection) return;
-    this.selection = undefined;
-    const attempt = this.attempt;
-    if (attempt) void this.release(attempt);
-    this.disposeView();
-    this.dialog.close();
-    this.restoreFocus(selection.desk);
-  }
-
-  private disposeView() {
-    this.visibleTerminal?.dispose();
-    this.visibleTerminal = undefined;
-    this.output.replaceChildren();
-  }
-
-  private visibleTerminal?: Terminal;
 }

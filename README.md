@@ -1,30 +1,30 @@
 # Agent Office
 
-로컬 Orca 세션을 3D 마을 작업실에서 확인하는 macOS 앱입니다. 나무 울타리로 나뉜 작업실은 각각 워크트리를, 로봇과 책상은 세션을 나타냅니다. 로봇은 작업 중에 타자를 치고, 입력 대기나 막힘 상태에는 손을 들고, 보이는 세션이 완료되면 잠깐 기지개를 켭니다.
+macOS에서 로컬 Git 워크트리와 Codex CLI 세션을 관리하는 3D 사무실입니다. Tauri, Three.js, xterm.js, CodeMirror를 사용합니다.
 
-## 실행
+## 시작하기
 
-Orca를 `/Applications` 또는 `~/Applications`에 설치하고 실행해 둡니다. 개발에는 macOS Xcode 도구, Node.js 22.12 이상, Rust 1.92 이상이 필요합니다.
+1. Git과 Codex CLI를 설치하고 터미널에서 `git --version`, `codex --version`을 확인합니다. Finder에서 실행할 때도 Agent Office는 실행 환경의 절대 PATH 디렉터리와 Homebrew, `~/.local/bin`, `~/.codex/bin`, `~/.volta/bin`, `/usr/local/bin`에서 `codex` 실행 파일을 찾습니다. [Codex CLI 설치와 로그인](https://developers.openai.com/codex/cli)
+2. **프로젝트 등록**을 누르고 Git 워크트리의 최상위 폴더를 고릅니다. 같은 저장소의 기존 워크트리가 각 구역에 표시됩니다. 폴더가 이동했으면 현재 폴더를 다시 등록하거나 **새로고침**을 눌러 변경을 확인합니다.
+3. 책상을 열고 **Codex 시작**을 누릅니다. 앱은 검증된 워크트리를 현재 디렉터리로 사용해 `codex --cd <워크트리 경로>`를 대화형 PTY로 실행합니다. 초기 프롬프트 없이 시작하고 Codex의 일반 로그인, 샌드박스, 승인 설정을 사용합니다. [Codex CLI 명령과 옵션](https://developers.openai.com/codex/cli/reference)
+4. **터미널 보기 닫기**를 눌러 사무실로 돌아갑니다. 같은 책상을 열면 실행 중이던 PTY와 터미널 화면이 이어집니다. 다른 워크트리의 Codex도 동시에 실행할 수 있습니다. Codex에서 `/exit`을 입력하면 해당 세션을 종료할 수 있으며, 종료 상태는 프로세스에서 직접 확인합니다.
+5. **새 워크트리**에서 새 브랜치 이름을 입력합니다. 선택한 워크트리의 현재 HEAD를 기준으로 앱 데이터 디렉터리 아래에 Git 체크아웃을 만듭니다. **파일 편집**은 Codex 시작 전에도 사용할 수 있습니다.
+
+앱을 종료하면 앱이 만든 PTY 프로세스를 정리합니다. 다시 실행하면 등록된 프로젝트를 복원하고 각 책상에서 새 세션을 시작할 수 있습니다.
+
+편집기는 검증된 워크트리 안에서 텍스트 파일을 엽니다. 외부 변경이 감지되면 저장 충돌을 알리고 열린 버퍼를 복사할 수 있게 유지합니다.
+
+## 개발과 macOS 빌드
+
+Node.js, Rust 및 macOS Command Line Tools가 필요합니다.
 
 ```sh
 npm ci
 npm run tauri dev
+npm run tauri build -- --bundles app
 ```
 
-로컬 앱 번들을 만들고 실행할 수도 있습니다.
-
-```sh
-npm run tauri build
-open "src-tauri/target/release/bundle/macos/Agent Office.app"
-```
-
-워크트리 선택 메뉴나 구역 이동 버튼으로 책상을 찾습니다. 책상을 클릭하거나 `Tab`으로 포커스한 뒤 `Enter`를 누르면 해당 디렉터리에서 새 대화형 zsh가 열립니다. `pwd`로 위치를 확인하고 `exit` 또는 닫기 버튼으로 종료할 수 있습니다. 셸은 사용자 시작 파일을 건너뛰고 Orca에서 조회한 디렉터리에서 시작합니다.
-
-터미널의 **파일 편집**에서 선택한 작업실의 폴더와 파일을 엽니다. `⌘S` 또는 `Ctrl+S`로 저장하고 `Esc`로 터미널에 돌아갈 수 있습니다. 파일을 바꾸거나 편집기를 닫을 때 저장하지 않은 변경은 저장, 버리기, 취소 중에서 선택합니다. 디스크에서 파일이 바뀌거나 삭제되면 열린 버퍼를 유지하고 복사하거나 디스크 버전을 열 수 있습니다. 편집기는 1 MiB 이하의 UTF-8 텍스트를 지원하며 심볼릭 링크, 하드 링크, 저장소 내부 데이터와 알려진 자격 증명 파일을 제한합니다.
-
-앱은 실행 중인 Orca에서 로컬 세션을 주기적으로 읽습니다. 조회에 실패하면 마지막 결과를 표시하고 새로고침으로 복구할 수 있습니다. 연결이 복구되기 전에는 새 책상 터미널을 열 수 없습니다.
-
-## 검사
+빌드 결과는 `src-tauri/target/release/bundle/macos/Agent Office.app`에 있습니다.
 
 ```sh
 npm run typecheck
@@ -33,3 +33,5 @@ cargo fmt --check --manifest-path src-tauri/Cargo.toml
 cargo check --locked --manifest-path src-tauri/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
+
+Rust 테스트는 임시 Git 저장소와 가짜 Codex 실행 파일을 사용합니다. 등록 복원, 워크트리 생성 충돌·재시도, 경로 교체, PTY 입출력·크기 조절 및 동시 실행을 검증합니다.

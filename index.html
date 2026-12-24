@@ -12,15 +12,16 @@
         <h1>Agent Office</h1>
       </div>
       <div class="connection">
-        <span id="connection" role="status">Orca 확인 중</span>
-        <button id="refresh" class="icon-button" type="button" aria-label="Orca 세션 새로고침" title="새로고침">↻</button>
+        <span id="connection" role="status">워크스페이스 확인 중</span>
+        <button id="register" type="button">프로젝트 등록</button>
+        <button id="refresh" class="icon-button" type="button" aria-label="워크스페이스 새로고침" title="새로고침">↻</button>
       </div>
     </header>
     <main class="office">
       <div class="office-toolbar">
         <div>
           <h2>사무실</h2>
-          <p id="counts">로컬 Orca 세션</p>
+          <p id="counts">로컬 워크스페이스</p>
         </div>
         <label class="room-picker">워크트리
           <select id="room-select" aria-label="워크트리 이동" disabled>
@@ -52,15 +53,31 @@
           <p id="terminal-cwd"></p>
         </div>
         <div class="terminal-actions">
-          <button id="terminal-files" type="button">파일 편집</button>
-          <button id="terminal-close" class="icon-button" type="button" aria-label="터미널 닫기">×</button>
+          <button id="terminal-create" type="button" hidden>새 워크트리</button>
+          <button id="terminal-files" hidden type="button">파일 편집</button>
+          <button id="terminal-close" class="icon-button" type="button" aria-label="터미널 보기 닫기">×</button>
         </div>
       </header>
       <div class="terminal-toolbar">
         <p id="terminal-status" role="status"></p>
-        <button id="terminal-retry" type="button" hidden>터미널 다시 열기</button>
+        <button id="terminal-start" type="button" hidden>Codex 시작</button>
+        <button id="terminal-check" type="button" hidden>워크트리 다시 확인</button>
       </div>
       <div id="terminal-output" aria-label="워크트리 터미널"></div>
+    </dialog>
+    <dialog id="create-dialog" aria-labelledby="create-title">
+      <form id="create-form">
+        <h2 id="create-title">새 Git 워크트리</h2>
+        <p id="create-base"></p>
+        <label for="create-name">새 브랜치 이름</label>
+        <input id="create-name" type="text" maxlength="64" required
+          pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" autocomplete="off" spellcheck="false">
+        <p id="create-error" role="status"></p>
+        <div class="create-actions">
+          <button id="create-cancel" type="button">취소</button>
+          <button id="create-submit" type="submit">워크트리 만들기</button>
+        </div>
+      </form>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>

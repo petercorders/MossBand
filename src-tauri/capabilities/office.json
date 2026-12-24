@@ -1,9 +1,11 @@
 {
   "identifier": "office",
-  "description": "Read local Orca sessions, edit local worktree files, and control the office window's PTY",
+  "description": "Register local Git projects, edit worktree files, and control local Codex PTYs",
   "windows": ["office"],
   "permissions": [
     "allow-office-snapshot",
+    "allow-project-register",
+    "allow-worktree-create",
     "allow-editor-list",
     "allow-editor-read",
     "allow-editor-version",
@@ -11,10 +13,10 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-destroy",
-    "allow-terminal-open",
+    "allow-terminal-attach",
+    "allow-terminal-start",
     "allow-terminal-read",
     "allow-terminal-write",
-    "allow-terminal-resize",
-    "allow-terminal-close"
+    "allow-terminal-resize"
   ]
 }

@@ -1,3 +1,4 @@
+use crate::workspace::Worktree;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -128,7 +129,32 @@ fn allowed_name(name: &str) -> bool {
         && !sensitive_name(&lower)
 }
 
-fn directory(root: &Path, relative: &str) -> Result<File, Error> {
+#[derive(Clone, Copy)]
+pub struct Root<'a> {
+    path: &'a Path,
+    worktree: Option<&'a Worktree>,
+}
+
+impl<'a> Root<'a> {
+    pub fn worktree(tree: &'a Worktree) -> Self {
+        Self {
+            path: &tree.path,
+            worktree: Some(tree),
+        }
+    }
+
+    #[cfg(test)]
+    fn fixture(path: &'a Path) -> Self {
+        Self {
+            path,
+            worktree: None,
+        }
+    }
+}
+
+fn directory(root: Root<'_>, relative: &str) -> Result<File, Error> {
+    let worktree = root.worktree;
+    let root = root.path;
     if root.parent().is_none()
         || std::env::var_os("HOME").is_some_and(|home| root == Path::new(&home))
         || root.iter().any(|part| {
@@ -152,7 +178,18 @@ fn directory(root: &Path, relative: &str) -> Result<File, Error> {
             _ => return Err(Error::blocked()),
         }
     }
-    let device = current.metadata()?.dev();
+    let metadata = current.metadata()?;
+    if let Some(tree) = worktree {
+        if !tree.matches_root(&metadata) {
+            return Err(Error::new(
+                "worktree",
+                "파일을 열기 전에 워크트리가 변경되었습니다.",
+            ));
+        }
+        tree.verify()
+            .map_err(|error| Error::new("worktree", error))?;
+    }
+    let device = metadata.dev();
     if !relative.is_empty() {
         for part in relative.split('/') {
             if !allowed_name(part) {
@@ -167,7 +204,7 @@ fn directory(root: &Path, relative: &str) -> Result<File, Error> {
     Ok(current)
 }
 
-fn file_target<'a>(root: &Path, path: &'a str) -> Result<(File, &'a str), Error> {
+fn file_target<'a>(root: Root<'_>, path: &'a str) -> Result<(File, &'a str), Error> {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
     if path.len() > 4096 || path.starts_with('/') || !allowed_name(name) {
         return Err(Error::blocked());
@@ -175,7 +212,7 @@ fn file_target<'a>(root: &Path, path: &'a str) -> Result<(File, &'a str), Error>
     Ok((directory(root, parent)?, name))
 }
 
-pub fn list(root: &Path, path: &str) -> Result<Listing, Error> {
+pub fn list(root: Root<'_>, path: &str) -> Result<Listing, Error> {
     let parent = directory(root, path)?;
     let mut entries = Vec::new();
     let mut limited = false;
@@ -325,7 +362,7 @@ fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Error
     })
 }
 
-pub fn read(root: &Path, path: &str) -> Result<Document, Error> {
+pub fn read(root: Root<'_>, path: &str) -> Result<Document, Error> {
     let (parent, name) = file_target(root, path)?;
     Ok(snapshot(&parent, name, OFlags::RDONLY)?.document)
 }
@@ -424,7 +461,7 @@ pub struct Editor {
 impl Editor {
     pub fn save(
         &self,
-        root: &Path,
+        root: Root<'_>,
         path: &str,
         expected: &str,
         text: &str,
@@ -438,7 +475,7 @@ impl Editor {
 }
 
 fn save_inner(
-    root: &Path,
+    root: Root<'_>,
     path: &str,
     expected: &str,
     text: &str,
@@ -499,7 +536,7 @@ fn save_inner(
 
     if let Ok(installed) = snapshot(&parent, name, OFlags::RDONLY) {
         if !parent_is_current || !is_replacement(&installed) {
-            return Err(stage.recovery(root, path));
+            return Err(stage.recovery(root.path, path));
         }
         // A rename may change ctime. Compare inode, mtime, metadata and bytes here.
         if snapshot(&stage.dir, "previous", OFlags::RDONLY)
@@ -518,7 +555,7 @@ fn save_inner(
             return Err(Error::conflict());
         }
     }
-    Err(stage.recovery(root, path))
+    Err(stage.recovery(root.path, path))
 }
 
 #[cfg(test)]
@@ -532,7 +569,7 @@ mod tests {
     };
 
     fn save(root: &Path, path: &str, expected: &str, text: &str) -> Result<String, Error> {
-        Editor::default().save(root, path, expected, text)
+        Editor::default().save(Root::fixture(root), path, expected, text)
     }
 
     struct Fixture(PathBuf);
@@ -573,7 +610,7 @@ mod tests {
         let path = "src/index.ts";
         fixture.put(path, "export const value = 1;\r\n");
         fs::set_permissions(fixture.0.join(path), fs::Permissions::from_mode(0o755)).unwrap();
-        let first = read(&fixture.0, path).unwrap();
+        let first = read(Root::fixture(&fixture.0), path).unwrap();
         assert_eq!(first.text, "export const value = 1;\r\n");
         let saved = "export const value = '한글';\r\n";
         let version = save(&fixture.0, path, &first.version, saved).unwrap();
@@ -582,7 +619,10 @@ mod tests {
             fs::metadata(fixture.0.join(path)).unwrap().mode() & 0o777,
             0o755
         );
-        assert_eq!(read(&fixture.0, path).unwrap().version, version);
+        assert_eq!(
+            read(Root::fixture(&fixture.0), path).unwrap().version,
+            version
+        );
         assert_eq!(fs::read_dir(fixture.0.join("src")).unwrap().count(), 1);
         assert_eq!(
             save(&fixture.0, path, &version, "")
@@ -622,14 +662,17 @@ mod tests {
             "invalid-utf8",
             "large.txt",
         ] {
-            assert!(read(&fixture.0, path).is_err(), "read {path}");
+            assert!(
+                read(Root::fixture(&fixture.0), path).is_err(),
+                "read {path}"
+            );
             assert!(
                 save(&fixture.0, path, "", "replacement").is_err(),
                 "save {path}"
             );
         }
-        assert!(list(&fixture.0, "linked-dir").is_err());
-        let listing = list(&fixture.0, "").unwrap();
+        assert!(list(Root::fixture(&fixture.0), "linked-dir").is_err());
+        let listing = list(Root::fixture(&fixture.0), "").unwrap();
         assert_eq!(
             listing
                 .entries
@@ -649,14 +692,14 @@ mod tests {
         let fixture = Fixture::new();
         let path = "file.txt";
         fixture.put(path, "base");
-        let version = read(&fixture.0, path).unwrap().version;
+        let version = read(Root::fixture(&fixture.0), path).unwrap().version;
         fixture.put(path, "peer");
         assert_eq!(
             save(&fixture.0, path, &version, "draft").unwrap_err().code,
             "conflict"
         );
         assert_eq!(fs::read_to_string(fixture.0.join(path)).unwrap(), "peer");
-        let current = read(&fixture.0, path).unwrap().version;
+        let current = read(Root::fixture(&fixture.0), path).unwrap().version;
         fixture.put("replacement.txt", "peer");
         fs::rename(fixture.0.join("replacement.txt"), fixture.0.join(path)).unwrap();
         assert_eq!(
@@ -676,18 +719,22 @@ mod tests {
         let fixture = Fixture::new();
         let path = "file.txt";
         fixture.put(path, "base");
-        let version = read(&fixture.0, path).unwrap().version;
-        let error = save_inner(&fixture.0, path, &version, "draft", || {
+        let version = read(Root::fixture(&fixture.0), path).unwrap().version;
+        let error = save_inner(Root::fixture(&fixture.0), path, &version, "draft", || {
             fixture.put(path, "peer")
         })
         .unwrap_err();
         assert_eq!(error.code, "conflict");
         assert_eq!(fs::read_to_string(fixture.0.join(path)).unwrap(), "peer");
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
-        let version = read(&fixture.0, path).unwrap().version;
-        let error = save_inner(&fixture.0, path, &version, "never installed", || {
-            fs::remove_file(fixture.0.join(path)).unwrap()
-        })
+        let version = read(Root::fixture(&fixture.0), path).unwrap().version;
+        let error = save_inner(
+            Root::fixture(&fixture.0),
+            path,
+            &version,
+            "never installed",
+            || fs::remove_file(fixture.0.join(path)).unwrap(),
+        )
         .unwrap_err();
         assert_eq!(error.code, "missing");
         assert!(!fixture.0.join(path).exists());
@@ -697,12 +744,12 @@ mod tests {
     fn concurrent_requests_from_same_version_can_commit_only_once() {
         let fixture = Fixture::new();
         fixture.put("file.txt", "base");
-        let version = read(&fixture.0, "file.txt").unwrap().version;
+        let version = read(Root::fixture(&fixture.0), "file.txt").unwrap().version;
         let barrier = Barrier::new(2);
         let editor = Editor::default();
         let attempt = |text| {
             barrier.wait();
-            editor.save(&fixture.0, "file.txt", &version, text)
+            editor.save(Root::fixture(&fixture.0), "file.txt", &version, text)
         };
         let (left, right) = std::thread::scope(|scope| {
             let left = scope.spawn(|| attempt("left"));
@@ -726,11 +773,19 @@ mod tests {
         let fixture = Fixture::new();
         fs::create_dir(fixture.0.join("src")).unwrap();
         fixture.put("src/file.txt", "base");
-        let version = read(&fixture.0, "src/file.txt").unwrap().version;
-        let error = save_inner(&fixture.0, "src/file.txt", &version, "draft", || {
-            fs::rename(fixture.0.join("src"), fixture.0.join("moved")).unwrap();
-            fixture.put("moved/file.txt", "external draft");
-        })
+        let version = read(Root::fixture(&fixture.0), "src/file.txt")
+            .unwrap()
+            .version;
+        let error = save_inner(
+            Root::fixture(&fixture.0),
+            "src/file.txt",
+            &version,
+            "draft",
+            || {
+                fs::rename(fixture.0.join("src"), fixture.0.join("moved")).unwrap();
+                fixture.put("moved/file.txt", "external draft");
+            },
+        )
         .unwrap_err();
         assert_eq!(error.code, "recovery");
         let recovery = error.message.split_once(" · ").unwrap().1;

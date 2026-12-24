@@ -1,8 +1,10 @@
+use crate::workspace::Worktree;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     io,
-    os::fd::RawFd,
+    os::{fd::RawFd, unix::fs::PermissionsExt},
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -10,56 +12,151 @@ use std::{
 use tauri::ipc::Response;
 
 #[derive(Default)]
-pub struct TerminalSlot {
+pub struct Terminals {
     next_id: u32,
-    active: Option<(u32, Pty)>,
+    sessions: HashMap<String, Session>,
     shutting_down: bool,
 }
 
-#[derive(Serialize)]
-pub struct Opened {
+struct Session {
     id: u32,
-    cwd: PathBuf,
+    tree: Worktree,
+    pty: Pty,
 }
 
-impl TerminalSlot {
-    pub fn open(&mut self, cwd: PathBuf, cols: u16, rows: u16) -> Result<Opened, String> {
-        if self.shutting_down {
-            return Err("앱을 종료하는 중입니다.".into());
-        }
-        if self.active.is_some() {
-            return Err("이미 열려 있는 터미널을 먼저 닫아 주세요.".into());
-        }
-        let pty = Pty::spawn(&cwd, grid(cols, rows)?)?;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.active = Some((self.next_id, pty));
-        Ok(Opened {
-            id: self.next_id,
-            cwd,
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Idle,
+    Running,
+    Exited,
+    Unknown,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    id: u32,
+    state: Status,
+}
+
+impl Session {
+    fn opened(&mut self) -> Opened {
+        let state = match self.pty.child.try_wait() {
+            Ok(Some(_)) => Status::Exited,
+            Ok(None) => Status::Running,
+            Err(_) => Status::Unknown,
+        };
+        Opened { id: self.id, state }
+    }
+}
+
+impl Terminals {
+    pub fn status(&mut self, worktree_id: &str) -> Status {
+        self.sessions
+            .get_mut(worktree_id)
+            .map_or(Status::Idle, |session| session.opened().state)
+    }
+
+    pub fn has_unavailable_session(&mut self, rooms: &[crate::workspace::Room]) -> bool {
+        self.sessions.iter_mut().any(|(id, session)| {
+            !rooms.iter().any(|room| &room.id == id)
+                && matches!(session.opened().state, Status::Running | Status::Unknown)
         })
     }
 
-    pub fn read(&mut self, id: u32) -> Result<Response, String> {
+    pub fn attach(&mut self, tree: &Worktree) -> Result<Option<Opened>, String> {
+        tree.verify()?;
+        Ok(self.sessions.get_mut(&tree.id).map(Session::opened))
+    }
+
+    pub fn start(
+        &mut self,
+        tree: Worktree,
+        previous_id: Option<u32>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Opened, String> {
+        self.start_with(tree, previous_id, cols, rows, codex_command)
+    }
+
+    fn start_with(
+        &mut self,
+        tree: Worktree,
+        previous_id: Option<u32>,
+        cols: u16,
+        rows: u16,
+        command: impl FnOnce(&Path) -> Result<CommandBuilder, String>,
+    ) -> Result<Opened, String> {
+        if self.shutting_down {
+            return Err("앱을 종료하는 중입니다.".into());
+        }
+        tree.verify()?;
+        if let Some(session) = self.sessions.get_mut(&tree.id) {
+            let opened = session.opened();
+            if previous_id != Some(opened.id) || !matches!(opened.state, Status::Exited) {
+                return Ok(opened);
+            }
+        }
+        if self.sessions.iter_mut().any(|(id, session)| {
+            id != &tree.id
+                && tree.same_checkout(&session.tree)
+                && !matches!(session.opened().state, Status::Exited)
+        }) {
+            return Err("이 워크트리의 기존 Codex 세션이 이전 경로에 남아 있습니다. 경로를 복원하거나 앱을 종료해 세션을 정리해 주세요.".into());
+        }
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or("새 터미널 식별자를 만들 수 없습니다.")?;
+        let size = grid(cols, rows)?;
+        let command = command(&tree.path)?;
+        tree.verify()?;
+        let pty = Pty::spawn(command, &tree.path, size)?;
+        tree.verify()?;
+        self.next_id = next_id;
+        let mut session = Session {
+            id: next_id,
+            pty,
+            tree,
+        };
+        let opened = session.opened();
+        self.sessions.insert(session.tree.id.clone(), session);
+        Ok(opened)
+    }
+
+    pub fn read(&mut self, worktree_id: &str, id: u32) -> Result<Response, String> {
+        self.packet(worktree_id, id).map(Response::new)
+    }
+
+    fn packet(&mut self, worktree_id: &str, id: u32) -> Result<Vec<u8>, String> {
         let mut packet = vec![0; 1 + 32 * 1024];
-        let pty = self.get(id)?;
+        let pty = self.get(worktree_id, id)?;
         let length = pty.read(&mut packet[1..]).map_err(terminal_error)?;
         if length == 0 && pty.child.try_wait().map_err(terminal_error)?.is_some() {
-            self.active.take();
             packet[0] = 1;
         }
         packet.truncate(1 + length);
-        Ok(Response::new(packet))
+        Ok(packet)
     }
 
-    pub fn write(&mut self, id: u32, bytes: &[u8]) -> Result<usize, String> {
+    pub fn write(&mut self, worktree_id: &str, id: u32, bytes: &[u8]) -> Result<usize, String> {
         if bytes.len() > 8192 {
             return Err("터미널 입력이 너무 큽니다.".into());
         }
-        self.get(id)?.write(bytes).map_err(terminal_error)
+        self.get(worktree_id, id)?
+            .write(bytes)
+            .map_err(terminal_error)
     }
 
-    pub fn resize(&mut self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
-        self.get(id)?
+    pub fn resize(
+        &mut self,
+        worktree_id: &str,
+        id: u32,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), String> {
+        self.get(worktree_id, id)?
             .master
             .as_ref()
             .unwrap()
@@ -67,28 +164,60 @@ impl TerminalSlot {
             .map_err(terminal_error)
     }
 
-    pub fn close(&mut self, id: u32) {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|(current, _)| *current == id)
-        {
-            self.active.take();
-        }
-    }
-
     pub fn shutdown(&mut self) {
         self.shutting_down = true;
-        self.active.take();
+        self.sessions.clear();
     }
 
-    fn get(&mut self, id: u32) -> Result<&mut Pty, String> {
-        self.active
-            .as_mut()
-            .filter(|(current, _)| *current == id)
-            .map(|(_, pty)| pty)
-            .ok_or_else(|| "터미널이 닫혔습니다.".into())
+    fn get(&mut self, worktree_id: &str, id: u32) -> Result<&mut Pty, String> {
+        let session = self
+            .sessions
+            .get_mut(worktree_id)
+            .filter(|session| session.id == id)
+            .ok_or("이 워크트리에 해당 터미널이 열려 있지 않습니다.")?;
+        session.tree.verify()?;
+        Ok(&mut session.pty)
     }
+}
+
+fn codex_command(cwd: &Path) -> Result<CommandBuilder, String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut paths: Vec<_> = std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .filter(|path| path.is_absolute())
+        .collect();
+    paths.extend(home.iter().flat_map(|home| {
+        [
+            home.join(".local/bin"),
+            home.join(".codex/bin"),
+            home.join(".volta/bin"),
+        ]
+    }));
+    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    command_from_paths(cwd, &paths)
+}
+
+fn command_from_paths(cwd: &Path, paths: &[PathBuf]) -> Result<CommandBuilder, String> {
+    let executable = find_codex(paths).ok_or(
+        "Codex CLI를 찾을 수 없습니다. Codex CLI를 설치한 뒤 다시 시작 버튼을 눌러 주세요.",
+    )?;
+    let mut command = CommandBuilder::new(executable);
+    command.arg("--cd");
+    command.arg(cwd);
+    command.env("PATH", std::env::join_paths(paths).map_err(terminal_error)?);
+    Ok(command)
+}
+
+fn find_codex(paths: &[PathBuf]) -> Option<PathBuf> {
+    paths
+        .iter()
+        .filter(|path| path.is_absolute())
+        .find_map(|path| {
+            let executable = path.join("codex");
+            let metadata = executable.metadata().ok()?;
+            (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(executable)
+        })
 }
 
 fn grid(cols: u16, rows: u16) -> Result<PtySize, String> {
@@ -114,7 +243,7 @@ struct Pty {
 }
 
 impl Pty {
-    fn spawn(cwd: &Path, size: PtySize) -> Result<Self, String> {
+    fn spawn(mut command: CommandBuilder, cwd: &Path, size: PtySize) -> Result<Self, String> {
         let pair = native_pty_system().openpty(size).map_err(terminal_error)?;
         let fd = pair
             .master
@@ -133,23 +262,27 @@ impl Pty {
             return Err(terminal_error(io::Error::last_os_error()));
         }
 
-        let mut shell = CommandBuilder::new("/bin/zsh");
-        shell.args(["-f", "-i"]);
-        shell.cwd(cwd);
-        shell.env("TERM", "xterm-256color");
-        shell.env("COLORTERM", "truecolor");
+        command.cwd(cwd);
+        command.env("PWD", cwd);
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
         if ["LANG", "LC_ALL", "LC_CTYPE"]
             .into_iter()
             .all(|key| std::env::var_os(key).is_none())
         {
-            shell.env("LANG", "en_US.UTF-8");
+            command.env("LANG", "en_US.UTF-8");
         }
-        for (key, _) in
-            std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("ORCA_"))
-        {
-            shell.env_remove(key);
+        for (key, _) in std::env::vars_os().filter(|(key, _)| {
+            let key = key.to_string_lossy();
+            key.starts_with("ORCA_")
+                || matches!(
+                    key.as_ref(),
+                    "CODEX_CI" | "CODEX_SESSION_ID" | "CODEX_THREAD_ID" | "CODEX_TOOL_CALL_ID"
+                )
+        }) {
+            command.env_remove(key);
         }
-        let child = pair.slave.spawn_command(shell).map_err(terminal_error)?;
+        let child = pair.slave.spawn_command(command).map_err(terminal_error)?;
         Ok(Self {
             master: Some(pair.master),
             child,
@@ -240,7 +373,9 @@ mod tests {
 
     #[test]
     fn shell_is_interactive_respects_cwd_and_is_reaped_on_close() {
-        let pty = Pty::spawn(Path::new("/private/tmp"), grid(80, 24).unwrap()).unwrap();
+        let mut shell = CommandBuilder::new("/bin/zsh");
+        shell.args(["-f", "-i"]);
+        let pty = Pty::spawn(shell, Path::new("/private/tmp"), grid(80, 24).unwrap()).unwrap();
         let pid = pty.child.process_id().unwrap() as libc::pid_t;
         pty.master
             .as_ref()
@@ -254,5 +389,140 @@ mod tests {
         // SAFETY: signal 0 only reports whether the PID exists.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    }
+    fn wait_for_packet(
+        terminals: &mut Terminals,
+        room: &str,
+        id: u32,
+        marker: Option<&str>,
+    ) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut captured = Vec::new();
+        while Instant::now() < deadline {
+            let packet = terminals.packet(room, id).unwrap();
+            captured.extend_from_slice(&packet[1..]);
+            let matches = marker.map_or(packet[0] == 1, |needle| {
+                String::from_utf8_lossy(&captured).contains(needle)
+            });
+            if matches {
+                return String::from_utf8(captured).unwrap();
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!(
+            "expected {marker:?}, got {}",
+            String::from_utf8_lossy(&captured)
+        );
+    }
+
+    #[test]
+    fn codex_pty_lifecycle_is_local_interactive_and_isolated_by_worktree() {
+        use crate::workspace::tests::Fixture;
+        use std::fs;
+
+        let f = Fixture::new(true);
+        let room = f.register();
+        let workspace = f.workspace();
+        let second = workspace.create(&room.id, "second").unwrap();
+        let bin = f.dir.path().join("test bin");
+        fs::create_dir(&bin).unwrap();
+        let mut terminals = Terminals::default();
+        let launch = |cwd: &Path| command_from_paths(cwd, std::slice::from_ref(&bin));
+        let resolve = |id: &str| workspace.resolve(id).unwrap();
+        assert!(terminals.attach(&resolve(&room.id)).unwrap().is_none());
+        assert!(terminals
+            .start_with(resolve(&room.id), None, 80, 24, launch)
+            .is_err());
+        assert!(matches!(terminals.status(&room.id), Status::Idle));
+
+        let codex = bin.join("codex");
+        fs::write(
+            &codex,
+            r#"#!/bin/sh
+test -t 0 && test -t 1 && test "$#" = 2 && test "$1" = --cd && test "$2" = "$(pwd -P)" || exit 42
+test -z "$ORCA_CLI_COMMAND" || exit 43
+printf 'waiting done cwd=%s
+' "$(pwd -P)"
+while IFS= read -r line; do
+  case "$line" in
+    exit) printf 'last-output
+'; exit 0 ;;
+    size) /bin/stty size ;;
+    *) printf 'answer=%s
+' "$line" ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        assert!(terminals
+            .start_with(resolve(&room.id), None, 80, 24, launch)
+            .is_err());
+        fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let one = terminals
+            .start_with(resolve(&room.id), None, 80, 24, launch)
+            .unwrap();
+        let two = terminals
+            .start_with(resolve(&second.id), None, 80, 24, launch)
+            .unwrap();
+        assert_ne!(one.id, two.id);
+        wait_for_packet(
+            &mut terminals,
+            &room.id,
+            one.id,
+            Some(room.path.to_str().unwrap()),
+        );
+        wait_for_packet(
+            &mut terminals,
+            &second.id,
+            two.id,
+            Some(second.path.to_str().unwrap()),
+        );
+        assert!(matches!(terminals.status(&room.id), Status::Running));
+        let attached = terminals.attach(&resolve(&room.id)).unwrap().unwrap();
+        assert_eq!(one.id, attached.id);
+        assert_eq!(
+            one.id,
+            terminals
+                .start_with(resolve(&room.id), None, 80, 24, |_| panic!(
+                    "duplicate spawn"
+                ))
+                .unwrap()
+                .id
+        );
+        assert!(terminals.write(&second.id, one.id, b"exit\r").is_err());
+
+        terminals.resize(&room.id, one.id, 73, 19).unwrap();
+        terminals.write(&room.id, one.id, b"size\r").unwrap();
+        wait_for_packet(&mut terminals, &room.id, one.id, Some("19 73"));
+        terminals.write(&second.id, two.id, b"parallel\r").unwrap();
+        wait_for_packet(&mut terminals, &second.id, two.id, Some("answer=parallel"));
+        terminals.write(&room.id, one.id, b"exit\r").unwrap();
+        assert!(wait_for_packet(&mut terminals, &room.id, one.id, None).contains("last-output"));
+        assert!(matches!(terminals.status(&room.id), Status::Exited));
+        assert!(matches!(terminals.status(&second.id), Status::Running));
+        assert_eq!(
+            one.id,
+            terminals
+                .start_with(resolve(&room.id), None, 80, 24, |_| panic!("stale start"))
+                .unwrap()
+                .id
+        );
+        let restarted = terminals
+            .start_with(resolve(&room.id), Some(one.id), 80, 24, launch)
+            .unwrap();
+        assert_ne!(restarted.id, one.id);
+        assert!(terminals.write(&room.id, one.id, b"stale\r").is_err());
+
+        let renamed = second.path.with_file_name("unavailable");
+        fs::rename(&second.path, renamed).unwrap();
+        assert!(terminals.packet(&second.id, two.id).is_err());
+        assert!(terminals.write(&second.id, two.id, b"exit\r").is_err());
+        assert!(terminals.resize(&second.id, two.id, 70, 20).is_err());
+        terminals.shutdown();
+        assert!(terminals
+            .start_with(resolve(&room.id), None, 80, 24, |_| panic!("shutdown"))
+            .is_err());
     }
 }

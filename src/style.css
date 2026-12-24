@@ -222,7 +222,7 @@ kbd {
 .terminal-header p { margin: 0; color: #ced8ca; font: 11px Menlo, monospace; overflow-wrap: anywhere; }
 .terminal-header button { flex: none; }
 .terminal-actions { display: flex; gap: 8px; align-items: center; }
-#terminal-files {
+#terminal-files, #terminal-create {
   min-height: 34px;
   padding: 0 12px;
   border: 1px solid #90a390;
@@ -231,7 +231,7 @@ kbd {
   color: #f4ecdd;
   font-size: 12px;
 }
-#terminal-files:hover:not(:disabled) { background: #3a5748; }
+#terminal-files:hover:not(:disabled), #terminal-create:hover:not(:disabled) { background: #3a5748; }
 .terminal-toolbar { padding: 7px 20px; min-height: 43px; display: flex; align-items: center; gap: 12px; }
 .terminal-toolbar p { color: #c3cec0; font-size: 12px; margin: 0; }
 .terminal-toolbar button {
@@ -259,3 +259,41 @@ kbd {
   .legend { gap: 5px 7px; }
   .room-sign { font-size: 11px; max-width: 30%; }
 }
+
+#register, #create-dialog button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid #cbd0c2;
+  border-radius: 8px;
+  background: #faf7ee;
+  color: #314d3c;
+  font-weight: 650;
+}
+#register:hover:not(:disabled), #create-dialog button:hover:not(:disabled) { background: #e7ebde; }
+.notice { white-space: pre-line; max-height: 28%; overflow: auto; overflow-wrap: anywhere; }
+.terminal-actions { flex-wrap: wrap; justify-content: end; }
+.terminal-screen { height: 100%; }
+#create-dialog {
+  width: min(420px, calc(100vw - 48px));
+  padding: 23px;
+  border: 1px solid #cbd0c2;
+  border-radius: 12px;
+  background: #faf7ee;
+  color: #233a2e;
+  box-shadow: 0 22px 55px #14261b55;
+}
+#create-dialog::backdrop { background: #172b226b; }
+#create-form { display: grid; gap: 10px; }
+#create-form h2 { margin: 0; font-size: 21px; }
+#create-form p { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
+#create-form label { margin-top: 7px; font-size: 13px; font-weight: 650; }
+#create-form input {
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid #a1afa0;
+  border-radius: 6px;
+  background: #fffdf6;
+  font: inherit;
+}
+#create-error { color: #854431; }
+.create-actions { display: flex; justify-content: end; gap: 8px; }

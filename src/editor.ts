@@ -179,6 +179,14 @@ export class WorktreeEditor {
     }, 6000);
   }
 
+  verify(worktreeIds: ReadonlySet<string>) {
+    if (!this.room || worktreeIds.has(this.room.id)) return;
+    const message = "워크트리 경로 또는 Git 정보가 변경되었습니다.";
+    if (this.buffer) this.conflict ||= message + " 열린 버퍼를 보존했습니다.";
+    else this.info = message;
+    this.render();
+  }
+
   private get<T extends HTMLElement = HTMLElement>(id: string) {
     return this.dialog.querySelector<T>(`#${id}`)!;
   }
