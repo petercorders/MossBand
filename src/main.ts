@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
-import { ActivityWatch, describeActivity, type Report } from "./activity";
+import { ActivityWatch, describeActivity, isResting, type Report } from "./activity";
 import { errorText, isSeated, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
 import { workSlot } from "./commons";
 import { parseReservations, reserveSeats } from "./seats";
@@ -113,8 +113,8 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
 }, openCreate, () => void update());
 
 const activity = new ActivityWatch(
-  (worktreeId) => invoke<Report | null>("terminal_activity", { worktreeId }),
-  () => renderSelection(),
+  () => invoke<Record<string, Report | null>>("terminal_activity"),
+  renderActivity,
   () => document.hidden,
 );
 
@@ -138,7 +138,6 @@ function clearSelection(restoreFocus = false) {
   selectedId = undefined;
   scene?.stopFollowing();
   bubble.hidden = true;
-  activity.watch(undefined);
   if (restoreFocus) restoreDeskFocus(section?.desk);
 }
 
@@ -153,7 +152,6 @@ function renderSelection() {
     button?.setAttribute("aria-expanded", "false");
     if (bubble.contains(document.activeElement)) (gridFallback ? picker : map).focus({ preventScroll: true });
     bubble.hidden = true;
-    activity.watch(undefined);
     return;
   }
 
@@ -166,7 +164,6 @@ function renderSelection() {
     button.setAttribute("aria-expanded", "false");
     if (bubble.contains(document.activeElement)) picker.focus({ preventScroll: true });
     bubble.hidden = true;
-    activity.watch(undefined);
     return;
   }
   const state = states[section.desk.state];
@@ -177,7 +174,7 @@ function renderSelection() {
   robotPlace.title = section.room.path;
   setText(robotStatus, `${section.desk.agent} · ${state.label}`);
   const started = section.desk.state !== "idle";
-  const work = describeActivity(activity.watch(started ? section.room.id : undefined), section.desk.state);
+  const work = describeActivity(activity.activity(section.room.id), section.desk.state);
   robotTask.hidden = !started;
   setText(robotTaskText, work.text);
   robotTask.title = work.hint;
@@ -357,9 +354,17 @@ function renderWaiting() {
   }
 }
 
+// The bubble and the forest read the same answer, so they never disagree about a session.
+function renderActivity() {
+  for (const { room, desk } of sections) desk.resting = isResting(room.state, activity.answered(room.id));
+  renderMap();
+  renderSelection();
+}
+
 function renderSnapshot(data: Snapshot) {
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
   const wasSeated = !!findSection(locationId)?.slot;
+  activity.watch(data.rooms.filter(({ state }) => state === "running").map(({ id }) => id));
   reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
   try {
     const saved = JSON.stringify(reservations);
@@ -382,7 +387,10 @@ function renderSnapshot(data: Snapshot) {
   sections = ordered.map(({ room, slot }) => ({
     room,
     slot,
-    desk: { id: room.id, title: room.branch, agent: "Codex", state: room.state },
+    desk: {
+      id: room.id, title: room.branch, agent: "Codex", state: room.state,
+      resting: isResting(room.state, activity.answered(room.id)),
+    },
   }));
   sectionsById = new Map(sections.map((section) => [section.room.id, section]));
   const located = locationId;
@@ -551,7 +559,10 @@ refresh.addEventListener("click", () => {
 });
 document.addEventListener("visibilitychange", () => {
   window.clearTimeout(refreshTimer);
-  if (!document.hidden) void update();
+  if (!document.hidden) {
+    activity.refresh();
+    void update();
+  }
 });
 
 renderMap();

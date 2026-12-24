@@ -3,7 +3,10 @@ mod editor;
 mod terminal;
 mod workspace;
 
-use std::sync::{Mutex, MutexGuard};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard},
+};
 use tauri::{
     ipc::Response,
     menu::{Menu, MenuItemBuilder, MenuItemKind},
@@ -186,9 +189,8 @@ fn terminal_read(office: State<Office>, worktree_id: String, id: u32) -> Result<
 #[tauri::command]
 fn terminal_activity(
     office: State<Office>,
-    worktree_id: String,
-) -> Result<Option<activity::Report>, String> {
-    Ok(office.terminal()?.activity(&worktree_id))
+) -> Result<HashMap<String, Option<activity::Report>>, String> {
+    Ok(office.terminal()?.activity())
 }
 
 #[tauri::command]

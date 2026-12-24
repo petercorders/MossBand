@@ -14,6 +14,8 @@ export interface Desk {
   title: string;
   agent: string;
   state: SessionState;
+  // The process ended, or it runs on after its answer was finished.
+  resting: boolean;
 }
 
 export interface Room {

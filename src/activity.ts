@@ -38,49 +38,80 @@ export function describeActivity(activity: Activity, state: SessionState) {
   };
 }
 
-// Follows the one resident whose bubble is open, with one request at a time.
+// Only a finished answer or an ended process is a reason to rest. An interrupted, silent or
+// unknown turn is not, and neither is a process that could not be checked.
+export function isResting(state: SessionState, answered: boolean) {
+  return state === "exited" || (state === "running" && answered);
+}
+
+interface Watched {
+  activity: Activity;
+  answered: boolean;
+}
+
+// Follows every running session, with one request at a time for all of them.
 export class ActivityWatch {
-  private id?: string;
-  private activity: Activity = "checking";
+  private watched = new Map<string, Watched>();
   private asking = false;
+  private again = false;
   private timer?: ReturnType<typeof setTimeout>;
 
-  private readonly ask: (id: string) => Promise<Report | null>;
+  private readonly ask: () => Promise<Record<string, Report | null>>;
   private readonly changed: () => void;
   private readonly paused: () => boolean;
   private readonly interval: number;
 
-  constructor(ask: (id: string) => Promise<Report | null>, changed: () => void, paused: () => boolean, interval = 1000) {
+  constructor(ask: () => Promise<Record<string, Report | null>>, changed: () => void, paused: () => boolean, interval = 1000) {
     this.ask = ask;
     this.changed = changed;
     this.paused = paused;
     this.interval = interval;
   }
 
-  // Returns what is known now. Another resident never sees the previous one's activity.
-  watch(id: string | undefined): Activity {
-    if (id !== this.id) {
-      this.id = id;
-      this.activity = "checking";
-      clearTimeout(this.timer);
-      if (id !== undefined) void this.poll();
-    }
-    return this.activity;
+  // A session that is left out is forgotten, so its successor in the same worktree starts unknown.
+  watch(ids: string[]) {
+    const known = this.watched;
+    this.watched = new Map(ids.map((id) => [id, known.get(id) ?? { activity: "checking", answered: false }]));
+    if (ids.some((id) => !known.has(id))) this.refresh();
+  }
+
+  activity(id: string): Activity {
+    const entry = this.watched.get(id);
+    return entry ? entry.activity : "checking";
+  }
+
+  // The last confirmed answer to whether the turn ended normally. A failed read does not change it.
+  answered(id: string) {
+    return this.watched.get(id)?.answered ?? false;
+  }
+
+  refresh() {
+    if (this.asking) this.again = true;
+    else void this.poll();
   }
 
   private async poll() {
-    const id = this.id;
-    if (id === undefined || this.asking) return;
+    clearTimeout(this.timer);
+    if (!this.watched.size) return;
     if (!this.paused()) {
+      const asked = [...this.watched];
       this.asking = true;
-      const activity = await this.ask(id).catch(() => "failed" as const);
+      const reports = await this.ask().catch(() => undefined);
       this.asking = false;
-      if (this.id !== id) return void this.poll();
-      const changed = activity !== this.activity;
-      this.activity = activity;
+      let changed = false;
+      for (const [id, entry] of asked) {
+        // The session may have ended, or another one may have taken its place, since the question.
+        if (this.watched.get(id) !== entry) continue;
+        const activity = reports ? reports[id] ?? null : "failed";
+        changed ||= activity !== entry.activity;
+        entry.activity = activity;
+        if (reports) entry.answered = activity === "done";
+      }
       if (changed) this.changed();
-      // The bubble may have closed or moved on while it was drawn again.
-      if (this.id !== id) return;
+      if (this.again) {
+        this.again = false;
+        return void this.poll();
+      }
     }
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.poll(), this.interval);

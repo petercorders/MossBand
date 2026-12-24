@@ -135,8 +135,13 @@ impl Terminals {
         Ok(opened)
     }
 
-    pub fn activity(&self, worktree_id: &str) -> Option<Report> {
-        self.sessions.get(worktree_id)?.activity.as_ref()?.report()
+    /// One fixed name for every PTY, or nothing where no signal can arrive.
+    pub fn activity(&self) -> HashMap<String, Option<Report>> {
+        let report = |session: &Session| session.activity.as_ref()?.report();
+        self.sessions
+            .iter()
+            .map(|(id, session)| (id.clone(), report(session)))
+            .collect()
     }
 
     pub fn read(&mut self, worktree_id: &str, id: u32) -> Result<Response, String> {
@@ -430,7 +435,7 @@ mod tests {
     }
 
     fn shown(terminals: &Terminals, room: &str) -> serde_json::Value {
-        serde_json::to_value(terminals.activity(room).unwrap()).unwrap()
+        serde_json::to_value(terminals.activity()[room]).unwrap()
     }
 
     fn wait_until(terminals: &Terminals, room: &str, activity: &str) {
@@ -559,6 +564,17 @@ done
         deliver(&first, event("Stop", "2", "", ""));
         wait_until(&terminals, &room.id, "done");
         assert_eq!(shown(&terminals, &second.id), "read");
+        // The answer ended, not the process: the same PTY takes the next request.
+        assert!(matches!(terminals.status(&room.id), Status::Running));
+        deliver(&first, event("UserPromptSubmit", "4", "", "hunter2"));
+        deliver(&first, event("Stop", "2", "", ""));
+        wait_until(&terminals, &room.id, "request");
+        assert_eq!(
+            one.id,
+            terminals.attach(&resolve(&room.id)).unwrap().unwrap().id
+        );
+        deliver(&first, event("Stop", "4", "", ""));
+        wait_until(&terminals, &room.id, "done");
 
         terminals.write(&room.id, one.id, b"exit\r").unwrap();
         assert!(wait_for_packet(&mut terminals, &room.id, one.id, None).contains("last-output"));

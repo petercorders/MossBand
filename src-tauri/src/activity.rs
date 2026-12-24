@@ -8,6 +8,7 @@
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Read},
     os::unix::net::UnixDatagram,
@@ -160,6 +161,8 @@ struct Tool {
 
 struct Tracker {
     turn: u64,
+    /// Turns that were replaced or interrupted. Nothing that arrives late can bring them back.
+    past: HashSet<u64>,
     state: Report,
     tool: Option<Tool>,
     seen: Instant,
@@ -169,6 +172,7 @@ impl Tracker {
     fn new(now: Instant) -> Self {
         Self {
             turn: 0,
+            past: HashSet::new(),
             state: Report::None,
             tool: None,
             seen: now,
@@ -181,14 +185,26 @@ impl Tracker {
         | Signal::ToolDone { turn, .. }
         | Signal::Stop { turn }
         | Signal::Interrupt { turn }) = signal;
+        if self.past.contains(&turn) {
+            return;
+        }
+        if turn != self.turn {
+            // Codex can also start a turn by itself. Its first tool confirms new work, but only
+            // once the turn before it has ended.
+            let ended = matches!(self.state, Report::Done | Report::Interrupted);
+            match signal {
+                Signal::Prompt { .. } => {}
+                Signal::Tool { .. } if ended => {}
+                _ => return,
+            }
+            self.past.insert(self.turn);
+            self.turn = turn;
+        }
         match signal {
             Signal::Prompt { .. } => {
-                self.turn = turn;
                 self.state = Report::Request;
                 self.tool = None;
             }
-            // A late event of an earlier turn says nothing about the current one.
-            _ if turn != self.turn || self.state == Report::None => return,
             Signal::Tool { id, step, .. } => {
                 self.state = Report::Working;
                 self.tool = Some(Tool {
@@ -209,6 +225,7 @@ impl Tracker {
             Signal::Interrupt { .. } => {
                 self.state = Report::Interrupted;
                 self.tool = None;
+                self.past.insert(turn);
             }
         }
         self.seen = now;
@@ -488,6 +505,45 @@ pub mod tests {
     }
 
     #[test]
+    fn only_the_stop_of_the_current_turn_means_a_finished_answer() {
+        let now = Instant::now();
+        let mut tracker = Tracker::new(now);
+        let mut see = |name: &str, turn: &str| {
+            follow(&mut tracker, now, event(name, turn, "a", "npm test"));
+            tracker.report(now)
+        };
+        // Hooks trusted in the middle of a turn never saw its request.
+        assert_eq!(see("Stop", "0"), Report::None);
+        assert_eq!(see("UserPromptSubmit", "1"), Report::Request);
+        assert_eq!(see("Interrupt", "1"), Report::Interrupted);
+        for late in ["Stop", "PostToolUse", "PreToolUse", "UserPromptSubmit"] {
+            assert_eq!(see(late, "1"), Report::Interrupted, "{late}");
+        }
+        assert_eq!(see("Stop", "unknown"), Report::Interrupted);
+
+        // The next request may follow within milliseconds, before the last events of the old turn.
+        assert_eq!(see("UserPromptSubmit", "2"), Report::Request);
+        assert_eq!(see("Stop", "2"), Report::Done);
+        assert_eq!(see("UserPromptSubmit", "3"), Report::Request);
+        for late in ["Stop", "PreToolUse", "UserPromptSubmit", "Interrupt"] {
+            assert_eq!(see(late, "2"), Report::Request, "{late}");
+        }
+        assert_eq!(see("PreToolUse", "unseen"), Report::Request);
+        assert_eq!(see("Stop", "3"), Report::Done);
+        assert_eq!(see("UserPromptSubmit", "2"), Report::Done);
+        assert_eq!(see("PostToolUse", "3"), Report::Done);
+
+        // A stop hook of the user can continue the same turn, and Codex can start one itself.
+        assert_eq!(see("PreToolUse", "3"), Report::Using(Step::Test));
+        assert_eq!(see("Stop", "3"), Report::Done);
+        assert_eq!(see("UserPromptSubmit", "3"), Report::Request);
+        assert_eq!(see("Stop", "3"), Report::Done);
+        assert_eq!(see("PreToolUse", "4"), Report::Using(Step::Test));
+        assert_eq!(see("Stop", "3"), Report::Using(Step::Test));
+        assert_eq!(see("Stop", "4"), Report::Done);
+    }
+
+    #[test]
     fn silence_ends_what_is_shown() {
         let start = Instant::now();
         let after = |seconds| start + Duration::from_secs(seconds);
@@ -495,6 +551,7 @@ pub mod tests {
         follow(&mut t, start, event("UserPromptSubmit", "1", "", ""));
         assert_eq!(t.report(after(179)), Report::Request);
         assert_eq!(t.report(after(180)), Report::Quiet);
+        assert_eq!(t.report(after(90_000)), Report::Quiet);
 
         follow(&mut t, start, event("PreToolUse", "1", "a", "npm test"));
         assert_eq!(t.report(after(599)), Report::Using(Step::Test));

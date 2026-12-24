@@ -24,14 +24,16 @@ function seeded(seed) {
 
 // Runs the forest the way the scene does, and hands every step to the check.
 function forest(states, { seed = 1, reduced = false, kind = kindAt, step = 0.05, inView = everywhere } = {}) {
-  const residents = states.map((state, index) => ({ id: `r${index}`, slot: slotAt(index, kind(index)), state }));
+  // "answered" is a process that runs on after its answer was finished.
+  const session = (state) => state === "answered" ? { state: "running", resting: true } : { state, resting: state === "exited" };
+  const residents = states.map((state, index) => ({ id: `r${index}`, slot: slotAt(index, kind(index)), ...session(state) }));
   const grove = new Grove(seeded(seed));
   const world = {
     grove, residents, time: 0,
     at: (index) => grove.position(`r${index}`, world.time, reduced),
     all: () => residents.map(({ id }) => grove.position(id, world.time, reduced)),
     set(index, state) {
-      residents[index] = { ...residents[index], state };
+      residents[index] = { ...residents[index], ...session(state) };
       grove.update(residents, world.time, reduced);
     },
     run(seconds, check = () => {}) {
@@ -203,6 +205,71 @@ test("only a confirmed exit starts a rest, even when a quiet session has run for
   assert.equal(world.at(5).x, logPlace(slot.site, slot.bench).approach.at(-1).x);
 });
 
+test("a finished answer starts the same rest as an exit, and a later exit does not disturb it", () => {
+  const walks = ["exited", "answered"].map((ending) => {
+    const world = forest(Array(8).fill("running"), { seed: 5 });
+    world.run(3);
+    world.set(5, ending);
+    const path = [];
+    world.run(40, (positions) => { path.push(positions[5]); });
+    if (ending === "answered") {
+      assert(world.run(60, (positions) => positions[5].action === "walk" ? "stop" : undefined));
+      const twin = world.at(5);
+      world.set(5, "exited");
+      assert.deepEqual(world.at(5), twin);
+      world.run(0.2);
+      assert.equal(world.at(5).action, "walk");
+      assert.equal(world.grove.walkers.get("r5").goal, undefined);
+    }
+    return path;
+  });
+  assert.deepEqual(walks[1], walks[0]);
+  assert(walks[1].some(({ action }) => action === "rest"));
+});
+
+test("a new request on the same session turns the resident back from where they are", () => {
+  for (let seed = 1; seed <= 8; seed++) {
+    const world = forest(["answered", "running", "answered", "running", "answered"], { seed });
+    world.run(seed * 9.1);
+    world.run(60, (positions) => positions[0].action === "walk" ? "stop" : undefined);
+    world.run(0.6);
+    let last = world.at(0);
+    world.set(0, "running");
+    assert(apart(world.at(0), last) < 1e-9);
+    assert(world.run(60, (positions) => {
+      assertApart(positions);
+      assertGround(positions[0]);
+      assert(apart(positions[0], last) < 0.2, "jumped");
+      last = positions[0];
+      return positions[0].action === "work" ? "stop" : undefined;
+    }));
+    assert(apart(world.at(0), world.residents[0].slot.worker) < 1e-6);
+  }
+});
+
+test("a request right after an answer never makes a resident jump or leaves them resting", () => {
+  for (const pause of [0, 0.05, 0.4, 2]) {
+    const world = forest(Array(8).fill("running"), { kind: () => "haul", seed: 3 });
+    // In the middle of a haul, with the load in their arms.
+    world.run(2);
+    let last = world.at(6);
+    const steady = (positions) => {
+      assertApart(positions);
+      assert(apart(positions[6], last) < 0.2, `jumped ${pause}`);
+      last = positions[6];
+    };
+    for (let turn = 0; turn < 4; turn++) {
+      world.set(6, "answered");
+      world.run(pause, steady);
+      world.set(6, "running");
+      world.run(pause, steady);
+    }
+    world.run(20, steady);
+    assert.equal(world.at(6).action, "work");
+    assert(!world.grove.moving("r6", world.time));
+  }
+});
+
 test("restarting anywhere on a walk turns back from that very spot to the resident's own site", () => {
   for (let seed = 1; seed <= 12; seed++) {
     const world = forest(["exited", "running", "running", "running", "running"], { seed });
@@ -278,10 +345,10 @@ test("exits and restarts in crowded sites always settle without a collision", ()
 });
 
 test("reduced motion holds residents at their own log seat or work spot, also when switched on mid-walk", () => {
-  const states = Array.from({ length: 12 }, (_, index) => index % 3 ? "exited" : "running");
+  const states = Array.from({ length: 12 }, (_, index) => ["running", "exited", "answered"][index % 3]);
   const home = (world, index) => {
-    const { slot, state } = world.residents[index];
-    return (state === "exited" ? logPlace(slot.site, slot.bench) : workPlace(slot)).approach.at(-1);
+    const { slot, resting } = world.residents[index];
+    return (resting ? logPlace(slot.site, slot.bench) : workPlace(slot)).approach.at(-1);
   };
   const still = forest(states, { reduced: true });
   const before = still.all();
@@ -291,6 +358,11 @@ test("reduced motion holds residents at their own log seat or work spot, also wh
   still.set(1, "running");
   assert(apart(still.at(1), home(still, 1)) < 1e-9);
   assert.equal(still.at(1).action, "work");
+  still.set(2, "running");
+  assert(apart(still.at(2), home(still, 2)) < 1e-9);
+  assert.equal(still.at(2).action, "work");
+  still.set(2, "answered");
+  assert.equal(still.at(2).action, "rest");
 
   const world = forest(states, { seed: 8 });
   world.run(90);
@@ -299,7 +371,7 @@ test("reduced motion holds residents at their own log seat or work spot, also wh
   assertApart(world.all());
   world.all().forEach((position, index) => {
     assert(!world.grove.moving(`r${index}`, world.time));
-    if (states[index] === "exited") assert(apart(position, home(world, index)) < 1e-9);
+    if (states[index] !== "running") assert(apart(position, home(world, index)) < 1e-9);
   });
   world.run(120, assertApart);
 });

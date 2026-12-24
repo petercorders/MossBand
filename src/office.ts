@@ -180,7 +180,7 @@ export class OfficeScene {
       this.removeModel(parcel);
       this.parcels.delete(id);
     }
-    this.grove.update(sections.map(({ room: { id }, slot, desk: { state } }) => ({ id, slot, state })),
+    this.grove.update(sections.map(({ room: { id }, slot, desk: { state, resting } }) => ({ id, slot, state, resting })),
       this.time, this.reduced);
     this.layoutParcels = sections.map(({ room }) => this.parcels.get(room.id)!);
     if (previous.some((parcel, index) => this.layoutParcels[index] !== parcel)) {
@@ -383,7 +383,7 @@ export class OfficeScene {
   private positionResidents({ width, height, halfWidth, minTarget }: ViewSize) {
     const steady = this.reduced;
     for (const parcel of this.layoutParcels) {
-      const { residentButton: button, section: { room: { id }, desk: { state }, slot } } = parcel;
+      const { residentButton: button, section: { room: { id }, desk: { state, resting }, slot } } = parcel;
       const position = this.grove.position(id, this.time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
         this.removeModel(parcel);
@@ -395,9 +395,9 @@ export class OfficeScene {
         this.residents.add(parcel.model.group);
       }
       const { model } = parcel;
-      model.pose(position, this.time, this.grove.workStarted(id), steady || state !== "running");
+      model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running");
       const outing = position.action !== "work";
-      const seated = state === "exited" && position.action === "rest";
+      const seated = resting && position.action === "rest";
       button.toggleAttribute("data-outing", outing && !seated);
       button.toggleAttribute("data-log-seat", seated);
       // The worksite already represents an on-duty resident in the tab order.
@@ -429,9 +429,9 @@ export class OfficeScene {
     const reach = this.size.halfWidth + 3;
     const near = this.reduced || !document.hasFocus() ? []
       : this.layoutParcels.filter((parcel) => this.isNear(parcel, reach));
-    const active = ({ section: { room: { id }, desk: { state } } }: Parcel) =>
-      state === "running" || this.grove.moving(id, this.time);
-    const animate = near.some((parcel) => parcel.section.desk.state === "exited" || active(parcel));
+    const active = ({ section: { room: { id }, desk: { state, resting } } }: Parcel) =>
+      (state === "running" && !resting) || this.grove.moving(id, this.time);
+    const animate = near.some((parcel) => parcel.section.desk.resting || active(parcel));
     const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
     if (this.dirty || (animate && elapsed >= frameInterval - 1)) {
       if (animate) {
@@ -493,8 +493,10 @@ export function updateDeskButton(
   button: HTMLButtonElement, { desk, room, slot }: Section, showRoomName = false, resident = false,
 ) {
   const state = states[desk.state];
-  button.title = `${room.name} · ${desk.title} · ${desk.agent} · ${state.label}`;
-  button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${state.label}, ${resident ? "주민" : slot ? "숲 자리" : "워크트리"} 선택`);
+  // The process and its last answer are separate facts, so a rest never reads as an ended process.
+  const facts = desk.resting && desk.state === "running" ? [state.label, "응답 완료"] : [state.label];
+  button.title = [room.name, desk.title, desk.agent, ...facts].join(" · ");
+  button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${facts.join(", ")}, ${resident ? "주민" : slot ? "숲 자리" : "워크트리"} 선택`);
   button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = state.color;
-  button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? room.name : state.label;
+  button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? room.name : facts.join(" · ");
 }

@@ -13,6 +13,7 @@ export interface Resident {
   id: string;
   slot: WorkSlot;
   state: SessionState;
+  resting: boolean;
 }
 
 // Closest that two residents may come, including while one passes in front of a log seat.
@@ -177,18 +178,20 @@ export class Grove {
     for (const id of this.walkers.keys()) if (!ids.has(id)) this.walkers.delete(id);
     this.places = restPlaces(residents.map(({ slot }) => slot.site));
     const open = new Set(this.places.map(({ key }) => key));
-    for (const { id, slot, state } of residents) {
+    for (const { id, slot, state, resting } of residents) {
       const walker = this.walkers.get(id);
       if (!walker || walker.slot.index !== slot.index || walker.slot.kind !== slot.kind) {
-        this.add({ id, slot, state }, time);
+        this.add({ id, slot, state, resting }, time);
         continue;
       }
-      if (state !== walker.state) {
+      // A process that ends after its answer leaves the resident resting as before.
+      if (resting !== walker.resting || (!resting && state !== walker.state)) {
         this.leaveWork(walker, time);
-        walker.state = state;
-        walker.goal = state === "exited" ? "rest" : "work";
+        walker.goal = resting ? "rest" : "work";
         walker.next = time;
       }
+      walker.state = state;
+      walker.resting = resting;
       const last = walker.frames.at(-1)!;
       if (last.place!.kind !== "work" && !open.has(last.place!.key)) {
         // The bench went away with its worksite.
@@ -203,7 +206,7 @@ export class Grove {
   // Reduced motion keeps each resident at their own work spot or log seat.
   settle(time: number) {
     for (const walker of this.walkers.values()) {
-      const place = walker.state === "exited" ? logPlace(walker.slot.site, walker.slot.bench) : walker.work;
+      const place = walker.resting ? logPlace(walker.slot.site, walker.slot.bench) : walker.work;
       if (walker.frames.length > 1 || walker.frames[0].place!.key !== place.key) this.stop(walker, place, time);
       walker.goal = undefined;
       walker.next = time + between(1, 7, this.random());
@@ -214,7 +217,7 @@ export class Grove {
   advance(time: number, inView: (id: string) => boolean) {
     for (const walker of this.walkers.values()) {
       if (walker.goal) this.pursue(walker, time);
-      else if (walker.state === "exited" && time >= walker.next && time >= arrival(walker.frames) &&
+      else if (walker.resting && time >= walker.next && time >= arrival(walker.frames) &&
           (blocksWay(walker.frames.at(-1)!.place!) || inView(walker.id))) this.stroll(walker, time);
     }
     if (time >= this.nextOuting) this.startOuting(time, inView);
@@ -237,7 +240,7 @@ export class Grove {
     const to = frames[leg + 1];
     if (!to) {
       if (from.place!.kind !== "work") return atPlace(from.place!, from);
-      if (walker.state !== "exited") return atWork(walker, time, steady);
+      if (!walker.resting) return atWork(walker, time, steady);
       return { x: from.x, z: from.z, y: 0, face: walker.work.face, action: "stand" };
     }
     if (from.place) return atPlace(from.place, from);
@@ -254,8 +257,8 @@ export class Grove {
     this.stop(walker, work, time);
     const seat = logPlace(resident.slot.site, resident.slot.bench);
     this.walkers.set(resident.id, walker);
-    // A visitor may be using the seat of a resident who appears after their session ended.
-    if (resident.state === "exited" && this.isClear(walker, [{ ...seat.approach.at(-1)!, at: time, place: seat }], time)) {
+    // A visitor may be using the seat of a resident who already rests when they appear.
+    if (resident.resting && this.isClear(walker, [{ ...seat.approach.at(-1)!, at: time, place: seat }], time)) {
       this.stop(walker, seat, time);
     }
   }
@@ -357,8 +360,8 @@ export class Grove {
   private startOuting(time: number, inView: (id: string) => boolean) {
     this.nextOuting = time + 0.5;
     const ready = [...this.walkers.values()].filter((walker) => {
-      const { slot, state, goal, frames, work, id } = walker;
-      return slot.site === 0 && state === "running" && !goal && frames.at(-1)!.place === work &&
+      const { slot, state, resting, goal, frames, work, id } = walker;
+      return slot.site === 0 && state === "running" && !resting && !goal && frames.at(-1)!.place === work &&
         time >= arrival(frames) + 12 && inView(id) && same(atWork(walker, time, false), frames.at(-1)!);
     }).sort((a, b) => a.slot.seat - b.slot.seat);
     const turn = ready.findIndex(({ slot }) => slot.seat > this.lastVisitor);
