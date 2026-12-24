@@ -1,4 +1,5 @@
 mod activity;
+mod attention;
 mod editor;
 mod terminal;
 mod workspace;
@@ -14,7 +15,7 @@ use tauri::{
     Manager, RunEvent, State, WebviewWindowBuilder,
 };
 use tauri_plugin_dialog::DialogExt;
-use terminal::{Opened, Terminals};
+use terminal::{Condition, Opened, Terminals};
 use workspace::Workspace;
 
 #[derive(Default)]
@@ -187,9 +188,7 @@ fn terminal_read(office: State<Office>, worktree_id: String, id: u32) -> Result<
 }
 
 #[tauri::command]
-fn terminal_activity(
-    office: State<Office>,
-) -> Result<HashMap<String, Option<activity::Report>>, String> {
+fn terminal_activity(office: State<Office>) -> Result<HashMap<String, Condition>, String> {
     Ok(office.terminal()?.activity())
 }
 

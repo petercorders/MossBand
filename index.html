@@ -33,6 +33,11 @@
         </div>
       </div>
       <div id="notice" class="notice" role="status" hidden></div>
+      <div id="attention" class="attention" hidden>
+        <button id="attention-toggle" type="button" aria-expanded="false" aria-controls="attention-list"></button>
+        <ul id="attention-list" aria-label="확인이 필요한 주민" hidden></ul>
+      </div>
+      <p id="attention-status" class="visually-hidden" role="status"></p>
       <div id="stage" class="stage">
         <div id="map" class="village-map" tabindex="0" role="region" aria-label="숲 지도">
           <div id="map-track">

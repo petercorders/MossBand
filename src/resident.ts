@@ -2,7 +2,7 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, piece } from "./forest";
 import { departmentColors, type WorkSlot } from "./commons";
-import type { ResidentPosition } from "./motion";
+import { waveSwing, type ResidentPosition } from "./motion";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
@@ -157,7 +157,7 @@ export function buildResident(slot: WorkSlot) {
 
   return {
     group, crown, feet,
-    pose(position: ResidentPosition, time: number, started: number, steady: boolean) {
+    pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false) {
       const { x, y, z, face, action, stride: localStride, carrying } = position;
       const walking = action === "walk";
       const resting = action === "rest";
@@ -204,6 +204,12 @@ export function buildResident(slot: WorkSlot) {
               0.68 - fall * fall * 0.60, 0.86 + fall * 0.57);
           }
         }
+      }
+      if (waving) {
+        // Also on the way back to work, so nobody has to arrive before they are noticed.
+        right.rotation.set(0, 0, 2.5 + (steady ? 0 : waveSwing(time, slot.index) * 0.42));
+        right.scale.y = 1.4;
+        head.rotation.y = 0;
       }
       legs.forEach(({ hip, shin }, index) => {
         const step = index ? stride : -stride;

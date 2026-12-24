@@ -9,6 +9,9 @@ export const states = {
 
 export type SessionState = keyof typeof states;
 
+// Codex stopped until the user approves something or answers a question.
+export type WaitKind = "permission" | "question";
+
 export interface Desk {
   id: string;
   title: string;
@@ -16,6 +19,7 @@ export interface Desk {
   state: SessionState;
   // The process ended, or it runs on after its answer was finished.
   resting: boolean;
+  waiting?: WaitKind;
 }
 
 export interface Room {

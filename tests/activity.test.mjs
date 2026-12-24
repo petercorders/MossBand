@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { ActivityWatch, describeActivity, isResting } from "../src/activity.ts";
+import {
+  ActivityWatch, describeActivity, describeWait, isResting, longestFirst, waitedText,
+} from "../src/activity.ts";
 
 const names = [
   "request", "working", "test", "build", "install", "git", "read", "edit", "command", "plan",
@@ -30,6 +32,11 @@ test("anything unconfirmed or unknown is never quoted or shown as work", () => {
   assert.equal(text("test", "unknown"), "작업 정보 없음");
 });
 
+// A report alone, or a report with a wait.
+const conditions = (reports) => Object.fromEntries(Object.entries(reports).map(([id, value]) =>
+  [id, value && typeof value === "object" ? value : { report: value, waiting: null }]));
+const asks = (kind, seconds, report = "command") => ({ report, waiting: { kind, seconds } });
+
 function backend({ interval = 5 } = {}) {
   const calls = [];
   const state = { paused: false, changes: 0, open: 0, most: 0 };
@@ -41,7 +48,7 @@ function backend({ interval = 5 } = {}) {
   const answer = async (reports) => {
     while (!state.open) await sleep(1);
     if (reports instanceof Error) calls.at(-1).reject(reports);
-    else calls.at(-1).resolve(reports);
+    else calls.at(-1).resolve(conditions(reports));
     await sleep(0);
   };
   return { calls, state, watch, answer };
@@ -128,4 +135,68 @@ test("nothing is asked while hidden, and coming back asks at once, also during a
   const closed = calls.length;
   await sleep(100);
   assert.equal(calls.length, closed);
+});
+
+test("only a confirmed approval or question is a wait, and it ends with the next answer", async () => {
+  const { watch, answer, state } = backend();
+  watch.watch(["a", "b"]);
+  assert.equal(watch.waiting("a"), undefined);
+  await answer({ a: asks("permission", 5), b: "command" });
+  assert.deepEqual(watch.waiting("a"), { kind: "permission", seconds: 5 });
+  assert.equal(watch.waiting("b"), undefined);
+  assert.equal(watch.waiting("other"), undefined);
+  // The time goes on, so the window is told again although nothing else changed.
+  const changes = state.changes;
+  await answer({ a: asks("permission", 65), b: "command" });
+  assert.equal(state.changes, changes + 1);
+  assert.equal(watch.waiting("a").seconds, 65);
+  await answer({ a: "command", b: asks("question", 0) });
+  assert.equal(state.changes, changes + 2);
+  assert.equal(watch.waiting("a"), undefined);
+  assert.equal(watch.waiting("b").kind, "question");
+  for (const wait of [
+    asks("auth", 3), asks("hunter2", 3), asks("toString", 3), asks("permission", -1), asks("permission", null),
+    asks("permission"), asks(undefined, 3), { report: "command" }, { report: "done", waiting: "permission" },
+  ]) {
+    await answer({ a: wait, b: asks("question", 1) });
+    assert.equal(watch.waiting("a"), undefined, JSON.stringify(wait));
+  }
+  watch.watch([]);
+  assert.equal(watch.waiting("b"), undefined);
+});
+
+test("a failed or late answer never keeps or starts a wait", async () => {
+  const { watch, answer } = backend();
+  watch.watch(["a"]);
+  await answer({ a: asks("permission", 5) });
+  await answer(new Error("lost"));
+  assert.equal(watch.waiting("a"), undefined);
+  await answer({ a: asks("permission", 7) });
+  assert.equal(watch.waiting("a").seconds, 7);
+  // The session is replaced while a question about it is on its way.
+  await sleep(10);
+  watch.watch([]);
+  watch.watch(["a"]);
+  await answer({ a: asks("permission", 9) });
+  assert.equal(watch.waiting("a"), undefined);
+  await answer({ a: "none" });
+  assert.equal(watch.waiting("a"), undefined);
+  watch.watch([]);
+});
+
+test("whoever needs the user does not rest until that is over", () => {
+  assert.equal(isResting("running", true, true), false);
+  assert.equal(isResting("running", true, false), true);
+  assert.equal(isResting("running", false, true), false);
+  assert.equal(isResting("exited", false, true), true);
+});
+
+test("who has waited longest comes first, with short fixed words and a readable time", () => {
+  const callers = [["a", 5], ["b", 4000], ["c", 5], ["d", 61]].map(([id, seconds]) => ({ id, seconds }));
+  assert.deepEqual(longestFirst(callers).map(({ id }) => id), ["b", "d", "a", "c"]);
+  assert.equal(callers[0].id, "a");
+  const times = [[0, "방금"], [59, "방금"], [60, "1분째"], [3599, "59분째"], [3600, "1시간째"], [7500, "2시간 5분째"], [90_000, "25시간째"]];
+  for (const [seconds, text] of times) assert.equal(waitedText(seconds), text);
+  assert.deepEqual(describeWait("permission"), { mark: "승인 필요", reason: "승인을 기다리는 중" });
+  assert.deepEqual(describeWait("question"), { mark: "답변 필요", reason: "답변을 기다리는 중" });
 });

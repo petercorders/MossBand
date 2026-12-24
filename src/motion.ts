@@ -5,7 +5,7 @@ import {
 import type { SessionState } from "./model";
 
 export type ResidentPosition = {
-  x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" | "stand";
+  x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" | "stand" | "wave";
   stride?: number; carrying?: boolean;
 };
 
@@ -14,6 +14,14 @@ export interface Resident {
   slot: WorkSlot;
   state: SessionState;
   resting: boolean;
+  waiting?: boolean;
+}
+
+// How far the raised arm swings, from -1 to 1. Residents who wait together have their own pace
+// and take their pauses at different moments.
+export function waveSwing(time: number, index: number) {
+  const phase = (time / (2.6 + (index % 5) * 0.23) + index * 0.618) % 1;
+  return phase < 0.6 ? Math.sin(phase / 0.6 * Math.PI * 6) : 0;
 }
 
 // Closest that two residents may come, including while one passes in front of a log seat.
@@ -131,10 +139,12 @@ function reachOf(frames: Frame[], from: number) {
   return [low, high];
 }
 
-function atWork({ slot, state, frames, work }: Walker, time: number, steady: boolean): ResidentPosition {
+function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: number, steady: boolean): ResidentPosition {
   const { worker, target, origin } = slot;
   const { x, z } = frames.at(-1)!;
   const { face } = work;
+  // Whoever needs the user turns to the front.
+  if (calling) return { x, z, face: 0, y: 0, action: "wave" };
   const phase = time % haulCycle;
   // After a walk, wait for the next pickup instead of joining in the middle of a haul.
   const waiting = time < Math.ceil(arrival(frames) / haulCycle) * haulCycle;
@@ -178,20 +188,21 @@ export class Grove {
     for (const id of this.walkers.keys()) if (!ids.has(id)) this.walkers.delete(id);
     this.places = restPlaces(residents.map(({ slot }) => slot.site));
     const open = new Set(this.places.map(({ key }) => key));
-    for (const { id, slot, state, resting } of residents) {
+    for (const { id, slot, state, resting, waiting = false } of residents) {
       const walker = this.walkers.get(id);
       if (!walker || walker.slot.index !== slot.index || walker.slot.kind !== slot.kind) {
-        this.add({ id, slot, state, resting }, time);
+        this.add({ id, slot, state, resting, waiting }, time);
         continue;
       }
       // A process that ends after its answer leaves the resident resting as before.
-      if (resting !== walker.resting || (!resting && state !== walker.state)) {
+      if (resting !== walker.resting || (!resting && (state !== walker.state || waiting !== walker.waiting))) {
         this.leaveWork(walker, time);
         walker.goal = resting ? "rest" : "work";
         walker.next = time;
       }
       walker.state = state;
       walker.resting = resting;
+      walker.waiting = waiting;
       const last = walker.frames.at(-1)!;
       if (last.place!.kind !== "work" && !open.has(last.place!.key)) {
         // The bench went away with its worksite.
@@ -360,8 +371,8 @@ export class Grove {
   private startOuting(time: number, inView: (id: string) => boolean) {
     this.nextOuting = time + 0.5;
     const ready = [...this.walkers.values()].filter((walker) => {
-      const { slot, state, resting, goal, frames, work, id } = walker;
-      return slot.site === 0 && state === "running" && !resting && !goal && frames.at(-1)!.place === work &&
+      const { slot, state, resting, waiting, goal, frames, work, id } = walker;
+      return slot.site === 0 && state === "running" && !resting && !waiting && !goal && frames.at(-1)!.place === work &&
         time >= arrival(frames) + 12 && inView(id) && same(atWork(walker, time, false), frames.at(-1)!);
     }).sort((a, b) => a.slot.seat - b.slot.seat);
     const turn = ready.findIndex(({ slot }) => slot.seat > this.lastVisitor);

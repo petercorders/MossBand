@@ -1,4 +1,4 @@
-import type { SessionState } from "./model";
+import type { SessionState, WaitKind } from "./model";
 
 // Every sentence the bubble can show. The app receives only one of these names for a PTY's
 // Codex session, never the request, a command or a path.
@@ -39,14 +39,51 @@ export function describeActivity(activity: Activity, state: SessionState) {
 }
 
 // Only a finished answer or an ended process is a reason to rest. An interrupted, silent or
-// unknown turn is not, and neither is a process that could not be checked.
-export function isResting(state: SessionState, answered: boolean) {
-  return state === "exited" || (state === "running" && answered);
+// unknown turn is not, and neither is a process that could not be checked. Whoever needs the
+// user stays at work, also when a question is left after the answer.
+export function isResting(state: SessionState, answered: boolean, waiting = false) {
+  return state === "exited" || (state === "running" && answered && !waiting);
+}
+
+export interface Waiting {
+  kind: WaitKind;
+  seconds: number;
+}
+
+export interface Condition {
+  report: Report | null;
+  waiting: Waiting | null;
+}
+
+const waits: Record<WaitKind, { mark: string; reason: string }> = {
+  permission: { mark: "승인 필요", reason: "승인을 기다리는 중" },
+  question: { mark: "답변 필요", reason: "답변을 기다리는 중" },
+};
+
+export const describeWait = (kind: WaitKind) => waits[kind];
+
+export function waitedText(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return "방금";
+  if (minutes < 60) return `${minutes}분째`;
+  const rest = minutes % 60;
+  return `${Math.floor(minutes / 60)}시간${rest ? ` ${rest}분` : ""}째`;
+}
+
+export function longestFirst<T extends Waiting>(callers: T[]) {
+  return [...callers].sort((a, b) => b.seconds - a.seconds);
+}
+
+// Anything but a known reason and a time is no wait.
+function confirmed(waiting: Waiting | null | undefined): Waiting | undefined {
+  if (!waiting || !Object.hasOwn(waits, waiting.kind) || !Number.isFinite(waiting.seconds) || waiting.seconds < 0) return undefined;
+  return { kind: waiting.kind, seconds: waiting.seconds };
 }
 
 interface Watched {
   activity: Activity;
   answered: boolean;
+  waiting?: Waiting;
 }
 
 // Follows every running session, with one request at a time for all of them.
@@ -56,12 +93,12 @@ export class ActivityWatch {
   private again = false;
   private timer?: ReturnType<typeof setTimeout>;
 
-  private readonly ask: () => Promise<Record<string, Report | null>>;
+  private readonly ask: () => Promise<Record<string, Condition>>;
   private readonly changed: () => void;
   private readonly paused: () => boolean;
   private readonly interval: number;
 
-  constructor(ask: () => Promise<Record<string, Report | null>>, changed: () => void, paused: () => boolean, interval = 1000) {
+  constructor(ask: () => Promise<Record<string, Condition>>, changed: () => void, paused: () => boolean, interval = 1000) {
     this.ask = ask;
     this.changed = changed;
     this.paused = paused;
@@ -85,6 +122,11 @@ export class ActivityWatch {
     return this.watched.get(id)?.answered ?? false;
   }
 
+  // Claimed only by the last answer itself. After a failed read it may be over.
+  waiting(id: string) {
+    return this.watched.get(id)?.waiting;
+  }
+
   refresh() {
     if (this.asking) this.again = true;
     else void this.poll();
@@ -96,16 +138,19 @@ export class ActivityWatch {
     if (!this.paused()) {
       const asked = [...this.watched];
       this.asking = true;
-      const reports = await this.ask().catch(() => undefined);
+      const conditions = await this.ask().catch(() => undefined);
       this.asking = false;
       let changed = false;
       for (const [id, entry] of asked) {
         // The session may have ended, or another one may have taken its place, since the question.
         if (this.watched.get(id) !== entry) continue;
-        const activity = reports ? reports[id] ?? null : "failed";
-        changed ||= activity !== entry.activity;
+        const activity = conditions ? conditions[id]?.report ?? null : "failed";
+        const waiting = confirmed(conditions?.[id]?.waiting);
+        // The time someone has been waiting goes on without any other change.
+        changed ||= activity !== entry.activity || !!waiting || !!entry.waiting;
         entry.activity = activity;
-        if (reports) entry.answered = activity === "done";
+        entry.waiting = waiting;
+        if (conditions) entry.answered = activity === "done";
       }
       if (changed) this.changed();
       if (this.again) {

@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
-import { ActivityWatch, describeActivity, isResting, type Report } from "./activity";
+import {
+  ActivityWatch, describeActivity, describeWait, isResting, longestFirst, waitedText, type Condition,
+} from "./activity";
+import { AttentionList } from "./attention";
 import { errorText, isSeated, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
 import { workSlot } from "./commons";
 import { parseReservations, reserveSeats } from "./seats";
@@ -30,6 +33,7 @@ const robotStatus = element("robot-status");
 const robotDot = element("robot-dot");
 const robotPlace = element("robot-place");
 const robotTask = element("robot-task");
+const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
 const createDialog = element<HTMLDialogElement>("create-dialog");
@@ -53,6 +57,8 @@ let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
 let selectedResident: HTMLButtonElement | undefined;
+// The bubble was opened from the list, so closing it leads back there.
+let selectedFromList = false;
 let shown = "";
 let picking = "";
 let refreshTask: Promise<void> | undefined;
@@ -113,10 +119,21 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
 }, openCreate, () => void update());
 
 const activity = new ActivityWatch(
-  () => invoke<Record<string, Report | null>>("terminal_activity"),
+  () => invoke<Record<string, Condition>>("terminal_activity"),
   renderActivity,
   () => document.hidden,
 );
+
+const attention = new AttentionList(element("attention"), element<HTMLButtonElement>("attention-toggle"),
+  element("attention-list"), element("attention-status"), findResident,
+  () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
+
+function findResident(id: string) {
+  if (!findSection(id)) return;
+  if (gridFallback) fallbackDesks.get(id)?.group.scrollIntoView({ block: "nearest" });
+  selectDesk(id, gridFallback ? undefined : scene?.find(id));
+  selectedFromList = true;
+}
 
 function selectDesk(id: string, anchor?: HTMLButtonElement) {
   if (!findSection(id)) return;
@@ -124,6 +141,7 @@ function selectDesk(id: string, anchor?: HTMLButtonElement) {
   selectedResident?.setAttribute("aria-expanded", "false");
   selectedResident = anchor;
   selectedId = locationId = id;
+  selectedFromList = false;
   if (!gridFallback) scene?.keepInView(id, !!anchor);
   renderNavigation();
   renderSelection();
@@ -138,7 +156,7 @@ function clearSelection(restoreFocus = false) {
   selectedId = undefined;
   scene?.stopFollowing();
   bubble.hidden = true;
-  if (restoreFocus) restoreDeskFocus(section?.desk);
+  if (restoreFocus && !(selectedFromList && attention.focus())) restoreDeskFocus(section?.desk);
 }
 
 function renderSelection() {
@@ -176,8 +194,11 @@ function renderSelection() {
   const started = section.desk.state !== "idle";
   const work = describeActivity(activity.activity(section.room.id), section.desk.state);
   robotTask.hidden = !started;
-  setText(robotTaskText, work.text);
-  robotTask.title = work.hint;
+  const waiting = activity.waiting(section.room.id);
+  robotTask.toggleAttribute("data-waiting", !!waiting);
+  setText(robotTaskLabel, waiting ? `확인 필요 · ${waitedText(waiting.seconds)}` : "지금 하는 일");
+  setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : work.text);
+  robotTask.title = waiting ? "" : work.hint;
   robotDot.style.backgroundColor = state.color;
   bubble.hidden = false;
   button.setAttribute("aria-expanded", "true");
@@ -356,9 +377,22 @@ function renderWaiting() {
 
 // The bubble and the forest read the same answer, so they never disagree about a session.
 function renderActivity() {
-  for (const { room, desk } of sections) desk.resting = isResting(room.state, activity.answered(room.id));
+  for (const { room, desk } of sections) Object.assign(desk, condition(room));
   renderMap();
+  renderAttention();
   renderSelection();
+}
+
+function condition({ id, state }: Room) {
+  const waiting = activity.waiting(id)?.kind;
+  return { resting: isResting(state, activity.answered(id), !!waiting), waiting };
+}
+
+function renderAttention() {
+  attention.show(longestFirst(sections.flatMap(({ room: { id, name } }) => {
+    const waiting = activity.waiting(id);
+    return waiting ? [{ id, name, ...waiting }] : [];
+  })));
 }
 
 function renderSnapshot(data: Snapshot) {
@@ -388,8 +422,7 @@ function renderSnapshot(data: Snapshot) {
     room,
     slot,
     desk: {
-      id: room.id, title: room.branch, agent: "Codex", state: room.state,
-      resting: isResting(room.state, activity.answered(room.id)),
+      id: room.id, title: room.branch, agent: "Codex", state: room.state, ...condition(room),
     },
   }));
   sectionsById = new Map(sections.map((section) => [section.room.id, section]));
@@ -413,6 +446,7 @@ function renderSnapshot(data: Snapshot) {
     ? "열 수 있는 Git 워크트리가 없습니다."
     : "로컬 Git 폴더를 등록해 숲에 워크트리를 추가하세요.";
   renderMap();
+  renderAttention();
   // Follow the worktree in view from the waiting row to its new seat.
   const index = sections.findIndex(({ room }) => room.id === locationId);
   if (located === locationId && !wasSeated && sections[index]?.slot) {

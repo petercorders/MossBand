@@ -1,5 +1,6 @@
 use crate::{
     activity::{Activity, Report},
+    attention::{Attention, Waiting},
     workspace::Worktree,
 };
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -27,6 +28,7 @@ struct Session {
     pty: Pty,
     // Absent when its socket could not be opened. The session runs all the same.
     activity: Option<Activity>,
+    attention: Attention,
 }
 
 #[derive(Serialize)]
@@ -43,6 +45,14 @@ pub enum Status {
 pub struct Opened {
     id: u32,
     state: Status,
+}
+
+/// What the window may know about a session: fixed names and a number of seconds.
+#[derive(Serialize)]
+pub struct Condition {
+    /// Absent where no signal can arrive.
+    report: Option<Report>,
+    waiting: Option<Waiting>,
 }
 
 impl Session {
@@ -129,18 +139,25 @@ impl Terminals {
             pty,
             tree,
             activity,
+            attention: Attention::new(),
         };
         let opened = session.opened();
         self.sessions.insert(session.tree.id.clone(), session);
         Ok(opened)
     }
 
-    /// One fixed name for every PTY, or nothing where no signal can arrive.
-    pub fn activity(&self) -> HashMap<String, Option<Report>> {
-        let report = |session: &Session| session.activity.as_ref()?.report();
+    pub fn activity(&mut self) -> HashMap<String, Condition> {
         self.sessions
-            .iter()
-            .map(|(id, session)| (id.clone(), report(session)))
+            .iter_mut()
+            .map(|(id, session)| {
+                // Codex cannot take back its last status when it is killed.
+                let running = matches!(session.opened().state, Status::Running);
+                let condition = Condition {
+                    report: session.activity.as_ref().and_then(Activity::report),
+                    waiting: session.attention.waiting().filter(|_| running),
+                };
+                (id.clone(), condition)
+            })
             .collect()
     }
 
@@ -150,9 +167,17 @@ impl Terminals {
 
     fn packet(&mut self, worktree_id: &str, id: u32) -> Result<Vec<u8>, String> {
         let mut packet = vec![0; 1 + 32 * 1024];
-        let pty = self.get(worktree_id, id)?;
-        let length = pty.read(&mut packet[1..]).map_err(terminal_error)?;
-        if length == 0 && pty.child.try_wait().map_err(terminal_error)?.is_some() {
+        let session = self.get(worktree_id, id)?;
+        let length = session.pty.read(&mut packet[1..]).map_err(terminal_error)?;
+        session.attention.read(&packet[1..1 + length]);
+        if length == 0
+            && session
+                .pty
+                .child
+                .try_wait()
+                .map_err(terminal_error)?
+                .is_some()
+        {
             packet[0] = 1;
         }
         packet.truncate(1 + length);
@@ -164,6 +189,7 @@ impl Terminals {
             return Err("터미널 입력이 너무 큽니다.".into());
         }
         self.get(worktree_id, id)?
+            .pty
             .write(bytes)
             .map_err(terminal_error)
     }
@@ -176,6 +202,7 @@ impl Terminals {
         rows: u16,
     ) -> Result<(), String> {
         self.get(worktree_id, id)?
+            .pty
             .master
             .as_ref()
             .unwrap()
@@ -188,14 +215,14 @@ impl Terminals {
         self.sessions.clear();
     }
 
-    fn get(&mut self, worktree_id: &str, id: u32) -> Result<&mut Pty, String> {
+    fn get(&mut self, worktree_id: &str, id: u32) -> Result<&mut Session, String> {
         let session = self
             .sessions
             .get_mut(worktree_id)
             .filter(|session| session.id == id)
             .ok_or("이 워크트리에 해당 터미널이 열려 있지 않습니다.")?;
         session.tree.verify()?;
-        Ok(&mut session.pty)
+        Ok(session)
     }
 }
 
@@ -434,11 +461,20 @@ mod tests {
         );
     }
 
-    fn shown(terminals: &Terminals, room: &str) -> serde_json::Value {
-        serde_json::to_value(terminals.activity()[room]).unwrap()
+    fn shown(terminals: &mut Terminals, room: &str) -> serde_json::Value {
+        serde_json::to_value(terminals.activity()[room].report).unwrap()
     }
 
-    fn wait_until(terminals: &Terminals, room: &str, activity: &str) {
+    fn waiting(terminals: &mut Terminals, room: &str) -> serde_json::Value {
+        let waiting = serde_json::to_value(&terminals.activity()[room].waiting).unwrap();
+        assert!(
+            waiting.is_null()
+                || waiting["seconds"].is_u64() && waiting.as_object().unwrap().len() == 2
+        );
+        waiting["kind"].clone()
+    }
+
+    fn wait_until(terminals: &mut Terminals, room: &str, activity: &str) {
         let deadline = Instant::now() + Duration::from_secs(4);
         while shown(terminals, room) != activity {
             assert!(Instant::now() < deadline, "{}", shown(terminals, room));
@@ -484,6 +520,10 @@ while IFS= read -r line; do
 '; exit 0 ;;
     size) /bin/stty size ;;
     socket) printf 'socket=%s;\n' "$MOSSBAND_ACTIVITY" ;;
+    ask) printf 'hunter2?\033]7501;state=blo'; /bin/sleep 0.1; printf 'cked:app=codex:kind=permission\033\\asked\n' ;;
+    choose) printf '\033]7501;state=blocked:app=codex:kind=question\033\\asked\n' ;;
+    go) printf '\033]7501;state=working:app=codex\033\\going\n' ;;
+    die) kill -9 $$ ;;
     title) printf '\033]0;Unrelated title\007titled\n' ;;
     *) printf 'answer=%s
 ' "$line" ;;
@@ -545,40 +585,58 @@ done
         let first = socket(&mut terminals, &room.id, one.id);
         let other = socket(&mut terminals, &second.id, two.id);
         assert_ne!(first, other);
-        assert_eq!(shown(&terminals, &room.id), "none");
+        assert_eq!(shown(&mut terminals, &room.id), "none");
         for socket in [&first, &other] {
             deliver(socket, event("UserPromptSubmit", "1", "", "hunter2"));
         }
         deliver(&first, event("PreToolUse", "1", "a", "npm test"));
         deliver(&other, event("PreToolUse", "1", "a", "rg login"));
-        wait_until(&terminals, &room.id, "test");
-        wait_until(&terminals, &second.id, "read");
+        wait_until(&mut terminals, &room.id, "test");
+        wait_until(&mut terminals, &second.id, "read");
         terminals.write(&room.id, one.id, b"title\r").unwrap();
         wait_for_packet(&mut terminals, &room.id, one.id, Some("titled"));
-        assert_eq!(shown(&terminals, &room.id), "test");
+        assert_eq!(shown(&mut terminals, &room.id), "test");
         deliver(&first, event("UserPromptSubmit", "2", "", "hunter2"));
         deliver(&first, event("PreToolUse", "2", "b", "npm run build"));
-        wait_until(&terminals, &room.id, "build");
+        wait_until(&mut terminals, &room.id, "build");
         terminals.attach(&resolve(&room.id)).unwrap().unwrap();
-        assert_eq!(shown(&terminals, &room.id), "build");
+        assert_eq!(shown(&mut terminals, &room.id), "build");
         deliver(&first, event("Stop", "2", "", ""));
-        wait_until(&terminals, &room.id, "done");
-        assert_eq!(shown(&terminals, &second.id), "read");
+        wait_until(&mut terminals, &room.id, "done");
+        assert_eq!(shown(&mut terminals, &second.id), "read");
         // The answer ended, not the process: the same PTY takes the next request.
         assert!(matches!(terminals.status(&room.id), Status::Running));
         deliver(&first, event("UserPromptSubmit", "4", "", "hunter2"));
         deliver(&first, event("Stop", "2", "", ""));
-        wait_until(&terminals, &room.id, "request");
+        wait_until(&mut terminals, &room.id, "request");
         assert_eq!(
             one.id,
             terminals.attach(&resolve(&room.id)).unwrap().unwrap().id
         );
         deliver(&first, event("Stop", "4", "", ""));
-        wait_until(&terminals, &room.id, "done");
+        wait_until(&mut terminals, &room.id, "done");
+
+        // Each PTY has its own wait, and only output that was read can start or end one.
+        assert!(waiting(&mut terminals, &room.id).is_null());
+        terminals.write(&room.id, one.id, b"ask\r").unwrap();
+        wait_for_packet(&mut terminals, &room.id, one.id, Some("asked"));
+        assert_eq!(waiting(&mut terminals, &room.id), "permission");
+        assert!(waiting(&mut terminals, &second.id).is_null());
+        assert_eq!(shown(&mut terminals, &room.id), "done");
+        terminals.write(&second.id, two.id, b"choose\r").unwrap();
+        wait_for_packet(&mut terminals, &second.id, two.id, Some("asked"));
+        terminals.write(&room.id, one.id, b"go\r").unwrap();
+        wait_for_packet(&mut terminals, &room.id, one.id, Some("going"));
+        assert!(waiting(&mut terminals, &room.id).is_null());
+        assert_eq!(waiting(&mut terminals, &second.id), "question");
+        terminals.write(&room.id, one.id, b"ask\r").unwrap();
+        wait_for_packet(&mut terminals, &room.id, one.id, Some("asked"));
 
         terminals.write(&room.id, one.id, b"exit\r").unwrap();
         assert!(wait_for_packet(&mut terminals, &room.id, one.id, None).contains("last-output"));
         assert!(matches!(terminals.status(&room.id), Status::Exited));
+        assert!(waiting(&mut terminals, &room.id).is_null());
+        assert_eq!(waiting(&mut terminals, &second.id), "question");
         assert!(matches!(terminals.status(&second.id), Status::Running));
         assert_eq!(
             one.id,
@@ -592,8 +650,23 @@ done
             .unwrap();
         assert_ne!(restarted.id, one.id);
         deliver(&first, event("UserPromptSubmit", "3", "", ""));
-        assert_eq!(shown(&terminals, &room.id), "none");
+        assert_eq!(shown(&mut terminals, &room.id), "none");
+        assert!(waiting(&mut terminals, &room.id).is_null());
         assert!(terminals.write(&room.id, one.id, b"stale\r").is_err());
+
+        // Killed while it asks: the last status stays unanswered, but nobody waits any more.
+        terminals.write(&room.id, restarted.id, b"ask\r").unwrap();
+        wait_for_packet(&mut terminals, &room.id, restarted.id, Some("asked"));
+        assert_eq!(waiting(&mut terminals, &room.id), "permission");
+        terminals.write(&room.id, restarted.id, b"die\r").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while matches!(terminals.status(&room.id), Status::Running) {
+            assert!(Instant::now() < deadline);
+            // The process stays until its last output has been read.
+            terminals.packet(&room.id, restarted.id).unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(waiting(&mut terminals, &room.id).is_null());
 
         let renamed = second.path.with_file_name("unavailable");
         fs::rename(&second.path, renamed).unwrap();

@@ -194,6 +194,67 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
 #placards .resident[aria-expanded=true] .desk-label { visibility: hidden; }
 .desk[aria-expanded=true] { box-shadow: 0 0 0 2px #36664c, 0 0 0 4px #fff3d591; }
+/* Readable without any motion. It stands beside the raised hand, because the sign of the worksite
+   is right above the head. */
+#placards .resident[data-waiting]::before {
+  content: attr(data-waiting);
+  position: absolute;
+  top: 1px;
+  left: calc(100% + 7px);
+  padding: 2px 7px;
+  border: 1px solid #7a4a10;
+  border-radius: 8px;
+  background: #ffd98a;
+  color: #44290a;
+  box-shadow: 0 2px 5px #48352155;
+  font-size: 11px;
+  pointer-events: none;
+}
+#placards .resident[data-waiting][aria-expanded=true]::before { visibility: hidden; }
+/* Takes no height of its own, so the forest does not jump when someone starts to wait. */
+.attention { position: relative; z-index: 4; flex: none; height: 0; }
+#attention-toggle, #attention-list { position: absolute; left: 32px; border: 1px solid #7a4a10; box-shadow: 0 2px 6px #48352155; }
+#attention-toggle {
+  top: 8px;
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: 15px;
+  background: #ffd98a;
+  color: #44290a;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+#attention-toggle::after { content: " ▾"; }
+#attention-toggle[aria-expanded=true]::after { content: " ▴"; }
+#attention-toggle:hover { background: #ffe3a6; }
+#attention-list {
+  top: 43px;
+  width: min(250px, calc(100% - 44px));
+  max-height: min(236px, 40dvh);
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+  border-radius: 10px;
+  background: #fff9eb;
+}
+#attention-list button {
+  display: grid;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #253a30;
+  text-align: start;
+}
+#attention-list button:hover { background: #f3e6c4; }
+#attention-list button:focus-visible { outline-offset: -2px; }
+.caller-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; }
+.caller-reason { font-size: 11px; color: #6b4513; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .waiting {
   flex: none;
   display: flex;
@@ -233,6 +294,8 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .robot-task { margin: 0; padding-top: 6px; border-top: 1px solid #ddd0ab; font-size: 12px; line-height: 1.3; }
 #robot-task-label { display: block; font-size: 10px; color: #5a6553; }
 #robot-task-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.robot-task[data-waiting] #robot-task-label { color: #6b4513; font-weight: 700; }
+.robot-task[data-waiting] #robot-task-text { font-weight: 650; }
 #robot-open {
   display: flex;
   align-items: center;
@@ -354,7 +417,7 @@ kbd {
 #terminal-output .xterm-viewport { background-color: #15251d; }
 @media (max-width: 940px) {
   .topbar, .office-toolbar, .floor-footer, .desk-list { padding-inline: 22px; }
-  .notice { left: 22px; }
+  .notice, #attention-toggle, #attention-list { left: 22px; }
 }
 @media (max-width: 1120px), (max-height: 790px) {
   #placards .desk-label { justify-content: center; min-width: 39px; padding-inline: 5px; font-size: 10px; gap: 3px; }
@@ -389,6 +452,8 @@ kbd {
   body:has(#terminal-panel:not([hidden])) .robot-task[hidden] { display: none; }
   body:has(#terminal-panel:not([hidden])) #robot-task-label { flex: none; }
   body:has(#terminal-panel:not([hidden])) #robot-task-text { min-width: 0; }
+  /* The list may cover the strip of forest, but never reaches the session below it. */
+  body:has(#terminal-panel:not([hidden])) #attention-list { max-height: calc(max(235px, 49dvh - 29px) - 130px); }
   .terminal-header { padding-block: 8px; }
   .terminal-toolbar { min-height: 37px; }
   #terminal-output { margin-bottom: 8px; }

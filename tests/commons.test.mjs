@@ -4,7 +4,7 @@ import {
   benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, logBench, logPlace, restPlaces, siteLength, trailZ, walkZ,
   workPlace, workSlot,
 } from "../src/commons.ts";
-import { clearance, Grove, pathBetween } from "../src/motion.ts";
+import { clearance, Grove, pathBetween, waveSwing } from "../src/motion.ts";
 import { seatsPerSite, workKinds } from "../src/seats.ts";
 
 const slotAt = (index, kind = "chop") =>
@@ -25,7 +25,11 @@ function seeded(seed) {
 // Runs the forest the way the scene does, and hands every step to the check.
 function forest(states, { seed = 1, reduced = false, kind = kindAt, step = 0.05, inView = everywhere } = {}) {
   // "answered" is a process that runs on after its answer was finished.
-  const session = (state) => state === "answered" ? { state: "running", resting: true } : { state, resting: state === "exited" };
+  // "waiting" is one that has stopped until the user approves or answers something.
+  const session = (state) => ({
+    state: state === "answered" || state === "waiting" ? "running" : state,
+    resting: state === "answered" || state === "exited", waiting: state === "waiting",
+  });
   const residents = states.map((state, index) => ({ id: `r${index}`, slot: slotAt(index, kind(index)), ...session(state) }));
   const grove = new Grove(seeded(seed));
   const world = {
@@ -396,4 +400,98 @@ test("a visitor leaves when the worksite they are resting at is removed", () => 
   world.grove.update(world.residents, world.time, false);
   assert.equal(world.at(0).action, "stand");
   assert(world.run(30, ([position]) => position.action === "walk" ? "stop" : undefined));
+});
+
+test("whoever needs the user walks back from a rest or stroll and waves at their own site until it is over", () => {
+  for (let seed = 1; seed <= 6; seed++) {
+    const world = forest(["answered", "running", "answered", "running", "answered"], { seed });
+    world.run(seed * 8.3);
+    world.run(60, (positions) => positions[0].action === "walk" ? "stop" : undefined);
+    world.run(0.6);
+    let last = world.at(0);
+    const steady = (positions) => {
+      assertApart(positions);
+      assertGround(positions[0]);
+      assert(apart(positions[0], last) < 0.2, "jumped");
+      last = positions[0];
+    };
+    world.set(0, "waiting");
+    assert(world.run(60, (positions) => { steady(positions); return positions[0].action === "wave" ? "stop" : undefined; }));
+    const { worker } = world.residents[0].slot;
+    assert(apart(world.at(0), worker) < 1e-6);
+    // Neither the shared shelter nor a stroll takes them away, however long it lasts.
+    world.run(120, (positions) => {
+      steady(positions);
+      assert.deepEqual([positions[0].action, positions[0].face], ["wave", 0]);
+    });
+    // Answered: the same rest as before. A new wait calls them back again.
+    world.set(0, "answered");
+    assert(world.run(60, (positions) => { steady(positions); return positions[0].action === "rest" ? "stop" : undefined; }));
+    world.set(0, "waiting");
+    assert(world.run(60, (positions) => { steady(positions); return positions[0].action === "wave" ? "stop" : undefined; }));
+    world.set(0, "running");
+    world.run(5, (positions) => { steady(positions); assert.equal(positions[0].action, "work"); });
+    world.set(0, "waiting");
+    world.set(0, "exited");
+    assert(world.run(60, (positions) => { steady(positions); return positions[0].action === "rest" ? "stop" : undefined; }));
+  }
+});
+
+test("a wait in the middle of a haul or a shelter visit starts and ends without a jump", () => {
+  for (const pause of [0, 0.05, 0.7, 4]) {
+    const world = forest(Array(8).fill("running"), { kind: () => "haul", seed: 3 });
+    world.run(2);
+    let last = world.at(6);
+    const steady = (positions) => {
+      assertApart(positions);
+      assert(apart(positions[6], last) < 0.2, `jumped ${pause}`);
+      last = positions[6];
+    };
+    for (let turn = 0; turn < 4; turn++) {
+      world.set(6, "waiting");
+      world.run(pause, steady);
+      assert.notEqual(world.at(6).action, "work");
+      assert(!world.at(6).carrying);
+      world.set(6, "running");
+      world.run(pause + 1.3, steady);
+    }
+    world.run(20, steady);
+    assert.equal(world.at(6).action, "work");
+  }
+  const world = forest(Array(4).fill("running"));
+  let visitor = -1;
+  assert(world.run(240, (positions) => {
+    visitor = positions.findIndex(({ action }) => action === "rest");
+    return visitor >= 0 ? "stop" : undefined;
+  }));
+  world.set(visitor, "waiting");
+  assert(world.run(30, (positions) => positions[visitor].action === "wave" ? "stop" : undefined));
+});
+
+test("residents who wait together wave at different moments, and each one keeps waving", () => {
+  let together = 0, samples = 0;
+  const swung = Array(12).fill(0);
+  for (let time = 0; time < 60; time += 0.05) {
+    const swings = swung.map((_, index) => waveSwing(time, index));
+    swings.forEach((swing, index) => {
+      assert(Math.abs(swing) <= 1);
+      assert(Math.abs(swing - waveSwing(time + 0.03, index)) < 0.4, "jerk");
+      swung[index] += Math.abs(swing) > 0.5;
+    });
+    samples++;
+    // The first four share one site.
+    together += swings.slice(0, 4).every((swing) => swing > 0.5) || swings.slice(0, 4).every((swing) => swing < -0.5);
+  }
+  assert(swung.every((count) => count > samples * 0.2));
+  assert(together < samples * 0.02, `${together}`);
+});
+
+test("reduced motion keeps whoever needs the user at their own site, turned to the front", () => {
+  const world = forest(["answered", "waiting", "running", "exited"], { reduced: true });
+  assert.equal(world.at(1).action, "wave");
+  world.set(0, "waiting");
+  assert(apart(world.at(0), world.residents[0].slot.worker) < 1e-9);
+  assert.equal(world.at(0).action, "wave");
+  world.set(0, "answered");
+  assert.equal(world.at(0).action, "rest");
 });
