@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
 import { errorText, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
+import { workSlot } from "./commons";
+import { parseReservations, reserveSeats, seatsPerSite } from "./seats";
 import { WorktreeTerminal } from "./terminal";
 import "./style.css";
 
@@ -33,13 +35,16 @@ const createSubmit = element<HTMLButtonElement>("create-submit");
 const createCancel = element<HTMLButtonElement>("create-cancel");
 const createError = element("create-error");
 const roomOrderKey = "agent-office.village-room-order";
+const seatsKey = "agent-office.forest-seats";
+const workNames = { chop: "장작 패는", haul: "장작 나르는", water: "꽃밭" };
 
 const fallbackDesks = new Map<string, { group: HTMLElement; button: HTMLButtonElement }>();
 let sections: Section[] = [];
 let sectionsById = new Map<string, Section>();
 let snapshot: Snapshot | undefined;
-let roomOrder = readRoomOrder();
+let reservations = parseReservations(readStorage(seatsKey));
 let locationId: string | undefined;
+let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
 let selectedResident: HTMLButtonElement | undefined;
 let shown = "";
@@ -55,13 +60,24 @@ let gridFallback = false;
 let scene: OfficeScene | undefined;
 let editor: import("./editor").WorktreeEditor | undefined;
 
-function readRoomOrder(): string[] {
+function readStorage(key: string) {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(roomOrderKey) ?? "[]");
-    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+    return localStorage.getItem(key);
   } catch {
-    return [];
+    return null;
   }
+}
+
+// Versions with one worksite per worktree saved their order. Seat those worktrees in the same order once.
+function inSavedOrder(rooms: Room[]) {
+  let saved: unknown;
+  try {
+    saved = JSON.parse(readStorage(roomOrderKey) ?? "[]");
+  } catch { /* Use the snapshot order. */ }
+  if (!Array.isArray(saved)) return rooms;
+  const places = new Map(saved.map((id, index) => [id, index]));
+  const place = ({ id }: Room) => places.get(id) ?? places.size;
+  return [...rooms].sort((a, b) => place(a) - place(b));
 }
 
 function findSection(id: string | undefined) {
@@ -104,7 +120,7 @@ function selectDesk(id: string, anchor?: HTMLButtonElement) {
   selectedResident?.setAttribute("aria-expanded", "false");
   selectedResident = anchor;
   selectedId = locationId = id;
-  if (!gridFallback) scene?.keepInView(sections.findIndex(({ room }) => room.id === id));
+  if (!gridFallback) scene?.keepInView(id);
   renderNavigation();
   renderSelection();
   robotOpen.focus({ preventScroll: true });
@@ -217,9 +233,9 @@ function setFallback(enabled: boolean) {
 
 try {
   scene = new OfficeScene(map, element("map-track"), element<HTMLCanvasElement>("floor"), element("placards"),
-    selectDesk, setFallback, (index) => {
-      if (index !== undefined) {
-        locationId = sections[index]?.room.id;
+    selectDesk, setFallback, (site) => {
+      if (site !== undefined && findSection(locationId)?.slot.site !== site) {
+        locationId = sections.find(({ slot }) => slot.site === site)?.room.id;
         renderNavigation();
       }
       renderSelection();
@@ -254,6 +270,13 @@ function renderNavigation() {
   const label = `${index + 1} / ${sections.length}`;
   if (position.textContent !== label) position.textContent = label;
   picker.value = locationId ?? "";
+  // Neighbors share one view, so mark which of the four signs is current.
+  const button = locationId === undefined ? undefined : findButton(locationId);
+  if (button !== locationButton) {
+    locationButton?.removeAttribute("aria-current");
+    button?.setAttribute("aria-current", "location");
+    locationButton = button;
+  }
   addDesk.disabled = index < 0;
 }
 
@@ -292,31 +315,27 @@ function renderMap() {
 }
 
 function renderSnapshot(data: Snapshot) {
-  // Snapshot order can change when Git lists a new path. Place new worktrees after existing ones.
+  // A worktree reserves a seat when it first appears. Its resident arrives with the PTY.
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
-  const ordered: Room[] = [];
-  for (const id of roomOrder) {
-    const current = incoming.get(id);
-    if (current) ordered.push(current);
-    incoming.delete(id);
-  }
-  ordered.push(...incoming.values());
-  const nextOrder = ordered.map(({ id }) => id);
-  if (!data.warnings.length) {
-    try {
-      const saved = JSON.stringify(nextOrder);
-      if (localStorage.getItem(roomOrderKey) !== saved) localStorage.setItem(roomOrderKey, saved);
-    } catch { /* Storage may be disabled. */ }
-  }
-  roomOrder = data.warnings.length ? [...new Set([...roomOrder, ...nextOrder])] : nextOrder;
-  if (selectedId && !ordered.some(({ id }) => id === selectedId)) {
+  const rooms = reservations.length ? data.rooms : inSavedOrder(data.rooms);
+  reservations = reserveSeats(reservations, rooms, !data.warnings.length);
+  try {
+    const saved = JSON.stringify(reservations);
+    if (localStorage.getItem(seatsKey) !== saved) localStorage.setItem(seatsKey, saved);
+  } catch { /* Storage may be disabled. */ }
+  const ordered = reservations.flatMap((seat) => {
+    const room = incoming.get(seat.id);
+    return room ? [{ room, slot: workSlot(seat) }] : [];
+  });
+  if (selectedId && !incoming.has(selectedId)) {
     const hadFocus = bubble.contains(document.activeElement) ||
       (document.activeElement as HTMLElement | null)?.dataset.desk === selectedId;
     clearSelection();
     if (hadFocus) (ordered.length ? picker : register).focus({ preventScroll: true });
   }
-  sections = ordered.map((room) => ({
+  sections = ordered.map(({ room, slot }) => ({
     room,
+    slot,
     desk: { id: room.id, title: room.branch, agent: "Codex", state: room.state },
   }));
   sectionsById = new Map(sections.map((section) => [section.room.id, section]));
@@ -338,8 +357,8 @@ function renderSnapshot(data: Snapshot) {
   empty.textContent = data.projectCount
     ? "열 수 있는 Git 워크트리가 없습니다."
     : "로컬 Git 폴더를 등록해 숲에 워크트리를 추가하세요.";
-  renderNavigation();
   renderMap();
+  renderNavigation();
 }
 
 function update() {
@@ -387,6 +406,14 @@ async function refreshWorkspace() {
   }
 }
 
+function seatMessage(room: Room) {
+  const slot = findSection(room.id)?.slot;
+  if (!slot) return "";
+  const neighbors = sections.filter((section) => section.slot.site === slot.site).length;
+  const place = neighbors === 1 ? `새 ${workNames[slot.kind]} 일터` : `${workNames[slot.kind]} 일터`;
+  return `${room.name} 자리를 ${place}에 마련했습니다(${neighbors}/${seatsPerSite}). Codex를 시작하면 주민이 나타납니다.`;
+}
+
 function openCreate(room: Room) {
   if (createDialog.open) return;
   createBase = room;
@@ -419,7 +446,6 @@ createForm.addEventListener("submit", async (event) => {
     createDialog.close();
     terminal.close();
     clearSelection();
-    eventMessage = `${room.name} 숲 일터를 추가했습니다.`;
     const existing = snapshot?.rooms ?? [];
     snapshot = {
       rooms: [...existing.filter(({ id }) => id !== room.id), room],
@@ -427,6 +453,7 @@ createForm.addEventListener("submit", async (event) => {
       warnings: snapshot?.warnings ?? [],
     };
     renderSnapshot(snapshot);
+    eventMessage = seatMessage(room);
     goToRoom(sections.findIndex(({ room: current }) => current.id === room.id), true);
     selectDesk(room.id);
     void update();
@@ -458,7 +485,7 @@ function goToRoom(index: number, reveal = false) {
   if (!section) return;
   locationId = section.room.id;
   if (gridFallback) fallbackDesks.get(locationId)?.group.scrollIntoView({ block: "nearest" });
-  else scene?.goTo(index, reveal);
+  else scene?.goTo(locationId, reveal);
   renderNavigation();
 }
 

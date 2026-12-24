@@ -1,35 +1,43 @@
 import type { SessionState } from "./model";
+import type { Seat, WorkKind } from "./seats";
 
-const sitesPerSquare = 4;
-const siteSpacing = 4.4;
-export const squareLength = sitesPerSquare * siteSpacing;
+// One terrain chunk holds one worksite: shared props, up to four seats and a log bench.
+export const siteLength = 9.6;
 export const departmentColors = [0xb64d46, 0xeab750, 0x657296, 0x4e8a7f];
 export const bridgeX = -0.35;
 export const benchSpot = { x: 2.15, z: 6.46, height: 0.49 };
 export const logBench = { x: 0, z: 0.03, height: 0.53, length: 5.1 };
+export const siteCenter = { x: 0, z: -3.33 };
 
 type Point = readonly [x: number, z: number];
+// Distances from the middle of the worksite and from each row. The two columns mirror each other.
 export const workSites = {
-  chop: { worker: [-0.45, -0.22], target: [0.48, 0.31] },
-  haul: { worker: [-0.84, -0.26], target: [1.05, -0.23] },
-  water: { worker: [-0.62, -0.32], target: [0.54, 0.47] },
-} as const satisfies Record<string, { worker: Point; target: Point }>;
-const siteOrder = ["chop", "haul", "water", "chop", "water", "haul", "chop", "haul", "water"] as const;
+  chop: { worker: [2.86, 0], target: [1.93, 0.42] },
+  haul: { worker: [3.02, 0], target: [0.98, 0] },
+  water: { worker: [2.36, 0], target: [1.05, 0] },
+} as const satisfies Record<WorkKind, { worker: Point; target: Point }>;
 
-export function squareRange(square: number) {
-  const start = square * sitesPerSquare;
-  return [start, start + sitesPerSquare] as const;
+// The row beside the trail fills first. Bench places keep the two columns from crossing.
+const seats = [
+  { side: -1, z: -2.12, bench: 0 },
+  { side: 1, z: -2.28, bench: 3 },
+  { side: -1, z: -4.54, bench: 1 },
+  { side: 1, z: -4.40, bench: 2 },
+];
+const aisle = 4.1;
+
+export function workSlot({ kind, site, seat }: Seat) {
+  const { side, z, bench } = seats[seat];
+  const { worker, target } = workSites[kind];
+  return {
+    kind, site, seat, bench, z, x: side * 2.28, lane: side * aisle,
+    index: site * seats.length + seat, origin: site * siteLength, shade: (site + seat) % departmentColors.length,
+    worker: { x: side * worker[0], z: z + worker[1] },
+    target: { x: side * target[0], z: z + target[1] },
+  };
 }
 
-export function roomSlot(index: number) {
-  const square = Math.floor(index / sitesPerSquare);
-  const x = (index % sitesPerSquare - 1.5) * siteSpacing;
-  const origin = square * squareLength;
-  const z = -2.55 + (index % 2 ? 0.64 : -0.28) + 0.32 * Math.sin((origin + x) * 0.39);
-  return { x, z, index, square, origin, kind: siteOrder[index % siteOrder.length] };
-}
-
-export type RoomSlot = ReturnType<typeof roomSlot>;
+export type WorkSlot = ReturnType<typeof workSlot>;
 
 export function creekZ(x: number) {
   return 3.24 + 0.57 * Math.sin(x * 0.27) + 0.17 * Math.sin(x * 0.69);
@@ -78,30 +86,32 @@ function walkPath(targets: Point[]) {
   return { total, legs };
 }
 
-function makeOuting(index: number) {
-  const { x, z, kind } = roomSlot(index);
-  const [dx, dz] = workSites[kind].worker;
-  const approachX = x - 1.25;
+// The local trail bends around the front of the log bench.
+function benchFront(origin: number) {
+  return (x: number) => Math.max(trailZ(origin + x), logBench.z + 0.61);
+}
+
+function makeOuting({ worker, lane }: WorkSlot) {
+  const front = benchFront(0);
   return walkPath([
-    [x + dx, z + dz], [approachX, z + 0.12], [approachX, trailZ(approachX)],
-    ...riverPath(approachX, bridgeX, trailZ), [bridgeX, southTrailZ(bridgeX)],
+    [worker.x, worker.z], [lane, worker.z], [lane, front(lane)],
+    ...riverPath(lane, bridgeX, front), [bridgeX, southTrailZ(bridgeX)],
     ...riverPath(bridgeX, benchSpot.x, southTrailZ), [benchSpot.x, benchSpot.z + 0.24], [benchSpot.x, benchSpot.z],
   ]);
 }
 
-const outings = Array.from({ length: sitesPerSquare }, (_, index) => makeOuting(index));
+const outingsFor = (kind: WorkKind) => seats.map((_, seat) => makeOuting(workSlot({ kind, site: 0, seat })));
+const outings = { chop: outingsFor("chop"), haul: outingsFor("haul"), water: outingsFor("water") };
 const restSeconds = 3.5;
 const walkSpeed = 1.40;
 const haulCycle = 6;
 // Depart when the wood carrier is back at the pickup point.
-const outingWindow = haulCycle * Math.ceil((Math.max(...outings.map(({ total }) => total))
+const outingWindow = haulCycle * Math.ceil((Math.max(...Object.values(outings).flat().map(({ total }) => total))
   * 2 / walkSpeed + restSeconds + 3) / haulCycle);
 
-function atWork(slot: RoomSlot, time: number, steady: boolean): ResidentPosition {
-  const { worker: [dx, dz], target: [tx, tz] } = workSites[slot.kind];
-  const x = slot.x + dx;
-  const z = slot.z + dz;
-  const face = Math.atan2(tx - dx, tz - dz);
+function atWork(slot: WorkSlot, time: number, steady: boolean): ResidentPosition {
+  const { worker: { x, z }, target } = slot;
+  const face = Math.atan2(target.x - x, target.z - z);
   const phase = time % haulCycle;
   if (slot.kind !== "haul" || steady || phase < 0.55) return { x, z, face, y: 0, action: "work" };
   const outward = Math.min(1, Math.max(0, (phase - 0.55) / 2.15));
@@ -109,22 +119,22 @@ function atWork(slot: RoomSlot, time: number, steady: boolean): ResidentPosition
   const progress = outward - returning;
   const moving = (outward > 0 && outward < 1) || (returning > 0 && returning < 1);
   return {
-    x: x + (tx - dx - 0.56) * progress, z, y: 0,
+    x: x + (target.x - x + Math.sign(x) * 0.56) * progress, z, y: 0,
     face: phase > 3.3 && phase < 5.45 ? face - Math.PI : face,
     action: "work", stride: moving ? Math.sin(time * 8.7) * 0.54 : 0,
     carrying: phase >= 0.55 && phase < 3.18,
   };
 }
 
-export function residentPosition(slot: RoomSlot, time: number, started: number, steady: boolean): ResidentPosition {
+export function residentPosition(slot: WorkSlot, time: number, started: number, steady: boolean): ResidentPosition {
   // Wait for the next pickup if the session starts in the middle of a haul.
   const work = (pause = false) => atWork(slot, time, steady || pause || time < Math.ceil(started / haulCycle) * haulCycle);
-  const outing = outings[slot.index];
-  if (steady || !outing) return work();
+  if (steady || slot.site !== 0) return work();
 
   // Neighbors take turns using the bridge and the shared shelter.
-  const schedule = time - 18 - slot.index * outingWindow;
-  const cycle = outingWindow * outings.length;
+  const outing = outings[slot.kind][slot.seat];
+  const schedule = time - 18 - slot.seat * outingWindow;
+  const cycle = outingWindow * seats.length;
   if (schedule < 0) return work();
   const elapsed = schedule % cycle;
   if (elapsed >= outingWindow || time - elapsed < started + 12) return work();
@@ -150,63 +160,50 @@ function walkPosition(path: ReturnType<typeof walkPath>, distance: number, origi
   return { x, z, y, face: leg.face + (returning ? Math.PI : 0), action: "walk" };
 }
 
-export function logSeat(slot: RoomSlot): ResidentPosition {
-  const seat = slot.index % sitesPerSquare;
-  return { x: logBench.x + (seat - (sitesPerSquare - 1) / 2) * 1.16, z: logBench.z,
+export function logSeat(slot: WorkSlot): ResidentPosition {
+  return { x: logBench.x + (slot.bench - (seats.length - 1) / 2) * 1.16, z: logBench.z,
     y: logBench.height - 0.66, face: 0, action: "rest" };
 }
 
 const benchWalkSpeed = 2.5;
 
-function benchPath(slot: RoomSlot, from: ResidentPosition, toSeat: boolean) {
+function benchPath(slot: WorkSlot, from: ResidentPosition, toSeat: boolean) {
+  const { worker, lane } = slot;
   const seat = logSeat(slot);
-  const work = atWork(slot, 0, true);
-  const approach: Point = [slot.x - 1.36, slot.z + 0.12];
-  const behind = logBench.z - 0.83;
-  const flank = logBench.x + (slot.x < logBench.x ? -1 : 1) * (logBench.length / 2 + 0.68);
-  const trail = (x: number) => trailZ(slot.origin + x);
-  const front = (x: number) => Math.max(trail(x), logBench.z + 0.61);
-  const northOfBench = from.z < logBench.z - 0.38;
+  const front = benchFront(slot.origin);
   const path: Point[] = [[from.x, from.z]];
+  // Residents stay between the bench and the creek, or in their own row and side lane.
+  let onTrail = from.z > logBench.z - 0.38 && Math.abs(from.x) < Math.abs(lane) - 1e-6;
   let trailEntry = from.x;
-  if (slot.square === 0 && from.z > creekZ(from.x) - creekWidth(from.x)) {
+  if (slot.site === 0 && from.z > creekZ(from.x) - creekWidth(from.x)) {
     // An exit or restart can arrive while a resident is using the old bridge or shelter.
     if (Math.abs(from.x - bridgeX) > 0.12) {
       path.push([from.x, southTrailZ(from.x)], ...riverPath(from.x, bridgeX, southTrailZ));
     }
-    path.push([bridgeX, trail(bridgeX)]);
+    onTrail = true;
     trailEntry = bridgeX;
   }
   if (toSeat) {
-    if (northOfBench) {
-      if (from.action === "work") path.push(approach);
-      path.push([path.at(-1)![0], behind], [flank, behind], [flank, front(flank)]);
-      trailEntry = flank;
+    if (!onTrail) {
+      path.push([lane, from.z]);
+      trailEntry = lane;
     }
-    path.push([trailEntry, front(trailEntry)]);
-    path.push(...riverPath(trailEntry, seat.x, front), [seat.x, seat.z]);
+    path.push([trailEntry, front(trailEntry)], ...riverPath(trailEntry, seat.x, front), [seat.x, seat.z]);
   } else {
-    const atWorkEntrance = from.z <= behind && Math.abs(from.x - approach[0]) < 1.1;
-    if (atWorkEntrance) {
-      if (from.z > approach[1]) path.push(approach);
-    } else {
-      if (!northOfBench) {
-        path.push([trailEntry, front(trailEntry)], ...riverPath(trailEntry, flank, front), [flank, behind]);
-      }
-      path.push([path.at(-1)![0], behind], [approach[0], behind], approach);
-    }
-    path.push([work.x, work.z]);
+    if (onTrail) path.push([trailEntry, front(trailEntry)], ...riverPath(trailEntry, lane, front), [lane, worker.z]);
+    else if (Math.abs(from.z - worker.z) > 1e-6) path.push([lane, from.z], [lane, worker.z]);
+    path.push([worker.x, worker.z]);
   }
   return walkPath(path);
 }
 
 export class ResidentMotion {
-  private readonly slot: RoomSlot;
+  private readonly slot: WorkSlot;
   private state: SessionState;
   private started: number;
   private trip?: { at: number; path: ReturnType<typeof walkPath> };
 
-  constructor(slot: RoomSlot, state: SessionState, time: number) {
+  constructor(slot: WorkSlot, state: SessionState, time: number) {
     this.slot = slot;
     this.state = state;
     this.started = time;

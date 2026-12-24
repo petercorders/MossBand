@@ -159,7 +159,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   left: 0;
 }
 #placards .worksite {
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, -100%);
   z-index: 2000;
 }
 #placards .worksite .desk-label {
@@ -188,6 +188,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 #placards .desk-label > :last-child { overflow: hidden; text-overflow: ellipsis; }
 #placards .resident:is(:hover, :focus-visible, [data-outing]) .desk-label { display: inline-flex; }
 #placards .worksite:is(:hover, :focus-visible) .desk-label { background: #3f654c; }
+#placards .worksite[aria-current] .desk-label { border-color: #f6cf92; border-left-color: var(--department-color); }
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
 #placards .resident[aria-expanded=true] .desk-label { visibility: hidden; }
 .desk[aria-expanded=true] { box-shadow: 0 0 0 2px #36664c, 0 0 0 4px #fff3d591; }
@@ -336,6 +337,7 @@ kbd {
 @media (max-width: 1120px), (max-height: 790px) {
   #placards .desk-label { justify-content: center; min-width: 39px; padding-inline: 5px; font-size: 10px; gap: 3px; }
   #placards .status-dot { width: 5px; height: 5px; }
+  #placards .worksite .desk-label { min-height: 24px; padding-block: 2px; }
 }
 @media (max-width: 760px) {
   .tip { display: none; }

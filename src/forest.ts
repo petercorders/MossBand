@@ -1,6 +1,6 @@
 import * as T from "three";
 import {
-  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, logBench, southTrailZ, trailZ, workSites, type RoomSlot,
+  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, logBench, siteCenter, southTrailZ, trailZ, type WorkSlot,
 } from "./commons";
 
 export const box = new T.BoxGeometry();
@@ -190,8 +190,8 @@ function shelter(parent: T.Group) {
   }
 }
 
-export function signPosition(slot: RoomSlot): XYZ {
-  return [slot.x - 0.12, 1.68, slot.z - 0.71];
+export function signPosition(slot: WorkSlot): XYZ {
+  return [slot.x, 1.55, slot.z];
 }
 
 export function buildCommons(parent: T.Group) {
@@ -244,26 +244,40 @@ export function buildLogBench(parent: T.Group) {
   }
 }
 
-export function buildWorkArea(parent: T.Group, slot: RoomSlot) {
-  const { x, z, index, origin, kind } = slot;
-  const [dx, dz] = workSites[kind].target;
+// The props in the middle are shared. Each reserved seat adds its own block, logs or flowers.
+export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
+  const [{ kind, origin, site }] = slots;
+  const { x, z } = siteCenter;
   const y = forestFloor;
-  if (kind === "chop") {
-    piece(parent, clearingShape, workGround, [1.26, 1, 0.91], [x + 0.12, y + 0.012, z + 0.13], false);
-    choppingBlock(parent, x + dx, z + dz, index);
-  } else if (kind === "haul") {
-    piece(parent, clearingShape, workGround, [1.65, 1, 0.68], [x, y + 0.013, z], false);
-    woodStore(parent, x + dx, z + dz, x, z);
-  } else {
-    flowerBed(parent, x + dx, z + dz, index);
+  piece(parent, clearingShape, workGround, [3.62, 1, 2.02], [x, y + 0.012, z], false);
+  if (kind === "chop") woodStore(parent, x, z, 3);
+  else if (kind === "haul") {
+    woodStore(parent, x, z, 4);
+    for (const side of [-1, 1]) {
+      for (const post of [-1.18, 1.18]) {
+        piece(parent, cylinder, timber, [0.07, 1.16, 0.07], [x + side * 0.72, y + 0.58, z + post]);
+      }
+    }
+  } else flowerBed(parent, x, z);
+  for (const slot of slots) {
+    const { worker, target, index } = slot;
+    if (kind === "chop") choppingBlock(parent, target.x, target.z, index);
+    else if (kind === "haul") {
+      const side = Math.sign(worker.x);
+      firewood(parent, worker.x + side * 0.26, y + 0.13, worker.z - 0.55, 0.91, 0.13, side * 1.17);
+      firewood(parent, worker.x + side * 0.16, y + 0.31, worker.z - 0.61, 0.79, 0.12, side * 1.48);
+    } else flowerPatch(parent, target.x * 0.78, target.z * 0.7 + z * 0.3, index);
   }
-  fern(parent, x - 1.40, z - 0.55, 0.63, index);
-  for (let step = 1; step <= 3; step++) {
-    const fraction = step / 4;
-    const px = x - 0.87 - fraction * 0.34;
-    const pz = T.MathUtils.lerp(z + 0.65, trailZ(origin + px) - 0.44, fraction);
-    piece(parent, stone, rocks[step % 3], [0.22, 0.041, 0.19], [px, y + 0.022, pz], false)
-      .rotation.y = random(index + step) * 2.2;
+  for (const side of [-1, 1]) {
+    fern(parent, x + side * 4.45, z - 1.75, 0.63, site + side);
+    const lane = Math.abs(slots[0].lane) * side;
+    const start = z + 1.55;
+    const end = trailZ(origin + lane) - 0.44;
+    for (let step = 0; step < 4; step++) {
+      piece(parent, stone, rocks[step % 3], [0.22, 0.041, 0.19],
+        [lane + (step % 2 ? 0.09 : -0.07), y + 0.022, T.MathUtils.lerp(start, end, step / 3)], false)
+        .rotation.y = random(site * 7 + step) * 2.2;
+    }
   }
 }
 
@@ -302,46 +316,49 @@ function firewood(parent: T.Group, x: number, y: number, z: number, length: numb
   }
 }
 
-function woodStore(parent: T.Group, x: number, z: number, originX: number, originZ: number) {
+function woodStore(parent: T.Group, x: number, z: number, rows: number) {
   const y = forestFloor;
-  for (let row = 0; row < 3; row++) {
-    for (let column = 0; column < 3 - row; column++) {
-      firewood(parent, x + (column - (2 - row) / 2) * 0.26, y + 0.15 + row * 0.215, z + 0.26,
-        0.79 + (row + column) % 3 * 0.09, 0.145, 0.13 - column * 0.10);
+  for (const half of [-1, 1]) {
+    for (let row = 0; row < rows; row++) {
+      const columns = rows + 1 - row;
+      for (let column = 0; column < columns; column++) {
+        firewood(parent, x + (column - (columns - 1) / 2) * 0.27, y + 0.15 + row * 0.215, z + half * 0.55,
+          0.93 + (row + column) % 3 * 0.06, 0.145, half * 0.05 - column * 0.03);
+      }
     }
   }
-  firewood(parent, originX - 1.05, y + 0.13, originZ + 0.60, 0.91, 0.13, 1.17);
-  firewood(parent, originX - 0.80, y + 0.31, originZ + 0.68, 0.79, 0.12, 1.48);
 }
 
-function flowerBed(parent: T.Group, x: number, z: number, seed: number) {
+function flowerBed(parent: T.Group, x: number, z: number) {
   const y = forestFloor;
-  piece(parent, clearingShape, soil, [1.01, 1, 0.58], [x, y + 0.015, z], false);
-  for (let index = 0; index < 14; index++) {
-    const angle = index * Math.PI / 7;
-    const scale = 0.10 + random(index + seed) * 0.055;
+  const width = 1.46, depth = 1.36;
+  piece(parent, clearingShape, soil, [width, 1, depth], [x, y + 0.018, z], false);
+  for (let index = 0; index < 26; index++) {
+    const angle = index * Math.PI / 13;
+    const scale = 0.10 + random(index) * 0.055;
     piece(parent, stone, rocks[index % 3], [scale, scale * 0.55, scale * 0.78],
-      [x + Math.cos(angle), y + 0.052, z + 0.55 * Math.sin(angle)]).rotation.y = angle;
+      [x + Math.cos(angle) * width, y + 0.052, z + Math.sin(angle) * depth]).rotation.y = angle;
   }
-  for (let index = 0; index < 10; index++) {
-    const px = x + (index % 5 - 2) * 0.34;
-    const pz = z + (index < 5 ? -0.22 : 0.22);
-    flower(parent, px, y + 0.29 + random(seed + index) * 0.30, pz, 0.11, (seed + Math.floor(index / 3)) % blooms.length);
-  }
-  const barrelX = x + 0.81;
-  const barrelZ = z - 0.74;
-  piece(parent, cylinder, timber, [0.26, 0.40, 0.26], [barrelX, y + 0.20, barrelZ]);
+  const barrelZ = z - depth - 0.42;
+  piece(parent, cylinder, timber, [0.26, 0.40, 0.26], [x, y + 0.20, barrelZ]);
   for (const height of [0.10, 0.35]) {
-    piece(parent, cylinder, iron, [0.27, 0.055, 0.27], [barrelX, y + height, barrelZ]);
+    piece(parent, cylinder, iron, [0.27, 0.055, 0.27], [x, y + height, barrelZ]);
   }
-  piece(parent, cylinder, creekEdge, [0.225, 0.025, 0.225], [barrelX, y + 0.40, barrelZ]);
+  piece(parent, cylinder, creekEdge, [0.225, 0.025, 0.225], [x, y + 0.40, barrelZ]);
+}
+
+function flowerPatch(parent: T.Group, x: number, z: number, seed: number) {
+  for (let index = 0; index < 6; index++) {
+    flower(parent, x + (index % 3 - 1) * 0.36, forestFloor + 0.29 + random(seed + index) * 0.30,
+      z + (index < 3 ? -0.2 : 0.2), 0.11, (seed + Math.floor(index / 3)) % blooms.length);
+  }
 }
 
 export function buildForestEdge(parent: T.Group, origin: number, start: number, end: number) {
   for (let index = Math.ceil(start / 1.88); index * 1.88 < end; index++) {
     const seed = index * 11;
     const x = index * 1.88 - origin;
-    const z = -5.75 - random(seed) * 2.8;
+    const z = -6.7 - random(seed) * 2.4;
     const scale = 0.95 + random(seed + 2) * 0.71;
     if (index % 4 === 0) groveTree(parent, x, z, scale, seed);
     else pine(parent, x, z, scale, seed);
@@ -357,10 +374,10 @@ export function buildForestEdge(parent: T.Group, origin: number, start: number, 
   for (let index = Math.ceil(start / 0.61); index * 0.61 < end; index++) {
     const tuft = index * 9;
     const px = index * 0.61 - origin;
-    const pz = index % 3 ? -4.25 - random(tuft + 1) * 3.90 : 7.0 + random(tuft + 1) * 2.9;
+    const pz = index % 3 ? -5.4 - random(tuft + 1) * 3.2 : 7.0 + random(tuft + 1) * 2.9;
     fern(parent, px, pz, 0.50 + random(tuft + 2) * 0.60, tuft);
     if (index % 4 === 0) {
-      piece(parent, stone, rocks[index % 3], [0.31, 0.21, 0.23], [px + 0.37, forestFloor + 0.10, pz])
+      piece(parent, stone, rocks[Math.abs(index % 3)], [0.31, 0.21, 0.23], [px + 0.37, forestFloor + 0.10, pz])
         .rotation.y = random(tuft + 3) * 3;
     }
     if (index % 2 === 0) {

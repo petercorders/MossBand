@@ -1,3 +1,5 @@
+import type { WorkSlot } from "./commons";
+
 export const states = {
   idle: { label: "시작 전", color: "#66615e" },
   running: { label: "프로세스 실행 중", color: "#307259" },
@@ -25,6 +27,7 @@ export interface Room {
 
 export interface Section {
   room: Room;
+  slot: WorkSlot;
   desk: Desk;
 }
 

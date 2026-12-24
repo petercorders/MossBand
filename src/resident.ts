@@ -1,7 +1,7 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, piece } from "./forest";
-import { departmentColors, type ResidentPosition, type RoomSlot } from "./commons";
+import { departmentColors, type ResidentPosition, type WorkSlot } from "./commons";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
@@ -86,8 +86,8 @@ function joint(parent: T.Group, x: number, y: number, z: number) {
   return group;
 }
 
-export function buildResident(slot: RoomSlot) {
-  const shade = slot.index % departmentColors.length;
+export function buildResident(slot: WorkSlot) {
+  const { shade } = slot;
   const coat = departmentColors[shade];
   const skin = skinColors[shade];
   const group = new T.Group();
