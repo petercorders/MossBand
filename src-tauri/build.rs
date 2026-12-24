@@ -11,6 +11,7 @@ fn main() {
             "terminal_attach",
             "terminal_start",
             "terminal_read",
+            "terminal_activity",
             "terminal_write",
             "terminal_resize",
         ]),

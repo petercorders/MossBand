@@ -212,13 +212,14 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .robot-bubble {
   position: absolute;
   z-index: 3;
-  width: min(216px, calc(100% - 16px));
+  width: min(264px, calc(100% - 16px));
   color: #253a30;
   isolation: isolate;
 }
 .robot-card {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 10px;
   border: 1px solid #a09472;
@@ -231,7 +232,8 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .robot-place { margin: -3px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: #5a6553; }
 .robot-task { margin: 0; padding-top: 6px; border-top: 1px solid #ddd0ab; font-size: 12px; line-height: 1.3; }
 #robot-task-label { display: block; font-size: 10px; color: #5a6553; }
-#robot-task-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+#robot-task-label, #robot-task-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#robot-task-text { display: block; }
 #robot-open {
   display: flex;
   align-items: center;
@@ -386,8 +388,8 @@ kbd {
   body:has(#terminal-panel:not([hidden])) .robot-place { margin: 0; }
   body:has(#terminal-panel:not([hidden])) .robot-task { display: flex; align-items: baseline; gap: 6px; padding-top: 4px; }
   body:has(#terminal-panel:not([hidden])) .robot-task[hidden] { display: none; }
-  body:has(#terminal-panel:not([hidden])) #robot-task-label { flex: none; }
-  body:has(#terminal-panel:not([hidden])) #robot-task-title { -webkit-line-clamp: 1; overflow-wrap: normal; word-break: break-all; }
+  body:has(#terminal-panel:not([hidden])) #robot-task-label { flex: none; max-width: 60%; }
+  body:has(#terminal-panel:not([hidden])) #robot-task-text { min-width: 0; }
   .terminal-header { padding-block: 8px; }
   .terminal-toolbar { min-height: 37px; }
   #terminal-output { margin-bottom: 8px; }

@@ -16,6 +16,7 @@
     "allow-terminal-attach",
     "allow-terminal-start",
     "allow-terminal-read",
+    "allow-terminal-activity",
     "allow-terminal-write",
     "allow-terminal-resize"
   ]

@@ -1,4 +1,7 @@
-use crate::workspace::Worktree;
+use crate::{
+    activity::{Activity, Report},
+    workspace::Worktree,
+};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::{
@@ -22,6 +25,8 @@ struct Session {
     id: u32,
     tree: Worktree,
     pty: Pty,
+    // Absent when its socket could not be opened. The session runs all the same.
+    activity: Option<Activity>,
 }
 
 #[derive(Serialize)]
@@ -110,7 +115,11 @@ impl Terminals {
             .checked_add(1)
             .ok_or("새 터미널 식별자를 만들 수 없습니다.")?;
         let size = grid(cols, rows)?;
-        let command = command(&tree.path)?;
+        let mut command = command(&tree.path)?;
+        let activity = Activity::listen().ok();
+        if let (Some(activity), Ok(program)) = (&activity, std::env::current_exe()) {
+            activity.attach(&mut command, &program);
+        }
         tree.verify()?;
         let pty = Pty::spawn(command, &tree.path, size)?;
         tree.verify()?;
@@ -119,10 +128,15 @@ impl Terminals {
             id: next_id,
             pty,
             tree,
+            activity,
         };
         let opened = session.opened();
         self.sessions.insert(session.tree.id.clone(), session);
         Ok(opened)
+    }
+
+    pub fn activity(&self, worktree_id: &str) -> Option<Report> {
+        self.sessions.get(worktree_id)?.activity.as_ref()?.report()
     }
 
     pub fn read(&mut self, worktree_id: &str, id: u32) -> Result<Response, String> {
@@ -415,9 +429,21 @@ mod tests {
         );
     }
 
+    fn shown(terminals: &Terminals, room: &str) -> serde_json::Value {
+        serde_json::to_value(terminals.activity(room).unwrap()).unwrap()
+    }
+
+    fn wait_for_task(terminals: &Terminals, room: &str, task: &str) {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while shown(terminals, room)["task"]["text"] != task {
+            assert!(Instant::now() < deadline, "{}", shown(terminals, room));
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn codex_pty_lifecycle_is_local_interactive_and_isolated_by_worktree() {
-        use crate::workspace::tests::Fixture;
+        use crate::{activity::tests::deliver, workspace::tests::Fixture};
         use std::fs;
 
         let f = Fixture::new(true);
@@ -439,7 +465,8 @@ mod tests {
         fs::write(
             &codex,
             r#"#!/bin/sh
-test -t 0 && test -t 1 && test "$#" = 2 && test "$1" = --cd && test "$2" = "$(pwd -P)" || exit 42
+test -t 0 && test -t 1 && test "$1" = --cd && test "$2" = "$(pwd -P)" || exit 42
+test "$#" = 12 && test "$3" = -c && test -S "$MOSSBAND_ACTIVITY" || exit 44
 test -z "$ORCA_CLI_COMMAND" || exit 43
 printf 'waiting done cwd=%s
 ' "$(pwd -P)"
@@ -448,6 +475,8 @@ while IFS= read -r line; do
     exit) printf 'last-output
 '; exit 0 ;;
     size) /bin/stty size ;;
+    socket) printf 'socket=%s;\n' "$MOSSBAND_ACTIVITY" ;;
+    title) printf '\033]0;Unrelated title\007titled\n' ;;
     *) printf 'answer=%s
 ' "$line" ;;
   esac
@@ -498,6 +527,40 @@ done
         wait_for_packet(&mut terminals, &room.id, one.id, Some("19 73"));
         terminals.write(&second.id, two.id, b"parallel\r").unwrap();
         wait_for_packet(&mut terminals, &second.id, two.id, Some("answer=parallel"));
+
+        let socket = |terminals: &mut Terminals, room: &str, id: u32| {
+            terminals.write(room, id, b"socket\r").unwrap();
+            let output = wait_for_packet(terminals, room, id, Some(";"));
+            let path = output.split("socket=").nth(1).unwrap();
+            PathBuf::from(path.split(';').next().unwrap())
+        };
+        let request = |turn: &str, prompt: &str| {
+            serde_json::json!({
+                "hook_event_name": "UserPromptSubmit", "session_id": turn, "turn_id": turn, "prompt": prompt,
+            })
+        };
+        let first = socket(&mut terminals, &room.id, one.id);
+        let other = socket(&mut terminals, &second.id, two.id);
+        assert_ne!(first, other);
+        assert_eq!(shown(&terminals, &room.id)["phase"], "none");
+        deliver(&first, request("1", "로그인 화면 수정해줘"));
+        deliver(&other, request("1", "검색 속도 개선"));
+        wait_for_task(&terminals, &room.id, "로그인 화면 수정");
+        wait_for_task(&terminals, &second.id, "검색 속도 개선");
+        terminals.write(&room.id, one.id, b"title\r").unwrap();
+        wait_for_packet(&mut terminals, &room.id, one.id, Some("titled"));
+        deliver(&first, request("2", "결제 오류 조사"));
+        wait_for_task(&terminals, &room.id, "결제 오류 조사");
+        terminals.attach(&resolve(&room.id)).unwrap().unwrap();
+        assert_eq!(
+            shown(&terminals, &room.id)["task"]["text"],
+            "결제 오류 조사"
+        );
+        assert_eq!(
+            shown(&terminals, &second.id)["task"]["text"],
+            "검색 속도 개선"
+        );
+
         terminals.write(&room.id, one.id, b"exit\r").unwrap();
         assert!(wait_for_packet(&mut terminals, &room.id, one.id, None).contains("last-output"));
         assert!(matches!(terminals.status(&room.id), Status::Exited));
@@ -513,6 +576,8 @@ done
             .start_with(resolve(&room.id), Some(one.id), 80, 24, launch)
             .unwrap();
         assert_ne!(restarted.id, one.id);
+        deliver(&first, request("3", "이전 PTY 의 늦은 신호"));
+        assert_eq!(shown(&terminals, &room.id)["phase"], "none");
         assert!(terminals.write(&room.id, one.id, b"stale\r").is_err());
 
         let renamed = second.path.with_file_name("unavailable");

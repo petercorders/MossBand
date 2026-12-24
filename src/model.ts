@@ -48,13 +48,6 @@ export function sectionName({ room }: Section) {
   return room.name;
 }
 
-// The terminal title that the session itself sent, without its spinner.
-// A title that only repeats the worktree or project name says nothing new.
-export function sessionTitle(raw: string, room: Room) {
-  const title = raw.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069\s]+/gu, " ").replace(/^[\u2800-\u28ff\s]+/u, "").trim();
-  return title === room.name || title === room.project ? "" : [...title].slice(0, 160).join("");
-}
-
 export function errorText(error: unknown) {
   return typeof error === "string" && error ? error
     : error instanceof Error ? error.message : "요청 결과를 확인할 수 없습니다.";

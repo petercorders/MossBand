@@ -5,7 +5,6 @@ import {
   workPlace, workSlot,
 } from "../src/commons.ts";
 import { clearance, Grove, pathBetween } from "../src/motion.ts";
-import { sessionTitle } from "../src/model.ts";
 import { seatsPerSite, workKinds } from "../src/seats.ts";
 
 const slotAt = (index, kind = "chop") =>
@@ -325,14 +324,4 @@ test("a visitor leaves when the worksite they are resting at is removed", () => 
   world.grove.update(world.residents, world.time, false);
   assert.equal(world.at(0).action, "stand");
   assert(world.run(30, ([position]) => position.action === "walk" ? "stop" : undefined));
-});
-
-test("the bubble title is what the session sent, without its spinner or a repeated name", () => {
-  const room = { id: "1", name: "fix-login", project: "shop", branch: "fix-login", path: "/x", state: "running" };
-  assert.equal(sessionTitle("\u280b Fix the login redirect", room), "Fix the login redirect");
-  assert.equal(sessionTitle("\u2819 shop", room), "");
-  assert.equal(sessionTitle("fix-login", room), "");
-  assert.equal(sessionTitle("", room), "");
-  assert.equal(sessionTitle("line\u0007\nbreak \u202eabc", room), "line break abc");
-  assert.equal([...sessionTitle("가".repeat(500), room)].length, 160);
 });

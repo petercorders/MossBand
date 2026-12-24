@@ -22,7 +22,6 @@ interface Session extends Opened {
   pendingBytes: number;
   writing: boolean;
   error: string;
-  title: string;
 }
 
 interface Selection {
@@ -58,7 +57,6 @@ export class WorktreeTerminal {
     openFiles: (room: Room, isCurrent: () => boolean) => Promise<void>,
     openCreate: (room: Room) => void,
     private readonly changed: () => void,
-    private readonly retitled: (roomId: string) => void,
   ) {
     this.closeButton.addEventListener("click", () => this.close());
     this.panel.addEventListener("keydown", (event) => {
@@ -99,11 +97,6 @@ export class WorktreeTerminal {
 
   hasRoom(room: Room) {
     return this.selection?.verified && this.selection.room === room;
-  }
-
-  // What this worktree's current PTY last set as its terminal title.
-  sessionTitle(roomId: string) {
-    return this.sessions.get(roomId)?.title ?? "";
   }
 
   focusFiles() {
@@ -261,13 +254,9 @@ export class WorktreeTerminal {
     terminal.loadAddon(fit);
     const session: Session = {
       ...opened, roomId, terminal, fit, host, reading: false, drained: false, unavailable: false,
-      pending: [], pendingBytes: 0, writing: false, error: "", title: "",
+      pending: [], pendingBytes: 0, writing: false, error: "",
     };
     this.sessions.set(roomId, session);
-    terminal.onTitleChange((title) => {
-      session.title = title;
-      if (this.sessions.get(roomId) === session) this.retitled(roomId);
-    });
     terminal.onResize(({ cols, rows }) => {
       if (session.state !== "running" || session.unavailable) return;
       void invoke("terminal_resize", { id: session.id, worktreeId: roomId, cols, rows }).catch((error: unknown) => {

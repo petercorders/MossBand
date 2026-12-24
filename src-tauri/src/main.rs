@@ -1,3 +1,4 @@
+mod activity;
 mod editor;
 mod terminal;
 mod workspace;
@@ -183,6 +184,14 @@ fn terminal_read(office: State<Office>, worktree_id: String, id: u32) -> Result<
 }
 
 #[tauri::command]
+fn terminal_activity(
+    office: State<Office>,
+    worktree_id: String,
+) -> Result<Option<activity::Report>, String> {
+    Ok(office.terminal()?.activity(&worktree_id))
+}
+
+#[tauri::command]
 fn terminal_write(
     office: State<Office>,
     worktree_id: String,
@@ -204,6 +213,12 @@ fn terminal_resize(
 }
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|flag| flag == activity::HOOK_FLAG)
+    {
+        return activity::run_hook();
+    }
     tauri::Builder::default()
         .manage(Office::default())
         .plugin(tauri_plugin_dialog::init())
@@ -252,6 +267,7 @@ fn main() {
             terminal_attach,
             terminal_start,
             terminal_read,
+            terminal_activity,
             terminal_write,
             terminal_resize
         ])
