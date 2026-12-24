@@ -27,8 +27,15 @@ export interface Room {
 
 export interface Section {
   room: Room;
-  slot: WorkSlot;
+  slot?: WorkSlot;
   desk: Desk;
+}
+
+// A worktree gets a place in the forest once its PTY has started.
+export type SeatedSection = Section & { slot: WorkSlot };
+
+export function isSeated(section: Section): section is SeatedSection {
+  return section.slot !== undefined;
 }
 
 export interface Snapshot {

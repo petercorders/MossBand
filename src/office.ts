@@ -1,5 +1,5 @@
 import * as T from "three";
-import { states, type Section } from "./model";
+import { states, type SeatedSection, type Section } from "./model";
 import { buildResident } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildWorkArea,
@@ -13,7 +13,7 @@ const initialCamera = new T.Vector3(5.4, 16.8, 17.2);
 const frameInterval = 1000 / 30;
 
 interface Parcel {
-  section: Section;
+  section: SeatedSection;
   button: HTMLButtonElement;
   residentButton: HTMLButtonElement;
   motion: ResidentMotion;
@@ -143,7 +143,7 @@ export class OfficeScene {
     });
   }
 
-  show(sections: Section[]) {
+  show(sections: SeatedSection[]) {
     const previous = this.layoutParcels;
     const focused = document.activeElement;
     const now = performance.now() / 1000;
@@ -316,8 +316,7 @@ export class OfficeScene {
         const { state } = parcel.section.desk;
         const nearWork = Math.abs(distance + slot.x - this.offset) < halfWidth + 3;
         const nearBench = Math.abs(distance - this.offset) < halfWidth + 4;
-        if (state !== "idle" && (nearWork || index === 0 ||
-          (nearBench && (state === "exited" || parcel.motion.inTransit)))) {
+        if (nearWork || index === 0 || (nearBench && (state === "exited" || parcel.motion.inTransit))) {
           if (!station.model) {
             station.model = buildResident(slot);
             square.group.add(station.model.group);
@@ -450,11 +449,11 @@ export function deskButton(id: string, select: (id: string) => void) {
 }
 
 export function updateDeskButton(
-  button: HTMLButtonElement, { desk, room }: Section, showRoomName = false, resident = false,
+  button: HTMLButtonElement, { desk, room, slot }: Section, showRoomName = false, resident = false,
 ) {
   const state = states[desk.state];
   button.title = `${room.name} · ${desk.title} · ${desk.agent} · ${state.label}`;
-  button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${state.label}, ${resident ? "주민" : "숲 자리"} 선택`);
+  button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${state.label}, ${resident ? "주민" : slot ? "숲 자리" : "워크트리"} 선택`);
   button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = state.color;
   button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? room.name : state.label;
 }

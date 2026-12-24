@@ -70,6 +70,7 @@ button:disabled { cursor: default; opacity: .43; }
 
 .office {
   position: relative;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -118,9 +119,10 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   border: 1px solid #e2cfac;
   border-radius: 8px;
 }
-.stage { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+.stage { flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden; display: flex; flex-direction: column; }
 .village-map {
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   overflow-x: auto;
   overflow-y: hidden;
   container-type: inline-size;
@@ -192,6 +194,21 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
 #placards .resident[aria-expanded=true] .desk-label { visibility: hidden; }
 .desk[aria-expanded=true] { box-shadow: 0 0 0 2px #36664c, 0 0 0 4px #fff3d591; }
+.waiting {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 32px;
+  border-top: 1px solid var(--line);
+  background: #e7ddc2;
+}
+.office:has(#waiting:not([hidden])) .notice { bottom: 120px; }
+#waiting-title { flex: none; color: #435547; font-size: 11px; font-weight: 700; }
+#waiting-list { display: flex; gap: 6px; min-width: 0; padding: 7px 4px; overflow-x: auto; scrollbar-width: thin; }
+#waiting-list .desk { flex: none; }
+#waiting-list .desk-label > :last-child { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+#waiting-list .desk[aria-current] .desk-label { border-color: #287a63; background: #fffdf7; }
 .robot-bubble {
   position: absolute;
   z-index: 3;
@@ -242,7 +259,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .robot-bubble[data-side=left] .robot-tail { top: var(--tail-y); left: calc(100% - 7px); transform: translateY(-50%) rotate(-45deg); }
 .robot-bubble[data-side=right] .robot-tail { top: var(--tail-y); left: -7px; transform: translateY(-50%) rotate(135deg); }
 .robot-bubble[data-side=below] .robot-card { box-shadow: 0 4px 12px #48352136; }
-.desk-list { height: 100%; overflow: auto; padding: 42px 32px 16px; }
+.desk-list { flex: 1; min-height: 0; overflow: auto; padding: 42px 32px 16px; }
 .desk-list section { margin-bottom: 16px; padding: 0 15px 15px; border: 1px solid #b3c0b2; border-radius: 10px; background: #f9f8ed; }
 .desk-list .desk { margin-right: 10px; margin-bottom: 8px; }
 .empty {
@@ -401,3 +418,6 @@ kbd {
 }
 #create-error { color: #854431; }
 .create-actions { display: flex; justify-content: end; gap: 8px; }
+@media (max-height: 640px) {
+  #waiting-list { padding-block: 4px; scrollbar-width: none; }
+}

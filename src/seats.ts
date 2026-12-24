@@ -1,3 +1,5 @@
+import type { SessionState } from "./model";
+
 export const seatsPerSite = 4;
 export const workKinds = ["chop", "haul", "water"] as const;
 export type WorkKind = typeof workKinds[number];
@@ -40,12 +42,17 @@ export function parseReservations(json: string | null): Reservation[] {
   });
 }
 
+// Keep the three kinds even within the project first, then across the whole forest.
 function chooseKind(reservations: Reservation[], project: string): WorkKind {
-  const neighbor = reservations.find((entry) => entry.project === project);
-  if (neighbor) return neighbor.kind;
-  const projects = (kind: WorkKind) =>
-    new Set(reservations.filter((entry) => entry.kind === kind).map((entry) => entry.project)).size;
-  return workKinds.reduce((least, kind) => projects(kind) < projects(least) ? kind : least);
+  const load = (kind: WorkKind) => {
+    const sameKind = reservations.filter((entry) => entry.kind === kind);
+    return { own: sameKind.filter((entry) => entry.project === project).length, all: sameKind.length };
+  };
+  return workKinds.reduce((least, kind) => {
+    const a = load(kind);
+    const b = load(least);
+    return (a.own - b.own || a.all - b.all) < 0 ? kind : least;
+  });
 }
 
 function chooseSeat(reservations: Reservation[], kind: WorkKind): Seat {
@@ -72,15 +79,16 @@ function chooseSeat(reservations: Reservation[], kind: WorkKind): Seat {
   }
 }
 
-// Existing seats never move. A missing worktree gives up its seat only after a complete snapshot.
+// Only a worktree with a PTY, running or ended, holds a seat, and a held seat never moves.
+// A missing worktree gives up its seat only after a complete snapshot.
 export function reserveSeats(
-  saved: Reservation[], worktrees: { id: string; project: string }[], complete: boolean,
+  saved: Reservation[], worktrees: { id: string; project: string; state: SessionState }[], complete: boolean,
 ) {
-  const present = new Set(worktrees.map(({ id }) => id));
-  const reservations = saved.filter(({ id }) => !complete || present.has(id));
+  const states = new Map(worktrees.map(({ id, state }) => [id, state]));
+  const reservations = saved.filter(({ id }) => states.has(id) ? states.get(id) !== "idle" : !complete);
   const reserved = new Set(reservations.map(({ id }) => id));
-  for (const { id, project } of worktrees) {
-    if (reserved.has(id)) continue;
+  for (const { id, project, state } of worktrees) {
+    if (state === "idle" || reserved.has(id)) continue;
     reservations.push({ id, project, ...chooseSeat(reservations, chooseKind(reservations, project)) });
   }
   return reservations.sort((a, b) => a.site - b.site || a.seat - b.seat);

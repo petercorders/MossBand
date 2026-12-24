@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
-import { errorText, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
+import { errorText, isSeated, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
 import { workSlot } from "./commons";
-import { parseReservations, reserveSeats, seatsPerSite } from "./seats";
+import { parseReservations, reserveSeats } from "./seats";
 import { WorktreeTerminal } from "./terminal";
 import "./style.css";
 
@@ -34,15 +34,17 @@ const createName = element<HTMLInputElement>("create-name");
 const createSubmit = element<HTMLButtonElement>("create-submit");
 const createCancel = element<HTMLButtonElement>("create-cancel");
 const createError = element("create-error");
-const roomOrderKey = "agent-office.village-room-order";
-const seatsKey = "agent-office.forest-seats";
-const workNames = { chop: "장작 패는", haul: "장작 나르는", water: "꽃밭" };
+const waiting = element("waiting");
+const waitingList = element("waiting-list");
+// Seats belong to live PTYs: keep them through a page reload, but not after the app quits.
+const seatsKey = "agent-office.resident-seats";
 
+const waitingDesks = new Map<string, HTMLButtonElement>();
 const fallbackDesks = new Map<string, { group: HTMLElement; button: HTMLButtonElement }>();
 let sections: Section[] = [];
 let sectionsById = new Map<string, Section>();
 let snapshot: Snapshot | undefined;
-let reservations = parseReservations(readStorage(seatsKey));
+let reservations = parseReservations(readSeats());
 let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
@@ -60,24 +62,12 @@ let gridFallback = false;
 let scene: OfficeScene | undefined;
 let editor: import("./editor").WorktreeEditor | undefined;
 
-function readStorage(key: string) {
+function readSeats() {
   try {
-    return localStorage.getItem(key);
+    return sessionStorage.getItem(seatsKey);
   } catch {
     return null;
   }
-}
-
-// Versions with one worksite per worktree saved their order. Seat those worktrees in the same order once.
-function inSavedOrder(rooms: Room[]) {
-  let saved: unknown;
-  try {
-    saved = JSON.parse(readStorage(roomOrderKey) ?? "[]");
-  } catch { /* Use the snapshot order. */ }
-  if (!Array.isArray(saved)) return rooms;
-  const places = new Map(saved.map((id, index) => [id, index]));
-  const place = ({ id }: Room) => places.get(id) ?? places.size;
-  return [...rooms].sort((a, b) => place(a) - place(b));
 }
 
 function findSection(id: string | undefined) {
@@ -85,7 +75,7 @@ function findSection(id: string | undefined) {
 }
 
 function findButton(id: string) {
-  return gridFallback ? fallbackDesks.get(id)?.button : scene?.button(id);
+  return gridFallback ? fallbackDesks.get(id)?.button : waitingDesks.get(id) ?? scene?.button(id);
 }
 
 function restoreDeskFocus(desk?: Desk) {
@@ -155,7 +145,7 @@ function renderSelection() {
   const x = anchor.left + anchor.width / 2 - bounds.left;
   const y = anchor.top - bounds.top;
   const edge = 8;
-  if (y < edge || y > bounds.height - edge) {
+  if (y < edge || y > bounds.height - edge || x < edge || x > bounds.width - edge) {
     button.setAttribute("aria-expanded", "false");
     if (bubble.contains(document.activeElement)) picker.focus({ preventScroll: true });
     bubble.hidden = true;
@@ -215,6 +205,7 @@ stage.addEventListener("click", (event) => {
   if (event.target === element("floor")) clearSelection(bubble.contains(document.activeElement));
 });
 deskList.addEventListener("scroll", renderSelection);
+waitingList.addEventListener("scroll", renderSelection);
 new ResizeObserver(renderSelection).observe(stage);
 new ResizeObserver(renderSelection).observe(bubble);
 
@@ -234,8 +225,8 @@ function setFallback(enabled: boolean) {
 try {
   scene = new OfficeScene(map, element("map-track"), element<HTMLCanvasElement>("floor"), element("placards"),
     selectDesk, setFallback, (site) => {
-      if (site !== undefined && findSection(locationId)?.slot.site !== site) {
-        locationId = sections.find(({ slot }) => slot.site === site)?.room.id;
+      if (site !== undefined && findSection(locationId)?.slot?.site !== site) {
+        locationId = sections.find(({ slot }) => slot?.site === site)?.room.id;
         renderNavigation();
       }
       renderSelection();
@@ -309,24 +300,54 @@ function renderMap() {
       if (focused) (findButton(focused) ?? picker).focus({ preventScroll: true });
     }
   } else {
-    scene?.show(sections);
+    scene?.show(sections.filter(isSeated));
   }
+  renderWaiting();
   renderSelection();
 }
 
+// Worktrees without a PTY stay reachable here and take no place at a worksite.
+function renderWaiting() {
+  const idle = gridFallback ? [] : sections.filter((section) => !isSeated(section));
+  const focused = waitingList.contains(document.activeElement);
+  const buttons = idle.map((section) => {
+    const { id } = section.room;
+    const button = waitingDesks.get(id) ?? deskButton(id, selectDesk);
+    waitingDesks.set(id, button);
+    updateDeskButton(button, section, true);
+    return button;
+  });
+  for (const [id, button] of waitingDesks) {
+    if (!buttons.includes(button)) waitingDesks.delete(id);
+  }
+  element("waiting-title").textContent = `시작 전 ${idle.length}`;
+  waiting.hidden = idle.length === 0;
+  if (buttons.length !== waitingList.children.length || buttons.some((button, index) => waitingList.children[index] !== button)) {
+    const active = document.activeElement as HTMLElement | null;
+    waitingList.replaceChildren(...buttons);
+    if (focused) (active?.isConnected ? active : picker).focus({ preventScroll: true });
+    // A new order moves the chosen worktree, so bring it back beside its bubble.
+    const chosen = selectedId ?? locationId;
+    if (chosen) waitingDesks.get(chosen)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+}
+
 function renderSnapshot(data: Snapshot) {
-  // A worktree reserves a seat when it first appears. Its resident arrives with the PTY.
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
-  const rooms = reservations.length ? data.rooms : inSavedOrder(data.rooms);
-  reservations = reserveSeats(reservations, rooms, !data.warnings.length);
+  const wasSeated = !!findSection(locationId)?.slot;
+  reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
   try {
     const saved = JSON.stringify(reservations);
-    if (localStorage.getItem(seatsKey) !== saved) localStorage.setItem(seatsKey, saved);
+    if (sessionStorage.getItem(seatsKey) !== saved) sessionStorage.setItem(seatsKey, saved);
   } catch { /* Storage may be disabled. */ }
-  const ordered = reservations.flatMap((seat) => {
-    const room = incoming.get(seat.id);
-    return room ? [{ room, slot: workSlot(seat) }] : [];
-  });
+  const seated = new Set(reservations.map(({ id }) => id));
+  const ordered: { room: Room; slot?: Section["slot"] }[] = [
+    ...reservations.flatMap((seat) => {
+      const room = incoming.get(seat.id);
+      return room ? [{ room, slot: workSlot(seat) }] : [];
+    }),
+    ...data.rooms.filter(({ id }) => !seated.has(id)).map((room) => ({ room })),
+  ];
   if (selectedId && !incoming.has(selectedId)) {
     const hadFocus = bubble.contains(document.activeElement) ||
       (document.activeElement as HTMLElement | null)?.dataset.desk === selectedId;
@@ -339,6 +360,7 @@ function renderSnapshot(data: Snapshot) {
     desk: { id: room.id, title: room.branch, agent: "Codex", state: room.state },
   }));
   sectionsById = new Map(sections.map((section) => [section.room.id, section]));
+  const located = locationId;
   if (!findSection(locationId)) locationId = sections[0]?.room.id;
   const options = sections.map((section) =>
     [section.room.id, [section.room.project, sectionName(section), section.room.branch].join(" / ")],
@@ -358,7 +380,12 @@ function renderSnapshot(data: Snapshot) {
     ? "열 수 있는 Git 워크트리가 없습니다."
     : "로컬 Git 폴더를 등록해 숲에 워크트리를 추가하세요.";
   renderMap();
-  renderNavigation();
+  // Follow the worktree in view from the waiting row to its new seat.
+  const index = sections.findIndex(({ room }) => room.id === locationId);
+  if (located === locationId && !wasSeated && sections[index]?.slot) {
+    goToRoom(index, true);
+    renderSelection();
+  } else renderNavigation();
 }
 
 function update() {
@@ -406,14 +433,6 @@ async function refreshWorkspace() {
   }
 }
 
-function seatMessage(room: Room) {
-  const slot = findSection(room.id)?.slot;
-  if (!slot) return "";
-  const neighbors = sections.filter((section) => section.slot.site === slot.site).length;
-  const place = neighbors === 1 ? `새 ${workNames[slot.kind]} 일터` : `${workNames[slot.kind]} 일터`;
-  return `${room.name} 자리를 ${place}에 마련했습니다(${neighbors}/${seatsPerSite}). Codex를 시작하면 주민이 나타납니다.`;
-}
-
 function openCreate(room: Room) {
   if (createDialog.open) return;
   createBase = room;
@@ -453,7 +472,7 @@ createForm.addEventListener("submit", async (event) => {
       warnings: snapshot?.warnings ?? [],
     };
     renderSnapshot(snapshot);
-    eventMessage = seatMessage(room);
+    eventMessage = `${room.name} 워크트리를 추가했습니다. Codex를 시작하면 일터에 주민이 나타납니다.`;
     goToRoom(sections.findIndex(({ room: current }) => current.id === room.id), true);
     selectDesk(room.id);
     void update();
@@ -485,7 +504,8 @@ function goToRoom(index: number, reveal = false) {
   if (!section) return;
   locationId = section.room.id;
   if (gridFallback) fallbackDesks.get(locationId)?.group.scrollIntoView({ block: "nearest" });
-  else scene?.goTo(locationId, reveal);
+  else if (section.slot) scene?.goTo(locationId, reveal);
+  else waitingDesks.get(locationId)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   renderNavigation();
 }
 
