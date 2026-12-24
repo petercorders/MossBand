@@ -186,7 +186,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   box-shadow: 0 2px 5px #48352140;
 }
 #placards .desk-label > :last-child { overflow: hidden; text-overflow: ellipsis; }
-#placards .resident:is(:hover, [data-outing]) .desk-label { display: inline-flex; }
+#placards .resident:is(:hover, :focus-visible, [data-outing]) .desk-label { display: inline-flex; }
 #placards .worksite:is(:hover, :focus-visible) .desk-label { background: #3f654c; }
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
 #placards .resident[aria-expanded=true] .desk-label { visibility: hidden; }

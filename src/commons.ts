@@ -1,9 +1,12 @@
+import type { SessionState } from "./model";
+
 const sitesPerSquare = 4;
 const siteSpacing = 4.4;
 export const squareLength = sitesPerSquare * siteSpacing;
 export const departmentColors = [0xb64d46, 0xeab750, 0x657296, 0x4e8a7f];
 export const bridgeX = -0.35;
 export const benchSpot = { x: 2.15, z: 6.46, height: 0.49 };
+export const logBench = { x: 0, z: 0.03, height: 0.53, length: 5.1 };
 
 type Point = readonly [x: number, z: number];
 export const workSites = {
@@ -45,7 +48,7 @@ export function bridgeLift(z: number) {
   return Math.max(0, 0.36 * (1 - radius * radius));
 }
 
-type ResidentPosition = {
+export type ResidentPosition = {
   x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest";
   stride?: number; carrying?: boolean;
 };
@@ -62,25 +65,28 @@ export function southTrailZ(x: number) {
   return creekZ(x) + 2.08;
 }
 
+function walkPath(targets: Point[]) {
+  let total = 0;
+  const legs = targets.slice(1).flatMap(([x, z], i) => {
+    const [fromX, fromZ] = targets[i];
+    const length = Math.hypot(x - fromX, z - fromZ);
+    if (length < 1e-6) return [];
+    const leg = { fromX, fromZ, x, z, length, start: total, face: Math.atan2(x - fromX, z - fromZ) };
+    total += length;
+    return [leg];
+  });
+  return { total, legs };
+}
+
 function makeOuting(index: number) {
   const { x, z, kind } = roomSlot(index);
   const [dx, dz] = workSites[kind].worker;
-  const start: Point = [x + dx, z + dz];
   const approachX = x - 1.25;
-  const targets: Point[] = [
-    start, [approachX, z + 0.12], [approachX, trailZ(approachX)],
+  return walkPath([
+    [x + dx, z + dz], [approachX, z + 0.12], [approachX, trailZ(approachX)],
     ...riverPath(approachX, bridgeX, trailZ), [bridgeX, southTrailZ(bridgeX)],
     ...riverPath(bridgeX, benchSpot.x, southTrailZ), [benchSpot.x, benchSpot.z + 0.24], [benchSpot.x, benchSpot.z],
-  ];
-  let total = 0;
-  const legs = targets.slice(1).map(([x, z], i) => {
-    const [fromX, fromZ] = targets[i];
-    const length = Math.hypot(x - fromX, z - fromZ);
-    const leg = { fromX, fromZ, x, z, length, start: total, face: Math.atan2(x - fromX, z - fromZ) };
-    total += length;
-    return leg;
-  });
-  return { total, legs };
+  ]);
 }
 
 const outings = Array.from({ length: sitesPerSquare }, (_, index) => makeOuting(index));
@@ -132,10 +138,117 @@ export function residentPosition(slot: RoomSlot, time: number, started: number, 
   }
   const returning = elapsed >= walkSeconds;
   const distance = (returning ? walkSeconds * 2 + restSeconds - elapsed : elapsed) * walkSpeed;
-  const leg = outing.legs.find(({ start, length }) => distance <= start + length) ?? outing.legs.at(-1)!;
+  return walkPosition(outing, distance, slot.origin, returning);
+}
+
+function walkPosition(path: ReturnType<typeof walkPath>, distance: number, origin: number, returning = false): ResidentPosition {
+  const leg = path.legs.find(({ start, length }) => distance <= start + length) ?? path.legs.at(-1)!;
   const fraction = Math.min(1, (distance - leg.start) / leg.length);
   const x = leg.fromX + (leg.x - leg.fromX) * fraction;
   const z = leg.fromZ + (leg.z - leg.fromZ) * fraction;
-  const y = Math.abs(x - bridgeX) < 0.55 ? bridgeLift(z) : 0;
+  const y = Math.abs(origin + x - bridgeX) < 0.55 ? bridgeLift(z) : 0;
   return { x, z, y, face: leg.face + (returning ? Math.PI : 0), action: "walk" };
+}
+
+export function logSeat(slot: RoomSlot): ResidentPosition {
+  const seat = slot.index % sitesPerSquare;
+  return { x: logBench.x + (seat - (sitesPerSquare - 1) / 2) * 1.16, z: logBench.z,
+    y: logBench.height - 0.66, face: 0, action: "rest" };
+}
+
+const benchWalkSpeed = 2.5;
+
+function benchPath(slot: RoomSlot, from: ResidentPosition, toSeat: boolean) {
+  const seat = logSeat(slot);
+  const work = atWork(slot, 0, true);
+  const approach: Point = [slot.x - 1.36, slot.z + 0.12];
+  const behind = logBench.z - 0.83;
+  const flank = logBench.x + (slot.x < logBench.x ? -1 : 1) * (logBench.length / 2 + 0.68);
+  const trail = (x: number) => trailZ(slot.origin + x);
+  const front = (x: number) => Math.max(trail(x), logBench.z + 0.61);
+  const northOfBench = from.z < logBench.z - 0.38;
+  const path: Point[] = [[from.x, from.z]];
+  let trailEntry = from.x;
+  if (slot.square === 0 && from.z > creekZ(from.x) - creekWidth(from.x)) {
+    // An exit or restart can arrive while a resident is using the old bridge or shelter.
+    if (Math.abs(from.x - bridgeX) > 0.12) {
+      path.push([from.x, southTrailZ(from.x)], ...riverPath(from.x, bridgeX, southTrailZ));
+    }
+    path.push([bridgeX, trail(bridgeX)]);
+    trailEntry = bridgeX;
+  }
+  if (toSeat) {
+    if (northOfBench) {
+      if (from.action === "work") path.push(approach);
+      path.push([path.at(-1)![0], behind], [flank, behind], [flank, front(flank)]);
+      trailEntry = flank;
+    }
+    path.push([trailEntry, front(trailEntry)]);
+    path.push(...riverPath(trailEntry, seat.x, front), [seat.x, seat.z]);
+  } else {
+    const atWorkEntrance = from.z <= behind && Math.abs(from.x - approach[0]) < 1.1;
+    if (atWorkEntrance) {
+      if (from.z > approach[1]) path.push(approach);
+    } else {
+      if (!northOfBench) {
+        path.push([trailEntry, front(trailEntry)], ...riverPath(trailEntry, flank, front), [flank, behind]);
+      }
+      path.push([path.at(-1)![0], behind], [approach[0], behind], approach);
+    }
+    path.push([work.x, work.z]);
+  }
+  return walkPath(path);
+}
+
+export class ResidentMotion {
+  private readonly slot: RoomSlot;
+  private state: SessionState;
+  private started: number;
+  private trip?: { at: number; path: ReturnType<typeof walkPath> };
+
+  constructor(slot: RoomSlot, state: SessionState, time: number) {
+    this.slot = slot;
+    this.state = state;
+    this.started = time;
+  }
+
+  get workStarted() {
+    return this.started;
+  }
+
+  get inTransit() {
+    return this.trip !== undefined;
+  }
+
+  moving(now: number) {
+    return this.trip !== undefined && (now - this.trip.at) * benchWalkSpeed < this.trip.path.total;
+  }
+
+  settle(time: number) {
+    if (this.trip && this.state === "running") this.started = time;
+    this.trip = undefined;
+  }
+
+  setState(state: SessionState, time: number, now: number, reduced: boolean) {
+    if (state === this.state) return;
+    const previous = this.state;
+    const toSeat = state === "exited";
+    if (!reduced && previous !== "idle" && state !== "idle" && toSeat !== (previous === "exited")) {
+      const path = benchPath(this.slot, this.position(time, now, false), toSeat);
+      this.trip = path.total > 0 ? { at: now, path } : undefined;
+    } else if (state === "idle" || previous === "idle" || reduced) {
+      this.settle(time);
+    }
+    this.state = state;
+    if (state === "running") this.started = time;
+  }
+
+  position(time: number, now: number, reduced: boolean): ResidentPosition {
+    if (!reduced && this.trip && this.moving(now)) {
+      return walkPosition(this.trip.path, Math.max(0, now - this.trip.at) * benchWalkSpeed, this.slot.origin);
+    }
+    this.settle(time);
+    return this.state === "exited" ? logSeat(this.slot)
+      : residentPosition(this.slot, time, this.started, reduced || this.state !== "running");
+  }
 }

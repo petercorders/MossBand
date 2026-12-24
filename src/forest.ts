@@ -1,6 +1,6 @@
 import * as T from "three";
 import {
-  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, southTrailZ, trailZ, workSites, type RoomSlot,
+  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, logBench, southTrailZ, trailZ, workSites, type RoomSlot,
 } from "./commons";
 
 export const box = new T.BoxGeometry();
@@ -224,6 +224,23 @@ export function buildCommons(parent: T.Group) {
     if (Math.abs(x - benchSpot.x) < 1.6 || Math.abs(x - bridgeX) < 0.85) continue;
     if (index % 3 === 0) fern(parent, x, z, 0.72, index);
     else flower(parent, x, forestFloor + 0.23 + 0.21 * random(index), z, 0.10, index % blooms.length);
+  }
+}
+
+export function buildLogBench(parent: T.Group) {
+  const { x, z, length, height } = logBench;
+  const y = forestFloor;
+  for (const side of [-1, 1]) {
+    const leg = x + side * (length / 2 - 0.57);
+    firewood(parent, leg, y + 0.14, z, 0.85, 0.16, 0);
+    piece(parent, cylinder, timber, [0.085, 0.82, 0.085], [leg, y + 0.44, z - 0.32]).rotation.x = -0.19;
+  }
+  firewood(parent, x, y + height - 0.28, z, length, 0.25, Math.PI / 2);
+  piece(parent, box, wood, [length - 0.07, 0.065, 0.49], [x, y + height - 0.033, z]);
+  firewood(parent, x, y + 0.83, z - 0.40, length - 0.23, 0.13, Math.PI / 2);
+  for (let groove = 0; groove < 3; groove++) {
+    piece(parent, box, endgrain, [length - 0.26 - groove * 0.37, 0.007, 0.023],
+      [x - groove * 0.08, y + height, z + (groove - 1) * 0.13], false);
   }
 }
 

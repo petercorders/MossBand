@@ -1,7 +1,7 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, piece } from "./forest";
-import { departmentColors, residentPosition, type RoomSlot } from "./commons";
+import { departmentColors, type ResidentPosition, type RoomSlot } from "./commons";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
@@ -156,8 +156,8 @@ export function buildResident(slot: RoomSlot) {
 
   return {
     group, crown, feet,
-    pose(time: number, started: number, steady: boolean) {
-      const { x, y, z, face, action, stride: localStride, carrying } = residentPosition(slot, time, started, steady);
+    pose(position: ResidentPosition, time: number, started: number, steady: boolean) {
+      const { x, y, z, face, action, stride: localStride, carrying } = position;
       const walking = action === "walk";
       const resting = action === "rest";
       const working = action === "work";
@@ -169,7 +169,7 @@ export function buildResident(slot: RoomSlot) {
       root.rotation.y = face;
       upper.rotation.x = resting ? 0.07 : 0;
       head.rotation.x = resting ? -0.08 : 0;
-      head.rotation.y = resting ? Math.sin(time * 0.75 + offset) * 0.17 : 0;
+      head.rotation.y = resting && !steady ? Math.sin(time * 0.75 + offset) * 0.17 : 0;
       left.scale.y = right.scale.y = 1;
       left.rotation.set(resting ? -0.48 : stride, 0, -0.11);
       right.rotation.set(resting ? -0.54 : -stride, 0, 0.11);
@@ -211,7 +211,6 @@ export function buildResident(slot: RoomSlot) {
       });
       feet.position.set(x + (resting ? Math.sin(face) * 0.38 : 0),
         forestFloor + (resting ? 0.17 : y + 0.03), z + (resting ? Math.cos(face) * 0.38 : 0));
-      return action;
     },
   };
 }

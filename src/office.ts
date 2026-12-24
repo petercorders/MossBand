@@ -2,9 +2,10 @@ import * as T from "three";
 import { states, type Section } from "./model";
 import { buildResident } from "./resident";
 import {
-  batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildMeadow, buildWorkArea, decorateCreek, signPosition, trailPebbles,
+  batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildWorkArea,
+  decorateCreek, signPosition, trailPebbles,
 } from "./forest";
-import { departmentColors, roomSlot, squareLength, squareRange, type RoomSlot } from "./commons";
+import { departmentColors, ResidentMotion, roomSlot, squareLength, squareRange, type RoomSlot } from "./commons";
 
 const halfSquareBounds = squareLength / 2 + 3;
 const initialCamera = new T.Vector3(5.4, 16.8, 17.2);
@@ -14,7 +15,8 @@ interface Parcel {
   section: Section;
   button: HTMLButtonElement;
   residentButton: HTMLButtonElement;
-  started: number;
+  index: number;
+  motion: ResidentMotion;
 }
 
 interface Square {
@@ -102,7 +104,10 @@ export class OfficeScene {
       this.inView = entry.isIntersecting;
       this.visibilityChanged();
     }).observe(canvas);
-    this.reduceMotion.addEventListener("change", () => this.invalidate());
+    this.reduceMotion.addEventListener("change", () => {
+      if (this.reduceMotion.matches) for (const parcel of this.parcels.values()) parcel.motion.settle(this.time);
+      this.invalidate();
+    });
     window.addEventListener("focus", () => this.invalidate());
     window.addEventListener("blur", () => this.stopFrames());
     viewport.addEventListener("scroll", () => {
@@ -142,7 +147,8 @@ export class OfficeScene {
   show(sections: Section[]) {
     const previous = this.layoutParcels;
     const focused = document.activeElement;
-    for (const section of sections) {
+    const now = performance.now() / 1000;
+    for (const [index, section] of sections.entries()) {
       const { id } = section.room;
       let parcel = this.parcels.get(id);
       if (!parcel) {
@@ -150,13 +156,17 @@ export class OfficeScene {
         button.classList.add("worksite");
         const residentButton = deskButton(id, () => this.select(id, residentButton));
         residentButton.classList.add("resident");
-        residentButton.tabIndex = -1; // The worksite is the keyboard entry for this same session.
+        residentButton.tabIndex = -1;
         button.hidden = residentButton.hidden = true;
         this.overlay.append(button, residentButton);
-        parcel = { section, button, residentButton, started: this.time };
+        parcel = { section, button, residentButton, index, motion: new ResidentMotion(roomSlot(index), section.desk.state, this.time) };
         this.parcels.set(id, parcel);
+      } else if (parcel.index !== index) {
+        parcel.index = index;
+        parcel.motion = new ResidentMotion(roomSlot(index), section.desk.state, this.time);
+      } else {
+        parcel.motion.setState(section.desk.state, this.time, now, this.reduceMotion.matches);
       }
-      if (section.desk.state === "running" && parcel.section.desk.state !== "running") parcel.started = this.time;
       parcel.section = section;
       updateDeskButton(parcel.button, section, true);
       updateDeskButton(parcel.residentButton, section, true, true);
@@ -306,9 +316,10 @@ export class OfficeScene {
         const point = square.group.localToWorld(this.point.set(...signPosition(slot))).project(this.camera);
         this.placeWorksite(parcel.button, point, size);
         const { state } = parcel.section.desk;
-        const connected = state === "running" || state === "unknown";
-        const near = Math.abs(distance + slot.x - this.offset) < halfWidth + 3 || index === 0;
-        if (connected && near) {
+        const nearWork = Math.abs(distance + slot.x - this.offset) < halfWidth + 3;
+        const nearBench = Math.abs(distance - this.offset) < halfWidth + 4;
+        if (state !== "idle" && (nearWork || index === 0 ||
+          (nearBench && (state === "exited" || parcel.motion.inTransit)))) {
           if (!station.model) {
             station.model = buildResident(slot);
             square.group.add(station.model.group);
@@ -322,7 +333,7 @@ export class OfficeScene {
       }
     }
     this.visibleStations = visibleStations;
-    this.positionResidents(size);
+    this.positionResidents(size, performance.now() / 1000);
     return size;
   }
 
@@ -335,6 +346,7 @@ export class OfficeScene {
     const scenery = new T.Group();
     const paths = buildForestPaths(group, distance, start, end);
     if (index === 0) buildCommons(scenery);
+    if (index === 0 || parcels.length) buildLogBench(scenery);
     const stations = parcels.map((parcel, localIndex) => {
       const slot = roomSlot(first + localIndex);
       buildWorkArea(scenery, slot);
@@ -364,12 +376,20 @@ export class OfficeScene {
     button.style.top = `${y}px`;
   }
 
-  private positionResidents({ width, height, minTarget }: { width: number; height: number; minTarget: number }) {
+  private positionResidents({ width, height, minTarget }: { width: number; height: number; minTarget: number }, now: number) {
     for (const { model, parcel } of this.visibleStations) {
       if (!model) continue;
       const button = parcel.residentButton;
-      const steady = this.reduceMotion.matches || parcel.section.desk.state !== "running";
-      button.toggleAttribute("data-outing", model.pose(this.time, parcel.started, steady) !== "work");
+      const state = parcel.section.desk.state;
+      const reduced = this.reduceMotion.matches;
+      const position = parcel.motion.position(this.time, now, reduced);
+      model.pose(position, this.time, parcel.motion.workStarted, reduced || state !== "running");
+      const outing = position.action !== "work";
+      const seated = state === "exited" && position.action === "rest";
+      button.toggleAttribute("data-outing", outing && !seated);
+      button.toggleAttribute("data-log-seat", seated);
+      // The worksite already represents an on-duty resident in the tab order.
+      button.tabIndex = outing ? 0 : -1;
       const crown = model.crown.getWorldPosition(this.point).project(this.camera);
       const x = (crown.x + 1) * width / 2;
       const y = (1 - crown.y) * height / 2;
@@ -378,7 +398,7 @@ export class OfficeScene {
       button.hidden = x < 15 || x > width - 15 || y < 0 || y > height - 12;
       if (button.hidden) continue;
       button.style.transform = `translate3d(${x}px, ${y}px, 0) translateX(-50%)`;
-      button.style.width = `${Math.max(minTarget, 1.02 * this.pixelsPerUnit)}px`;
+      button.style.width = `${Math.max(minTarget, (seated ? 0.88 : 1.02) * this.pixelsPerUnit)}px`;
       button.style.height = `${Math.max(minTarget, bottom - y)}px`;
       button.style.zIndex = String(Math.round(1000 * (1 - feet.z)));
     }
@@ -389,12 +409,12 @@ export class OfficeScene {
     this.frame = 0;
     if (!this.size || !this.inView || document.hidden || this.lost) return;
     const animate = !this.reduceMotion.matches && document.hasFocus() &&
-      this.visibleStations.some(({ parcel }) => parcel.section.desk.state === "running");
+      this.visibleStations.some(({ parcel }) => parcel.section.desk.state === "running" || parcel.motion.inTransit);
     const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
     if (this.dirty || (animate && elapsed >= frameInterval - 1)) {
       if (animate) {
         this.time += Math.min(elapsed, 100) / 1000;
-        this.positionResidents(this.size);
+        this.positionResidents(this.size, now / 1000);
       }
       this.lastDraw = now;
       this.dirty = false;

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  bridgeLift, bridgeX, creekWidth, creekZ, residentPosition, roomSlot, squareLength, squareRange, trailZ, workSites,
+  bridgeLift, bridgeX, creekWidth, creekZ, logSeat, ResidentMotion, residentPosition, roomSlot, squareLength,
+  squareRange, trailZ, workSites,
 } from "../src/commons.ts";
 
 test("each new worktree extends the same line by one site across chunk boundaries", () => {
@@ -73,4 +74,102 @@ test("nearby residents cross the creek only on the bridge and pause at the share
   }
   assert(crossings > 20);
   assert(rests > 20);
+});
+
+test("only a confirmed exit sends a resident to the log, even when a quiet session has run for a long time", () => {
+  const slot = roomSlot(25);
+  const motion = new ResidentMotion(slot, "running", 0);
+  assert.equal(motion.position(120, 120, false).action, "work");
+  motion.setState("unknown", 120, 120, false);
+  assert.equal(motion.position(120, 120, false).action, "work");
+  motion.setState("exited", 121, 121, false);
+  assert.equal(motion.position(121, 121.5, false).action, "walk");
+  assert(motion.moving(121.5));
+  assert.deepEqual(motion.position(123, 140, false), logSeat(slot));
+  assert(!motion.moving(140));
+});
+
+test("each work site has its own seat, including far beyond the first bridge", () => {
+  const seats = Array.from({ length: 240 }, (_, index) => {
+    const slot = roomSlot(index);
+    const motion = new ResidentMotion(slot, "exited", 0);
+    const seat = motion.position(0, 0, true);
+    assert.deepEqual(seat, logSeat(slot));
+    assert.equal(seat.action, "rest");
+    assert(seat.z < creekZ(slot.origin + seat.x) - creekWidth(slot.origin + seat.x));
+    assert(Math.abs(seat.x) < squareLength / 2);
+    return slot.origin + seat.x;
+  });
+  for (let index = 1; index < seats.length; index++) {
+    assert(seats[index] - seats[index - 1] > 1);
+  }
+});
+
+test("restarting while walking reverses from the current location and returns to the original site", () => {
+  const slot = roomSlot(17);
+  const motion = new ResidentMotion(slot, "running", 0);
+  const work = motion.position(0, 0, true);
+  motion.setState("exited", 3, 3, false);
+  const before = motion.position(3.4, 3.4, false);
+  motion.setState("running", 3.4, 3.4, false);
+  const after = motion.position(3.4, 3.4, false);
+  assert.equal(after.action, "walk");
+  assert.equal(after.x, before.x);
+  assert.equal(after.z, before.z);
+  const closer = motion.position(3.5, 3.5, false);
+  assert(Math.hypot(closer.x - work.x, closer.z - work.z) < Math.hypot(after.x - work.x, after.z - work.z));
+  assert.deepEqual(motion.position(20, 20, false), work);
+});
+
+test("exit and restart trips in expanded sections stay on the local dry bank at ground level", () => {
+  for (let index = 4; index < 80; index++) {
+    const slot = roomSlot(index);
+    const motion = new ResidentMotion(slot, "running", 0);
+    for (const [state, start] of [["exited", 1], ["running", 20]]) {
+      motion.setState(state, 1, start, false);
+      for (let now = start; motion.moving(now); now += 0.1) {
+        const { x, y, z } = motion.position(1, now, false);
+        assert(z < creekZ(slot.origin + x) - creekWidth(slot.origin + x));
+        assert.equal(y, 0);
+      }
+    }
+  }
+});
+
+test("reduced motion seats and returns the resident immediately, including a change during travel", () => {
+  const slot = roomSlot(2);
+  const motion = new ResidentMotion(slot, "running", 0);
+  const work = motion.position(0, 0, true);
+  motion.setState("exited", 1, 1, false);
+  assert.equal(motion.position(1, 1.1, false).action, "walk");
+  motion.settle(1);
+  assert.deepEqual(motion.position(1, 1.1, true), logSeat(slot));
+  assert(!motion.moving(1.1));
+  motion.setState("running", 2, 2, true);
+  assert(!motion.inTransit);
+  assert.deepEqual(motion.position(2, 2, true), work);
+});
+
+test("exiting during an outing leaves the south bank via the existing bridge", () => {
+  const slot = roomSlot(0);
+  const motion = new ResidentMotion(slot, "running", 0);
+  let time = 18;
+  while (time < 40 && motion.position(time, time, false).action !== "rest") time += 0.1;
+  assert(time < 40);
+  const atShelter = motion.position(time, time, false);
+  motion.setState("exited", time, time, false);
+  const leaving = motion.position(time, time, false);
+  assert.equal(leaving.x, atShelter.x);
+  assert.equal(leaving.z, atShelter.z);
+  let crossings = 0;
+  for (let now = time; motion.moving(now); now += 0.05) {
+    const { x, y, z } = motion.position(time, now, false);
+    if (Math.abs(z - creekZ(x)) < creekWidth(x)) {
+      assert(Math.abs(x - bridgeX) < 0.12);
+      assert(y > 0.1);
+      crossings++;
+    }
+  }
+  assert(crossings > 10);
+  assert.deepEqual(motion.position(time, time + 60, false), logSeat(slot));
 });
