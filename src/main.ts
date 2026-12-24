@@ -84,15 +84,15 @@ function restoreDeskFocus(desk?: Desk) {
   (button && !button.hidden ? button : picker.disabled ? register : picker).focus({ preventScroll: true });
 }
 
-const terminal = new WorktreeTerminal(restoreDeskFocus, async (room) => {
+const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) => {
   const { WorktreeEditor } = await import("./editor");
-  if (!terminal.hasRoom(room)) return;
+  if (!isCurrent()) return;
   editor ??= new WorktreeEditor((closedRoom) => {
     if (terminal.hasRoom(closedRoom)) terminal.focusFiles();
     else restoreDeskFocus();
   });
   await editor.ready;
-  if (terminal.hasRoom(room)) editor.open(room);
+  if (isCurrent()) editor.open(room);
 }, openCreate, () => void update());
 
 function selectDesk(id: string) {
@@ -146,7 +146,24 @@ function renderSelection() {
   const width = bubble.offsetWidth;
   const height = bubble.offsetHeight + 10;
   const below = y - height < edge;
-  const tip = below ? anchor.bottom - bounds.top : y;
+  const bottom = anchor.bottom - bounds.top;
+  if (below && bottom + height > bounds.height - edge) {
+    const toLeft = anchor.left - bounds.left - width - 10;
+    const toRight = anchor.right - bounds.left + 10;
+    const fitsLeft = toLeft >= edge;
+    const fitsRight = toRight + width <= bounds.width - edge;
+    if (fitsLeft || fitsRight) {
+      const leftward = fitsLeft && (!fitsRight || x < bounds.width / 2);
+      const centerY = (y + bottom) / 2;
+      const top = Math.max(edge, Math.min(centerY - bubble.offsetHeight / 2, bounds.height - bubble.offsetHeight - edge));
+      bubble.style.left = `${leftward ? toLeft : toRight}px`;
+      bubble.style.top = `${top}px`;
+      bubble.style.setProperty("--tail-y", `${centerY - top}px`);
+      bubble.dataset.side = leftward ? "left" : "right";
+      return;
+    }
+  }
+  const tip = below ? bottom : y;
   const left = Math.max(edge, Math.min(x - width / 2, bounds.width - width - edge));
   const top = Math.max(edge, Math.min(below ? tip + 10 : tip - height, bounds.height - bubble.offsetHeight - edge));
   bubble.style.left = `${left}px`;
@@ -160,7 +177,8 @@ robotOpen.addEventListener("click", () => {
   if (section) terminal.open(section.room, section.desk);
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !event.defaultPrevented && !bubble.hidden && !document.querySelector("dialog[open]")) {
+  if (event.key === "Escape" && !event.defaultPrevented && !bubble.hidden &&
+      !element("terminal-panel").contains(event.target as Node) && !document.querySelector("dialog[open]")) {
     event.preventDefault();
     clearSelection(true);
   }

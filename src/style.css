@@ -12,11 +12,13 @@
 }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-rows: 58px minmax(0, 1fr); }
+body:has(#terminal-panel:not([hidden])) { grid-template-columns: minmax(0, 1fr) clamp(380px, 46vw, 680px); }
 button, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .43; }
 :focus-visible { outline: 3px solid #287a63; outline-offset: 3px; }
 .topbar {
+  grid-column: 1 / -1;
   border-bottom: 1px solid var(--line);
   background: var(--cream);
   display: flex;
@@ -74,6 +76,7 @@ button:disabled { cursor: default; opacity: .43; }
   background: #efe3c8;
   isolation: isolate;
 }
+body:has(#terminal-panel:not([hidden])) .office { container-type: inline-size; }
 .office-toolbar, .floor-footer { display: flex; align-items: center; justify-content: space-between; }
 .office-toolbar { padding: 12px 32px 10px; gap: 12px; }
 .office-toolbar h2 { margin: 0 0 4px; font-size: 32px; letter-spacing: -.065em; line-height: 1.13; }
@@ -97,6 +100,8 @@ button:disabled { cursor: default; opacity: .43; }
   color: #2d4337;
   background: #faf7ee;
 }
+body:has(#terminal-panel:not([hidden])) .room-picker { min-width: 0; white-space: nowrap; }
+body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; }
 .notice {
   position: absolute;
   top: 77px;
@@ -226,6 +231,8 @@ button:disabled { cursor: default; opacity: .43; }
   pointer-events: none;
 }
 .robot-bubble[data-side=below] .robot-tail { top: -7px; transform: translateX(-50%) rotate(225deg); }
+.robot-bubble[data-side=left] .robot-tail { top: var(--tail-y); left: calc(100% - 7px); transform: translateY(-50%) rotate(-45deg); }
+.robot-bubble[data-side=right] .robot-tail { top: var(--tail-y); left: -7px; transform: translateY(-50%) rotate(135deg); }
 .robot-bubble[data-side=below] .robot-card { box-shadow: 0 4px 12px #48352136; }
 .desk-list { height: 100%; overflow: auto; padding: 42px 32px 16px; }
 .desk-list section { margin-bottom: 16px; padding: 0 15px 15px; border: 1px solid #b3c0b2; border-radius: 10px; background: #f9f8ed; }
@@ -268,33 +275,30 @@ kbd {
   font: 11px Menlo, monospace;
 }
 
-#terminal-dialog {
-  width: min(760px, calc(100vw - 48px));
-  height: min(510px, calc(100dvh - 60px));
-  max-height: none;
-  padding: 0;
-  border: 1px solid #5a7162;
-  border-radius: 14px;
+#terminal-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-inline-start: 1px solid #5a7162;
   color: #f3eddf;
   background: #15251d;
-  box-shadow: 0 26px 75px #14261b70;
 }
-#terminal-dialog[open] { display: flex; flex-direction: column; }
-#terminal-dialog::backdrop { background: #172b226b; }
+#terminal-panel :focus-visible { outline-color: #f6cf92; }
 .terminal-header {
   display: flex;
-  justify-content: space-between;
   align-items: start;
-  gap: 18px;
-  padding: 17px 20px;
+  gap: 8px;
+  padding: 14px 16px;
   background: #233a2e;
   border-bottom: 1px solid #41574a;
 }
-.terminal-header > div { min-width: 0; }
-.terminal-header h2 { margin: 0 0 6px; font-size: 18px; }
-.terminal-header p { margin: 0; color: #ced8ca; font: 11px Menlo, monospace; overflow-wrap: anywhere; }
+.terminal-header > :first-child { flex: 1; min-width: 0; margin-inline-end: 4px; }
+.terminal-header h2, .terminal-header p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-header h2 { margin: 0 0 4px; font-size: 18px; }
+.terminal-header p { margin: 0; color: #ced8ca; font: 11px Menlo, monospace; }
 .terminal-header button { flex: none; }
-.terminal-actions { display: flex; gap: 8px; align-items: center; }
+.terminal-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; align-items: center; }
 #terminal-files, #terminal-create {
   min-height: 34px;
   padding: 0 12px;
@@ -305,8 +309,8 @@ kbd {
   font-size: 12px;
 }
 #terminal-files:hover:not(:disabled), #terminal-create:hover:not(:disabled) { background: #3a5748; }
-.terminal-toolbar { padding: 7px 20px; min-height: 43px; display: flex; align-items: center; gap: 12px; }
-.terminal-toolbar p { color: #c3cec0; font-size: 12px; margin: 0; }
+.terminal-toolbar { padding: 7px 16px; min-height: 43px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.terminal-toolbar p { min-width: 0; color: #c3cec0; font-size: 12px; margin: 0; overflow-wrap: anywhere; }
 .terminal-toolbar button {
   padding: 5px 8px;
   border: 1px solid #90a390;
@@ -315,7 +319,7 @@ kbd {
   color: #f4ecdd;
   font-size: 12px;
 }
-#terminal-output { flex: 1; min-height: 0; margin: 0 13px 13px 20px; }
+#terminal-output { flex: 1; min-height: 0; min-width: 0; overflow: hidden; margin: 0 12px 12px 16px; }
 #terminal-output .xterm { height: 100%; }
 #terminal-output .xterm-viewport { background-color: #15251d; }
 @media (max-width: 940px) {
@@ -332,6 +336,24 @@ kbd {
   .legend { gap: 5px 7px; }
   .room-sign { font-size: 11px; max-width: 30%; }
 }
+@container (max-width: 550px) {
+  .tip { display: none; }
+  .floor-footer { grid-template-columns: 1fr auto; }
+}
+@media (max-width: 840px) {
+  body:has(#terminal-panel:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 58px minmax(225px, 47fr) minmax(235px, 53fr);
+  }
+  #terminal-panel { border-inline-start: 0; border-top: 1px solid #5a7162; }
+  body:has(#terminal-panel:not([hidden])) .office-toolbar { padding-block: 6px; }
+  body:has(#terminal-panel:not([hidden])) .office-toolbar h2 { font-size: 25px; }
+  body:has(#terminal-panel:not([hidden])) .floor-footer { padding-block: 4px; }
+  body:has(#terminal-panel:not([hidden])) .notice { top: 58px; }
+  .terminal-header { padding-block: 8px; }
+  .terminal-toolbar { min-height: 37px; }
+  #terminal-output { margin-bottom: 8px; }
+}
 
 #register, #create-dialog button {
   min-height: 34px;
@@ -344,7 +366,6 @@ kbd {
 }
 #register:hover:not(:disabled), #create-dialog button:hover:not(:disabled) { background: #e7ebde; }
 .notice { white-space: pre-line; max-height: 28%; overflow: auto; overflow-wrap: anywhere; }
-.terminal-actions { flex-wrap: wrap; justify-content: end; }
 .terminal-screen { height: 100%; }
 #create-dialog {
   width: min(420px, calc(100vw - 48px));

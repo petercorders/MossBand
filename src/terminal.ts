@@ -28,6 +28,7 @@ interface Selection {
   room: Room;
   desk: Desk;
   checking: boolean;
+  openingFiles: boolean;
   verified: boolean;
   error: string;
 }
@@ -37,7 +38,7 @@ function byId<T extends HTMLElement>(id: string) {
 }
 
 export class WorktreeTerminal {
-  private readonly dialog = byId<HTMLDialogElement>("terminal-dialog");
+  private readonly panel = byId("terminal-panel");
   private readonly title = byId("terminal-title");
   private readonly cwd = byId("terminal-cwd");
   private readonly status = byId("terminal-status");
@@ -53,32 +54,36 @@ export class WorktreeTerminal {
 
   constructor(
     private readonly restoreFocus: (desk: Desk) => void,
-    openFiles: (room: Room) => Promise<void>,
+    openFiles: (room: Room, isCurrent: () => boolean) => Promise<void>,
     openCreate: (room: Room) => void,
     private readonly changed: () => void,
   ) {
     this.closeButton.addEventListener("click", () => this.close());
-    this.dialog.addEventListener("cancel", (event) => {
+    this.panel.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || this.output.contains(event.target as Node)) return;
       event.preventDefault();
       this.close();
     });
     this.startButton.addEventListener("click", () => this.start());
     this.checkButton.addEventListener("click", () => {
-      if (this.selection) void this.attach(this.selection);
+      if (!this.selection) return;
+      this.closeButton.focus({ preventScroll: true });
+      void this.attach(this.selection);
     });
     this.filesButton.addEventListener("click", async () => {
       const selection = this.selection;
-      if (!selection?.verified) return;
-      this.filesButton.disabled = true;
+      if (!selection?.verified || selection.openingFiles) return;
+      selection.openingFiles = true;
+      this.render();
       try {
-        await openFiles(selection.room);
+        await openFiles(selection.room, () => this.selection === selection && selection.verified);
       } catch (error) {
         if (this.selection === selection) {
           selection.error = errorText(error);
-          this.render();
         }
       } finally {
-        this.filesButton.disabled = false;
+        selection.openingFiles = false;
+        if (this.selection === selection) this.render();
       }
     });
     this.createButton.addEventListener("click", () => {
@@ -86,7 +91,7 @@ export class WorktreeTerminal {
     });
     new ResizeObserver(() => {
       const session = this.visibleSession();
-      if (session && !session.unavailable) session.fit.fit();
+      if (session?.host.parentElement === this.output) session.fit.fit();
     }).observe(this.output);
   }
 
@@ -99,12 +104,18 @@ export class WorktreeTerminal {
   }
 
   open(room: Room, desk: Desk) {
-    if (this.selection) return;
-    const selection = { room, desk, checking: true, verified: false, error: "" };
+    if (this.selection?.room.id === room.id) {
+      this.closeButton.focus({ preventScroll: true });
+      this.focusAction();
+      return;
+    }
+    const selection = { room, desk, checking: true, openingFiles: false, verified: false, error: "" };
     this.selection = selection;
-    this.title.textContent = room.name;
-    this.cwd.textContent = room.path;
-    this.dialog.showModal();
+    this.output.replaceChildren();
+    this.title.textContent = this.title.title = room.name;
+    this.cwd.textContent = this.cwd.title = room.path;
+    this.panel.hidden = false;
+    this.closeButton.focus({ preventScroll: true });
     void this.attach(selection);
   }
 
@@ -125,7 +136,7 @@ export class WorktreeTerminal {
     if (!selection) return;
     this.selection = undefined;
     this.output.replaceChildren();
-    this.dialog.close();
+    this.panel.hidden = true;
     this.restoreFocus(selection.desk);
   }
 
@@ -139,11 +150,12 @@ export class WorktreeTerminal {
     const session = this.visibleSession();
     const busy = selection.checking || this.starts.has(selection.room.id);
     this.filesButton.hidden = this.createButton.hidden = !selection.verified;
+    this.filesButton.ariaBusy = String(selection.openingFiles);
     this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");
     this.startButton.hidden = busy || !selection.verified || (!!session && session.state !== "exited");
     this.startButton.textContent = session || selection.error ? "Codex 다시 시작" : "Codex 시작";
     const state = session && {
-      running: "Codex 프로세스 실행 중 · 창을 닫아도 세션은 유지됩니다.",
+      running: "Codex 프로세스 실행 중 · 패널을 닫아도 세션은 유지됩니다.",
       exited: "Codex 프로세스가 종료되었습니다.",
       unknown: "Codex 프로세스 상태를 확인할 수 없습니다.",
     }[session.state];
@@ -172,7 +184,7 @@ export class WorktreeTerminal {
       if (this.selection === selection) {
         selection.checking = false;
         this.render();
-        if (!this.startButton.hidden && document.activeElement === this.closeButton) this.startButton.focus();
+        this.focusAction();
       }
     }
   }
@@ -180,6 +192,7 @@ export class WorktreeTerminal {
   private start() {
     const selection = this.selection;
     if (!selection?.verified || this.starts.has(selection.room.id)) return;
+    this.closeButton.focus({ preventScroll: true });
     const task = this.launch(selection);
     this.starts.set(selection.room.id, task);
     this.render();
@@ -195,12 +208,15 @@ export class WorktreeTerminal {
         cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
       });
       const session = this.accept(worktreeId, opened);
-      if (this.selection?.room.id === worktreeId) this.show(session);
+      if (this.selection === selection && selection.verified) this.show(session);
     } catch (error) {
       if (this.selection?.room.id === worktreeId) this.selection.error = errorText(error);
     } finally {
       this.starts.delete(worktreeId);
-      this.render();
+      if (this.selection === selection) {
+        this.render();
+        this.focusAction();
+      }
       this.changed();
     }
   }
@@ -249,17 +265,24 @@ export class WorktreeTerminal {
     });
     terminal.onData((data) => this.queue(session, new TextEncoder().encode(data)));
     terminal.onBinary((data) => this.queue(session, Uint8Array.from(data, (byte) => byte.charCodeAt(0))));
-    this.output.append(host);
-    terminal.open(host);
-    if (this.selection?.room.id !== roomId) host.remove();
     return session;
   }
 
   private show(session: Session) {
-    this.output.replaceChildren(session.host);
+    if (session.host.parentElement !== this.output) this.output.replaceChildren(session.host);
+    if (!session.terminal.element) session.terminal.open(session.host);
     session.fit.fit();
-    if (session.state === "running" && !document.querySelector("dialog.editor[open], #create-dialog[open]")) {
+  }
+
+  private focusAction() {
+    if (document.activeElement !== this.closeButton) return;
+    const session = this.visibleSession();
+    if (session?.state === "running" && !session.unavailable && session.host.parentElement === this.output) {
       session.terminal.focus();
+    } else if (!this.startButton.hidden) {
+      this.startButton.focus({ preventScroll: true });
+    } else if (!this.checkButton.hidden) {
+      this.checkButton.focus({ preventScroll: true });
     }
   }
 
