@@ -1,33 +1,33 @@
 import * as T from "three";
-import { sectionName, states, type Section } from "./model";
+import { states, type Section } from "./model";
 import { buildResident } from "./resident";
 import {
-  batchStatic, buildCommons, buildForestEdge, buildForestTrail, buildMeadow, buildWorkArea, signPosition, trailPebbles,
+  batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildMeadow, buildWorkArea, decorateCreek, signPosition, trailPebbles,
 } from "./forest";
-import { commonsResidents, commonsSign, departmentColors, roomSlot, squareLength, squareRange, type RoomSlot } from "./commons";
+import { departmentColors, roomSlot, squareLength, squareRange, type RoomSlot } from "./commons";
 
-const halfSquareBounds = 14;
-const initialCamera = new T.Vector3(6.3, 20, 18.9);
+const halfSquareBounds = squareLength / 2 + 3;
+const initialCamera = new T.Vector3(5.4, 16.8, 17.2);
 const frameInterval = 1000 / 30;
 
 interface Parcel {
   section: Section;
-  sign: HTMLElement;
   button: HTMLButtonElement;
-  seat: number;
+  residentButton: HTMLButtonElement;
+  started: number;
 }
 
 interface Square {
   key: string;
   group: T.Group;
   paths: T.BufferGeometry[];
-  residents: Resident[];
+  stations: Station[];
 }
 
-interface Resident {
+interface Station {
   slot: RoomSlot;
   parcel: Parcel;
-  model: ReturnType<typeof buildResident>;
+  model?: ReturnType<typeof buildResident>;
 }
 
 function dispose(square: Square) {
@@ -51,13 +51,15 @@ export class OfficeScene {
   private readonly parcels = new Map<string, Parcel>();
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly point = new T.Vector3();
-  private readonly commonsLabel = document.createElement("div");
   private placed = new Set<Parcel>();
-  private residents: Resident[] = [];
+  private visibleStations: Station[] = [];
   private layoutParcels: Parcel[] = [];
   private size?: { width: number; height: number; minTarget: number };
   private pixelsPerUnit = 1;
+  private appliedScroll = 0;
   private offset = 0;
+  private requestedOffset = 0;
+  private focusX?: number;
   private frame = 0;
   private time = 0;
   private lastDraw?: number;
@@ -70,7 +72,7 @@ export class OfficeScene {
     private readonly track: HTMLElement,
     private readonly canvas: HTMLCanvasElement,
     private readonly overlay: HTMLElement,
-    private readonly select: (id: string) => void,
+    private readonly select: (id: string, anchor?: HTMLButtonElement) => void,
     private readonly fallback: (enabled: boolean) => void,
     private readonly moved: (index?: number) => void,
   ) {
@@ -81,7 +83,7 @@ export class OfficeScene {
     this.renderer.toneMapping = T.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.10;
     this.camera.position.copy(initialCamera);
-    this.camera.lookAt(0, 0.25, -0.10);
+    this.camera.lookAt(0, 0.1, 0.95);
     this.camera.updateMatrixWorld();
     this.right.setFromMatrixColumn(this.camera.matrixWorld, 0);
     this.heading = Math.atan2(-this.right.z, this.right.x);
@@ -95,10 +97,6 @@ export class OfficeScene {
     this.sun.shadow.bias = -0.0003;
     this.scene.add(this.sun, this.sun.target, this.meadow.group);
     this.meadow.group.rotation.y = this.heading;
-    this.commonsLabel.className = "room-sign commons-sign";
-    this.commonsLabel.textContent = "공용 공터";
-    this.commonsLabel.hidden = true;
-    overlay.append(this.commonsLabel);
     new ResizeObserver(() => this.invalidate()).observe(canvas);
     new IntersectionObserver(([entry]) => {
       this.inView = entry.isIntersecting;
@@ -110,8 +108,13 @@ export class OfficeScene {
     viewport.addEventListener("scroll", () => {
       // Programmatic navigation and resize already set the camera.
       const left = viewport.scrollLeft;
-      if (Math.abs(left - this.offset * this.pixelsPerUnit) < 1) return;
-      this.offset = left / this.pixelsPerUnit;
+      if (Math.abs(left - this.appliedScroll) < 1) return;
+      if (canvas.clientWidth !== this.size?.width || canvas.clientHeight !== this.size.height) {
+        this.invalidate();
+        return;
+      }
+      this.requestedOffset = left / this.pixelsPerUnit;
+      this.focusX = undefined;
       this.invalidate();
       this.moved(this.closestParcel());
     });
@@ -139,58 +142,56 @@ export class OfficeScene {
   show(sections: Section[]) {
     const previous = this.layoutParcels;
     const focused = document.activeElement;
-    let seat = 0;
-    for (const [index, section] of sections.entries()) {
+    for (const section of sections) {
       const { id } = section.room;
       let parcel = this.parcels.get(id);
       if (!parcel) {
-        const sign = document.createElement("div");
-        sign.className = "room-sign";
         const button = deskButton(id, this.select);
-        sign.hidden = button.hidden = true;
-        this.overlay.append(sign, button);
-        parcel = { section, sign, button, seat: 0 };
+        button.classList.add("workbench");
+        const residentButton = deskButton(id, () => this.select(id, residentButton));
+        residentButton.classList.add("resident");
+        residentButton.tabIndex = -1; // The workbench is the keyboard entry for this same session.
+        button.hidden = residentButton.hidden = true;
+        this.overlay.append(button, residentButton);
+        parcel = { section, button, residentButton, started: this.time };
         this.parcels.set(id, parcel);
       }
+      if (section.desk.state === "running" && parcel.section.desk.state !== "running") parcel.started = this.time;
       parcel.section = section;
-      parcel.sign.textContent = sectionName(section);
-      parcel.sign.title = [section.room.project, sectionName(section)].join(" / ");
       updateDeskButton(parcel.button, section, true);
-      if (index < commonsResidents && section.desk.state === "exited") {
-        parcel.seat = seat++;
-        parcel.button.dataset.seatSide = parcel.seat % 2 ? "right" : "left";
-      } else {
-        delete parcel.button.dataset.seatSide;
-      }
+      updateDeskButton(parcel.residentButton, section, true, true);
     }
     const ids = new Set(sections.map(({ room }) => room.id));
     for (const [id, parcel] of this.parcels) {
       if (ids.has(id)) continue;
-      parcel.sign.remove();
       parcel.button.remove();
+      parcel.residentButton.remove();
       this.parcels.delete(id);
     }
     this.layoutParcels = sections.map(({ room }) => this.parcels.get(room.id)!);
     if (previous.some((parcel, index) => this.layoutParcels[index] !== parcel)) {
-      for (const parcel of this.layoutParcels) this.overlay.append(parcel.sign, parcel.button);
+      for (const parcel of this.layoutParcels) this.overlay.append(parcel.button, parcel.residentButton);
       if (focused instanceof HTMLButtonElement && this.overlay.contains(focused)) focused.focus({ preventScroll: true });
     }
-    this.offset = Math.min(this.offset, this.travel);
+    this.requestedOffset = Math.min(this.requestedOffset, this.travel);
     this.meadow.group.position.copy(this.right).multiplyScalar(this.travel / 2);
     this.invalidate();
   }
 
-  goTo(index: number) {
-    this.offset = T.MathUtils.clamp(this.parcelPosition(index), 0, this.travel);
+  goTo(index: number, reveal = false) {
+    const position = this.parcelPosition(index);
+    this.keepInView(index);
+    this.requestedOffset = reveal ? this.offset : position;
     this.invalidate();
+  }
+
+  keepInView(index: number) {
+    const slot = roomSlot(index);
+    this.focusX = slot.origin + slot.x;
   }
 
   button(id: string) {
     return this.parcels.get(id)?.button;
-  }
-
-  private get lastSquare() {
-    return roomSlot(Math.max(0, this.layoutParcels.length - 1)).square;
   }
 
   private get travel() {
@@ -199,26 +200,27 @@ export class OfficeScene {
 
   private parcelPosition(index: number) {
     const slot = roomSlot(index);
-    return slot.shared ? 0 : slot.origin + slot.x;
+    return Math.max(0, slot.origin + slot.x);
   }
 
   private closestParcel() {
     if (!this.layoutParcels.length) return undefined;
-    const square = Math.round(this.offset / squareLength);
-    const [first] = squareRange(Math.max(0, square - 1));
-    const [, end] = squareRange(square + 1);
-    let best = first;
-    for (let index = first + 1; index < Math.min(end, this.layoutParcels.length); index++) {
-      if (Math.abs(this.parcelPosition(index) - this.offset) < Math.abs(this.parcelPosition(best) - this.offset)) best = index;
-    }
-    return best;
+    if (this.offset < 0.1) return 0;
+    const firstX = roomSlot(0).x;
+    const spacing = roomSlot(1).x - firstX;
+    return Math.min(this.layoutParcels.length - 1, Math.round((this.offset - firstX) / spacing));
   }
 
   private invalidate() {
-    if (this.lost || document.hidden) return;
+    if (this.lost) return;
     this.size = this.layout();
     this.dirty = true;
     this.renderer.shadowMap.needsUpdate = true;
+    // An occluded macOS window may defer animation frames until it becomes visible.
+    if (this.size && (!this.inView || document.hidden)) {
+      this.draw(this.size);
+      return;
+    }
     this.requestFrame();
   }
 
@@ -243,32 +245,40 @@ export class OfficeScene {
     const { clientWidth: width, clientHeight: height } = this.canvas;
     if (width === 0 || height === 0) return undefined;
     const aspect = width / height;
-    const minHalfHeight = T.MathUtils.lerp(7.44, 5.8, T.MathUtils.smoothstep(aspect, 2.75, 4));
-    const halfHeight = Math.max(minHalfHeight, 13.45 / aspect);
+    const minHalfHeight = T.MathUtils.lerp(3.0, 6.75, T.MathUtils.smoothstep(height, 135, 285));
+    const halfHeight = Math.max(minHalfHeight, 10.4 / aspect);
     const halfWidth = halfHeight * aspect;
+    const reach = Math.max(0, halfWidth - 2.1);
+    const preferred = this.focusX === undefined ? this.requestedOffset
+      : T.MathUtils.clamp(this.requestedOffset, this.focusX - reach, this.focusX + reach);
+    this.offset = T.MathUtils.clamp(preferred, 0, this.travel);
     const minTarget = height < 200 ? 24 : 30;
-    this.meadow.resize(this.travel + Math.max(44, 2 * halfWidth + 4), Math.max(36, halfHeight * 3.2 + 4));
+    this.meadow.resize(this.travel + Math.max(44, 2 * halfWidth + 4),
+      Math.max(36, halfHeight * 3.2 + 4), this.travel / 2);
     this.pixelsPerUnit = height / (2 * halfHeight);
     this.track.style.width = `${width + Math.ceil(this.travel * this.pixelsPerUnit)}px`;
     const left = Math.round(this.offset * this.pixelsPerUnit);
     if (Math.abs(this.viewport.scrollLeft - left) >= 1) this.viewport.scrollLeft = left;
+    this.appliedScroll = this.viewport.scrollLeft;
     Object.assign(this.camera, { left: -halfWidth, right: halfWidth, top: halfHeight, bottom: -halfHeight });
     const shift = this.right.clone().multiplyScalar(this.offset);
     this.camera.position.copy(initialCamera).add(shift);
+    this.camera.position.addScaledVector(
+      this.point.setFromMatrixColumn(this.camera.matrixWorld, 1), Math.max(0, 6.75 - halfHeight) * 0.52,
+    );
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
     this.sun.position.copy(this.sunPosition).add(shift);
     this.sun.target.position.copy(shift);
     this.sun.target.updateMatrixWorld();
 
-    const firstVisible = Math.max(0, Math.ceil((this.offset - halfWidth - halfSquareBounds) / squareLength));
-    const lastVisible = this.layoutParcels.length
-      ? Math.min(this.lastSquare, Math.floor((this.offset + halfWidth + halfSquareBounds) / squareLength))
-      : -1;
-    const [firstParcel] = squareRange(firstVisible);
-    const placed = new Set(lastVisible < firstVisible ? [] : this.layoutParcels.slice(firstParcel, squareRange(lastVisible)[1]));
+    const firstVisible = Math.ceil((this.offset - halfWidth - halfSquareBounds) / squareLength);
+    const lastVisible = Math.floor((this.offset + halfWidth + halfSquareBounds) / squareLength);
+    const [firstParcel] = squareRange(Math.max(0, firstVisible));
+    const lastParcel = Math.max(0, squareRange(lastVisible)[1]);
+    const placed = new Set(this.layoutParcels.slice(firstParcel, lastParcel));
     for (const parcel of this.placed) {
-      if (!placed.has(parcel)) parcel.sign.hidden = parcel.button.hidden = true;
+      if (!placed.has(parcel)) parcel.button.hidden = parcel.residentButton.hidden = true;
     }
     this.placed = placed;
     for (const [index, square] of this.squares) {
@@ -276,74 +286,90 @@ export class OfficeScene {
       dispose(square);
       this.squares.delete(index);
     }
-    const visibleResidents: Resident[] = [];
-    this.commonsLabel.hidden = true;
+
+    const size = { width, height, minTarget };
+    const visibleStations: Station[] = [];
     for (let index = firstVisible; index <= lastVisible; index++) {
       const [first, limit] = squareRange(index);
-      const parcels = this.layoutParcels.slice(first, limit);
+      const parcels = index < 0 ? [] : this.layoutParcels.slice(first, limit);
       const distance = index * squareLength;
-      const start = index === 0 ? -12.4 : distance - squareLength / 2;
-      const end = distance + squareLength / 2;
-      const last = index === this.lastSquare;
-      const key = JSON.stringify([last, ...parcels.map(({ section }) => section.room.id)]);
+      const key = JSON.stringify(parcels.map(({ section }) => section.room.id));
       let square = this.squares.get(index);
       if (square?.key !== key) {
         if (square) dispose(square);
-        const group = new T.Group();
-        const scenery = new T.Group();
-        const paths = [buildForestTrail(group, distance, start, end, index === 0, last)];
-        if (index === 0) buildCommons(scenery);
-        const residents = parcels.map((parcel, localIndex) => {
-          const slot = roomSlot(first + localIndex);
-          buildWorkArea(scenery, slot);
-          const color = departmentColors[slot.index % departmentColors.length].toString(16).padStart(6, "0");
-          parcel.sign.style.setProperty("--department-color", `#${color}`);
-          parcel.button.style.setProperty("--department-color", `#${color}`);
-          const model = buildResident(slot);
-          group.add(model.group);
-          return { slot, parcel, model };
-        });
-        buildForestEdge(scenery, distance, start, end);
-        trailPebbles(scenery, distance, start, end);
-        group.add(batchStatic(scenery));
-        group.position.copy(this.right).multiplyScalar(distance);
-        group.rotation.y = this.heading;
-        square = { key, group, paths, residents };
-        this.scene.add(group);
+        square = this.buildSquare(index, key, parcels);
         this.squares.set(index, square);
       }
-      if (index === 0) {
-        const point = square.group.localToWorld(this.point.set(...commonsSign)).project(this.camera);
-        this.positionSign(this.commonsLabel, point, width, height);
-      }
-      for (const resident of square.residents) {
-        const { slot, parcel, model } = resident;
+
+      for (const station of square.stations) {
+        const { slot, parcel } = station;
         const point = square.group.localToWorld(this.point.set(...signPosition(slot))).project(this.camera);
-        this.positionSign(parcel.sign, point, width, height);
-        const near = slot.shared || Math.abs(distance + slot.x - this.offset) < halfWidth + 3;
-        model.group.visible = near;
-        if (near) visibleResidents.push(resident);
-        else parcel.button.hidden = true;
-        parcel.button.style.width = `${Math.max(minTarget, 1.12 * this.pixelsPerUnit)}px`;
+        this.placeWorkbench(parcel.button, point, size);
+        const { state } = parcel.section.desk;
+        const connected = state === "running" || state === "unknown";
+        const near = Math.abs(distance + slot.x - this.offset) < halfWidth + 3 || index === 0;
+        if (connected && near) {
+          if (!station.model) {
+            station.model = buildResident(slot);
+            square.group.add(station.model.group);
+          }
+          visibleStations.push(station);
+        } else {
+          station.model?.group.removeFromParent();
+          station.model = undefined;
+          parcel.residentButton.hidden = true;
+        }
       }
     }
-    this.residents = visibleResidents;
-    const size = { width, height, minTarget };
+    this.visibleStations = visibleStations;
     this.positionResidents(size);
     return size;
   }
 
-  private positionSign(sign: HTMLElement, point: T.Vector3, width: number, height: number) {
-    const x = (point.x + 1) * width / 2;
-    sign.hidden = x < 24 || x > width - 24;
-    sign.style.left = `${x}px`;
-    sign.style.top = `${(1 - point.y) * height / 2}px`;
+  private buildSquare(index: number, key: string, parcels: Parcel[]): Square {
+    const [first] = squareRange(index);
+    const distance = index * squareLength;
+    const start = distance - squareLength / 2;
+    const end = distance + squareLength / 2;
+    const group = new T.Group();
+    const scenery = new T.Group();
+    const paths = buildForestPaths(group, distance, start, end);
+    if (index === 0) buildCommons(scenery);
+    const stations = parcels.map((parcel, localIndex) => {
+      const slot = roomSlot(first + localIndex);
+      buildWorkArea(scenery, slot);
+      const color = departmentColors[slot.index % departmentColors.length].toString(16).padStart(6, "0");
+      parcel.button.style.setProperty("--department-color", `#${color}`);
+      parcel.residentButton.style.setProperty("--department-color", `#${color}`);
+      return { slot, parcel };
+    });
+    buildForestEdge(scenery, distance, start, end);
+    decorateCreek(scenery, distance, start, end);
+    trailPebbles(scenery, distance, start, end);
+    group.add(batchStatic(scenery));
+    group.position.copy(this.right).multiplyScalar(distance);
+    group.rotation.y = this.heading;
+    this.scene.add(group);
+    return { key, group, paths, stations };
+  }
+
+  private placeWorkbench(button: HTMLButtonElement, point: T.Vector3, size: { width: number; height: number }) {
+    const x = (point.x + 1) * size.width / 2;
+    const y = (1 - point.y) * size.height / 2;
+    button.hidden = x < 0 || x > size.width || y < 0 || y > size.height;
+    if (button.hidden) return;
+    button.style.setProperty("--workbench-label-width", `${Math.max(72, this.pixelsPerUnit * 3.85)}px`);
+    const halfWidth = button.offsetWidth / 2;
+    button.style.left = `${T.MathUtils.clamp(x, halfWidth + 3, size.width - halfWidth - 3)}px`;
+    button.style.top = `${y}px`;
   }
 
   private positionResidents({ width, height, minTarget }: { width: number; height: number; minTarget: number }) {
-    for (const { model, parcel } of this.residents) {
-      const button = parcel.button;
-      model.pose(parcel.section.desk.state, this.time, this.reduceMotion.matches, parcel.seat);
+    for (const { model, parcel } of this.visibleStations) {
+      if (!model) continue;
+      const button = parcel.residentButton;
+      const steady = this.reduceMotion.matches || parcel.section.desk.state !== "running";
+      button.toggleAttribute("data-outing", model.pose(this.time, parcel.started, steady) !== "work");
       const crown = model.crown.getWorldPosition(this.point).project(this.camera);
       const x = (crown.x + 1) * width / 2;
       const y = (1 - crown.y) * height / 2;
@@ -352,8 +378,8 @@ export class OfficeScene {
       button.hidden = x < 15 || x > width - 15 || y < 0 || y > height - 12;
       if (button.hidden) continue;
       button.style.transform = `translate3d(${x}px, ${y}px, 0) translateX(-50%)`;
+      button.style.width = `${Math.max(minTarget, 1.02 * this.pixelsPerUnit)}px`;
       button.style.height = `${Math.max(minTarget, bottom - y)}px`;
-      // The nearer resident wins when two projected hit areas overlap.
       button.style.zIndex = String(Math.round(1000 * (1 - feet.z)));
     }
     this.moved();
@@ -363,7 +389,7 @@ export class OfficeScene {
     this.frame = 0;
     if (!this.size || !this.inView || document.hidden || this.lost) return;
     const animate = !this.reduceMotion.matches && document.hasFocus() &&
-      this.residents.some(({ parcel }) => parcel.section.desk.state !== "unknown");
+      this.visibleStations.some(({ parcel }) => parcel.section.desk.state === "running");
     const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
     if (this.dirty || (animate && elapsed >= frameInterval - 1)) {
       if (animate) {
@@ -407,10 +433,12 @@ export function deskButton(id: string, select: (id: string) => void) {
   return button;
 }
 
-export function updateDeskButton(button: HTMLButtonElement, { desk, room }: Section, showRoomName = false) {
+export function updateDeskButton(
+  button: HTMLButtonElement, { desk, room }: Section, showRoomName = false, resident = false,
+) {
   const state = states[desk.state];
   button.title = `${room.name} · ${desk.title} · ${desk.agent} · ${state.label}`;
-  button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${state.label}, 주민 선택`);
+  button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${state.label}, ${resident ? "주민" : "작업대"} 선택`);
   button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = state.color;
   button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? room.name : state.label;
 }

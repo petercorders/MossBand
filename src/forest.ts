@@ -1,6 +1,6 @@
 import * as T from "three";
 import {
-  benchSpot, commonsSign, departmentColors, gardenSpot, restSeats, trailZ, type RoomSlot,
+  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, departmentColors, southTrailZ, trailZ, type RoomSlot,
 } from "./commons";
 
 export const box = new T.BoxGeometry();
@@ -41,11 +41,13 @@ const aspen = [matte(0x778f54), matte(0x98a455), matte(0xb2ac5c)];
 const birch = matte(0xcdbb90);
 const shrubs = [matte(0x527048), matte(0x789052), matte(0x8e9d5b)];
 const rocks = [matte(0x817e6e), matte(0x9b9682), matte(0xb1a386)];
-const mulch = matte(0x66513b);
-const soil = matte(0x594332);
 const trail = matte(0xc4a475);
-const clearingEdge = matte(0x9da56d);
-const clearingGround = matte(0xbca87a);
+const bank = matte(0x92966e);
+const creekEdge = matte(0x60928e);
+const creek = matte(0x3c8588);
+const ripple = [matte(0x7aa9a1), matte(0x52928e), matte(0x92b6a9)];
+const slate = matte(0x3f5351);
+const screen = matte(0xb4c8a1);
 const workGround = matte(0xa59565);
 const textiles = departmentColors.map(matte);
 const blooms = [matte(0xe8818c), matte(0xedb553), matte(0xf4dfaa), matte(0xbdb5e5)];
@@ -98,9 +100,10 @@ export function buildMeadow() {
   grass.rotation.x = -Math.PI / 2;
   return {
     group,
-    resize(width: number, depth: number) {
+    resize(width: number, depth: number, center: number) {
       grass.scale.set(width, depth, 1);
       groundTexture.repeat.set(width / 44, depth / 36);
+      groundTexture.offset.set((center - width / 2) / 44, -depth / 72);
     },
   };
 }
@@ -157,21 +160,6 @@ function flower(parent: T.Group, x: number, y: number, z: number, size: number, 
   piece(parent, oval, pistil, [size * 0.38, size * 0.23, size * 0.38], [x, y + 0.021, z], false);
 }
 
-function garden(parent: T.Group) {
-  const { x, z } = gardenSpot;
-  piece(parent, stone, soil, [1.13, 0.20, 0.68], [x, forestFloor + 0.026, z], false);
-  for (const side of [-1, 1]) {
-    piece(parent, box, timber, [1.78, 0.18, 0.13], [x, forestFloor + 0.09, z + side * 0.55]).rotation.y = side * 0.04;
-    piece(parent, box, timber, [0.13, 0.18, 1.02], [x + side * 0.88, forestFloor + 0.09, z]);
-  }
-  for (let index = 0; index < 12; index++) {
-    const px = x + (index % 6 - 2.5) * 0.27 + 0.10 * random(index);
-    const pz = z + (index < 6 ? -0.23 : 0.25) + 0.09 * random(-index);
-    flower(parent, px, forestFloor + 0.37 + random(index * 4) * 0.24, pz,
-      0.105 + random(-index * 6) * 0.04, index % blooms.length);
-  }
-}
-
 function shelter(parent: T.Group) {
   const { x, z } = benchSpot;
   const y = forestFloor;
@@ -204,74 +192,68 @@ function shelter(parent: T.Group) {
 }
 
 export function signPosition(slot: RoomSlot): XYZ {
-  return [slot.x - 0.10, 0.87, slot.z - 0.89];
-}
-
-function signPost(parent: T.Group, [x, y, z]: readonly [number, number, number], material: T.Material) {
-  piece(parent, box, timber, [0.12, y - forestFloor, 0.12], [x, (y + forestFloor) / 2, z]);
-  piece(parent, box, material, [0.56, 0.17, 0.15], [x, y - 0.16, z]);
-  piece(parent, stone, mulch, [0.27, 0.03, 0.22], [x, forestFloor + 0.006, z], false);
+  return [slot.x - 0.12, 1.68, slot.z - 0.71];
 }
 
 export function buildCommons(parent: T.Group) {
-  piece(parent, clearingShape, clearingEdge, [7.01, 1, 4.57], [0, forestFloor + 0.007, 1.41], false);
-  piece(parent, clearingShape, clearingGround, [6.44, 1, 4.10], [0, forestFloor + 0.009, 1.42], false);
-  garden(parent);
   shelter(parent);
-  signPost(parent, commonsSign, endgrain);
-  const openBench = restSeats.slice(2);
-  piece(parent, box, wood, [2.05, 0.13, 0.52], [-0.04, forestFloor + benchSpot.height - 0.065, openBench[0].z]);
-  for (const seat of openBench) {
-    piece(parent, cylinder, bark, [0.21, 0.40, 0.21], [seat.x, forestFloor + 0.20, seat.z]);
+  const center = creekZ(bridgeX);
+  for (let index = -8; index <= 8; index++) {
+    const z = center + index * 0.19;
+    const lift = bridgeLift(z);
+    const slope = (bridgeLift(z + 0.05) - bridgeLift(z - 0.05)) / 0.1;
+    piece(parent, box, index % 3 ? wood : endgrain, [1.77, 0.10, 0.193],
+      [bridgeX, forestFloor + lift - 0.037, z]).rotation.x = -Math.atan(slope);
   }
-  // Fragments of stone mark the edge of the clearing, leaving the approaches open.
-  for (let index = 0; index < 23; index++) {
-    const angle = 0.61 + index * 0.225;
-    const x = Math.cos(angle) * (6.40 + random(index) * 0.45);
-    const z = 1.43 + Math.sin(angle) * 4.07;
-    if (Math.abs(z - trailZ(x)) < 1.05) continue;
-    const size = 0.10 + random(index * 4) * 0.15;
-    piece(parent, stone, rocks[index % 3], [size, size * 0.37, size * 0.76],
-      [x, forestFloor + 0.053, z], false).rotation.y = angle;
+  for (const side of [-1, 1]) {
+    const x = bridgeX + side * 0.82;
+    for (const z of [center - 1.25, center, center + 1.25]) {
+      piece(parent, box, timber, [0.10, 0.72, 0.11], [x, forestFloor + bridgeLift(z) + 0.30, z]);
+      piece(parent, box, wood, [0.14, 0.06, 0.14], [x, forestFloor + bridgeLift(z) + 0.67, z]);
+    }
+    for (const direction of [-1, 1]) {
+      const middle = center + direction * 0.625;
+      piece(parent, box, timber, [0.077, 0.10, 1.28],
+        [x, forestFloor + 0.61 + (bridgeLift(center) + bridgeLift(center + direction * 1.25)) / 2, middle])
+        .rotation.x = direction * 0.16;
+    }
+  }
+
+  for (let index = 0; index < 32; index++) {
+    const x = -5.5 + random(index * 17) * 11.9;
+    const z = southTrailZ(x) + 0.85 + random(index + 4) * 0.85;
+    if (Math.abs(x - benchSpot.x) < 1.6 || Math.abs(x - bridgeX) < 0.85) continue;
+    if (index % 3 === 0) fern(parent, x, z, 0.72, index);
+    else flower(parent, x, forestFloor + 0.23 + 0.21 * random(index), z, 0.10, index % blooms.length);
   }
 }
 
 export function buildWorkArea(parent: T.Group, slot: RoomSlot) {
-  const { x, z, index, shared } = slot;
+  const { x, z, index, origin } = slot;
   const accent = textiles[index % textiles.length];
-  const groundY = forestFloor;
-  const tableZ = z - 0.37;
-  const narrow = index % 2 === 0;
-  signPost(parent, signPosition(slot), accent);
-  piece(parent, clearingShape, workGround, [1.75, 1, 1.10], [x, groundY + 0.012, z], false);
-  piece(parent, box, wood, [narrow ? 1.70 : 1.99, 0.12, 0.73], [x, groundY + 0.84, tableZ]);
+  const y = forestFloor;
+  const tableZ = z + 0.42;
+  piece(parent, clearingShape, workGround, [1.41, 1, 0.90], [x, y + 0.012, z], false);
+  piece(parent, box, wood, [1.98, 0.115, 0.72], [x, y + 0.84, tableZ]);
   for (const side of [-1, 1]) {
-    piece(parent, box, timber, [0.16, 0.77, narrow ? 0.17 : 0.60],
-      [x + side * 0.66, groundY + 0.39, tableZ]);
-  }
-  piece(parent, box, accent, [0.58, 0.041, 0.51], [x - 0.27, groundY + 0.92, tableZ + 0.06]).rotation.y = -0.14;
-  if (narrow) {
-    piece(parent, box, blooms[2], [0.40, 0.033, 0.27], [x - 0.18, groundY + 0.95, tableZ + 0.03]).rotation.y = 0.19;
-    piece(parent, cylinder, bark, [0.23, 0.43, 0.23], [x + 0.30, groundY + 0.22, z + 0.56]);
-  } else {
-    for (const [side, book] of [wood, accent, blooms[2]].entries()) {
-      piece(parent, box, book, [0.12, 0.30 + side * 0.04, 0.30], [x + 0.38 + side * 0.12, groundY + 1.04, tableZ - 0.13]);
+    for (const end of [-1, 1]) {
+      piece(parent, box, timber, [0.12, 0.77, 0.12], [x + side * 0.82, y + 0.39, tableZ + end * 0.24]);
     }
-    piece(parent, box, timber, [0.70, 0.39, 0.38], [x + 0.46, groundY + 0.20, z + 0.59]);
   }
-  if (!shared) {
-    piece(parent, cylinder, bark, [0.27, 0.46, 0.27], [x - 1.12, groundY + 0.23, z + 0.66]);
-    piece(parent, cylinder, timber, [0.23, 0.25, 0.23], [x + 1.15, groundY + 0.125, z - 0.26]);
-    flower(parent, x + 1.15, groundY + 0.58, z - 0.26, 0.129, index % blooms.length);
-  }
-  // Stepping stones open toward the common path.
-  const edgeX = shared && z < -3 ? x * 0.70 : x;
-  for (let step = 1; step <= 4; step++) {
-    const fraction = step / 5;
-    const px = T.MathUtils.lerp(x + (narrow ? 0.12 : -0.12), edgeX, fraction);
-    const pz = T.MathUtils.lerp(z + 1.0, z < -3 ? -2.45 : trailZ(slot.origin + edgeX) - 0.43, fraction);
-    piece(parent, stone, rocks[step % 3], [0.23 + step * 0.024, 0.036, 0.22],
-      [px, groundY + 0.029, pz], false).rotation.y = random(index + step) * 2.2;
+  piece(parent, box, accent, [0.61, 0.031, 0.45], [x - 0.38, y + 0.91, tableZ + 0.03]).rotation.y = 0.11;
+  piece(parent, box, slate, [0.48, 0.043, 0.34], [x + 0.07, y + 0.92, tableZ]);
+  piece(parent, box, slate, [0.48, 0.32, 0.044], [x + 0.07, y + 1.08, tableZ + 0.16]).rotation.x = 0.25;
+  piece(parent, box, screen, [0.41, 0.25, 0.015], [x + 0.07, y + 1.08, tableZ + 0.135]).rotation.x = 0.25;
+  piece(parent, cylinder, blooms[(index + 2) % blooms.length], [0.084, 0.17, 0.084], [x + 0.73, y + 0.98, tableZ - 0.10]);
+  piece(parent, cylinder, bark, [0.22, 0.39, 0.22], [x + 1.1, y + 0.194, z + 0.14]);
+  fern(parent, x - 1.40, z - 0.55, 0.63, index);
+  flower(parent, x + 1.45, y + 0.33, z - 0.47, 0.091, index % blooms.length);
+  for (let step = 1; step <= 3; step++) {
+    const fraction = step / 4;
+    const px = x - 0.87 - fraction * 0.34;
+    const pz = T.MathUtils.lerp(z + 0.65, trailZ(origin + px) - 0.44, fraction);
+    piece(parent, stone, rocks[step % 3], [0.22, 0.041, 0.19], [px, y + 0.022, pz], false)
+      .rotation.y = random(index + step) * 2.2;
   }
 }
 
@@ -279,23 +261,23 @@ export function buildForestEdge(parent: T.Group, origin: number, start: number, 
   for (let index = Math.ceil(start / 1.88); index * 1.88 < end; index++) {
     const seed = index * 11;
     const x = index * 1.88 - origin;
-    const z = -8.05 - random(seed) * 2.6;
+    const z = -5.75 - random(seed) * 2.8;
     const scale = 0.95 + random(seed + 2) * 0.71;
     if (index % 4 === 0) groveTree(parent, x, z, scale, seed);
     else pine(parent, x, z, scale, seed);
     if (index % 3 === 1) groveTree(parent, x + 0.6, 7.7 + random(seed + 1) * 1.2, scale * 0.68, seed + 5);
   }
   if (origin === 0) {
-    pine(parent, -10.82, -2.45, 1.21, 34);
-    groveTree(parent, -11.52, 1.05, 1.12, 14);
-    pine(parent, -8.65, 6.17, 1.10, 72);
-    groveTree(parent, 8.18, 6.68, 0.99, 59);
+    pine(parent, -9.3, -2.6, 1.11, 34);
+    groveTree(parent, -11.2, 0.1, 1.12, 14);
+    pine(parent, -8.3, 6.7, 0.88, 72);
+    groveTree(parent, 8.9, 6.9, 0.89, 59);
   }
 
   for (let index = Math.ceil(start / 0.61); index * 0.61 < end; index++) {
     const tuft = index * 9;
     const px = index * 0.61 - origin;
-    const pz = index % 3 ? -6.81 - random(tuft + 1) * 3.90 : 6.0 + random(tuft + 1) * 2.9;
+    const pz = index % 3 ? -4.25 - random(tuft + 1) * 3.90 : 7.0 + random(tuft + 1) * 2.9;
     fern(parent, px, pz, 0.50 + random(tuft + 2) * 0.60, tuft);
     if (index % 4 === 0) {
       piece(parent, stone, rocks[index % 3], [0.31, 0.21, 0.23], [px + 0.37, forestFloor + 0.10, pz])
@@ -326,17 +308,62 @@ function ribbon(
   return geometry;
 }
 
-export function buildForestTrail(
-  parent: T.Group, origin: number, start: number, end: number, first: boolean, last: boolean,
-) {
-  // Sample the same centerline and width from both sides of every chunk seam.
-  return ribbon(parent, trail, Math.ceil((end - start) / 0.17), (fraction, side) => {
-    const x = T.MathUtils.lerp(start, end, fraction);
-    const fromEnd = Math.min(first ? x - start : 1, last ? end - x : 1);
-    const taper = Math.sqrt(T.MathUtils.clamp(fromEnd / 0.58, 0, 1));
-    const width = (0.64 + 0.068 * Math.sin(x * 3.18)) * taper;
-    return [x - origin, forestFloor + 0.016, trailZ(x) + side * width];
-  });
+export function buildForestPaths(parent: T.Group, origin: number, start: number, end: number) {
+  // Width and centerline are sampled in world coordinates on both sides of each chunk seam.
+  const across = (material: T.Material, center: (x: number) => number, width: (x: number) => number, rise: number) =>
+    ribbon(parent, material, Math.ceil((end - start) / 0.16), (fraction, side) => {
+      const x = T.MathUtils.lerp(start, end, fraction);
+      return [x - origin, forestFloor + rise, center(x) + side * width(x)];
+    });
+  const paths = [
+    across(bank, creekZ, (x) => creekWidth(x) + 0.22 + 0.07 * Math.sin(x * 3.1), 0.008),
+    across(creekEdge, creekZ, creekWidth, 0.015),
+    across(creek, creekZ, (x) => creekWidth(x) * 0.77, 0.020),
+    across(trail, trailZ, (x) => 0.59 + 0.057 * Math.sin(x * 2.6), 0.017),
+  ];
+  if (origin === 0) {
+    const south = ribbon(parent, trail, 60, (fraction, side) => {
+      const x = T.MathUtils.lerp(-6.75, 7.15, fraction);
+      const width = Math.min(1, Math.min(fraction, 1 - fraction) * 12) * 0.47;
+      return [x, forestFloor + 0.016, southTrailZ(x) + side * width];
+    });
+    const approach = ribbon(parent, trail, 24, (fraction, side) => {
+      const center = creekZ(bridgeX);
+      const z = T.MathUtils.lerp(trailZ(bridgeX), center - 1.32, fraction);
+      // This ribbon runs across the other paths, with its winding reversed.
+      return [bridgeX - side * 0.70, forestFloor + 0.021, z];
+    });
+    const exit = ribbon(parent, trail, 6, (fraction, side) => [
+      bridgeX - side * 0.70, forestFloor + 0.021,
+      T.MathUtils.lerp(creekZ(bridgeX) + 1.32, southTrailZ(bridgeX), fraction),
+    ]);
+    paths.push(south, approach, exit);
+  }
+  return paths;
+}
+
+export function decorateCreek(parent: T.Group, origin: number, start: number, end: number) {
+  for (let index = Math.ceil(start / 0.31); index * 0.31 < end; index++) {
+    const worldX = index * 0.31;
+    const x = worldX - origin;
+    const center = creekZ(worldX);
+    const width = creekWidth(worldX);
+    const sample = random(index * 2) - 0.5;
+    const tone = Math.abs(index % 3);
+    const glint = piece(parent, oval, ripple[tone],
+      [0.10 + 0.27 * random(index * 3), 0.004, 0.019 + 0.046 * random(index + 51)],
+      [x, forestFloor + 0.025, center + sample * width * 1.42], false);
+    glint.rotation.y = -0.18 * Math.cos(worldX * 0.27);
+    if (Math.abs(worldX - bridgeX) < 1.15) continue;
+    const side = index % 2 ? 1 : -1;
+    const size = 0.13 + random(index + 7) * 0.28;
+    const z = center + side * (width + sample * 0.31);
+    piece(parent, stone, rocks[tone], [size, size * 0.50, size * 0.81],
+      [x, forestFloor + size * 0.21, z]).rotation.y = 2.8 * sample;
+    if (index % 3 === 0) fern(parent, x + 0.12, z + side * 0.28, 0.45 + random(index + 3) * 0.51, index);
+    if (index % 7 === 0) flower(parent, x + 0.1, forestFloor + 0.21, z + side * 0.31,
+      0.077, Math.abs(index % blooms.length));
+  }
 }
 
 export function trailPebbles(parent: T.Group, origin: number, start: number, end: number) {

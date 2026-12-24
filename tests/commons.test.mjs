@@ -1,48 +1,58 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  commonsResidents, gardenPosition, restSeats, roomSlot, squareRange, walkPosition,
+  bridgeLift, bridgeX, creekWidth, creekZ, residentPosition, roomSlot, squareLength, squareRange, trailZ,
 } from "../src/commons.ts";
 
-test("work areas keep their places as the connected forest extends", () => {
-  const centers = [];
-  for (let square = 0; square < 60; square++) {
-    const [start, end] = squareRange(square);
-    if (square) assert.equal(start, squareRange(square - 1)[1]);
-    for (let index = start; index < end; index++) {
-      const slot = roomSlot(index);
-      assert.equal(slot.square, square);
-      assert(!centers.some(([x, z]) => x === slot.origin + slot.x && z === slot.z));
-      centers.push([slot.origin + slot.x, slot.z]);
-    }
-  }
-  assert.equal(centers.slice(0, commonsResidents).filter(([x]) => Math.abs(x) < 9).length, commonsResidents);
-  assert(centers[commonsResidents][0] > 9);
-});
-
-test("neighbors share the clearing route with space between them in motion and at rest", () => {
-  for (let time = 0; time < 22; time += 0.08) {
-    const positions = Array.from({ length: commonsResidents }, (_, index) => walkPosition(roomSlot(index), time));
-    for (let index = 0; index < positions.length; index++) {
-      const [x, z] = positions[index];
-      assert(Math.abs(x) < 4 && z > 2 && z < 6);
-      for (const [otherX, otherZ] of positions.slice(index + 1)) {
-        assert(Math.hypot(x - otherX, z - otherZ) > 1.1);
-      }
-    }
+test("each new worktree extends the same line by one desk across chunk boundaries", () => {
+  const slots = Array.from({ length: 240 }, (_, index) => roomSlot(index));
+  for (let index = 0; index < slots.length; index++) {
+    const slot = slots[index];
+    const [first, end] = squareRange(slot.square);
+    assert(index >= first && index < end);
+    assert(Math.abs(slot.x) < squareLength / 2);
+    if (index === 0) continue;
+    const previous = slots[index - 1];
+    assert(Math.abs(slot.origin + slot.x - previous.origin - previous.x - squareLength / 4) < 1e-9);
   }
 });
 
-test("the sheltered bench has two independent seats and shared activities have room for all neighbors", () => {
-  const garden = Array.from({ length: commonsResidents }, (_, index) => gardenPosition(roomSlot(index)));
-  for (const spots of [garden, restSeats]) {
-    assert.equal(spots.length, commonsResidents);
-    for (let index = 0; index < spots.length; index++) {
-      for (const other of spots.slice(index + 1)) {
-        assert(Math.hypot(spots[index].x - other.x, spots[index].z - other.z) > 0.95);
+test("the path stays on dry ground from one chunk to the next", () => {
+  for (let x = -500; x <= 500; x += 0.11) {
+    assert(creekZ(x) - creekWidth(x) - trailZ(x) > 0.81);
+  }
+});
+
+test("residents start at their own desks and stay there with reduced motion", () => {
+  for (let index = 0; index < 16; index++) {
+    const slot = roomSlot(index);
+    const working = residentPosition(slot, 0, 0, false);
+    assert.equal(working.x, slot.x - 0.47);
+    assert.equal(working.action, "work");
+    assert.deepEqual(residentPosition(slot, 157, 0, true), working);
+    assert.deepEqual(residentPosition(slot, 157, 151, false), working);
+  }
+  const nearBridge = roomSlot(0);
+  assert.equal(residentPosition(nearBridge, 20, 0, false).action, "walk");
+  assert.deepEqual(residentPosition(nearBridge, 20, 0, true), residentPosition(nearBridge, 0, 0, false));
+});
+
+test("nearby residents cross the creek only on the bridge and pause at the shared shelter", () => {
+  let crossings = 0;
+  let rests = 0;
+  for (let time = 0; time < 240; time += 0.1) {
+    const positions = Array.from({ length: 4 }, (_, index) => residentPosition(roomSlot(index), time, 0, false));
+    assert(positions.filter(({ action }) => action !== "work").length <= 1);
+    for (const { x, z, y, action } of positions) {
+      if (Math.abs(z - creekZ(x)) < creekWidth(x)) {
+        assert(Math.abs(x - bridgeX) < 0.2);
+        assert.equal(y, bridgeLift(z));
+        assert(y > 0.1);
+        crossings++;
       }
+      if (action === "rest") rests++;
     }
   }
-  assert.equal(restSeats[0].z, restSeats[1].z);
-  assert.notEqual(restSeats[0].z, restSeats[2].z);
+  assert(crossings > 20);
+  assert(rests > 20);
 });

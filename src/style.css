@@ -81,6 +81,7 @@ body:has(#terminal-panel:not([hidden])) .office { container-type: inline-size; }
 .office-toolbar { padding: 12px 32px 10px; gap: 12px; }
 .office-toolbar h2 { margin: 0 0 4px; font-size: 32px; letter-spacing: -.065em; line-height: 1.13; }
 .office-toolbar p, .floor-footer p { color: var(--muted); margin: 0; font-size: 12px; }
+.office-actions { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .room-picker {
   display: flex;
   align-items: center;
@@ -94,17 +95,17 @@ body:has(#terminal-panel:not([hidden])) .office { container-type: inline-size; }
 }
 .room-picker select {
   max-width: min(33vw, 340px);
-  min-width: 150px;
+  min-width: 105px;
   padding: 5px;
   border: 0;
   color: #2d4337;
   background: #faf7ee;
 }
 body:has(#terminal-panel:not([hidden])) .room-picker { min-width: 0; white-space: nowrap; }
-body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; }
+body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-width: min(24vw, 220px); }
 .notice {
   position: absolute;
-  top: 77px;
+  bottom: 62px;
   left: 32px;
   right: 32px;
   z-index: 2;
@@ -130,28 +131,6 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; }
 .map-view { position: sticky; left: 0; width: 100cqw; height: 100%; }
 #floor { position: absolute; width: 100%; height: 100%; inset: 0; display: block; }
 #placards { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
-.room-sign {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  max-width: min(35%, 180px);
-  text-overflow: ellipsis;
-  overflow: hidden;
-  white-space: nowrap;
-  padding: 6px 11px;
-  border: 1px solid #b88b58;
-  border-left: 4px solid var(--department-color, #b88b58);
-  border-radius: 8px;
-  background: #39533b;
-  color: #fff0ce;
-  font-size: 12px;
-  font-weight: 650;
-  box-shadow: 0 2px 4px #48352155;
-}
-.commons-sign {
-  border: 1px solid #795c38;
-  background: #f3dfb1;
-  color: #463521;
-}
 .desk {
   pointer-events: auto;
   padding: 0;
@@ -179,7 +158,22 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; }
   top: 0;
   left: 0;
 }
-#placards .desk-label {
+#placards .workbench {
+  transform: translate(-50%, -50%);
+  z-index: 2000;
+}
+#placards .workbench .desk-label {
+  min-height: 31px;
+  max-width: min(152px, 24vw, var(--workbench-label-width, 152px));
+  border: 1px solid #bfab78;
+  border-left: 4px solid var(--department-color);
+  border-radius: 8px;
+  background: #2e4a37;
+  color: #fff5da;
+  box-shadow: 0 2px 5px #48352155;
+}
+#placards .resident .desk-label {
+  display: none;
   position: absolute;
   top: 100%;
   left: 50%;
@@ -192,10 +186,10 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; }
   box-shadow: 0 2px 5px #48352140;
 }
 #placards .desk-label > :last-child { overflow: hidden; text-overflow: ellipsis; }
-#placards [data-seat-side=left] .desk-label { transform: translateX(calc(-100% + 8px)); }
-#placards [data-seat-side=right] .desk-label { transform: translateX(-8px); }
+#placards .resident:is(:hover, [data-outing]) .desk-label { display: inline-flex; }
+#placards .workbench:is(:hover, :focus-visible) .desk-label { background: #3f654c; }
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
-#placards .desk[aria-expanded=true] .desk-label { visibility: hidden; }
+#placards .resident[aria-expanded=true] .desk-label { visibility: hidden; }
 .desk[aria-expanded=true] { box-shadow: 0 0 0 2px #36664c, 0 0 0 4px #fff3d591; }
 .robot-bubble {
   position: absolute;
@@ -347,7 +341,6 @@ kbd {
   .tip { display: none; }
   .floor-footer { grid-template-columns: 1fr auto; }
   .legend { gap: 5px 7px; }
-  .room-sign { font-size: 11px; max-width: 30%; }
 }
 @container (max-width: 550px) {
   .tip { display: none; }
@@ -361,19 +354,14 @@ kbd {
   #terminal-panel { border-inline-start: 0; border-top: 1px solid #5a7162; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar { padding-block: 6px; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar h2 { font-size: 25px; }
-  body:has(#terminal-panel:not([hidden])) .room-sign {
-    max-width: 74px;
-    padding: 4px 6px;
-    font-size: 10px;
-  }
   body:has(#terminal-panel:not([hidden])) .floor-footer { padding-block: 4px; }
-  body:has(#terminal-panel:not([hidden])) .notice { top: 58px; }
+  body:has(#terminal-panel:not([hidden])) .notice { bottom: 51px; }
   .terminal-header { padding-block: 8px; }
   .terminal-toolbar { min-height: 37px; }
   #terminal-output { margin-bottom: 8px; }
 }
 
-#register, #create-dialog button {
+#register, #add-desk, #create-dialog button {
   min-height: 34px;
   padding: 0 12px;
   border: 1px solid #cbd0c2;
@@ -382,7 +370,9 @@ kbd {
   color: #314d3c;
   font-weight: 650;
 }
-#register:hover:not(:disabled), #create-dialog button:hover:not(:disabled) { background: #e7ebde; }
+#register:hover:not(:disabled), #add-desk:hover:not(:disabled), #create-dialog button:hover:not(:disabled) { background: #e7ebde; }
+#add-desk { flex: none; white-space: nowrap; }
+#add-desk:disabled { opacity: .55; }
 .notice { white-space: pre-line; max-height: 28%; overflow: auto; overflow-wrap: anywhere; }
 .terminal-screen { height: 100%; }
 #create-dialog {

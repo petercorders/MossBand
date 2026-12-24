@@ -1,8 +1,7 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, oval } from "./forest";
-import { benchSpot, departmentColors, gardenPosition, restPosition, walkPosition, type RoomSlot } from "./commons";
-import type { SessionState } from "./model";
+import { departmentColors, residentPosition, type RoomSlot } from "./commons";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
@@ -10,8 +9,6 @@ const trouser = 0x363e49;
 const shoes = 0x56392d;
 const hair = 0x4d342b;
 const linen = 0xf3dca5;
-const can = 0x679eb4;
-const water = new T.MeshBasicMaterial({ color: 0xb7f0ec });
 const shadow = new T.MeshBasicMaterial({ color: 0x233a36, transparent: true, opacity: 0.21, depthWrite: false });
 const shadowShape = new T.CircleGeometry(1, 14).rotateX(-Math.PI / 2);
 
@@ -102,81 +99,34 @@ export function buildResident(slot: RoomSlot) {
     ]);
     return { hip, shin };
   });
-  const pail = joint(right, 0, -0.38, 0.065);
-  part(pail, "watering can", [
-    [cylinder, can, [0.15, 0.235, 0.15], [0, -0.16, 0.005]],
-    [cylinder, 0x466d78, [0.103, 0.015, 0.103], [0, -0.037, 0.005]],
-    [box, can, [0.04, 0.15, 0.035], [0, -0.11, -0.18], -0.32],
-    [box, can, [0.045, 0.037, 0.118], [0, -0.024, -0.127]],
-    [cylinder, can, [0.035, 0.30, 0.035], [0, -0.127, 0.237], 1.19],
-    [cylinder, linen, [0.065, 0.047, 0.065], [0, -0.074, 0.37], 1.19],
-  ]);
-  const nozzle = joint(pail, 0, -0.074, 0.398);
-  // Droplets live in parcel space so gravity stays vertical as the hand tilts.
-  const droplets = Array.from({ length: 7 }, () => {
-    const drop = new T.Mesh(oval, water);
-    drop.scale.set(0.029, 0.049, 0.029);
-    group.add(drop);
-    return drop;
-  });
-  const source = new T.Vector3();
-  const ahead = new T.Vector3();
   const offset = slot.index * 2.08;
-  const garden = gardenPosition(slot);
 
   return {
     group, crown, feet,
-    pose(state: SessionState, time: number, steady: boolean, seat: number) {
-      const walking = state === "idle";
-      const resting = state === "exited";
-      const tending = state === "running";
-      const stride = steady ? 0 : Math.sin(time * 8.7 + offset) * 0.54;
-      const pour = steady ? 0.83 : (0.5 + 0.5 * Math.sin(time * 1.56 + offset)) ** 1.5;
+    pose(time: number, started: number, steady: boolean) {
+      const { x, y, z, face, action } = residentPosition(slot, time, started, steady);
+      const walking = action === "walk";
+      const resting = action === "rest";
+      const working = action === "work";
+      const stride = walking ? Math.sin(time * 8.7 + offset) * 0.54 : 0;
+      const typing = steady ? 0 : Math.sin(time * 9.3 + offset) * 0.06;
 
-      let x = slot.x - 0.43;
-      let z = slot.z + 0.55;
-      let face = 0.19;
-      if (walking) {
-        const routeTime = steady ? 0 : time;
-        [x, z] = walkPosition(slot, routeTime);
-        const [nextX, nextZ] = walkPosition(slot, routeTime + 0.02);
-        face = Math.atan2(nextX - x, nextZ - z);
-      } else if (tending) {
-        ({ x, z, face } = garden);
-      } else if (resting) {
-        ({ x, z, face } = restPosition(slot, seat));
-      }
-
-      contact.position.x = x;
-      contact.position.z = z;
-      root.position.set(x, forestFloor + (resting ? benchSpot.height - 0.66 : walking ? Math.abs(stride) * 0.09 : 0), z);
+      contact.position.set(x, forestFloor + (resting ? 0 : y) + 0.035, z);
+      root.position.set(x, forestFloor + y + Math.abs(stride) * 0.088, z);
       root.rotation.y = face;
-      upper.rotation.x = tending ? 0.13 + pour * 0.18 : resting ? 0.07 : 0;
-      head.rotation.x = tending ? 0.18 : resting ? -0.08 : 0;
-      head.rotation.y = resting && !steady ? Math.sin(time * 0.75 + offset) * 0.17 : 0;
-      left.rotation.set(walking ? stride : tending ? -0.36 : resting ? -0.48 : 0, 0, -0.11);
-      right.rotation.set(walking ? -stride : tending ? -0.95 - pour * 0.51 : resting ? -0.54 : 0, 0, 0.11);
+      upper.rotation.x = working ? 0.15 : resting ? 0.07 : 0;
+      head.rotation.x = working ? 0.19 : resting ? -0.08 : 0;
+      head.rotation.y = resting ? Math.sin(time * 0.75 + offset) * 0.17 : 0;
+      left.rotation.set(working ? -0.89 + typing : resting ? -0.48 : stride, 0, -0.11);
+      right.rotation.set(working ? -1.12 - typing : resting ? -0.54 : -stride, 0, 0.11);
       legs.forEach(({ hip, shin }, index) => {
         const step = index ? stride : -stride;
-        hip.rotation.x = resting ? -Math.PI * 0.5 : walking ? step : 0;
-        shin.rotation.x = resting ? Math.PI * 0.5 : walking ? Math.max(0, -step) * 0.70 : 0;
+        hip.rotation.x = resting ? -Math.PI * 0.5 : step;
+        shin.rotation.x = resting ? Math.PI * 0.5 : Math.max(0, -step) * 0.70;
       });
-      feet.position.set(x + (resting ? Math.sin(face) * 0.38 : 0), forestFloor + (resting ? 0.17 : 0.03),
-        z + (resting ? Math.cos(face) * 0.38 : 0));
-      pail.visible = tending;
-      pail.rotation.x = tending ? 0.79 + pour * 1.13 : 0;
-      const flowing = tending && !steady && pour > 0.45;
-      droplets.forEach((drop) => { drop.visible = flowing; });
-      if (!flowing) return;
-      nozzle.getWorldPosition(source);
-      pail.localToWorld(ahead.set(0, -0.074, 0.6));
-      group.worldToLocal(source);
-      group.worldToLocal(ahead).sub(source);
-      droplets.forEach((drop, index) => {
-        const phase = (time * 2.4 + index / droplets.length) % 1;
-        drop.position.set(source.x + ahead.x * phase + (index % 3 - 1) * 0.075 * phase,
-          source.y - 0.66 * phase * phase, source.z + ahead.z * phase);
-      });
+      feet.position.set(x + (resting ? Math.sin(face) * 0.38 : 0),
+        forestFloor + (resting ? 0.17 : y + 0.03), z + (resting ? Math.cos(face) * 0.38 : 0));
+      return action;
     },
   };
 }

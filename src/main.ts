@@ -12,6 +12,7 @@ const stage = element("stage");
 const map = element("map");
 const deskList = element("desk-list");
 const picker = element<HTMLSelectElement>("room-select");
+const addDesk = element<HTMLButtonElement>("add-desk");
 const refresh = element<HTMLButtonElement>("refresh");
 const previous = element<HTMLButtonElement>("previous");
 const next = element<HTMLButtonElement>("next");
@@ -40,6 +41,7 @@ let snapshot: Snapshot | undefined;
 let roomOrder = readRoomOrder();
 let locationId: string | undefined;
 let selectedId: string | undefined;
+let selectedResident: HTMLButtonElement | undefined;
 let shown = "";
 let picking = "";
 let refreshTask: Promise<void> | undefined;
@@ -96,10 +98,13 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
   if (isCurrent()) editor.open(room);
 }, openCreate, () => void update());
 
-function selectDesk(id: string) {
+function selectDesk(id: string, anchor?: HTMLButtonElement) {
   if (!findSection(id)) return;
   if (selectedId) findButton(selectedId)?.setAttribute("aria-expanded", "false");
+  selectedResident?.setAttribute("aria-expanded", "false");
+  selectedResident = anchor;
   selectedId = locationId = id;
+  if (!gridFallback) scene?.keepInView(sections.findIndex(({ room }) => room.id === id));
   renderNavigation();
   renderSelection();
   robotOpen.focus({ preventScroll: true });
@@ -108,6 +113,8 @@ function selectDesk(id: string) {
 function clearSelection(restoreFocus = false) {
   const section = findSection(selectedId);
   if (selectedId) findButton(selectedId)?.setAttribute("aria-expanded", "false");
+  selectedResident?.setAttribute("aria-expanded", "false");
+  selectedResident = undefined;
   selectedId = undefined;
   bubble.hidden = true;
   if (restoreFocus) restoreDeskFocus(section?.desk);
@@ -115,7 +122,11 @@ function clearSelection(restoreFocus = false) {
 
 function renderSelection() {
   const section = findSection(selectedId);
-  const button = section && findButton(section.room.id);
+  const desk = section && findButton(section.room.id);
+  const resident = selectedResident?.isConnected && !selectedResident.hidden ? selectedResident : undefined;
+  const button = resident ?? desk;
+  if (!resident) selectedResident?.setAttribute("aria-expanded", "false");
+  else desk?.setAttribute("aria-expanded", "false");
   if (!section || !button || button.hidden) {
     button?.setAttribute("aria-expanded", "false");
     if (bubble.contains(document.activeElement)) (gridFallback ? picker : map).focus({ preventScroll: true });
@@ -148,7 +159,7 @@ function renderSelection() {
   const height = bubble.offsetHeight + 10;
   const below = y - height < edge;
   const bottom = anchor.bottom - bounds.top;
-  if (below && bottom + height > bounds.height - edge) {
+  if (below && (!resident || bottom + height > bounds.height - edge)) {
     const toLeft = anchor.left - bounds.left - width - 10;
     const toRight = anchor.right - bounds.left + 10;
     const fitsLeft = toLeft >= edge;
@@ -243,6 +254,7 @@ function renderNavigation() {
   const label = `${index + 1} / ${sections.length}`;
   if (position.textContent !== label) position.textContent = label;
   picker.value = locationId ?? "";
+  addDesk.disabled = index < 0;
 }
 
 function renderMap() {
@@ -320,8 +332,8 @@ function renderSnapshot(data: Snapshot) {
     picking = pickerKey;
   }
   picker.disabled = sections.length === 0;
-  const count = data.rooms.reduce((total, room) => total + Number(room.state !== "idle"), 0);
-  element("counts").textContent = `프로젝트 ${data.projectCount}개 · 워크트리 ${data.rooms.length}개 · 세션 ${count}개`;
+  const count = data.rooms.reduce((total, room) => total + Number(room.state === "running" || room.state === "unknown"), 0);
+  element("counts").textContent = `프로젝트 ${data.projectCount}개 · 워크트리 ${data.rooms.length}개 · 연결 세션 ${count}개`;
   empty.hidden = sections.length > 0;
   empty.textContent = data.projectCount
     ? "열 수 있는 Git 워크트리가 없습니다."
@@ -385,6 +397,11 @@ function openCreate(room: Room) {
   createName.focus();
 }
 
+addDesk.addEventListener("click", () => {
+  const section = findSection(locationId);
+  if (section) openCreate(section.room);
+});
+
 createCancel.addEventListener("click", () => createDialog.close());
 createDialog.addEventListener("cancel", (event) => {
   if (creating) event.preventDefault();
@@ -402,7 +419,7 @@ createForm.addEventListener("submit", async (event) => {
     createDialog.close();
     terminal.close();
     clearSelection();
-    eventMessage = `${room.name} 워크트리를 만들었습니다.`;
+    eventMessage = `${room.name} 작업대를 추가했습니다.`;
     const existing = snapshot?.rooms ?? [];
     snapshot = {
       rooms: [...existing.filter(({ id }) => id !== room.id), room],
@@ -410,8 +427,8 @@ createForm.addEventListener("submit", async (event) => {
       warnings: snapshot?.warnings ?? [],
     };
     renderSnapshot(snapshot);
-    goToRoom(sections.findIndex(({ room: current }) => current.id === room.id));
-    restoreDeskFocus(findSection(room.id)?.desk);
+    goToRoom(sections.findIndex(({ room: current }) => current.id === room.id), true);
+    selectDesk(room.id);
     void update();
   } catch (error) {
     createError.textContent = errorText(error);
@@ -436,12 +453,12 @@ register.addEventListener("click", async () => {
   }
 });
 
-function goToRoom(index: number) {
+function goToRoom(index: number, reveal = false) {
   const section = sections[index];
   if (!section) return;
   locationId = section.room.id;
   if (gridFallback) fallbackDesks.get(locationId)?.group.scrollIntoView({ block: "nearest" });
-  else scene?.goTo(index);
+  else scene?.goTo(index, reveal);
   renderNavigation();
 }
 

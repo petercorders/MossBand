@@ -1,61 +1,105 @@
-export const commonsResidents = 4;
-export const squareLength = 17.6;
-const workAreas = [
-  { x: -8.0, z: -0.65 }, { x: 8.1, z: -0.85 },
-  { x: -4.6, z: -5.30 }, { x: 4.6, z: -5.10 },
-];
-
+const desksPerSquare = 4;
+const deskSpacing = 4.4;
+export const squareLength = desksPerSquare * deskSpacing;
 export const departmentColors = [0xb64d46, 0xeab750, 0x657296, 0x4e8a7f];
-export const commonsSign = [0, 0.55, -3.0] as const;
-export const gardenSpot = { x: -3.5, z: -0.7 };
-export const benchSpot = { x: 3.22, z: -0.48, height: 0.49 };
-export const restSeats = [
-  { x: benchSpot.x - 0.56, z: benchSpot.z + 0.09, face: 0.14 },
-  { x: benchSpot.x + 0.56, z: benchSpot.z + 0.09, face: -0.07 },
-  { x: -0.63, z: -1.63, face: 0.11 },
-  { x: 0.55, z: -1.63, face: -0.12 },
-];
+export const bridgeX = -0.35;
+export const benchSpot = { x: 2.15, z: 6.46, height: 0.49 };
 
 export function squareRange(square: number) {
-  const start = square === 0 ? 0 : commonsResidents + (square - 1) * 2;
-  return [start, start + (square === 0 ? commonsResidents : 2)] as const;
+  const start = square * desksPerSquare;
+  return [start, start + desksPerSquare] as const;
 }
 
 export function roomSlot(index: number) {
-  const shared = index < commonsResidents;
-  const square = shared ? 0 : 1 + Math.floor((index - commonsResidents) / 2);
-  const area = shared ? workAreas[index] : { x: index % 2 ? 3.95 : -3.95, z: -0.85 };
-  return { ...area, index, shared, square, origin: square * squareLength };
+  const square = Math.floor(index / desksPerSquare);
+  const x = (index % desksPerSquare - 1.5) * deskSpacing;
+  const origin = square * squareLength;
+  const z = -2.55 + (index % 2 ? 0.64 : -0.28) + 0.32 * Math.sin((origin + x) * 0.39);
+  return { x, z, index, square, origin };
 }
 
 export type RoomSlot = ReturnType<typeof roomSlot>;
 
-export function trailZ(worldX: number) {
-  return 3.19 + 0.35 * Math.sin(worldX * 0.235);
+export function creekZ(x: number) {
+  return 3.24 + 0.57 * Math.sin(x * 0.27) + 0.17 * Math.sin(x * 0.69);
 }
 
-export function walkPosition(slot: RoomSlot, time: number) {
-  if (slot.shared) {
-    const phase = Math.PI * 0.5 * slot.index + 0.49;
-    const angle = phase + time * 0.42;
-    // A single path, with equally spaced departures so that neighbors pass through the same places.
-    return [3.23 * Math.sin(angle), 3.78 + 1.31 * Math.cos(angle)] as const;
+export function creekWidth(x: number) {
+  return 0.96 + 0.12 * Math.cos(x * 0.58);
+}
+
+export function trailZ(x: number) {
+  return creekZ(x) - 2.05 + 0.08 * Math.sin(x * 0.8);
+}
+
+export function bridgeLift(z: number) {
+  const radius = Math.abs(z - creekZ(bridgeX)) / 1.65;
+  return Math.max(0, 0.36 * (1 - radius * radius));
+}
+
+type Point = readonly [x: number, z: number];
+type ResidentPosition = { x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" };
+
+function riverPath(from: number, to: number, center: (x: number) => number): Point[] {
+  const steps = Math.max(1, Math.ceil(Math.abs(to - from) / 0.68));
+  return Array.from({ length: steps }, (_, step) => {
+    const x = from + (to - from) * (step + 1) / steps;
+    return [x, center(x)];
+  });
+}
+
+export function southTrailZ(x: number) {
+  return creekZ(x) + 2.08;
+}
+
+function makeOuting(index: number) {
+  const { x, z } = roomSlot(index);
+  const start: Point = [x - 0.47, z - 0.22];
+  const approachX = x - 1.25;
+  const targets: Point[] = [
+    start, [approachX, z + 0.12], [approachX, trailZ(approachX)],
+    ...riverPath(approachX, bridgeX, trailZ), [bridgeX, southTrailZ(bridgeX)],
+    ...riverPath(bridgeX, benchSpot.x, southTrailZ), [benchSpot.x, benchSpot.z + 0.24], [benchSpot.x, benchSpot.z],
+  ];
+  let total = 0;
+  const legs = targets.slice(1).map(([x, z], i) => {
+    const [fromX, fromZ] = targets[i];
+    const length = Math.hypot(x - fromX, z - fromZ);
+    const leg = { fromX, fromZ, x, z, length, start: total, face: Math.atan2(x - fromX, z - fromZ) };
+    total += length;
+    return leg;
+  });
+  return { total, legs };
+}
+
+const outings = Array.from({ length: desksPerSquare }, (_, index) => makeOuting(index));
+const restSeconds = 3.5;
+const walkSpeed = 1.40;
+const outingWindow = Math.ceil(Math.max(...outings.map(({ total }) => total)) * 2 / walkSpeed + restSeconds + 3);
+
+export function residentPosition(slot: RoomSlot, time: number, started: number, steady: boolean): ResidentPosition {
+  const atDesk: ResidentPosition = { x: slot.x - 0.47, z: slot.z - 0.22, y: 0, face: 0.46, action: "work" };
+  const outing = outings[slot.index];
+  if (steady || !outing) return atDesk;
+
+  // Neighbors take turns using the bridge and bench. A new resident always begins at the desk.
+  const schedule = time - 18 - slot.index * outingWindow;
+  const cycle = outingWindow * outings.length;
+  if (schedule < 0) return atDesk;
+  const elapsed = schedule % cycle;
+  if (elapsed >= outingWindow) return atDesk;
+  if (time - elapsed < started + 12) return atDesk;
+  const walkSeconds = outing.total / walkSpeed;
+  if (elapsed >= walkSeconds * 2 + restSeconds) return atDesk;
+  if (elapsed >= walkSeconds && elapsed < walkSeconds + restSeconds) {
+    return { x: benchSpot.x, z: benchSpot.z, y: benchSpot.height - 0.66, face: 0, action: "rest" };
   }
-  const angle = time * 0.53 + slot.index * 2.08;
-  const x = slot.x + 1.66 * Math.sin(angle);
-  return [x, trailZ(x + slot.origin) - 0.88 * (1 - Math.cos(angle))] as const;
-}
-
-export function gardenPosition(slot: RoomSlot) {
-  if (!slot.shared) return { x: slot.x + 1.15, z: slot.z + 0.54, face: -2.80 };
-  const side = slot.index < 2 ? 1 : -1;
-  return {
-    x: gardenSpot.x + (slot.index % 2 ? 0.94 : -0.94),
-    z: gardenSpot.z + 1.12 * side,
-    face: Math.atan2(slot.index % 2 ? -0.24 : 0.24, -side),
-  };
-}
-
-export function restPosition(slot: RoomSlot, seat: number) {
-  return slot.shared ? restSeats[seat] : { x: slot.x - 1.12, z: slot.z + 0.66, face: 0.21 };
+  const returning = elapsed >= walkSeconds;
+  const distance = (returning ? walkSeconds * 2 + restSeconds - elapsed : elapsed) * walkSpeed;
+  const leg = outing.legs.find(({ start, length }) => distance <= start + length) ?? outing.legs.at(-1)!;
+  const fraction = Math.min(1, (distance - leg.start) / leg.length);
+  const x = leg.fromX + (leg.x - leg.fromX) * fraction;
+  const z = leg.fromZ + (leg.z - leg.fromZ) * fraction;
+  const y = Math.abs(x - bridgeX) < 0.55 ? bridgeLift(z) : 0;
+  return { x, z, y, face: leg.face + (returning ? Math.PI : 0), action: "walk" };
 }
