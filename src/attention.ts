@@ -3,6 +3,7 @@ import { describeWait, waitedText, type Waiting } from "./activity";
 export interface Caller extends Waiting {
   id: string;
   name: string;
+  lowered: boolean;
 }
 
 interface Row {
@@ -47,7 +48,7 @@ export class AttentionList {
       const row = this.rows.get(caller.id) ?? this.newRow(caller.id);
       const { reason } = describeWait(caller.kind);
       setText(row.name, caller.name);
-      setText(row.reason, `${reason} · ${waitedText(caller.seconds)}`);
+      setText(row.reason, [reason, waitedText(caller.seconds), ...(caller.lowered ? ["잠시 내림"] : [])].join(" · "));
       row.button.title = caller.name;
       return row.item;
     });

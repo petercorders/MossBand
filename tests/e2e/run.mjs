@@ -6,6 +6,7 @@ import * as editor from "./editor.mjs";
 import * as hidden from "./hidden.mjs";
 import * as keyboard from "./keyboard.mjs";
 import * as layout from "./layout.mjs";
+import * as lowered from "./lowered.mjs";
 import * as many from "./many.mjs";
 import { alone, close } from "./harness.mjs";
 import * as projects from "./projects.mjs";
@@ -15,7 +16,7 @@ import * as setup from "./setup.mjs";
 import * as terminal from "./terminal.mjs";
 import * as walking from "./walking.mjs";
 
-const all = { ...access, ...attention, ...create, ...editor, ...hidden, ...keyboard, ...layout, ...many, ...projects, ...quit, ...sessions, ...setup, ...terminal, ...walking };
+const all = { ...access, ...attention, ...create, ...editor, ...hidden, ...keyboard, ...layout, ...lowered, ...many, ...projects, ...quit, ...sessions, ...setup, ...terminal, ...walking };
 const names = process.argv.slice(2);
 for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 let failed = 0;

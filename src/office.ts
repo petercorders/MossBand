@@ -72,6 +72,7 @@ export class OfficeScene {
   private inView = false;
   private dirty = false;
   private busy = false;
+  private still = false;
   private reduced = false;
   private lost = false;
 
@@ -217,6 +218,12 @@ export class OfficeScene {
     return this.parcels.get(id)!.residentButton;
   }
 
+  // The user stops all movement here, whatever the system asks for.
+  setStill(still: boolean) {
+    this.still = still;
+    this.checkMotion();
+  }
+
   stopFollowing() {
     if (!this.focus?.resident) return;
     this.focus = undefined;
@@ -270,10 +277,10 @@ export class OfficeScene {
 
   // Reading the preference during a frame can swallow its change event, so frames check it too.
   private checkMotion() {
-    const { matches } = this.reduceMotion;
-    if (matches === this.reduced) return;
-    this.reduced = matches;
-    if (matches) this.grove.settle(this.time);
+    const reduced = this.reduceMotion.matches || this.still;
+    if (reduced === this.reduced) return;
+    this.reduced = reduced;
+    if (reduced) this.grove.settle(this.time);
     this.invalidate();
   }
 
@@ -395,7 +402,7 @@ export class OfficeScene {
   private positionResidents({ width, height, halfWidth, minTarget }: ViewSize) {
     const steady = this.reduced;
     for (const parcel of this.layoutParcels) {
-      const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting }, slot } } = parcel;
+      const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting, lowered }, slot } } = parcel;
       const position = this.grove.position(id, this.time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
         this.removeModel(parcel);
@@ -407,12 +414,12 @@ export class OfficeScene {
         this.residents.add(parcel.model.group);
       }
       const { model } = parcel;
-      model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting);
+      model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
       const outing = position.action !== "work" && position.action !== "wave";
       const seated = resting && position.action === "rest";
       button.toggleAttribute("data-outing", outing && !seated);
       button.toggleAttribute("data-log-seat", seated);
-      if (waiting) button.dataset.waiting = describeWait(waiting).mark;
+      if (waiting && !lowered) button.dataset.waiting = describeWait(waiting).mark;
       else delete button.dataset.waiting;
       // The worksite already represents an on-duty resident in the tab order.
       button.tabIndex = outing ? 0 : -1;
@@ -516,7 +523,7 @@ export function updateDeskButton(
   const state = states[desk.state];
   // The process and its last answer are separate facts, so a rest never reads as an ended process.
   const facts = [state.label];
-  if (desk.waiting) facts.push(describeWait(desk.waiting).mark);
+  if (desk.waiting) facts.push(describeWait(desk.waiting).mark, ...(desk.lowered ? ["잠시 내림"] : []));
   else if (desk.resting && desk.state === "running") facts.push("응답 완료");
   button.title = [room.name, desk.title, desk.agent, ...facts].join(" · ");
   button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${facts.join(", ")}, ${resident ? "주민" : slot ? "숲 자리" : "워크트리"} 선택`);

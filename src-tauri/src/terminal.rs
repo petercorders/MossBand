@@ -528,7 +528,9 @@ mod tests {
         let waiting = serde_json::to_value(&terminals.activity()[room].waiting).unwrap();
         assert!(
             waiting.is_null()
-                || waiting["seconds"].is_u64() && waiting.as_object().unwrap().len() == 2
+                || waiting["seconds"].is_u64()
+                    && waiting["number"].is_u64()
+                    && waiting.as_object().unwrap().len() == 3
         );
         waiting["kind"].clone()
     }

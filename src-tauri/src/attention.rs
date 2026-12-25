@@ -5,13 +5,19 @@
 //! the screen, titles, silence or hooks, and nothing is ever written back.
 
 use serde::Serialize;
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime},
+};
 
 /// The protocol's limit for a whole sequence. A longer one is dropped.
 const MAX_SEQUENCE: usize = 4096;
 /// The window reads every PTY several times a second. A state it could not follow for this long
 /// may be over, so it is no longer claimed.
 const UNREAD: Duration = Duration::from_secs(10);
+/// Counts the waits of all sessions, so a number belongs to one wait of one session and a later wait
+/// always has a greater one.
+static WAITS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -22,6 +28,7 @@ pub enum Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Waiting {
+    number: u64,
     kind: Kind,
     seconds: u64,
 }
@@ -52,7 +59,7 @@ enum Scan {
 
 pub struct Attention {
     scan: Scan,
-    waiting: Option<(Kind, SystemTime)>,
+    waiting: Option<(u64, Kind, SystemTime)>,
     read: Instant,
 }
 
@@ -127,15 +134,16 @@ impl Attention {
             _ => return,
         };
         self.waiting = kind.map(|kind| match self.waiting {
-            Some((same, since)) if same == kind => (kind, since),
-            _ => (kind, now.wall),
+            Some(same) if same.1 == kind => same,
+            _ => (WAITS.fetch_add(1, Ordering::Relaxed) + 1, kind, now.wall),
         });
     }
 
     fn waiting_at(&self, now: Now) -> Option<Waiting> {
-        let (kind, since) = self.waiting?;
+        let (number, kind, since) = self.waiting?;
         let followed = now.awake.saturating_duration_since(self.read) < UNREAD;
         followed.then(|| Waiting {
+            number,
             kind,
             seconds: now.wall.duration_since(since).unwrap_or_default().as_secs(),
         })
@@ -241,17 +249,31 @@ mod tests {
             attention.read_at(output.as_bytes(), later(seconds));
             attention.waiting_at(later(seconds))
         };
-        let waiting = |kind, seconds| Some(Waiting { kind, seconds });
-        assert_eq!(see(APPROVAL, 0), waiting(Kind::Permission, 0));
+        let first = see(APPROVAL, 0).unwrap().number;
+        let waiting = |kind, seconds| {
+            Some(Waiting {
+                number: first,
+                kind,
+                seconds,
+            })
+        };
         assert_eq!(see(APPROVAL, 70), waiting(Kind::Permission, 70));
         assert_eq!(see("", 90_000), waiting(Kind::Permission, 90_000));
-        assert_eq!(see(QUESTION, 90_010), waiting(Kind::Question, 0));
+        let second = see(QUESTION, 90_010).unwrap().number;
+        assert!(second > first);
+        let waiting = |kind, seconds| {
+            Some(Waiting {
+                number: second,
+                kind,
+                seconds,
+            })
+        };
         assert_eq!(
             attention.waiting_at(later(90_019)),
             waiting(Kind::Question, 9)
         );
         assert_eq!(attention.waiting_at(later(90_020)), None);
-        // Reading goes on, for example after the window was reloaded.
+        // Reading goes on, for example after the window was reloaded, and it is still the same wait.
         attention.read_at(b"", later(90_030));
         assert_eq!(
             attention.waiting_at(later(90_030)),
@@ -259,7 +281,24 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&attention.waiting_at(later(90_030))).unwrap(),
-            r#"{"kind":"question","seconds":20}"#
+            format!(r#"{{"number":{second},"kind":"question","seconds":20}}"#)
         );
+    }
+
+    #[test]
+    fn a_wait_has_one_number_and_the_next_one_a_greater_number_in_any_session() {
+        let (mut one, mut other) = (Attention::new(), Attention::new());
+        let number = |attention: &mut Attention, output: &str| {
+            attention.read(output.as_bytes());
+            attention.waiting().unwrap().number
+        };
+        let first = number(&mut one, APPROVAL);
+        let elsewhere = number(&mut other, APPROVAL);
+        assert_eq!(number(&mut one, &format!("text{APPROVAL}")), first);
+        // Answered and asked again, all within one read.
+        let released = format!("\x1b]7501;state=working:app=codex\x1b\\{APPROVAL}");
+        let second = number(&mut one, &released);
+        let third = number(&mut one, QUESTION);
+        assert!(first < elsewhere && elsewhere < second && second < third);
     }
 }

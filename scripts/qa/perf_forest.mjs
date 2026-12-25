@@ -28,7 +28,7 @@ await page.evaluate(([residents, waits, rests]) => {
   window.__TAURI_INTERNALS__.invoke = async (cmd, args) => cmd !== "terminal_activity" ? real(cmd, args)
     : Object.fromEntries(Object.entries(roles).map(([id, role]) => [id, {
       report: role === "rest" ? "done" : "test",
-      waiting: role === "wait" ? { kind: "permission", seconds: Math.floor(performance.now() / 1000) } : null,
+      waiting: role === "wait" ? { number: 1, kind: "permission", seconds: Math.floor(performance.now() / 1000) } : null,
     }]));
 }, [residents, waits, rests]);
 await page.click("#refresh");

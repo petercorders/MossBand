@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   ActivityWatch, describeActivity, describeChange, describeWait, isResting, longestFirst, standing, waitedText,
 } from "../src/activity.ts";
+import { Lowered } from "../src/lowered.ts";
 
 const names = [
   "request", "working", "test", "build", "install", "git", "read", "edit", "command", "plan",
@@ -35,7 +36,7 @@ test("anything unconfirmed or unknown is never quoted or shown as work", () => {
 // A report alone, or a report with a wait.
 const conditions = (reports) => Object.fromEntries(Object.entries(reports).map(([id, value]) =>
   [id, value && typeof value === "object" ? value : { report: value, waiting: null }]));
-const asks = (kind, seconds, report = "command") => ({ report, waiting: { kind, seconds } });
+const asks = (kind, seconds, report = "command", number = 1) => ({ report, waiting: { number, kind, seconds } });
 
 function backend({ interval = 5 } = {}) {
   const calls = [];
@@ -142,7 +143,7 @@ test("only a confirmed approval or question is a wait, and it ends with the next
   watch.watch(["a", "b"]);
   assert.equal(watch.waiting("a"), undefined);
   await answer({ a: asks("permission", 5), b: "command" });
-  assert.deepEqual(watch.waiting("a"), { kind: "permission", seconds: 5 });
+  assert.deepEqual(watch.waiting("a"), { number: 1, kind: "permission", seconds: 5 });
   assert.equal(watch.waiting("b"), undefined);
   assert.equal(watch.waiting("other"), undefined);
   // The time goes on, so the window is told again although nothing else changed.
@@ -156,7 +157,7 @@ test("only a confirmed approval or question is a wait, and it ends with the next
   assert.equal(watch.waiting("b").kind, "question");
   for (const wait of [
     asks("auth", 3), asks("hunter2", 3), asks("toString", 3), asks("permission", -1), asks("permission", null),
-    asks("permission"), asks(undefined, 3), { report: "command" }, { report: "done", waiting: "permission" },
+    asks("permission"), asks(undefined, 3), asks("permission", 3, "command", null), asks("permission", 3, "command", "2"), { report: "command" }, { report: "done", waiting: "permission" },
   ]) {
     await answer({ a: wait, b: asks("question", 1) });
     assert.equal(watch.waiting("a"), undefined, JSON.stringify(wait));
@@ -207,14 +208,86 @@ test("a change is told once, and going on with the work is no news", () => {
   assert.equal(standing("running", false, "question"), "question");
   assert.equal(standing("exited", true), "exited");
   // From the start only somebody who waits is news.
-  for (const now of ["answered", "working", "exited", "unknown", "idle"]) assert.equal(describeChange(undefined, now), "", now);
-  assert.equal(describeChange(undefined, "permission"), describeWait("permission").reason);
-  assert.equal(describeChange("permission", "permission"), "");
+  for (const now of ["answered", "working", "exited", "unknown", "idle"]) assert.equal(describeChange(undefined, now, false), "", now);
+  assert.equal(describeChange(undefined, "permission", true), describeWait("permission").reason);
+  assert.equal(describeChange("permission", "permission", false), "");
   assert.equal(describeChange("permission", "permission", true), describeWait("permission").reason);
-  assert.equal(describeChange("permission", "question"), describeWait("question").reason);
-  assert.equal(describeChange("question", "working"), "");
-  assert.equal(describeChange("working", "answered"), "응답을 마치고 대기 중");
-  assert.equal(describeChange("working", "exited"), "프로세스 종료");
-  assert.equal(describeChange("working", "unknown"), "상태 미확인");
-  assert.equal(describeChange("exited", "working"), "");
+  assert.equal(describeChange("permission", "question", true), describeWait("question").reason);
+  assert.equal(describeChange("question", "working", false), "");
+  assert.equal(describeChange("working", "answered", false), "응답을 마치고 대기 중");
+  assert.equal(describeChange("answered", "answered", false), "");
+  assert.equal(describeChange("working", "exited", false), "프로세스 종료");
+  assert.equal(describeChange("working", "unknown", false), "상태 미확인");
+  // The same wait again, after its session could not be read.
+  assert.equal(describeChange("unknown", "permission", false), "");
+  assert.equal(describeChange("exited", "working", false), "");
+});
+
+test("news of a wait that is over is dropped, and the same wait may come back", async () => {
+  const { watch, answer } = backend();
+  watch.watch(["a"]);
+  await answer({ a: asks("permission", 5, "command", 4) });
+  await answer({ a: asks("question", 0, "command", 7) });
+  await answer({ a: asks("permission", 9, "command", 4) });
+  assert.equal(watch.waiting("a"), undefined);
+  // Not followed for a while, as after sleep.
+  await answer({ a: "command" });
+  await answer({ a: asks("question", 20, "command", 7) });
+  assert.equal(watch.waiting("a").number, 7);
+  watch.watch([]);
+});
+
+test("a hand goes down for ten minutes of its own wait, comes back once, and then stays down", () => {
+  const lowered = new Lowered();
+  const at = (seconds, number = 1) => ({ number, kind: "permission", seconds });
+  assert.equal(lowered.has("a", at(30)), false);
+  lowered.lower("a", at(30));
+  assert.equal(lowered.has("a", at(30)), true);
+  assert.equal(lowered.has("a", at(629)), true);
+  // Pressing twice is not taking it down twice.
+  lowered.lower("a", at(31));
+  assert.equal(lowered.returned("a", at(629)), false);
+  assert.equal(lowered.has("a", at(630)), false);
+  assert.equal(lowered.returned("a", at(630)), true);
+  assert.equal(lowered.has("b", at(40)), false);
+  lowered.lower("a", at(700));
+  assert.equal(lowered.has("a", at(1_000_000)), true);
+  // The next question wins, whatever was taken down before it.
+  assert.equal(lowered.has("a", at(0, 2)), false);
+  assert.equal(lowered.returned("a", at(0, 2)), false);
+  lowered.lower("a", at(5, 2));
+  assert.equal(lowered.has("a", at(605, 2)), false);
+  // The clock was set back: it does not go down and come back once more.
+  assert.equal(lowered.has("a", at(300, 2)), false);
+  // A page that loads again knows all of it, and nothing that is not its own.
+  const kept = new Lowered(JSON.parse(JSON.stringify(lowered)));
+  assert.equal(kept.returned("a", at(700, 2)), true);
+  kept.lower("a", at(700, 2));
+  assert.equal(new Lowered(JSON.parse(JSON.stringify(kept))).has("a", at(1_000_000, 2)), true);
+  for (const saved of [null, "x", [1], [["a"]], [["a", { number: 2, until: null, state: "down" }]], [["a", { number: 2, until: 1, state: "x" }]]]) {
+    assert.equal(new Lowered(saved).has("a", at(0, 2)), false);
+  }
+});
+
+test("one wait is told once and comes back once, through a hundred lost reads, sleeps and returns", async () => {
+  const { watch, answer, state } = backend({ interval: 1 });
+  const lowered = new Lowered();
+  let told = 0, last = 0, raised = 0, up = false;
+  watch.watch(["a"]);
+  for (let round = 0; round < 100; round++) {
+    const lost = [() => new Error("lost"), () => ({ a: "command" }), undefined][round % 3];
+    if (lost) await answer(lost());
+    else { state.paused = true; await sleep(2); state.paused = false; watch.refresh(); }
+    await answer({ a: asks("question", round * 20, "command", 3) });
+    const waiting = watch.waiting("a");
+    if (describeChange("unknown", "question", waiting.number > last)) told++;
+    last = waiting.number;
+    const now = !lowered.has("a", waiting);
+    if (now && !up) raised++;
+    up = now;
+    if (round === 1) { lowered.lower("a", waiting); up = false; }
+  }
+  assert.equal(told, 1);
+  assert.equal(raised, 2);
+  watch.watch([]);
 });

@@ -78,20 +78,24 @@
             <button id="setup-register" type="button">Git 프로젝트 등록</button>
           </div>
         </section>
-        <div id="robot-bubble" class="robot-bubble" role="group" aria-labelledby="robot-title" hidden>
+        <div id="robot-bubble" class="robot-bubble" tabindex="-1" role="group" aria-labelledby="robot-title" hidden>
           <div class="robot-card">
             <h3 id="robot-title"></h3>
             <p id="robot-place" class="robot-place"></p>
             <p class="robot-status"><i id="robot-dot" class="status-dot" aria-hidden="true"></i><span id="robot-status"></span></p>
             <p id="robot-task" class="robot-task" hidden><span id="robot-task-label">지금 하는 일</span><span id="robot-task-text"></span></p>
-            <button id="robot-open" type="button" aria-controls="terminal-panel">창에서 보기 <span aria-hidden="true">↗</span></button>
+            <div class="robot-actions">
+              <button id="robot-open" type="button" aria-controls="terminal-panel">창에서 보기 <span aria-hidden="true">↗</span></button>
+              <button id="robot-lower" type="button" hidden></button>
+            </div>
           </div>
           <span class="robot-tail" aria-hidden="true"></span>
         </div>
       </div>
       <footer class="floor-footer">
         <div id="legend" class="legend" role="group" aria-label="세션 상태"></div>
-        <nav class="map-controls" aria-label="숲 지도 이동">
+        <nav class="map-controls" aria-label="숲 지도 조작">
+          <button id="still" class="icon-button" type="button" aria-label="움직임 멈추기" title="움직임 멈추기" aria-pressed="false">❚❚</button>
           <button id="previous" class="icon-button" type="button" aria-label="이전 워크트리">‹</button>
           <span id="map-position" aria-live="polite">0 / 0</span>
           <button id="next" class="icon-button" type="button" aria-label="다음 워크트리">›</button>

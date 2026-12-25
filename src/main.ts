@@ -12,6 +12,7 @@ import { AttentionList } from "./attention";
 import { errorText, isSeated, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
 import { workSlot } from "./commons";
 import { keepFocus } from "./focus";
+import { Lowered } from "./lowered";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
 import { parseReservations, reserveSeats } from "./seats";
@@ -46,6 +47,8 @@ const robotTask = element("robot-task");
 const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
+const robotLower = element<HTMLButtonElement>("robot-lower");
+const still = element<HTMLButtonElement>("still");
 const createDialog = element<HTMLDialogElement>("create-dialog");
 const createForm = element<HTMLFormElement>("create-form");
 const createName = element<HTMLInputElement>("create-name");
@@ -56,9 +59,17 @@ const waiting = element("waiting");
 const waitingList = element("waiting-list");
 // Seats belong to live PTYs: keep them through a page reload, but not after the app quits.
 const seatsKey = "agent-office.resident-seats";
+// Like the seats: which waits were told or taken down stays true while their PTYs live.
+const waitsKey = "agent-office.waits";
+const stillKey = "agent-office.still";
+const systemStill = matchMedia("(prefers-reduced-motion: reduce)");
 
 const waitingDesks = new Map<string, HTMLButtonElement>();
 const fallbackDesks = new Map<string, { group: HTMLElement; button: HTMLButtonElement }>();
+const savedWaits = readWaits();
+const lowered = new Lowered(savedWaits?.lowered);
+// The last wait of each session that was told.
+const told = new Map<string, number>(Array.isArray(savedWaits?.told) ? savedWaits.told : []);
 let sections: Section[] = [];
 let sectionsById = new Map<string, Section>();
 let snapshot: Snapshot | undefined;
@@ -92,6 +103,21 @@ function readSeats() {
   }
 }
 
+function readWaits(): { lowered?: unknown; told?: [string, number][] } | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(waitsKey) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+function saveWaits() {
+  try {
+    const waits = JSON.stringify({ lowered, told: [...told] });
+    if (sessionStorage.getItem(waitsKey) !== waits) sessionStorage.setItem(waitsKey, waits);
+  } catch { /* Storage may be disabled. */ }
+}
+
 function findSection(id: string | undefined) {
   return id === undefined ? undefined : sectionsById.get(id);
 }
@@ -106,7 +132,7 @@ function setText(target: HTMLElement, text: string) {
 
 // Reads out what changes by itself, and catches the focus when that takes the control in focus.
 const announcer = new Announcer(element("announcements"));
-const standings = new Map<string, { now: Standing; seconds: number }>();
+const standings = new Map<string, Standing>();
 const checkFocus = keepFocus((lost) => {
   const id = lost.dataset.desk;
   if (element("terminal-panel").contains(lost)) terminal.focus();
@@ -273,6 +299,15 @@ function placeBubble() {
   setText(robotTaskLabel, waiting ? `확인 필요 · ${waitedText(waiting.seconds)}` : "지금 하는 일");
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : work.text);
   robotTask.title = waiting ? "" : work.hint;
+  const again = !!waiting && lowered.returned(section.room.id, waiting);
+  // It keeps its place and the focus when pressed, and the bubble takes the focus after it: a second
+  // press must never open the session, where it could answer the request.
+  if (!waiting && document.activeElement === robotLower) bubble.focus({ preventScroll: true });
+  robotLower.hidden = !waiting;
+  robotLower.ariaDisabled = String(!!section.desk.lowered);
+  setText(robotLower, section.desk.lowered ? "잠시 내림" : again ? "계속 내리기" : "10분 내리기");
+  robotLower.title = section.desk.lowered ? "" : again ? "이 대기가 끝날 때까지 손을 내립니다. 확인 필요 목록에는 남습니다."
+    : "10분 동안 손을 내립니다. 확인 필요 목록에는 남습니다.";
   robotDot.style.backgroundColor = state.color;
   bubble.hidden = false;
   button.setAttribute("aria-expanded", "true");
@@ -356,6 +391,16 @@ robotOpen.addEventListener("click", () => {
   const section = findSection(selectedId);
   if (section) terminal.open(section.room, section.desk);
 });
+// Held down, it would take down the next question too.
+robotLower.addEventListener("keydown", (event) => {
+  if (event.repeat) event.preventDefault();
+});
+robotLower.addEventListener("click", () => {
+  const waiting = selectedId && activity.waiting(selectedId);
+  if (!waiting) return;
+  lowered.lower(selectedId!, waiting);
+  renderActivity();
+});
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.defaultPrevented && !bubble.hidden &&
       !element("terminal-panel").contains(event.target as Node) && !document.querySelector("dialog[open]")) {
@@ -376,6 +421,7 @@ function setFallback(enabled: boolean) {
   const focused = bubble.contains(document.activeElement) || !!(document.activeElement as HTMLElement | null)?.dataset.desk;
   gridFallback = enabled;
   map.hidden = enabled;
+  renderStill();
   deskList.hidden = !enabled;
   shown = "";
   renderMap();
@@ -398,6 +444,28 @@ try {
   console.warn("WebGL unavailable", error);
   setFallback(true);
 }
+
+// The system's own setting already stops everything, and the list has nothing that moves.
+function renderStill() {
+  still.hidden = systemStill.matches || gridFallback;
+  checkFocus();
+}
+function setStill(value: boolean) {
+  still.setAttribute("aria-pressed", String(value));
+  scene?.setStill(value);
+}
+systemStill.addEventListener("change", renderStill);
+still.addEventListener("click", () => {
+  const value = still.getAttribute("aria-pressed") !== "true";
+  setStill(value);
+  try {
+    localStorage.setItem(stillKey, String(value));
+  } catch { /* Storage may be disabled. */ }
+});
+try {
+  setStill(localStorage.getItem(stillKey) === "true");
+} catch { /* Storage may be disabled. */ }
+renderStill();
 
 for (const state of Object.values(states)) {
   const label = document.createElement("span");
@@ -511,16 +579,21 @@ function renderActivity() {
 }
 
 function condition({ id, state }: Room) {
-  const waiting = activity.waiting(id)?.kind;
-  return { resting: isResting(state, activity.answered(id), !!waiting), waiting };
+  const waiting = activity.waiting(id);
+  return {
+    resting: isResting(state, activity.answered(id), !!waiting),
+    waiting: waiting?.kind,
+    lowered: !!waiting && lowered.has(id, waiting),
+  };
 }
 
 function renderAttention() {
   attention.show(longestFirst(sections.flatMap(({ room: { id, name } }) => {
     const waiting = activity.waiting(id);
-    return waiting ? [{ id, name, ...waiting }] : [];
+    return waiting ? [{ id, name, ...waiting, lowered: lowered.has(id, waiting) }] : [];
   })));
   announceChanges();
+  saveWaits();
 }
 
 function announceChanges() {
@@ -530,13 +603,15 @@ function announceChanges() {
     if (state === "running" && ["checking", "failed"].includes(activity.activity(id) ?? "")) continue;
     const before = standings.get(id);
     const now = standing(state, desk.resting, desk.waiting);
-    // The time starts over when another request follows between two reads.
-    const seconds = activity.waiting(id)?.seconds ?? 0;
-    const news = describeChange(before?.now, now, !!desk.waiting && seconds < (before?.seconds ?? 0));
-    standings.set(id, { now, seconds });
-    if (now !== before?.now) announcer.forget(id);
-    const told = now === "exited" && terminal.showsEnd(id) && !document.querySelector("dialog[open]");
-    if (news && !told) announcer.say(`${name}, ${news}`, id);
+    // A wait that was not said yet counts as not told, in case the same one comes back.
+    if (now !== before && announcer.forget(id) && (before === "permission" || before === "question")) told.delete(id);
+    const last = told.get(id) ?? 0;
+    const wait = activity.waiting(id)?.number ?? last;
+    const news = describeChange(before, now, wait > last);
+    standings.set(id, now);
+    if (wait) told.set(id, wait);
+    const inPanel = now === "exited" && terminal.showsEnd(id) && !document.querySelector("dialog[open]");
+    if (news && !inPanel) announcer.say(`${name}, ${news}`, id);
   }
 }
 

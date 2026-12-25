@@ -27,8 +27,8 @@ export class Announcer {
     setTimeout(() => line.remove(), 10_000);
   }
 
-  // What waits to be said about it is no longer so.
+  // What waits to be said about it is no longer so. Answers whether there was anything.
   forget(about: string) {
-    this.late.delete(about);
+    return this.late.delete(about);
   }
 }

@@ -297,7 +297,9 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 #robot-task-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .robot-task[data-waiting] #robot-task-label { color: #6b4513; font-weight: 700; }
 .robot-task[data-waiting] #robot-task-text { font-weight: 650; }
+.robot-actions { display: flex; gap: 6px; }
 #robot-open {
+  flex: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -312,6 +314,19 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   font-weight: 650;
 }
 #robot-open:hover { background: #426c4e; }
+#robot-lower {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid #7a4a10;
+  border-radius: 6px;
+  background: #ffe9b8;
+  color: #44290a;
+  font-size: 12px;
+  font-weight: 650;
+}
+#robot-lower[hidden] { display: none; }
+#robot-lower[aria-disabled=true] { border-color: #c9bd98; background: none; color: #5a6553; cursor: default; }
+#robot-lower:not([aria-disabled=true]):hover { background: #ffd98a; }
 .robot-tail {
   position: absolute;
   left: var(--tail-x);
@@ -389,6 +404,8 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .legend { flex-wrap: wrap; gap: 5px 13px; color: #435547; font-size: 11px; }
 .legend span { gap: 5px; white-space: nowrap; }
 .map-controls { gap: 10px; }
+#still { font-size: 9px; }
+#still[aria-pressed=true] { border-color: #31583e; background: #31583e; color: #fff7e4; }
 #map-position { min-width: 48px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
 .tip { justify-self: end; }
 kbd {
@@ -466,6 +483,9 @@ kbd {
   .floor-footer { grid-template-columns: 1fr auto; }
   .legend { gap: 5px 7px; }
 }
+@container (max-width: 760px) {
+  .floor-footer { grid-template-columns: 1fr auto auto; }
+}
 @container (max-width: 550px) {
   .tip { display: none; }
   .floor-footer { grid-template-columns: 1fr auto; }
@@ -483,7 +503,7 @@ kbd {
   /* The forest is only a strip above the panel, so the bubble spreads sideways. */
   body:has(#terminal-panel:not([hidden])) .robot-bubble { width: min(290px, calc(100% - 16px)); }
   body:has(#terminal-panel:not([hidden])) .robot-card { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 8px 10px; }
-  body:has(#terminal-panel:not([hidden])) .robot-card > :is(h3, .robot-task, #robot-open) { grid-column: 1 / -1; }
+  body:has(#terminal-panel:not([hidden])) .robot-card > :is(h3, .robot-task, .robot-actions) { grid-column: 1 / -1; }
   body:has(#terminal-panel:not([hidden])) .robot-place { margin: 0; }
   body:has(#terminal-panel:not([hidden])) .robot-task { display: flex; align-items: baseline; gap: 6px; padding-top: 4px; }
   body:has(#terminal-panel:not([hidden])) .robot-task[hidden] { display: none; }

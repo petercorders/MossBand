@@ -51,7 +51,7 @@ export async function open({ first, ...options } = {}) {
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
   await page.addInitScript(([names, first]) => {
     const fake = window.fake = {
-      calls: 0, fail: false, states: names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null),
+      calls: 0, fail: false, states: names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null), waited: 0,
       log: [], hold: null,
       // What the app would do on quit. `ending` lists the sessions, `agreed` what the user accepted.
       ending: [], unreadable: false, holdEnding: null, agreed: null, checks: 0, closed: 0, saved: [], unsaved: [],
@@ -162,7 +162,7 @@ export async function open({ first, ...options } = {}) {
         if (cmd === "terminal_activity") {
           fake.calls++;
           if (fake.fail) throw "lost";
-          const now = Object.fromEntries(names.map((_, i) => ["w" + i, { report: fake.reports[i], waiting: fake.waits[i] && { kind: fake.waits[i][0], seconds: Math.floor(fake.waits[i][1] + (performance.now() - fake.waits[i][2]) / 1000) } }]));
+          const now = Object.fromEntries(names.map((_, i) => ["w" + i, { report: fake.reports[i], waiting: fake.waits[i] && { number: fake.waits[i][3], kind: fake.waits[i][0], seconds: Math.floor(fake.waits[i][1] + (performance.now() - fake.waits[i][2]) / 1000) } }]));
           if (fake.hold) await fake.hold;
           return now;
         }
@@ -228,7 +228,10 @@ export async function open({ first, ...options } = {}) {
       const m = new DOMMatrix(getComputedStyle(b).transform);
       return { x: m.e, y: m.f, out: b.hasAttribute("data-outing"), log: b.hasAttribute("data-log-seat"), label: b.getAttribute("aria-label"), mark: b.dataset.waiting, hidden: b.hidden };
     }, i),
-    wait: (i, kind, seconds = 0) => page.evaluate(([i, k, s]) => { fake.waits[i] = k && [k, s, performance.now()]; }, [i, kind, seconds]),
+    // Like attention.rs, every wait has a number of its own. `same` only moves the time of one.
+    wait: (i, kind, seconds = 0, same = false) => page.evaluate(([i, k, s, same]) => {
+      fake.waits[i] = k && [k, s, performance.now(), same ? fake.waits[i][3] : ++fake.waited];
+    }, [i, kind, seconds, same]),
     rows: () => page.$$eval("#attention-list li", (all) => all.map((li) => li.innerText.replace(/\s+/g, " "))),
     focus: () => page.evaluate(() => { const a = document.activeElement; return a.id || a.dataset.caller || a.className || a.tagName; }),
     count: () => page.evaluate(() => document.querySelector("#attention").hidden ? null : document.querySelector("#attention-toggle").textContent),

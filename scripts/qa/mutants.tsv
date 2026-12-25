@@ -37,7 +37,6 @@ rust	src-tauri/src/activity.rs	                _ => return,\n            }\n    
 rust	src-tauri/src/attention.rs	"id" => return,	"id" => {}	시작 대화상자를 대기로 봄
 rust	src-tauri/src/attention.rs	("blocked", "codex", "permission")	("blocked", _, "permission")	다른 프로그램의 신호
 rust	src-tauri/src/attention.rs	followed.then(||	Some(followed).map(|_|	만료 없음
-rust	src-tauri/src/attention.rs	Some((same, since)) if same == kind => (kind, since),	Some((same, since)) if same == kind && false => (kind, since),	같은 대기에서 시간이 처음부터
 rust	src-tauri/src/attention.rs	            _ => return,\n        };\n        self.waiting	            _ => None,\n        };\n        self.waiting	모르는 상태가 대기를 지움
 rust	src-tauri/src/attention.rs	                    self.waiting = None;\n		터미널 초기화 무시
 rust	src-tauri/src/attention.rs	byte >= 0x20 && command.len()	command.len()	제어 문자로 끊긴 신호
@@ -172,11 +171,11 @@ projects	src/projects.ts	this.tell(!old ? 	this.tell(false ? 	빠진 항목을 �
 projects	src/projects.ts	    else this.report(text);		닫힌 창의 실패를 숨김
 rust	src-tauri/src/workspace.rs	is_ok_and(|(_, id)| id == self.identity)	is_ok_and(|(_, id)| id == self.identity && false)	같은 저장소를 다른 저장소라고 함
 projects	src/projects.ts	    this.report("");		지난 실패가 성공한 뒤에도 남음
-activity	src/activity.ts	  if (now === before && !again) return "";		같은 상태를 거듭 읽음
+activity	src/activity.ts	  if (now === before || before	  if (before	같은 상태를 거듭 읽음
 activity	src/activity.ts	before === undefined || now === "working"	now === "working"	처음 본 상태를 새 소식으로 읽음
 access	index.html	 id="placards" role="group"	 id="placards"	역할 없는 영역에 이름만 있음
 access	src/editor.ts	<ul id="editor-list" aria-label="폴더 안의 항목">	<ul id="editor-list">	이름 없는 목록
-access	src/main.ts	  checkFocus();\n		사라진 자리와 함께 포커스를 잃음
+access	src/main.ts	function renderSelection() {\n  checkFocus();\n	function renderSelection() {\n	사라진 자리와 함께 포커스를 잃음
 access	src/main.ts	  else if (lost === next && !previous.disabled) previous.focus();\n		꺼진 다음 버튼에서 목록으로 튐
 access	src/main.ts	  else if (id && findSection(id) && !gridFallback) map.focus({ preventScroll: true });\n		스크롤로 나간 간판에서 목록으로 튐
 access	src/main.ts	  else if (lost === map) restoreDeskFocus(findSection(locationId)?.desk);\n		3D가 꺼지면 보던 자리를 잃음
@@ -184,15 +183,42 @@ access	src/main.ts	  if (element("terminal-panel").contains(lost)) terminal.focu
 access	src/focus.ts	  document.addEventListener("close", later, true);\n		창을 닫은 뒤 꺼진 버튼으로 돌아감
 access	src/focus.ts	document.hasFocus() && usable(held!)) held = undefined;	document.hasFocus() && false) held = undefined;	일부러 떠난 포커스를 다시 끌어옴
 access	src/focus.ts	document.hasFocus() && usable(held!)) held = undefined;	document.hasFocus()) held = undefined;	없어지는 자리를 일부러 떠난 것으로 봄
-access	src/main.ts	["checking", "failed"].includes(	["checking"].includes(	읽기 실패 뒤 같은 대기를 다시 읽음
-access	src/main.ts	    if (news && !told) announcer.say(`${name}, ${news}`, id);		새 대기를 읽지 않음
+access	src/main.ts	    if (news && !inPanel) announcer.say(`${name}, ${news}`, id);		새 대기를 읽지 않음
 access	src/main.ts	  const news = message.split("\n").filter((line) => line && !known.includes(line));	  const news = [message];	경고 전체를 다시 읽음
 access	src/announce.ts	    if (!region) {	    if (false) {	가려진 곳에서 소식을 잃음
 access	src/announce.ts	      for (const [about, text] of late) this.say(text, about);		창이 열린 동안의 소식을 버림
 access	src/announce.ts	open.length ? open.length === 1 && open[0].querySelector("[role=log]") : this.page	this.page	편집기에 가려진 채 읽음
-access	src/main.ts	seconds < (before?.seconds ?? 0)	false	이어진 새 대기를 읽지 않음
+access	src/main.ts	wait > last	now !== before	이어진 새 대기를 읽지 않음
 access	src/main.ts	["checking", "failed"].includes(	["failed"].includes(	돌아온 세션의 상태를 다시 읽음
-access	src/main.ts	    if (now !== before?.now) announcer.forget(id);		이미 답한 대기를 창을 닫은 뒤 읽음
-access	src/main.ts	    if (news && !told)	    if (news)	열린 패널의 종료를 두 번 읽음
+access	src/main.ts	    if (now !== before && announcer.forget(id) && (before === "permission" || before === "question")) told.delete(id);		이미 답한 대기를 창을 닫은 뒤 읽음
+access	src/main.ts	    if (news && !inPanel)	    if (news)	열린 패널의 종료를 두 번 읽음
 access	src/focus.ts	 && held.ariaBusy !== "true"		폴더를 고르는 동안 포커스를 옮김
 access	src/terminal.ts	 && session.state === "exited" && !session.error;	;	읽기를 멈춘 패널의 종료를 알리지 않음
+activity	src/activity.ts	told && told.number >= entry.latest ? told : undefined	told	끝난 대기를 다시 받아들임
+activity	src/activity.ts	return newWait ? waits[now].reason : "";	return waits[now].reason;	같은 대기를 거듭 알림
+activity	src/lowered.ts	    if (this.has(id, waiting)) return;\n		두 번 눌러 끝까지 내림
+activity	src/lowered.ts	this.returned(id, waiting) ? "over" : "down"	"down"	두 번 내려도 다시 듦
+activity	src/lowered.ts	if (entry?.number !== waiting.number) return	if (!entry) return	새 질문도 내려 둠
+activity	src/lowered.ts	entry.state = "up"	entry.state = "over"	10분 뒤에도 들지 않음
+lowered	src/office.ts	state !== "running", !!waiting && !lowered);	state !== "running", !!waiting);	내렸는데 손을 듦
+lowered	src/office.ts	if (waiting && !lowered) button	if (waiting) button	내렸는데 표식이 남음
+lowered	src/attention.ts	...(caller.lowered ? ["잠시 내림"] : [])		목록이 내린 것을 말하지 않음
+lowered	src/main.ts	  lowered.lower(selectedId!, waiting);\n  renderActivity();	  lowered.lower(selectedId!, waiting);	다음 응답까지 손이 남음
+lowered	src/lowered.ts	if (entry?.number !== waiting.number) return	if (!entry) return	겹친 새 질문을 내려 둠
+lowered	src/office.ts	this.reduceMotion.matches || this.still	this.reduceMotion.matches	멈춰도 계속 움직임
+lowered	src/office.ts	this.reduceMotion.matches || this.still	this.still	시스템 설정을 무시함
+lowered	src/main.ts	  setStill(localStorage.getItem(stillKey) === "true");\n		다시 열면 멈춤을 잊음
+lowered	src/main.ts	  still.hidden = systemStill.matches || gridFallback;\n		필요 없는 멈추기 버튼
+rust	src-tauri/src/attention.rs	WAITS.fetch_add(1, Ordering::Relaxed) + 1	1	모든 대기가 한 번호
+rust	src-tauri/src/attention.rs	            Some(same) if same.1 == kind => same,\n		같은 대기에 새 번호
+activity	src/lowered.ts	    if (entry.state === "down" && waiting.seconds >= entry.until) entry.state = "up";\n    return entry.state !== "up";	    return entry.state === "over" || waiting.seconds < entry.until;	시계를 되돌리면 두 번 다시 듦
+lowered	src/main.ts	  renderActivity();\n});	  renderActivity();\n  robotOpen.focus({ preventScroll: true });\n});	내린 뒤 누른 키가 세션을 엶
+lowered	src/main.ts	  robotLower.hidden = !waiting;	  robotLower.hidden = !waiting || !!section.desk.lowered;	두 번째 클릭이 세션을 엶
+lowered	src/main.ts	robotLower) bubble.focus(	robotLower) robotOpen.focus(	대기가 끝난 뒤 누른 키가 세션을 엶
+lowered	src/main.ts	new Lowered(savedWaits?.lowered)	new Lowered()	다시 읽은 화면이 손을 다시 듦
+lowered	src/main.ts	Array.isArray(savedWaits?.told) ? savedWaits.told : []	[]	다시 읽은 화면이 같은 대기를 다시 알림
+lowered	src/main.ts	told.delete(id);	{}	못 읽은 소식을 알린 것으로 셈
+lowered	src/main.ts	gridFallback;\n  checkFocus();	gridFallback;	사라진 멈추기 버튼에서 포커스를 잃음
+lowered	src/main.ts	["checking", "failed"].includes(	["checking"].includes(	읽지 못한 때를 응답 완료로 읽음
+lowered	src/main.ts	 && (before === "permission" || before === "question")) told	) told	다른 소식을 거두며 같은 대기를 다시 알림
+lowered	src/main.ts	  if (event.repeat) event.preventDefault();		누르고 있는 키가 새 질문도 내림

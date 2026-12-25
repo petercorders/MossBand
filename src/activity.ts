@@ -46,6 +46,8 @@ export function isResting(state: SessionState, answered: boolean, waiting = fals
 }
 
 export interface Waiting {
+  // Belongs to this one wait of this one session. Every later wait has a greater one.
+  number: number;
   kind: WaitKind;
   seconds: number;
 }
@@ -71,11 +73,10 @@ export function standing(state: SessionState, resting: boolean, waiting?: WaitKi
 }
 
 // The news in a change, if any. Work that goes on is none, and what was so from the start is none
-// either, unless somebody waits for the user. `again` tells a new wait from the one before it.
-export function describeChange(before: Standing | undefined, now: Standing, again = false) {
-  if (now === before && !again) return "";
-  if (now === "permission" || now === "question") return waits[now].reason;
-  if (before === undefined || now === "working" || now === "idle") return "";
+// either. A wait is news once, when its number is new, also after it could not be read for a while.
+export function describeChange(before: Standing | undefined, now: Standing, newWait: boolean) {
+  if (now === "permission" || now === "question") return newWait ? waits[now].reason : "";
+  if (now === before || before === undefined || now === "working" || now === "idle") return "";
   return now === "answered" ? sentences.done : states[now].label;
 }
 
@@ -87,20 +88,23 @@ export function waitedText(seconds: number) {
   return `${Math.floor(minutes / 60)}시간${rest ? ` ${rest}분` : ""}째`;
 }
 
-export function longestFirst<T extends Waiting>(callers: T[]) {
+export function longestFirst<T extends { seconds: number }>(callers: T[]) {
   return [...callers].sort((a, b) => b.seconds - a.seconds);
 }
 
 // Anything but a known reason and a time is no wait.
 function confirmed(waiting: Waiting | null | undefined): Waiting | undefined {
-  if (!waiting || !Object.hasOwn(waits, waiting.kind) || !Number.isFinite(waiting.seconds) || waiting.seconds < 0) return undefined;
-  return { kind: waiting.kind, seconds: waiting.seconds };
+  if (!waiting || !Object.hasOwn(waits, waiting.kind) || !Number.isFinite(waiting.seconds) || waiting.seconds < 0 ||
+      !Number.isSafeInteger(waiting.number)) return undefined;
+  return { number: waiting.number, kind: waiting.kind, seconds: waiting.seconds };
 }
 
 interface Watched {
   activity: Activity;
   answered: boolean;
   waiting?: Waiting;
+  // The number of the last wait. One before it is over.
+  latest: number;
 }
 
 // Follows every running session, with one request at a time for all of them.
@@ -125,7 +129,7 @@ export class ActivityWatch {
   // A session that is left out is forgotten, so its successor in the same worktree starts unknown.
   watch(ids: string[]) {
     const known = this.watched;
-    this.watched = new Map(ids.map((id) => [id, known.get(id) ?? { activity: "checking", answered: false }]));
+    this.watched = new Map(ids.map((id) => [id, known.get(id) ?? { activity: "checking", answered: false, latest: 0 }]));
     if (ids.some((id) => !known.has(id))) this.refresh();
   }
 
@@ -162,7 +166,9 @@ export class ActivityWatch {
         // The session may have ended, or another one may have taken its place, since the question.
         if (this.watched.get(id) !== entry) continue;
         const activity = conditions ? conditions[id]?.report ?? null : "failed";
-        const waiting = confirmed(conditions?.[id]?.waiting);
+        const told = confirmed(conditions?.[id]?.waiting);
+        const waiting = told && told.number >= entry.latest ? told : undefined;
+        entry.latest = waiting?.number ?? entry.latest;
         // The time someone has been waiting goes on without any other change.
         changed ||= activity !== entry.activity || !!waiting || !!entry.waiting;
         entry.activity = activity;
