@@ -75,3 +75,202 @@ export async function keyboardReadError() {
   assert.equal(await p.seated(3), false);
   assert.equal(await page.locator("#terminal-check").isVisible(), true);
 }
+
+// ⌘1 leaves the session for the resident it belongs to and ⌘2 goes back. A hundred round trips, and
+// in twenty of them the worktree is gone by the time the user leaves.
+export async function keyboardRoundTrips() {
+  const p = await start({});
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.attach = null;
+    for (let i = 12; i < 36; i++) fake.added.push({ id: "w" + i, name: "숲" + i, project: "숲", branch: "b" + i, path: "/x/" + i, state: "idle" });
+    window.removed = new Set();
+    const real = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      const answer = await real(cmd, args);
+      return cmd === "office_snapshot" ? { ...answer, rooms: answer.rooms.filter(({ id }) => !window.removed.has(id)) } : answer;
+    };
+  });
+  await page.click("#refresh");
+  await p.ok("all listed", () => page.locator("#room-select option").count(), 36);
+  const order = () => page.locator("#room-select option").evaluateAll((all) => all.map((one) => one.value));
+  // Where the focus is, and whether anything lies over it.
+  const where = () => page.evaluate(() => {
+    const a = document.activeElement;
+    const box = a.getBoundingClientRect();
+    const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return { desk: a.dataset.desk ?? null, terminal: a.classList.contains("xterm-helper-textarea"), covered: !a.contains(top) && !a.closest(".terminal-screen") };
+  });
+  const sign = (id) => page.locator(`[data-desk=${id}]:not(.resident):visible`);
+  const inTerminal = () => p.ok("in the session", async () => (await where()).terminal);
+  const enter = async (id) => {
+    await page.selectOption("#room-select", id);
+    await sign(id).focus();
+    await page.keyboard.press("Meta+2");
+    await p.ok("panel", () => page.locator("#terminal-title").textContent(), await page.evaluate((i) => document.querySelector(`[data-desk=w${i}]`).getAttribute("aria-label").split(",")[0], id.slice(1)));
+    await p.ok("offered or running", async () => (await page.locator("#terminal-start").isVisible()) || (await where()).terminal);
+    if (await page.locator("#terminal-start").isVisible()) {
+      await page.locator("#terminal-start").focus();
+      await page.keyboard.press("Enter");
+    }
+    await inTerminal();
+  };
+  const sent = () => page.evaluate(() => fake.writes.splice(0).map(({ worktreeId, bytes }) => [worktreeId, ...bytes]));
+
+  for (let trip = 0; trip < 80; trip++) {
+    const id = "w" + (trip % 3);
+    if (trip < 3 || trip % 4 === 0) await enter(id);
+    else {
+      // Only the signs in view can take focus.
+      await page.selectOption("#room-select", id);
+      await sign(id).focus();
+      await page.keyboard.press("Meta+2");
+      await inTerminal();
+    }
+    await sent();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Escape");
+    await p.ok("Codex has both", sent, [[id, 9], [id, 27]]);
+    // Every fifth time the forest shows another worksite, so ⌘1 has to bring the view back.
+    if (trip % 5 === 0) {
+      await page.selectOption("#room-select", "w" + ((trip + 1) % 3));
+      await p.ok("looking elsewhere", () => sign(id).count(), 0);
+    }
+    await page.keyboard.press("Meta+1");
+    await p.ok(`back ${trip}`, where, { desk: id, terminal: false, covered: false });
+  }
+  // A worktree that has not started waits in the row under the map, which scrolls to it.
+  await page.selectOption("#room-select", "w30");
+  await sign("w30").focus();
+  await page.keyboard.press("Meta+2");
+  await p.ok("offered", () => page.locator("#terminal-start").isVisible());
+  await page.selectOption("#room-select", "w12");
+  await page.keyboard.press("Meta+1");
+  await p.ok("back to the row", where, { desk: "w30", terminal: false, covered: false });
+  assert.equal(await page.locator("#room-select").inputValue(), "w30");
+
+  for (let trip = 0; trip < 20; trip++) {
+    const id = (await order()).at(-3);
+    await enter(id);
+    const before = await order();
+    const at = before.indexOf(id);
+    await page.evaluate((id) => {
+      window.removed.add(id);
+      // Reads the workspace again without moving the focus.
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, id);
+    await p.ok("removed", async () => (await order()).includes(id), false);
+    await page.keyboard.press("Meta+1");
+    await p.ok(`next seat ${trip}`, where, { desk: before[at + 1] ?? before[at - 1], terminal: false, covered: false });
+  }
+  const remove = async (...ids) => {
+    await page.evaluate((ids) => {
+      for (const id of ids) window.removed.add(id);
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, ids);
+    await p.ok("removed", async () => (await order()).some((id) => ids.includes(id)), false);
+    await page.keyboard.press("Meta+1");
+  };
+  // Starting a session seats the worktree, so the order is read after entering it.
+  const seated = async () => {
+    const id = (await order()).at(-6);
+    await enter(id);
+    const all = await order();
+    return { id, all, at: all.indexOf(id) };
+  };
+  // A seat before theirs that leaves at the same time does not move the user further on.
+  let { id, all, at } = await seated();
+  await remove(all[at - 1], id);
+  await p.ok("next seat past an earlier one", where, { desk: all[at + 1], terminal: false, covered: false });
+  // Nothing comes after theirs any more, so the user gets the last seat left.
+  ({ id, all, at } = await seated());
+  await remove(...all.slice(at));
+  await p.ok("last seat", where, { desk: all[at - 1], terminal: false, covered: false });
+}
+
+// An ended resident is left for the log seat, not for the sign. Dialogs keep the keys to themselves.
+export async function keyboardShortcutEdges() {
+  const p = await start({ 0: "exited" });
+  const { page } = p;
+  await p.ok("sits", () => p.seated(0));
+  await p.resident(0).focus();
+  await page.keyboard.press("Meta+2");
+  await p.ok("kept output", async () => (await p.output()).includes("PTY w0"));
+  // The header says how to get back, in text that can be read.
+  const contrast = await page.locator(".terminal-shortcut kbd").evaluate((key) => {
+    const light = (color) => color.match(/[\d.]+/g).slice(0, 3).map((n) => n / 255)
+      .map((c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const { color, backgroundColor } = getComputedStyle(key);
+    const [dark, bright] = [light(color), light(backgroundColor)].sort((a, b) => a - b);
+    return (bright + 0.05) / (dark + 0.05);
+  });
+  assert(contrast >= 4.5, `⌘1 contrast ${contrast}`);
+  await page.keyboard.press("Meta+1");
+  await p.ok("to the resident", async () => [await p.kind(), await p.desk()], ["resident", "w0"]);
+  await page.click("#add-desk");
+  await page.keyboard.press("Meta+1");
+  await page.keyboard.press("Meta+2");
+  assert.equal(await p.focus(), "create-name");
+  await page.keyboard.press("Escape");
+  // Nothing moves or opens behind a dialog either.
+  await page.click("#terminal-close");
+  await page.selectOption("#room-select", "w1");
+  await page.click("#add-desk");
+  await page.keyboard.press("Meta+1");
+  await page.keyboard.press("Meta+2");
+  assert.deepEqual([await page.locator("#terminal-panel").isVisible(), await page.locator("#room-select").inputValue()], [false, "w1"]);
+  await page.keyboard.press("Escape");
+  await page.selectOption("#room-select", "w0");
+  await p.resident(0).focus();
+  await page.keyboard.press("Meta+2");
+  await p.ok("open again", () => page.locator("#terminal-panel").isVisible());
+
+  const title = () => page.locator("#terminal-title").textContent();
+  const open = () => page.locator("#terminal-panel").isVisible();
+  // Another modifier with them is not ours.
+  await p.resident(0).focus();
+  for (const chord of ["Shift+Meta+1", "Control+Meta+1", "Alt+Meta+1"]) {
+    await page.locator("#terminal-close").focus();
+    await page.keyboard.press(chord);
+    assert.equal(await p.focus(), "terminal-close", chord);
+  }
+  // With no desk in focus ⌘2 goes to the open panel, whatever the forest shows.
+  await page.selectOption("#room-select", "w1");
+  await page.keyboard.press("Meta+2");
+  await p.ok("the open session", async () => [await title(), await page.evaluate(() => !!document.activeElement.closest("#terminal-panel"))], ["이끼", true]);
+  // With no panel either it goes to the worktree in view, and it starts nothing.
+  await page.click("#terminal-close");
+  await page.selectOption("#room-select", "w1");
+  await page.keyboard.press("Meta+2");
+  await p.ok("the viewed worktree", title, "물레");
+  assert.equal(await page.evaluate(() => fake.starts.length), 0);
+
+  // The plain register, shown when 3D is lost, answers both keys.
+  await page.click("#terminal-close");
+  await page.evaluate(() => document.querySelector("#floor").dispatchEvent(new Event("webglcontextlost", { cancelable: true })));
+  await page.locator("#desk-list [data-desk=w2]").focus();
+  await page.keyboard.press("Meta+2");
+  await p.ok("from the register", async () => [await open(), await title()], [true, "여울"]);
+  await page.keyboard.press("Meta+1");
+  await p.ok("to the register", () => page.evaluate(() => [document.activeElement.dataset.desk, !!document.activeElement.closest("#desk-list")]), ["w2", true]);
+}
+
+// With no worktree left there is nowhere to go back to but the map, and nothing for ⌘2 to open.
+export async function keyboardShortcutEmpty() {
+  const p = await start({});
+  const { page } = p;
+  await page.evaluate(() => {
+    const real = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      const answer = await real(cmd, args);
+      return cmd === "office_snapshot" ? { ...answer, rooms: [] } : answer;
+    };
+  });
+  await page.click("#refresh");
+  await p.ok("empty", () => page.locator("#room-select option").first().textContent(), "워크트리 선택");
+  await page.keyboard.press("Meta+2");
+  assert.equal(await page.locator("#terminal-panel").isVisible(), false);
+  await page.keyboard.press("Meta+1");
+  assert.equal(await p.focus(), "map");
+}

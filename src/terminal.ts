@@ -99,16 +99,23 @@ export class WorktreeTerminal {
     return this.selection?.verified && this.selection.room === room;
   }
 
+  // The worktree the panel shows, also after it is gone from the workspace.
+  get roomId() {
+    return this.selection?.room.id;
+  }
+
+  focus() {
+    if (!this.selection) return;
+    this.closeButton.focus({ preventScroll: true });
+    this.focusAction();
+  }
+
   focusFiles() {
     (this.filesButton.hidden ? this.closeButton : this.filesButton).focus();
   }
 
   open(room: Room, desk: Desk) {
-    if (this.selection?.room.id === room.id) {
-      this.closeButton.focus({ preventScroll: true });
-      this.focusAction();
-      return;
-    }
+    if (this.selection?.room.id === room.id) return this.focus();
     const selection = { room, desk, checking: true, openingFiles: false, verified: false, error: "" };
     this.selection = selection;
     this.output.replaceChildren();

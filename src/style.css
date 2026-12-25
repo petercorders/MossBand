@@ -392,6 +392,10 @@ kbd {
 .terminal-header h2 { margin: 0 0 4px; font-size: 18px; }
 .terminal-header p { margin: 0; color: #ced8ca; font: 11px Menlo, monospace; }
 .terminal-header button { flex: none; }
+.terminal-title-row { display: flex; align-items: baseline; gap: 8px; }
+.terminal-title-row h2 { min-width: 0; }
+.terminal-shortcut { flex: none; color: #ced8ca; font-size: 11px; }
+.terminal-shortcut kbd { margin-left: 0; color: #253a30; }
 .terminal-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; align-items: center; }
 #terminal-files, #terminal-create {
   min-height: 34px;

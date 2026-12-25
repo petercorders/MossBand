@@ -62,6 +62,8 @@ let selectedId: string | undefined;
 let selectedResident: HTMLButtonElement | undefined;
 // The bubble was opened from the list, so closing it leads back there.
 let selectedFromList = false;
+// The order while the panel's worktree was last in it, for leaving its session after it is gone.
+let sessionOrder: string[] = [];
 let shown = "";
 let picking = "";
 let refreshTask: Promise<void> | undefined;
@@ -283,6 +285,51 @@ function placeBubble() {
   bubble.dataset.side = below ? "below" : "above";
 }
 
+// ⌘1 leaves a session for the resident it belongs to, or the seat after it when they are gone.
+function focusForest() {
+  const target = terminal.roomId ?? locationId;
+  let index = sections.findIndex(({ room }) => room.id === target);
+  if (index < 0) {
+    // The first worktree after theirs that is still here, else the last one.
+    const next = sessionOrder.slice(sessionOrder.indexOf(target!) + 1).find((id) => findSection(id));
+    index = next ? sections.findIndex(({ room }) => room.id === next) : sections.length - 1;
+  }
+  const section = sections[index];
+  clearSelection();
+  if (!section) {
+    if (!attention.focus()) (gridFallback ? register : map).focus({ preventScroll: true });
+    return;
+  }
+  const { id } = section.room;
+  goToRoom(index);
+  let button = findButton(id);
+  // A resident who sits or walks is away from the sign, so the view and the focus go to them.
+  const resident = !gridFallback && section.slot ? scene?.find(id) : undefined;
+  if (resident?.hasAttribute("data-outing") || resident?.hasAttribute("data-log-seat")) button = resident;
+  else if (resident) goToRoom(index);
+  (button && !button.hidden ? button : map).focus({ preventScroll: true });
+}
+
+// ⌘2 goes to the session of the desk in focus, else the open one. It never starts Codex.
+function focusSession() {
+  const focused = document.activeElement as HTMLElement | null;
+  const section = findSection(focused?.dataset.desk ?? (bubble.contains(focused) ? selectedId : undefined) ??
+    terminal.roomId ?? locationId);
+  if (section) terminal.open(section.room, section.desk);
+  else terminal.focus();
+}
+
+// Captured before the terminal sees them. Tab and Escape stay with Codex.
+window.addEventListener("keydown", (event) => {
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (event.code !== "Digit1" && event.code !== "Digit2") return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (document.querySelector("dialog[open]")) return;
+  if (event.code === "Digit1") focusForest();
+  else focusSession();
+}, true);
+
 robotOpen.addEventListener("click", () => {
   const section = findSection(selectedId);
   if (section) terminal.open(section.room, section.desk);
@@ -448,6 +495,7 @@ function renderAttention() {
 
 function renderSnapshot(data: Snapshot) {
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
+  if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
   const wasSeated = !!findSection(locationId)?.slot;
   activity.watch(data.rooms.filter(({ state }) => state === "running").map(({ id }) => id));
   reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
