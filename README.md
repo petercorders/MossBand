@@ -100,4 +100,6 @@ patch -p1 < scripts/qa/background-window.patch && npx tauri build --bundles app
 python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
 ```
 
+성능 기준값은 실제 macOS 앱에서 잽니다. `scripts/qa/perf_build.sh <빈 폴더>`가 작업 트리를 복사해 뒤에 머무는 측정용 앱을 만들고, `python3 scripts/qa/perf_native.py <빌드 폴더> <빈 결과 폴더>`가 L0·L4·L12를 번갈아 3회씩(약 30분) 재서 회차별 JSON과 `table.txt`를 남깁니다. 별도 홈 폴더와 가짜 Codex(`scripts/qa/perf-codex`)만 쓰며, 값을 기록할 뿐 목표 통과를 판정하지 않습니다. CPU·메모리는 앱과 WebKit 프로세스 합계이고 WindowServer는 빠집니다. 지금까지의 값과 조건은 `docs/mossband-performance-baseline.md`에 있습니다.
+
 Rust 테스트는 임시 Git 저장소와 가짜 Codex 실행 파일을 사용합니다. 등록 복원, 워크트리 생성 충돌·재시도, 경로 교체, PTY 입출력·크기 조절 및 동시 실행을 검증합니다.

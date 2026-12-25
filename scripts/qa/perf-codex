@@ -1,0 +1,45 @@
+#!/bin/sh
+# A stand-in for the Codex CLI under a measurement load. It never reaches a model or an account.
+# The folder given to --cd picks what it does: load-work-N, load-wait-N or load-rest-N. Each does the
+# same things at the same times in every run. It stays until it is killed.
+# PERF_APP is the app binary, which takes hook events. PERF_LOG is a folder for one log per session.
+dir=
+while [ $# -gt 0 ]; do
+  [ "$1" = --cd ] && dir=$2
+  shift
+done
+name=${dir##*/}
+log=$PERF_LOG/$name
+echo "start $(date +%s)" > "$log"
+hook() {
+  printf '{"hook_event_name":"%s","turn_id":"%s","tool_name":"Bash","tool_use_id":"%s"}' "$1" "$name" "$2" |
+    "$PERF_APP" --codex-hook
+}
+printf 'FAKE CODEX READY\n'
+case $name in
+  load-wait-*)
+    printf '\033]7501;state=blocked:app=codex:kind=permission\033\\'
+    echo asked
+    ;;
+  load-rest-*)
+    hook UserPromptSubmit ''
+    hook Stop ''
+    echo rested
+    ;;
+  load-work-*)
+    hook UserPromptSubmit ''
+    tick=0
+    while :; do
+      tick=$((tick + 1))
+      hook PreToolUse "$tick"
+      printf 'working: line %06d\n' "$tick"
+      hook PostToolUse "$tick"
+      echo "$tick" >> "$log"
+      sleep 1
+    done
+    ;;
+  *)
+    echo "unknown load folder: $dir" >> "$log"
+    ;;
+esac
+while IFS= read -r line; do :; done

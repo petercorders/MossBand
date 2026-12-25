@@ -12,7 +12,8 @@ S1-05·06·07은 팀 없이 Claude 한 명이 했다. S1-01의 뒷부분과 S1-0
 | M-03 수정 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet 5.6 | `quit.ts`, `terminal.rs`, `main.rs`, `main.ts`, `build.rs`, `capabilities/office.json`, `tests/e2e`, `quit_mutants.py` | 없음 | 해당 줄 없음 | 1 | 없음 | 이 줄을 담은 커밋 |
 | M-03 마무리 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet | `quit.ts`, `editor.ts`, `tests/e2e`, `scripts/qa` | 없음 | 해당 줄 없음 | 1 | 없음 | 이 줄을 담은 커밋 |
 | S1-11 (M-20) | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet 5.6 | `main.ts`, `attention.ts`, `style.css`, `README.md`, `tests/e2e/layout.mjs` | S1-01 | E-10. E-05는 아래 참고 | 2 (첫 방식은 검증 불합격) | 없음 | 이 줄을 담은 커밋 |
-| S1-03 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet | `perf.ts`, `office.ts`, `main.ts`, `scripts/qa/perf_forest.mjs` | 없음 | E-11~E-13: [측정 기록](mossband-performance-baseline.md). 프레임·호출 수·가림 전환을 R2에서 기록, 목표 판정 없음 | 1 | 12명 5분의 네이티브 값은 S1-02 실행에서 | 이 줄을 담은 커밋 |
+| S1-03 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet | `perf.ts`, `office.ts`, `main.ts`, `scripts/qa/perf_forest.mjs` | 없음 | E-11~E-13: [측정 기록](mossband-performance-baseline.md). 프레임·호출 수·가림 전환을 R2에서 기록, 목표 판정 없음 | 1 | 없음. 12개 부하 5분의 네이티브 값은 S1-02에서 쟀다 | `a3f83e8` |
+| S1-02 | 완료 | quality · Sonnet, 검토 팀장 · Sonnet 5.6 | `scripts/qa/perf_build.sh`, `perf_native.py`, `perf-codex` | S1-03 | E-11~E-13: [측정 기록](mossband-performance-baseline.md). 실제 앱 L0·L4·L12 120초 3회와 L12 300초. 다른 앱(Unity)의 부하가 섞였고 목표 판정 없음 | 1 | 조용한 기기에서 다시 잴지는 소유자 결정 | 이 줄을 담은 커밋 |
 | S1-09 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet | `style.css` | 없음 | E-07: 아래 명세. 1280·720의 11개 상태에서 11px 미만 글자 0 | 1 | S1-10 | 이 줄을 담은 커밋 |
 | 그 밖의 스프린트 1 | 준비 | | | D13 | | 0 | 인계서 5절 | |
 
