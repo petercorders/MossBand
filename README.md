@@ -1,109 +1,188 @@
-# Mossband
+<h1 align="center">
+  <img src="src-tauri/icons/icon.png" alt="" width="72" valign="middle" /> Mossband
+</h1>
 
-Mossband(모스밴드)는 macOS에서 로컬 Git 워크트리와 Codex CLI 세션을 관리하는 3D 숲입니다. Tauri, Three.js, xterm.js, CodeMirror를 사용합니다.
+<p align="center">
+  <img src="https://img.shields.io/badge/status-early%20development-C98A3A?style=flat" alt="Status: early development" />
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-254B3C?style=flat" alt="Runs on macOS with Apple Silicon" />
+  <img src="https://img.shields.io/badge/Codex%20CLI-0.180.0-4E8A7F?style=flat" alt="Checked with Codex CLI 0.180.0" />
+  <img src="https://img.shields.io/badge/Tauri-2-657296?style=flat" alt="Built with Tauri 2" />
+</p>
 
-## 시작하기
+<p align="center">
+  <sub>English · <a href="docs/readme/README.ko.md">한국어</a></sub>
+</p>
 
-1. Git과 Codex CLI를 설치하고 터미널에서 `git --version`, `codex --version`을 확인합니다. Finder에서 실행할 때도 Mossband는 실행 환경의 절대 PATH 디렉터리와 Homebrew, `~/.local/bin`, `~/.codex/bin`, `~/.volta/bin`, `/usr/local/bin`에서 `codex` 실행 파일을 찾습니다. [Codex CLI 설치와 로그인](https://developers.openai.com/codex/cli)
-2. 등록한 프로젝트가 없으면 숲 가운데 **시작 전 준비** 카드가 Git과 Codex의 상태를 보여 줍니다. 없거나 실행되지 않으면 터미널에서 실행할 명령을 알려 주고, 설치한 뒤 **다시 확인**을 누르거나 창으로 돌아오면 다시 읽습니다. 로그인 여부는 확인하지 않습니다. **프로젝트 등록**을 누르고 Git 워크트리의 최상위 폴더를 고릅니다. 아직 세션을 시작하지 않은 워크트리는 지도 아래 **시작 전** 줄에 놓입니다. 지도를 좌우로 스크롤하거나 상단의 워크트리 목록에서 원하는 주민이나 워크트리로 이동할 수 있습니다. 저장소를 옮기거나 지우면 숲 아래에 이유가 나타납니다. **프로젝트 확인**이나 위쪽의 **프로젝트 관리**를 눌러 옮긴 폴더를 **다시 등록**하거나 **등록 해제**합니다. 등록 해제는 Mossband의 목록에서만 빼고 저장소, 워크트리, 브랜치와 파일은 바꾸지 않습니다. 실행 중인 세션이나 저장하지 않은 파일이 있으면 해제하지 않고 이유를 보여 줍니다. 워크트리 폴더만 없어졌으면 그 저장소에서 `git worktree prune`이나 `git worktree repair <새 경로>`를 실행해야 경고가 끝납니다. 잠근 워크트리는 `git worktree unlock`을 먼저 실행합니다.
-3. **시작 전** 줄의 워크트리, 자리 간판 또는 주민을 클릭합니다. 키보드에서는 Tab으로 이동한 뒤 Enter로 선택합니다. 말풍선에서 **창에서 보기**를 누르면 숲 오른쪽에 세션 패널이 열립니다. 좁은 창에서는 패널이 숲 아래에 놓입니다. **Codex 시작**을 누르면 앱은 검증된 워크트리를 현재 디렉터리로 사용해 `codex --cd <워크트리 경로>`를 대화형 PTY로 실행합니다. 프로세스가 시작되면 일터에 자리가 정해지고 주민 한 명이 나타납니다. 초기 프롬프트 없이 시작하고 Codex의 일반 로그인, 샌드박스, 승인 설정을 사용합니다. [Codex CLI 명령과 옵션](https://developers.openai.com/codex/cli/reference)
-4. 패널을 연 채 숲을 탐색하고, 다른 주민의 **창에서 보기**로 해당 세션에 들어갈 수 있습니다. **세션 패널 닫기**를 누르면 숲으로 포커스가 돌아갑니다. 터미널 안의 Tab과 Esc는 Codex로 가고, `⌘1`은 패널을 둔 채 그 세션의 주민(사라졌으면 다음 자리)으로, `⌘2`는 포커스가 있는 자리의 세션으로 갑니다. **창에서 보기**를 다시 누르면 실행 중이던 PTY와 터미널 화면이 이어집니다. Codex에서 `/exit`을 입력하면 해당 세션을 종료할 수 있으며, 종료 상태는 프로세스에서 직접 확인합니다.
-5. **숲 자리 추가** 또는 세션 패널의 **새 워크트리**에서 새 브랜치 이름을 입력합니다. 현재 선택한 워크트리의 HEAD로 앱 데이터 디렉터리 아래에 Git 체크아웃을 만들고 **시작 전** 줄에 추가한 뒤 선택합니다. 일터 자리는 Codex를 시작할 때 정해집니다. **파일 편집**은 Codex 시작 전에도 사용할 수 있습니다.
+<h2 align="center">A little forest where your Codex sessions live</h2>
 
-워크트리마다 동시에 Codex 세션 한 개를 사용할 수 있습니다. Codex가 응답을 마쳤거나 세션 종료가 확인되면 주민은 일터 앞 통나무 의자에 앉아 쉬다가 숲을 산책합니다. 같은 세션에 새 요청을 보내거나 세션을 다시 시작하면 걷던 위치에서 원래 자리로 돌아갑니다. 주민은 장소에 따라 장작을 패거나 옮기고, 화단에 물을 줍니다. 이 움직임은 숲의 연출이며, 말풍선과 패널에는 실제 프로세스 상태가 표시됩니다. 다리 주변 주민은 일터에서 움직이다가 돌아가며 다리를 건너 공용 쉼터를 방문합니다. macOS에서 동작 줄이기를 켜면 주민은 일터 자리나 통나무 의자의 자기 자리에 고정됩니다.
+<p align="center">
+  Run Codex in several Git worktrees at once and see how they are all doing at a glance.<br />
+  Every session is a resident of the forest. When one needs you, it raises a hand.
+</p>
 
-### 산책
+<h3 align="center"><a href="#build-from-source">Build from source</a> &nbsp;·&nbsp; <a href="docs/guide.md">User guide (Korean)</a></h3>
 
-- 두 경우에만 산책합니다. Codex의 응답 완료(`Stop`) hook이 현재 요청에 대해 도착했거나, 프로세스 종료가 확인된 때입니다. 응답 완료로 쉬는 동안에도 PTY와 Codex 프로세스는 그대로 실행됩니다.
-- 응답이 중단되거나 오류로 끝난 때, 새 이벤트가 오래 없을 때, hook을 신뢰하지 않아 신호가 없을 때, 프로세스 상태를 확인할 수 없을 때는 일터에 남습니다. 출력이 없다는 것만으로는 쉬지 않습니다.
-- 새 요청을 보내거나, 응답이 끝난 뒤 Codex가 새 도구를 쓰기 시작하면 일터로 돌아갑니다. 지나간 요청의 이벤트가 늦게 도착해도 상태를 바꾸지 않습니다.
-- 사용자의 `Stop` hook이 응답을 이어 가게 하면 다음 도구를 쓸 때까지는 쉬는 것으로 보일 수 있습니다.
-- 주민마다 숲길, 공용 다리, 강 건너 길과 쉼터, 가까운 일터의 통나무 의자 가운데 갈 곳을 따로 고르고, 도착하면 잠시 서 있거나 앉아 쉽니다. 자기 일터에서 두 일터 거리 안에서만 다닙니다.
-- 길이 다른 주민과 겹치면 기다리거나 다른 곳을 고릅니다. 일터로 돌아가는 주민도 길이 막혀 있으면 잠시 뒤에 돌아설 수 있습니다.
-- 앱 창이 앞에 없거나 숲이 보이지 않으면 산책도 멈춥니다. 산책 위치는 저장하지 않습니다.
+<p align="center">
+  <img src="docs/assets/readme/hero.webp" alt="The Mossband window: residents chopping and carrying wood beside a creek, each under a sign with the name of its worktree. One faces the viewer with a raised hand and a mark that says approval needed." width="960" />
+</p>
 
-### 확인이 필요한 주민
+> [!NOTE]
+> Mossband is an early version in active development. There is no download yet, so you build it from source. The app speaks Korean only for now; this page gives the Korean button names next to what they mean. The screenshots show the real interface with sample projects.
 
-Codex가 승인이나 질문의 답을 기다리며 멈추면 그 주민이 자기 일터에서 앞을 보고 손을 흔듭니다. 옆에 **승인 필요** 또는 **답변 필요** 표식이 붙고, 숲 왼쪽 위에 **확인 필요**와 주민 수가 나타납니다. 말풍선이 그 자리를 쓰면 버튼은 오른쪽 위로 옮깁니다. 목록을 열면 말풍선은 닫힙니다.
+## Life in the forest
 
-- **확인 필요**를 누르면 오래 기다린 순서로 이름, 이유, 기다린 시간이 펼쳐집니다. 주민을 고르면 먼 구역이라도 그 자리로 이동해 말풍선을 엽니다. 세션에는 말풍선의 **창에서 보기**를 눌러야 들어갑니다. 목록이 저절로 바뀌어도 열어 둔 패널이나 입력 중인 곳의 포커스는 그대로입니다.
-- 키보드에서는 **확인 필요**에서 ↓로 목록을 열고 ↑ ↓ Home End로 옮긴 뒤 Enter로 고릅니다. Esc는 목록이나 말풍선을 닫고 **확인 필요**로 돌아갑니다.
-- 기다리는 동안에는 휴식, 산책, 공용 쉼터 방문보다 손 흔들기가 먼저입니다. 쉬거나 걷던 주민은 손을 든 채 일터로 돌아옵니다. 답하고 나면 일을 이어 가고, 응답이 이미 끝난 상태면 다시 쉽니다.
-- 지금 답하기 어려우면 말풍선의 **10분 내리기**를 누릅니다. 그 대기의 손과 표식만 내려가고, **확인 필요**의 수와 목록에는 **잠시 내림**으로 남습니다. 10분 뒤에도 같은 대기가 이어지면 손을 한 번 더 들고, 그때 **계속 내리기**를 누르면 그 대기에는 다시 들지 않습니다. 새 질문이 오면 바로 손을 듭니다.
-- 지도 아래의 **움직임 멈추기**는 숲의 모든 움직임을 멈추고 자세와 표식만 남깁니다. 앱을 다시 열어도 유지됩니다. 시스템의 동작 줄이기가 켜져 있으면 이미 멈춰 있으므로 버튼이 없습니다.
-- 함께 기다리는 주민은 서로 다른 박자로 흔듭니다. 동작 줄이기를 켜면 손을 든 자세와 표식만 보입니다. 앱 창이 앞에 없을 때도 움직임은 멈추고 자세와 표식은 남습니다.
-- 신호는 Codex CLI가 자기 터미널에 보내는 상태 보고([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status))입니다. Mossband가 시작한 PTY에서 `blocked` 상태의 `permission`과 `question`만 읽고, 이유의 이름과 시각만 메모리에 둡니다. 명령이나 질문의 내용은 신호에 없으며 표시하지 않습니다. hook이 아니므로 신뢰할 hook이 늘지 않고, 신뢰하지 않은 세션에서도 동작합니다.
-- Mossband는 대신 답하지 않으며 승인 설정을 바꾸지 않습니다. Codex의 자동 검토가 처리하는 승인은 사용자를 기다리지 않으므로 표시하지 않습니다.
-- 일반 입력 대기, 응답 완료, 중단, 오류, 로그인·본인 확인, 시작할 때의 폴더·hook 신뢰 화면, 계획 모드의 실행 확인은 대기로 표시하지 않습니다. 이 신호를 보내지 않는 Codex 버전에서는 아무 표시도 나타나지 않습니다. Codex CLI 0.180.0에서 확인했습니다.
-- 답하거나 취소하거나 프로세스가 끝나면 1~2초 안에 표식과 목록에서 사라집니다. 앱이 그 PTY의 출력을 10초 동안 읽지 못하거나 상태 조회에 실패해도 내립니다.
+<table>
+<tr>
+<td width="50%" valign="middle">
 
-### 말풍선
+### One resident per session
 
-말풍선에는 워크트리 이름, 프로젝트와 브랜치, 앱이 확인한 Codex 프로세스 상태, 그리고 **지금 하는 일** 한 줄이 표시됩니다. 프로세스 상태와 응답 상태는 따로 표시하므로, 응답을 마친 세션은 **프로세스 실행 중**이면서 **응답을 마치고 대기 중**입니다. 자리와 주민의 이름표 설명에도 **응답 완료**나 **승인 필요**, **답변 필요**가 함께 들어갑니다.
+Start Codex in a worktree and a resident moves in, with a sign that carries the worktree's name. Up to four share a worksite, where they chop wood, carry it or water the flowers. When a site is full, the next one opens nearby.
 
-- 이 줄은 **요청 확인 중**, **관련 코드 찾는 중**, **파일 수정 중**, **테스트 실행 중**처럼 앱에 정해 둔 문장 가운데 하나입니다. 요청, 명령과 인자, 파일 경로, 터미널 제목, Codex의 답은 표시하지 않습니다. 그래서 어떤 종류의 일을 하는지는 보이지만 무엇에 대한 일인지는 보이지 않습니다.
-- 종류는 Codex의 공식 [hook](https://developers.openai.com/codex/hooks) 이벤트(요청 전송, 도구 시작·끝, 응답 완료, 중단)로 정합니다. Mossband가 시작한 세션에만 실행 옵션으로 hook을 더합니다. Mossband는 `~/.codex`의 설정 파일을 고치지 않으며, 사용자의 기존 hook도 그대로 실행됩니다.
-- hook 프로세스는 이벤트의 종류만 가려 그 PTY 전용 소켓으로 보냅니다. 보내는 값은 정해 둔 이름과 숫자뿐이고, 요청 내용은 읽지 않고 건너뜁니다. 명령은 종류를 가리는 데만 쓰고 버립니다. 앱은 마지막 상태만 메모리에 두며 파일에 저장하지 않습니다.
-- 처음 시작하면 Codex가 **Hooks need review**를 표시합니다. **Review hooks**에서 `--codex-hook`으로 끝나는 명령 5개를 확인하고 신뢰하면 됩니다. Codex가 이 선택을 자기 설정에 기억하며, 앱을 다른 위치로 옮기면 다시 묻습니다. 신뢰하지 않아도 세션은 그대로 쓸 수 있고 말풍선에는 **작업 정보 없음**이 나타납니다.
-- 응답이 끝나거나 중단되면 바로 대기 상태로 바뀝니다. 도구가 끝나면 5초 뒤 그 문장을 내립니다. 응답이 오류로 끝나면 Codex가 알려 주지 않으므로, 새 이벤트가 3분(도구 실행 중에는 10분) 동안 없으면 **새 활동 신호 없음**으로 바꿉니다.
-- Codex가 승인이나 답을 기다리는 동안에는 이 줄이 **확인 필요**와 기다린 시간, 이유로 바뀝니다.
+The chores are just for charm. The signs, marks and speech bubbles show what the session is really doing.
 
-### 일터와 자리
+</td>
+<td width="50%">
+  <img src="docs/assets/readme/worksite.webp" alt="Four residents watering a round flower bed, each under a sign with a worktree name" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
 
-- 일터 하나는 공유 소품(장작더미, 장작 보관대, 화단), 최대 네 자리, 네 명이 앉는 통나무 의자로 이루어집니다.
-- 자리는 이 앱에서 그 워크트리의 PTY를 시작할 때 정해집니다. 일하는 주민과 쉬는 주민만 자리를 차지합니다. 시작 전 워크트리는 몇 개가 등록되어 있어도 인원수에 들지 않습니다.
-- 장작 패기, 나르기, 물 주기는 프로젝트 안에서 가장 적은 일부터 맡습니다. 수가 같으면 숲 전체에서 적은 일을 고릅니다.
-- 같은 일을 하는 다섯 번째 주민은 같은 종류의 가장 가까운 빈터에 새 일터를 엽니다. 먼저 있던 주민은 움직이지 않습니다. 가까운 빈터가 모두 차면 새 일터가 더 떨어진 곳에 놓일 수 있습니다.
-- 세션이 끝나도 자리는 남고, 다시 시작하면 같은 자리에서 일합니다. 워크트리를 제거하면 그 자리만 비고, 같은 일을 맡은 다음 주민이 빈자리를 먼저 씁니다. 확인 경고가 있는 동안에는 보이지 않는 워크트리의 자리를 유지합니다.
-- 앱을 다시 실행하면 PTY가 없으므로 모든 워크트리가 **시작 전**으로 돌아가고, 자리는 세션을 시작하는 순서대로 새로 정해집니다.
+### A raised hand when you are needed
 
-앱을 종료하면 앱이 만든 PTY 프로세스를 정리합니다. 다시 실행하면 등록된 프로젝트를 복원하고 각 워크트리에서 새 세션을 시작할 수 있습니다.
+When Codex stops for an approval or a question, its resident turns to you and waves. Answer in the session and they go back to work.
 
-편집기는 검증된 워크트리 안에서 텍스트 파일을 엽니다. 외부 변경이 감지되면 저장 충돌을 알리고 열린 버퍼를 복사할 수 있게 유지합니다.
+Not now? Lower the hand for ten minutes from the speech bubble. Mossband never answers for you.
 
-## 개발과 macOS 빌드
+</td>
+<td width="50%">
+  <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/raise-hand-still.webp" /><img src="docs/assets/readme/raise-hand.webp" alt="A resident stops chopping wood, turns around and waves under a mark that says approval needed, then goes back to work" width="100%" /></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
 
-Node.js, Rust 및 macOS Command Line Tools가 필요합니다.
+### See who has waited longest
+
+**확인 필요** (needs you) counts everyone who is waiting. Open it for their names, reasons and waiting times, longest first, then pick one to go straight to that resident.
+
+</td>
+<td width="50%">
+  <img src="docs/assets/readme/waiting-list.webp" alt="A list of three waiting residents with the reason and waiting time of each, next to the forest" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### The real Codex, beside the forest
+
+Open a session and the Codex CLI runs in a terminal on the right, with your own sign-in, sandbox and approval settings. Close the panel and the session keeps going.
+
+</td>
+<td width="50%">
+  <img src="docs/assets/readme/terminal.webp" alt="The forest on the left with a waiting resident, and on the right a Codex terminal asking whether to run npm install" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### A well-earned rest
+
+When Codex finishes its answer, the resident takes a seat on the log bench, strolls along the creek or crosses the bridge. Send the next request and they walk back to work.
+
+</td>
+<td width="50%">
+  <img src="docs/assets/readme/resting.webp" alt="One resident sitting on a log bench, one standing up and one walking along the path by the creek" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### A new worktree in one step
+
+Type a branch name and Mossband creates a Git worktree from the current commit of the one you selected. It waits in the **시작 전** (not started) row until you start Codex there.
+
+</td>
+<td width="50%">
+  <img src="docs/assets/readme/new-worktree.webp" alt="The dialog for a new worktree with the branch name daily-note, above a row of worktrees that have not started" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Small edits without leaving
+
+Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you instead of overwriting it.
+
+</td>
+<td width="50%">
+  <img src="docs/assets/readme/editor.webp" alt="The file editor with a list of files on the left and TypeScript code with an unsaved change on the right" width="100%" />
+</td>
+</tr>
+</table>
+
+## Build from source
+
+You need:
+
+- A Mac with Apple Silicon. Mossband has not been tested on Intel Macs, and it does not run on Windows or Linux.
+- Apple's Command Line Tools, which include Git: `xcode-select --install`
+- [Node.js](https://nodejs.org/) 22.12 or newer, and [Rust](https://www.rust-lang.org/tools/install)
+- [Codex CLI](https://developers.openai.com/codex/cli), signed in: `npm install -g @openai/codex`
+
+```sh
+git clone https://github.com/petercorders/MossBand.git
+cd MossBand
+npm ci
+npm run tauri build -- --bundles app
+open src-tauri/target/release/bundle/macos/Mossband.app
+```
+
+## Your first resident
+
+1. Mossband checks that Git and Codex are ready. Press **Git 프로젝트 등록** (register a Git project) and choose the top folder of a repository.
+2. Pick a worktree in the **시작 전** (not started) row, then **창에서 보기** (open) and **Codex 시작** (start Codex).
+3. The first time, Codex shows **Hooks need review**. Mossband adds five hooks to the sessions it starts, so that a bubble can say "editing files" or "running tests". They pass on only the kind of activity, never your prompts, commands or file names. If you do not trust them, sessions and raised hands still work, but bubbles cannot say what Codex is doing and residents only rest once their session ends.
+
+Good to know:
+
+- Each worktree runs one Codex session at a time.
+- Sessions end when you quit Mossband, which asks first. Your files and branches stay.
+- Removing a project from the list leaves its repository untouched.
+- Mossband does not edit your Codex configuration files.
+
+### Keyboard
+
+| Keys | What they do |
+| --- | --- |
+| <kbd>Tab</kbd>, <kbd>Enter</kbd> | Move between signs and residents, and select one |
+| <kbd>⌘1</kbd> | Go from a session back to its resident |
+| <kbd>⌘2</kbd> | Go to the session of the selected resident |
+| <kbd>Esc</kbd> | Close the bubble or the list. Inside the terminal it goes to Codex |
+| <kbd>⌘S</kbd> | Save the open file in the editor |
+
+The button with two bars below the forest stops all movement. Mossband also follows the Reduce Motion setting of macOS.
+
+## Development
 
 ```sh
 npm ci
 npm run tauri dev
-npm run tauri build -- --bundles app
 ```
 
-빌드 결과는 `src-tauri/target/release/bundle/macos/Mossband.app`에 있습니다.
+Before sending a change, run the quick checks:
 
 ```sh
-npm run typecheck
-node --test tests/*.test.mjs
 npm run build
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo check --locked --manifest-path src-tauri/Cargo.toml
+node --test tests/*.test.mjs
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-화면 시험은 빌드한 화면을 가짜 백엔드와 함께 Chromium에서 돌립니다. `playwright-core`는 의존성에 넣지 않았으므로 설치된 폴더를 알려 줍니다. 그 버전이 찾는 Chromium이 설치되어 있지 않거나 다른 브라우저를 쓰려면 `MOSSBAND_CHROMIUM`에 실행 파일을 지정합니다.
+The [development guide](docs/development.md) (in Korean) covers the screen tests, the performance measurements and the rest. Found a bug or have an idea? [Open an issue](https://github.com/petercorders/MossBand/issues).
 
-```sh
-npm run build
-MOSSBAND_PLAYWRIGHT=<node_modules/playwright-core가 있는 폴더> node tests/e2e/run.mjs
-MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/quit_mutants.py "$(mktemp -d)"
-MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
-```
+Mossband is built with [Tauri](https://tauri.app/), [Three.js](https://threejs.org/), [xterm.js](https://xtermjs.org/) and [CodeMirror](https://codemirror.net/).
 
-뒤의 두 명령은 옛 동작이나 고장 난 동작을 복사본에 되살리고, 시험이 실패하는지 확인합니다. `mutants.py`에 넣는 변경은 `scripts/qa/mutants.tsv`에 있습니다. Rust 시험도 돌리므로 의존성을 미리 받아 두어야 합니다.
+## License
 
-`python3 scripts/qa/model_requests.py`는 같은 조작에서 일반 터미널의 Codex와 Mossband의 Codex가 보낸 모델 요청 수를 가짜 모델로 셉니다. 설치된 Codex CLI를 임시 홈에서 실행합니다. 쓰는 법은 파일 첫머리에 있고, 잰 값은 `docs/mossband-model-requests.md`에 있습니다.
-
-실제 Codex CLI를 모델과 계정 없이 시험할 때는 `python3 scripts/qa/fake_model.py <로그 파일>`이 이 기기 안에서만 응답하는 가짜 모델을 엽니다. 쓰는 법은 파일 첫머리에 있습니다.
-
-종료 확인은 실제 macOS 앱에서도 시험합니다. 저장소를 다른 폴더에 복사해 `scripts/qa/background-window.patch`를 적용하고 빌드하면, 앞으로 나오지 않는 시험용 앱(`local.agentoffice.qa`)이 됩니다. 이 시험은 `orca computer`를 쓰고, 별도 홈 폴더와 가짜 Codex(`scripts/qa/codex`)로만 돕니다.
-
-```sh
-patch -p1 < scripts/qa/background-window.patch && npx tauri build --bundles app
-python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
-```
-
-성능 기준값은 실제 macOS 앱에서 잽니다. `scripts/qa/perf_build.sh <빈 폴더>`가 작업 트리를 복사해 뒤에 머무는 측정용 앱을 만들고, `python3 scripts/qa/perf_native.py <빌드 폴더> <빈 결과 폴더>`가 L0·L4·L12를 번갈아 3회씩(약 30분) 재서 회차별 JSON과 `table.txt`를 남깁니다. 별도 홈 폴더와 가짜 Codex(`scripts/qa/perf-codex`)만 쓰며, 값을 기록할 뿐 목표 통과를 판정하지 않습니다. CPU·메모리는 앱과 WebKit 프로세스 합계이고 WindowServer는 빠집니다. 지금까지의 값과 조건은 `docs/mossband-performance-baseline.md`에 있습니다.
-
-Rust 테스트는 임시 Git 저장소와 가짜 Codex 실행 파일을 사용합니다. 등록 복원, 워크트리 생성 충돌·재시도, 경로 교체, PTY 입출력·크기 조절 및 동시 실행을 검증합니다.
+No license has been chosen yet.

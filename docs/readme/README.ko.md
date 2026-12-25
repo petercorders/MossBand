@@ -1,0 +1,190 @@
+<h1 align="center">
+  <img src="../../src-tauri/icons/icon.png" alt="" width="72" valign="middle" /> Mossband
+</h1>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/%EC%83%81%ED%83%9C-%EA%B0%9C%EB%B0%9C%20%EC%A4%91-C98A3A?style=flat" alt="상태: 개발 중" />
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-254B3C?style=flat" alt="Apple Silicon Mac에서 실행" />
+  <img src="https://img.shields.io/badge/Codex%20CLI-0.180.0-4E8A7F?style=flat" alt="Codex CLI 0.180.0에서 확인" />
+  <img src="https://img.shields.io/badge/Tauri-2-657296?style=flat" alt="Tauri 2로 제작" />
+</p>
+
+<p align="center">
+  <sub><a href="../../README.md">English</a> · 한국어</sub>
+</p>
+
+<h2 align="center">Codex 세션들이 모여 사는 작은 숲</h2>
+
+<p align="center">
+  여러 Git 워크트리에서 Codex를 함께 돌리고, 다들 잘하고 있는지 한눈에 살펴보세요.<br />
+  세션마다 숲에 주민이 한 명씩 살고, 도움이 필요하면 손을 흔듭니다.
+</p>
+
+<h3 align="center"><a href="#소스에서-빌드하기">소스에서 빌드하기</a> &nbsp;·&nbsp; <a href="../guide.md">사용 안내</a></h3>
+
+<p align="center">
+  <img src="../assets/readme/hero.webp" alt="Mossband 창. 개울가 일터에서 주민들이 장작을 패고 나르며, 저마다 워크트리 이름이 적힌 간판 아래에 있다. 한 명은 앞을 보고 손을 들었고 옆에 승인 필요 표식이 붙어 있다." width="960" />
+</p>
+
+> [!NOTE]
+> 아직 개발 중인 초기 버전입니다. 내려받을 수 있는 앱이 없어 소스에서 직접 빌드해야 합니다. 앱 화면은 한국어만 지원합니다. 아래 이미지는 실제 앱 화면에 예시 프로젝트를 넣어 찍었습니다.
+
+## 숲에서 벌어지는 일
+
+<table>
+<tr>
+<td width="50%" valign="middle">
+
+### 세션마다 주민 한 명
+
+워크트리에서 Codex를 시작하면 이름 간판과 함께 주민이 나타납니다. 한 일터에 네 명까지 모여 장작을 패고, 나르고, 꽃에 물을 줍니다. 자리가 차면 가까운 곳에 새 일터가 열립니다.
+
+숲에서 하는 일은 분위기를 위한 연출이고, 간판과 표식, 말풍선은 세션의 실제 상태를 보여 줍니다.
+
+</td>
+<td width="50%">
+  <img src="../assets/readme/worksite.webp" alt="둥근 꽃밭에 물을 주는 주민 네 명. 저마다 워크트리 이름이 적힌 간판 아래에 있다" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 필요할 때만 손 흔들기
+
+Codex가 승인이나 답을 기다리며 멈추면 그 주민이 돌아서서 손을 흔듭니다. 세션에서 답하면 다시 일하러 갑니다.
+
+지금 답하기 어렵다면 말풍선에서 10분 동안 손을 내려 둘 수 있습니다. Mossband가 대신 답하는 일은 없습니다.
+
+</td>
+<td width="50%">
+  <picture><source media="(prefers-reduced-motion: reduce)" srcset="../assets/readme/raise-hand-still.webp" /><img src="../assets/readme/raise-hand.webp" alt="장작을 패던 주민이 돌아서서 승인 필요 표식과 함께 손을 흔들다가 다시 일을 시작한다" width="100%" /></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 오래 기다린 순서대로
+
+**확인 필요**에 기다리는 주민 수가 표시됩니다. 누르면 누가, 왜, 얼마나 기다렸는지 오래된 순서로 나오고, 이름을 고르면 그 주민에게 바로 갑니다.
+
+</td>
+<td width="50%">
+  <img src="../assets/readme/waiting-list.webp" alt="기다리는 주민 세 명의 이름, 이유, 기다린 시간이 적힌 목록과 숲" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 숲 옆에서 쓰는 진짜 Codex
+
+세션을 열면 오른쪽 터미널에서 Codex CLI가 그대로 돌아갑니다. 로그인, 샌드박스, 승인 설정도 쓰던 그대로입니다. 패널을 닫아도 세션은 계속됩니다.
+
+</td>
+<td width="50%">
+  <img src="../assets/readme/terminal.webp" alt="왼쪽 숲에서는 주민이 손을 들고 있고, 오른쪽 Codex 터미널은 npm install을 실행할지 묻고 있다" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 일을 마치면 쉬는 시간
+
+Codex가 응답을 마치면 주민은 통나무 의자에 앉거나, 개울가를 걷거나, 다리를 건넙니다. 새 요청을 보내면 걸어서 일터로 돌아옵니다.
+
+</td>
+<td width="50%">
+  <img src="../assets/readme/resting.webp" alt="통나무 의자에 앉은 주민, 막 일어선 주민, 개울가 길을 걷는 주민" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 이름만 적으면 새 워크트리
+
+브랜치 이름을 적으면 선택한 워크트리의 현재 커밋에서 Git 워크트리를 만듭니다. Codex를 시작하기 전까지는 **시작 전** 줄에서 기다립니다.
+
+</td>
+<td width="50%">
+  <img src="../assets/readme/new-worktree.webp" alt="브랜치 이름에 daily-note를 적은 새 워크트리 창과 그 아래 시작 전 줄" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 간단한 수정은 바로 여기서
+
+워크트리의 파일을 열어 직접 고칠 수 있습니다. 그사이 디스크의 파일이 바뀌었다면 덮어쓰지 않고 알려 줍니다.
+
+</td>
+<td width="50%">
+  <img src="../assets/readme/editor.webp" alt="왼쪽에 파일 목록, 오른쪽에 저장하지 않은 변경이 있는 TypeScript 코드가 보이는 편집기" width="100%" />
+</td>
+</tr>
+</table>
+
+## 소스에서 빌드하기
+
+준비물은 다음과 같습니다.
+
+- Apple Silicon Mac. Intel Mac에서는 시험하지 않았고, Windows와 Linux에서는 실행되지 않습니다.
+- Git이 들어 있는 Apple 명령어 라인 도구: `xcode-select --install`
+- [Node.js](https://nodejs.org/) 22.12 이상, [Rust](https://www.rust-lang.org/tools/install)
+- 로그인을 마친 [Codex CLI](https://developers.openai.com/codex/cli): `npm install -g @openai/codex`
+
+```sh
+git clone https://github.com/petercorders/MossBand.git
+cd MossBand
+npm ci
+npm run tauri build -- --bundles app
+open src-tauri/target/release/bundle/macos/Mossband.app
+```
+
+## 첫 주민 맞이하기
+
+1. Git과 Codex가 준비됐는지 Mossband가 확인합니다. **Git 프로젝트 등록**을 누르고 저장소의 최상위 폴더를 고릅니다.
+2. **시작 전** 줄에서 워크트리를 고른 뒤 **창에서 보기**, **Codex 시작**을 차례로 누릅니다.
+3. 처음에는 Codex가 **Hooks need review**를 표시합니다. 말풍선에 "파일 수정 중", "테스트 실행 중" 같은 상태를 보여 주려고 Mossband가 시작한 세션에만 넣는 hook 5개입니다. 활동의 종류만 전달하고 요청, 명령, 파일 이름은 전달하지 않습니다. 신뢰하지 않아도 세션과 손 흔들기는 그대로 동작합니다. 다만 말풍선에 하는 일이 나오지 않고, 주민은 세션이 끝난 뒤에만 쉬러 갑니다.
+
+알아 두면 좋은 점도 있습니다.
+
+- 워크트리마다 Codex 세션은 한 번에 하나만 실행합니다.
+- Mossband를 종료하면 세션도 끝납니다. 끝내기 전에 먼저 묻고, 파일과 브랜치는 그대로 둡니다.
+- 프로젝트 등록을 해제해도 저장소는 바뀌지 않습니다.
+- Codex 설정 파일을 고치지 않습니다.
+
+자세한 동작은 [사용 안내](../guide.md)에 있습니다.
+
+### 키보드
+
+| 키 | 하는 일 |
+| --- | --- |
+| <kbd>Tab</kbd>, <kbd>Enter</kbd> | 간판과 주민 사이를 옮겨 다니고 선택하기 |
+| <kbd>⌘1</kbd> | 세션에서 그 주민에게 돌아가기 |
+| <kbd>⌘2</kbd> | 선택한 주민의 세션으로 가기 |
+| <kbd>Esc</kbd> | 말풍선이나 목록 닫기. 터미널 안에서는 Codex로 전달 |
+| <kbd>⌘S</kbd> | 편집기에서 연 파일 저장하기 |
+
+숲 아래의 **움직임 멈추기** 버튼을 누르면 모든 움직임이 멈춥니다. macOS의 동작 줄이기 설정도 따릅니다.
+
+## 개발하기
+
+```sh
+npm ci
+npm run tauri dev
+```
+
+변경을 보내기 전에 빠른 검사를 돌려 주세요.
+
+```sh
+npm run build
+node --test tests/*.test.mjs
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
+
+화면 시험과 성능 측정 등 나머지는 [개발과 시험 안내](../development.md)에 있습니다. 버그나 제안은 [이슈](https://github.com/petercorders/MossBand/issues)로 알려 주세요.
+
+Mossband는 [Tauri](https://tauri.app/), [Three.js](https://threejs.org/), [xterm.js](https://xtermjs.org/), [CodeMirror](https://codemirror.net/)로 만들었습니다.
+
+## 라이선스
+
+아직 정하지 않았습니다.
