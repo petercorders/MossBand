@@ -40,7 +40,7 @@
        "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
 --- a/src-tauri/src/main.rs
 +++ b/src-tauri/src/main.rs
-@@ -256,7 +256,6 @@
+@@ -362,7 +362,6 @@
  fn request_quit(app: &tauri::AppHandle) {
      if let Some(window) = app.get_webview_window("office") {
          let _ = window.unminimize();
@@ -48,7 +48,7 @@
          let _ = window.close();
      }
  }
-@@ -269,6 +268,7 @@
+@@ -375,6 +374,7 @@
          return activity::run_hook();
      }
      tauri::Builder::default()
@@ -56,7 +56,7 @@
          .manage(Office::default())
          .plugin(tauri_plugin_dialog::init())
          .menu(|app| {
-@@ -301,8 +301,9 @@
+@@ -406,8 +406,9 @@
              }
          })
          .setup(|app| {
@@ -67,9 +67,9 @@
                  .on_navigation(|url| {
                      (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
                          || (cfg!(debug_assertions)
-@@ -310,6 +311,53 @@
+@@ -427,6 +428,103 @@
+                     }
                  })
-                 .on_new_window(|_, _| NewWindowResponse::Deny)
                  .build()?;
 +            qa.with_webview(|view| unsafe {
 +                let view = &*(view.inner() as *const objc2::runtime::AnyObject);
@@ -94,6 +94,56 @@
 +                        let _: () = msg_send![menu, performActionForItemAtIndex: count - 1];
 +                    });
 +                }
++            });
++            // The same for an item of the Language menu, by its place, and the names of all items afterwards.
++            let handle = app.handle().clone();
++            let home = app.path().home_dir()?;
++            std::thread::spawn(move || loop {
++                std::thread::sleep(std::time::Duration::from_millis(100));
++                let pressed = std::fs::read_to_string(home.join("press-language"));
++                if pressed.is_ok() {
++                    let _ = std::fs::remove_file(home.join("press-language"));
++                }
++                let names = home.join("menu.txt");
++                let _ = handle.run_on_main_thread(move || unsafe {
++                    use objc2::{class, msg_send, runtime::AnyObject};
++                    fn list(menu: *mut AnyObject, depth: usize, out: &mut String) {
++                        let count: isize = unsafe { msg_send![menu, numberOfItems] };
++                        for index in 0..count {
++                            unsafe {
++                                let item: *mut AnyObject = msg_send![menu, itemAtIndex: index];
++                                let hidden: bool = msg_send![item, isHidden];
++                                if hidden {
++                                    continue;
++                                }
++                                let title: *mut AnyObject = msg_send![item, title];
++                                let text: *const std::ffi::c_char = msg_send![title, UTF8String];
++                                let state: isize = msg_send![item, state];
++                                let text = std::ffi::CStr::from_ptr(text).to_string_lossy();
++                                let mark = if state == 1 { "*" } else { "" };
++                                out.push_str(&format!("{}{mark}{text}\n", "  ".repeat(depth)));
++                                let below: *mut AnyObject = msg_send![item, submenu];
++                                if !below.is_null() {
++                                    list(below, depth + 1, out);
++                                }
++                            }
++                        }
++                    }
++                    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
++                    let bar: *mut AnyObject = msg_send![app, mainMenu];
++                    if let Some(index) = pressed.ok().and_then(|text| text.trim().parse::<isize>().ok()) {
++                        let item: *mut AnyObject = msg_send![bar, itemAtIndex: 0isize];
++                        let menu: *mut AnyObject = msg_send![item, submenu];
++                        let item: *mut AnyObject = msg_send![menu, itemAtIndex: 2isize];
++                        let menu: *mut AnyObject = msg_send![item, submenu];
++                        let _: () = msg_send![menu, performActionForItemAtIndex: index];
++                    }
++                    let mut out = String::new();
++                    list(bar, 0, &mut out);
++                    if std::fs::read_to_string(&names).ok().as_deref() != Some(&out) {
++                        let _ = std::fs::write(&names, out);
++                    }
++                });
 +            });
 +            // Out of sight, back behind the other windows, the page loaded again, and a dialog open.
 +            let handle = app.handle().clone();

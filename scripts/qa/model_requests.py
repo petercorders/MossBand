@@ -296,13 +296,13 @@ class Mossband:
 
     def start(self):
         with open(root / "app.log", "a") as app_log:
-            self.app = subprocess.Popen([app / "Contents/MacOS/agent-office"], env=env, stdout=app_log, stderr=app_log)
+            self.app = subprocess.Popen([app / "Contents/MacOS/agent-office", "-AppleLanguages", "(ko)"], env=env, stdout=app_log, stderr=app_log)
         self.click("button", "이끼,", "선택")
         self.click("button", "창에서 보기")
         self.click("button", "Codex 시작")
 
     def type(self, line):
-        self.call("type-text", "--element-index", self.element("Terminal input"), "--text", line)
+        self.call("type-text", "--element-index", self.element("터미널 입력"), "--text", line)
         time.sleep(.4)
         self.key("Return")
 

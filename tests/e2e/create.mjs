@@ -36,7 +36,7 @@ export async function createCancel() {
 export async function createRefused() {
   const p = await start();
   const { page } = p;
-  await page.evaluate(() => { fake.createErrors = ["이미 있는 브랜치입니다."]; });
+  await page.evaluate(() => { fake.createErrors = [{ code: "worktreeNotCreated", cause: { code: "gitFailed", detail: "fatal: a branch named 'b0' already exists" } }]; });
   await page.locator(".worksite[data-desk=w0]").click();
   await page.click("#robot-open");
   await page.click("#terminal-create");
@@ -44,7 +44,8 @@ export async function createRefused() {
   assert((await page.locator("#create-base").textContent()).startsWith("이끼"));
   await page.fill("#create-name", "b0");
   await page.click("#create-submit");
-  await p.ok("told", () => page.locator("#create-error").textContent(), "이미 있는 브랜치입니다.");
+  await p.ok("told", () => page.locator("#create-error").textContent(),
+    "워크트리를 만들지 못했습니다. 목록을 확인한 뒤 다시 시도해 주세요. Git이 작업을 끝내지 못했습니다. 자세히: fatal: a branch named 'b0' already exists");
   assert.equal(await p.asked(), true);
   assert.equal(await page.inputValue("#create-name"), "b0");
   await p.ok("can type again", p.focus, "create-name");
@@ -84,7 +85,7 @@ export async function createAccepted() {
 export async function createEscape() {
   const p = await start();
   const { page } = p;
-  await page.evaluate(() => { fake.createErrors = ["이미 있는 브랜치입니다."]; gate("create"); });
+  await page.evaluate(() => { fake.createErrors = [{ code: "worktreeNotCreated", cause: { code: "gitFailed", detail: "fatal: a branch named 'b0' already exists" } }]; gate("create"); });
   await page.click("#add-desk");
   await page.fill("#create-name", "b0");
   await page.click("#create-submit");
@@ -95,6 +96,7 @@ export async function createEscape() {
   await page.waitForTimeout(200);
   assert.equal(await p.asked(), true, "Escape while creating");
   await page.evaluate(() => fake.release.create());
-  await p.ok("told", () => page.locator("#create-error").textContent(), "이미 있는 브랜치입니다.");
+  await p.ok("told", () => page.locator("#create-error").textContent(),
+    "워크트리를 만들지 못했습니다. 목록을 확인한 뒤 다시 시도해 주세요. Git이 작업을 끝내지 못했습니다. 자세히: fatal: a branch named 'b0' already exists");
   assert.equal(await p.asked(), true);
 }

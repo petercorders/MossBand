@@ -85,7 +85,7 @@ export async function layoutNotice() {
   const p = await start();
   const { page } = p;
   await page.setViewportSize({ width: 720, height: 560 });
-  await page.evaluate(() => { fake.warnings = ["외부 워크트리 경로 변경"]; });
+  await page.evaluate(() => { fake.warnings = [{ project: "숲", worktree: "외부", fault: { code: "worktreeChanged" } }]; });
   await page.click("#refresh");
   await p.ok("warned", () => page.locator("#notice").isVisible());
   await p.ok("below", () => stacked(p, 720, 560));

@@ -4,8 +4,10 @@ import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from "@cod
 import { Compartment, EditorState, type Text } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
+import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
-import type { Room } from "./model";
+import { errorText, isFault, type Room, type Said } from "./model";
+import { t } from "./text";
 import "./editor.css";
 
 interface Entry { name: string; directory: boolean }
@@ -25,56 +27,59 @@ const editorMarkup = `
       <p id="editor-path"></p>
     </div>
     <div class="editor-actions">
-      <button type="button" id="editor-save" class="editor-primary" aria-keyshortcuts="Meta+S Control+S">저장 <kbd>⌘S</kbd></button>
-      <button type="button" id="editor-close">닫기</button>
+      <button type="button" id="editor-save" class="editor-primary" aria-keyshortcuts="Meta+S Control+S"><span data-t="editorSave"></span> <kbd>⌘S</kbd></button>
+      <button type="button" id="editor-close" data-t="close"></button>
     </div>
   </header>
   <div class="editor-body">
-    <nav class="editor-files" aria-label="워크트리 파일">
+    <nav class="editor-files" data-t-label="editorFiles">
       <div class="editor-file-tools">
         <div class="editor-folder-row">
-          <button id="editor-up" type="button" aria-label="상위 폴더" title="상위 폴더">↑</button>
+          <button id="editor-up" type="button" data-t-label="editorUp" data-t-title="editorUp">↑</button>
           <div id="editor-folder"></div>
-          <button id="editor-refresh" type="button" aria-label="폴더 새로고침" title="폴더 새로고침">↻</button>
+          <button id="editor-refresh" type="button" data-t-label="editorRefresh" data-t-title="editorRefresh">↻</button>
         </div>
-        <input id="editor-filter" type="search" aria-label="현재 폴더 파일 이름 검색" placeholder="이름 검색" autofocus>
+        <input id="editor-filter" type="search" data-t-label="editorFilterName" data-t-placeholder="editorFilter" autofocus>
         <p id="editor-list-note" role="status"></p>
       </div>
-      <ul id="editor-list" aria-label="폴더 안의 항목"></ul>
+      <ul id="editor-list" data-t-label="editorEntries"></ul>
     </nav>
-    <section class="editor-document" aria-label="파일 편집">
+    <section class="editor-document" data-t-label="editFiles">
       <div id="editor-alert" class="editor-alert" hidden>
         <p id="editor-alert-text" role="status"></p>
         <div>
-          <button id="editor-copy" type="button">버퍼 텍스트 복사</button>
-          <button id="editor-reload" type="button">디스크 버전 열기</button>
+          <button id="editor-copy" type="button" data-t="editorCopy"></button>
+          <button id="editor-reload" type="button" data-t="editorReload"></button>
         </div>
       </div>
       <div id="editor-content"></div>
-      <p id="editor-empty">왼쪽에서 파일을 선택하세요.</p>
+      <p id="editor-empty" data-t="editorEmpty"></p>
     </section>
   </div>
   <footer class="editor-footer">
     <p id="editor-status" role="status"></p>
-    <button id="editor-check" type="button">디스크 확인</button>
+    <button id="editor-check" type="button" data-t="editorCheck"></button>
   </footer>
-  <div class="visually-hidden" role="log" aria-label="숲 소식"></div>`;
+  <div class="visually-hidden" role="log" data-t-label="news"></div>`;
 
 function dialog(className: string, label: string, markup: string) {
   const element = document.createElement("dialog");
   element.className = className;
   element.setAttribute("aria-labelledby", label);
   element.innerHTML = markup;
+  fill(element);
   document.body.append(element);
   return element;
 }
 
-function errorDetail(error: unknown) {
-  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
-    return { code: "code" in error ? error.code : "unknown", message: error.message };
-  }
-  return { code: "unknown", message: typeof error === "string" ? error : "작업 결과를 확인할 수 없습니다." };
-}
+// Whatever went wrong, the open text is still there.
+const kept = (error: unknown): Said => () => `${errorText(error)} ${t.editorKept}`;
+
+// The names CodeMirror gives its own parts.
+const codeWords = () => [
+  EditorView.contentAttributes.of({ "aria-label": t.editorCode }),
+  EditorState.phrases.of({ "Control character": t.codeControl, "Selection deleted": t.codeDeleted }),
+];
 
 function lineSeparator(text: string) {
   // CodeMirror uses the configured separator when serializing the buffer.
@@ -87,20 +92,20 @@ export class WorktreeEditor {
   private readonly dialog = dialog("editor", "editor-title", editorMarkup);
   private readonly confirm = dialog("editor-prompt", "editor-prompt-title", `
     <form method="dialog">
-      <h2 id="editor-prompt-title">저장하지 않은 변경</h2>
+      <h2 id="editor-prompt-title" data-t="editorUnsavedTitle"></h2>
       <p id="editor-prompt-text"></p>
       <div class="editor-actions">
-        <button value="cancel" autofocus>취소</button>
-        <button value="discard" id="editor-discard">변경 버리기</button>
-        <button value="save" id="editor-prompt-save" class="editor-primary">저장하고 계속</button>
+        <button value="cancel" data-t="cancel" autofocus></button>
+        <button value="discard" id="editor-discard" data-t="editorDiscard"></button>
+        <button value="save" id="editor-prompt-save" class="editor-primary" data-t="editorSaveAndGo"></button>
       </div>
     </form>`);
   private readonly copyDialog = dialog("editor-prompt", "editor-copy-title", `
     <form method="dialog">
-      <h2 id="editor-copy-title">편집 버퍼</h2>
-      <p>선택된 텍스트를 ⌘C 또는 Ctrl+C로 복사하세요.</p>
-      <textarea id="editor-copy-text" aria-label="복구할 텍스트" readonly autofocus></textarea>
-      <div class="editor-actions"><button>닫기</button></div>
+      <h2 id="editor-copy-title" data-t="editorBuffer"></h2>
+      <p data-t="editorCopyHelp"></p>
+      <textarea id="editor-copy-text" data-t-label="editorCopyText" readonly autofocus></textarea>
+      <div class="editor-actions"><button data-t="close"></button></div>
     </form>`);
   private readonly filter = this.get<HTMLInputElement>("editor-filter");
   private readonly saveButton = this.get<HTMLButtonElement>("editor-save");
@@ -113,13 +118,15 @@ export class WorktreeEditor {
   private readonly reload = this.get<HTMLButtonElement>("editor-reload");
   private readonly copy = this.get<HTMLButtonElement>("editor-copy");
   private readonly readOnly = new Compartment();
+  private readonly wording = new Compartment();
   private room?: Room;
   private buffer?: Buffer;
   private folder = "";
   private listing?: Listing;
-  private listError = "";
-  private info = "";
-  private conflict = "";
+  private listError?: Said;
+  private info?: Said;
+  private conflict?: Said;
+  private leaving?: Said;
   private checking = false;
   private listingNow = false;
   private listingRequest = 0;
@@ -129,6 +136,7 @@ export class WorktreeEditor {
   private checkTimer?: number;
 
   constructor(private readonly restoreFocus: (room: Room) => void) {
+    onLanguage(() => this.relabel());
     this.get("editor-close").addEventListener("click", () => void this.leave());
     this.dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
@@ -162,7 +170,7 @@ export class WorktreeEditor {
   open(room: Room) {
     if (this.room) return;
     this.room = room;
-    this.info = "";
+    this.info = undefined;
     this.get("editor-title").textContent = room.name;
     openModal(this.dialog);
     this.render();
@@ -174,14 +182,24 @@ export class WorktreeEditor {
 
   verify(worktreeIds: ReadonlySet<string>) {
     if (!this.room || worktreeIds.has(this.room.id)) return;
-    const message = "워크트리 경로 또는 Git 정보가 변경되었습니다.";
-    if (this.buffer) this.conflict ||= message + " 열린 버퍼를 보존했습니다.";
-    else this.info = message;
+    if (this.buffer) this.conflict ||= () => `${t.editorWorktree} ${t.editorKept}`;
+    else this.info = () => t.editorWorktree;
     this.render();
   }
 
   private get<T extends HTMLElement = HTMLElement>(id: string) {
     return this.dialog.querySelector<T>(`#${id}`)!;
+  }
+
+  private relabel() {
+    if (!this.room) return;
+    this.buffer?.view.dispatch({ effects: this.wording.reconfigure(codeWords()) });
+    this.confirm.querySelector("p")!.textContent = this.leaving?.() ?? "";
+    this.render();
+    const entries = () => [...this.list.querySelectorAll("button")];
+    const focused = entries().indexOf(document.activeElement as HTMLButtonElement);
+    this.renderList();
+    entries()[focused]?.focus({ preventScroll: true });
   }
 
   get unsaved() {
@@ -207,12 +225,12 @@ export class WorktreeEditor {
     // A button that turns off drops the focus, and then Escape would not reach the key listener.
     if (held instanceof HTMLButtonElement && held.disabled && this.dialog.contains(held)) this.dialog.focus();
     this.get("editor-alert").hidden = !this.conflict;
-    this.get("editor-alert-text").textContent = this.conflict;
+    this.get("editor-alert-text").textContent = this.conflict?.() ?? "";
     this.get("editor-empty").hidden = !!buffer;
     const path = this.get("editor-path");
-    path.textContent = buffer ? `${buffer.path}${dirty ? " · 수정됨" : ""}` : "파일 편집기";
+    path.textContent = buffer ? (dirty ? t.editorDirty(buffer.path) : buffer.path) : t.editor;
     path.title = buffer?.path ?? "";
-    this.status.textContent = this.saving ? "저장하는 중…" : this.info || (dirty ? "저장하지 않은 변경이 있습니다." : "");
+    this.status.textContent = this.saving ? t.editorSaving : this.info?.() ?? (dirty ? t.editorUnsaved : "");
   }
 
   private async browse(path: string) {
@@ -223,13 +241,13 @@ export class WorktreeEditor {
     this.folder = path;
     this.filter.value = "";
     this.listing = undefined;
-    this.listError = "";
+    this.listError = undefined;
     this.renderList();
     try {
       const listing = await invoke<Listing>("editor_list", { worktreeId: room.id, path });
       if (this.listingRequest === request) this.listing = listing;
     } catch (error) {
-      if (this.listingRequest === request) this.listError = errorDetail(error).message;
+      if (this.listingRequest === request) this.listError = () => errorText(error);
     } finally {
       if (this.listingRequest === request) {
         this.listingNow = false;
@@ -240,15 +258,15 @@ export class WorktreeEditor {
 
   private renderList() {
     const label = this.get("editor-folder");
-    label.textContent = this.folder || "워크트리 루트";
+    label.textContent = this.folder || t.editorRoot;
     label.title = this.folder;
     this.up.disabled = !this.folder || this.listingNow;
     this.refresh.disabled = this.listingNow;
     const filter = this.filter.value.toLocaleLowerCase();
     const entries = this.listing?.entries.filter(({ name }) => name.toLocaleLowerCase().includes(filter)) ?? [];
-    this.get("editor-list-note").textContent = this.listingNow ? "폴더를 읽는 중…"
-      : this.listError || (!entries.length ? (filter ? "검색 결과가 없습니다." : "표시할 파일이 없습니다.")
-        : this.listing?.limited ? "이 폴더의 일부 항목을 표시합니다." : "");
+    this.get("editor-list-note").textContent = this.listingNow ? t.editorListing
+      : this.listError?.() ?? (!entries.length ? (filter ? t.editorNoMatch : t.editorNoFiles)
+        : this.listing?.limited ? t.editorLimited : "");
     this.list.replaceChildren(...entries.map(({ name, directory }) => {
       const path = this.folder ? `${this.folder}/${name}` : name;
       const item = document.createElement("li");
@@ -263,7 +281,7 @@ export class WorktreeEditor {
       label.textContent = name;
       button.append(icon, label);
       button.title = name;
-      button.setAttribute("aria-label", directory ? `${name} 폴더` : name);
+      button.setAttribute("aria-label", directory ? t.editorFolder(name) : name);
       button.addEventListener("click", () => {
         if (directory) {
           this.filter.focus();
@@ -288,8 +306,8 @@ export class WorktreeEditor {
     this.transitioning = true;
     this.lockEditor();
     try {
-      if (this.dirty && !(await this.confirmLeave(reload ? "디스크 버전을 열기" : `${path} 열기`, reload))) return;
-      this.info = `${path} 읽는 중…`;
+      if (this.dirty && !(await this.confirmLeave((open) => reload ? t.leaveReload(open) : t.leaveOpen(open, path), reload))) return;
+      this.info = () => t.editorReading(path);
       this.render();
       const disk = await invoke<DiskDocument>("editor_read", { worktreeId: room.id, path });
       this.buffer?.view.destroy();
@@ -302,23 +320,22 @@ export class WorktreeEditor {
           EditorState.lineSeparator.of(lineSeparator(disk.text)), this.readOnly.of(EditorState.readOnly.of(false)),
           lineNumbers(), highlightActiveLine(), highlightSpecialChars(), drawSelection(), bracketMatching(),
           history(), keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(defaultHighlightStyle), language,
-          EditorView.contentAttributes.of({ "aria-label": "코드 편집기", spellcheck: "false", autocapitalize: "off" }),
+          EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off" }), this.wording.of(codeWords()),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) return;
-            this.info = "";
+            this.info = undefined;
             this.render();
           }),
         ] }),
       });
       this.buffer = { path, version: disk.version, baseline: view.state.doc, view };
-      this.info = "";
-      this.conflict = "";
+      this.info = undefined;
+      this.conflict = undefined;
       this.renderList();
       view.focus();
     } catch (error) {
-      const detail = errorDetail(error);
-      this.info = detail.message;
-      if (reload) this.conflict = `${detail.message} 열린 버퍼를 보존했습니다.`;
+      this.info = () => errorText(error);
+      if (reload) this.conflict = kept(error);
     } finally {
       this.transitioning = false;
       this.lockEditor();
@@ -337,15 +354,12 @@ export class WorktreeEditor {
         worktreeId: room.id, path: buffer.path, version: buffer.version, text: state.sliceDoc(),
       });
       buffer.baseline = state.doc;
-      this.info = "저장했습니다.";
+      this.info = () => t.editorSaved;
       return true;
     } catch (error) {
-      const detail = errorDetail(error);
-      if (["conflict", "missing", "blocked", "worktree", "recovery", "unknown"].includes(String(detail.code))) {
-        this.conflict = `${detail.message} 열린 버퍼를 보존했습니다.`;
-      } else {
-        this.info = `${detail.message} 열린 버퍼를 보존했습니다.`;
-      }
+      // Saving again can help with these. With anything else the file may not be what was opened.
+      if (isFault(error) && ["disk", "fileTooLarge", "notText"].includes(error.code)) this.info = kept(error);
+      else this.conflict = kept(error);
       return false;
     } finally {
       this.saving = false;
@@ -363,13 +377,13 @@ export class WorktreeEditor {
     try {
       const diskVersion = await invoke<string>("editor_version", { worktreeId: room.id, path: buffer.path });
       if (!current()) return;
-      if (diskVersion !== version) this.conflict ||= "디스크의 파일이 변경되었습니다. 열린 버퍼를 보존했습니다.";
+      if (diskVersion !== version) this.conflict ||= kept({ code: "fileChanged" });
       else if (manual) {
-        this.conflict = "";
-        this.info = "디스크의 파일이 열린 버전과 일치합니다.";
+        this.conflict = undefined;
+        this.info = () => t.editorSame;
       }
     } catch (error) {
-      if (current()) this.conflict ||= `${errorDetail(error).message} 열린 버퍼를 보존했습니다.`;
+      if (current()) this.conflict ||= kept(error);
     } finally {
       this.checking = false;
       this.render();
@@ -384,8 +398,10 @@ export class WorktreeEditor {
     text.select();
   }
 
-  private async confirmLeave(action: string, reload = false) {
-    this.confirm.querySelector("p")!.textContent = `${this.buffer?.path} · ${action}`;
+  private async confirmLeave(question: (path: string) => string, reload = false) {
+    const path = this.buffer!.path;
+    this.leaving = () => question(path);
+    this.confirm.querySelector("p")!.textContent = this.leaving();
     const save = this.confirm.querySelector<HTMLButtonElement>("#editor-prompt-save")!;
     save.hidden = reload;
     save.disabled = !!this.conflict;
@@ -425,7 +441,7 @@ export class WorktreeEditor {
     this.transitioning = true;
     this.lockEditor();
     try {
-      if (this.dirty && !(await this.confirmLeave("앱 종료"))) return false;
+      if (this.dirty && !(await this.confirmLeave((path) => t.leaveQuit(path)))) return false;
       return await proceed();
     } finally {
       this.transitioning = false;
@@ -440,15 +456,15 @@ export class WorktreeEditor {
     this.transitioning = true;
     this.lockEditor();
     try {
-      if (this.dirty && !(await this.confirmLeave("편집기 닫기"))) return false;
+      if (this.dirty && !(await this.confirmLeave((path) => t.leaveClose(path)))) return false;
       if (this.copyDialog.open) this.copyDialog.close();
       this.room = undefined;
       this.listingRequest++;
       this.listingNow = false;
       this.buffer?.view.destroy();
       this.buffer = undefined;
-      this.conflict = "";
-      this.info = "";
+      this.conflict = undefined;
+      this.info = undefined;
       window.clearInterval(this.checkTimer);
       this.dialog.close();
       this.restoreFocus(room);

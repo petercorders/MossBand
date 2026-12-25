@@ -2,7 +2,9 @@
 // the list leaves everything on disk as it is.
 import { invoke } from "@tauri-apps/api/core";
 import { openModal } from "./modal";
-import { errorText, type Project } from "./model";
+import { onLanguage } from "./language";
+import { errorText, type Project, type Said } from "./model";
+import { t } from "./text";
 
 interface Row {
   item: HTMLLIElement;
@@ -34,13 +36,23 @@ export class ProjectList {
   private asked?: string;
   private sending = false;
   private choosing = false;
+  private news?: Said;
+  private failure?: Said;
+  // Kept while a removal is on its way, when the list may already be without the project.
+  private question?: Said;
 
   constructor(
     private readonly update: () => Promise<void>,
     private readonly removed: (id: string) => void,
     closed: () => void,
-    private readonly report: (text: string) => void,
+    private readonly report: (text?: Said) => void,
   ) {
+    onLanguage(() => {
+      this.renderNews();
+      this.render();
+      this.renderQuestion();
+      setText(this.text, this.question?.() ?? "");
+    });
     this.closeButton.addEventListener("click", () => this.dialog.close());
     // The close event comes late, so the dialog may be open again by then.
     this.dialog.addEventListener("close", () => { if (!this.dialog.open) closed(); });
@@ -67,7 +79,8 @@ export class ProjectList {
 
   open() {
     if (this.dialog.open) return;
-    this.status.textContent = "";
+    this.news = undefined;
+    this.renderNews();
     openModal(this.dialog);
     const broken = this.projects.find(({ problem }) => problem);
     (broken ? this.rows.get(broken.id)!.again : this.closeButton).focus();
@@ -81,10 +94,12 @@ export class ProjectList {
       const row = this.rows.get(project.id) ?? this.newRow(project.id);
       setText(row.name, project.name);
       setText(row.path, project.path);
-      setText(row.problem, project.problem ?? "");
+      setText(row.problem, project.problem ? errorText(project.problem) : "");
+      setText(row.again, t.registerAgain);
+      setText(row.remove, t.unregisterOpen);
       row.problem.hidden = row.again.hidden = !project.problem;
-      row.again.setAttribute("aria-label", `${project.name} 다시 등록`);
-      row.remove.setAttribute("aria-label", `${project.name} 등록 해제`);
+      row.again.setAttribute("aria-label", t.registerAgainName(project.name));
+      row.remove.setAttribute("aria-label", t.unregisterOpenName(project.name));
       return row.item;
     });
     for (const [id, { item }] of this.rows) if (!items.includes(item)) this.rows.delete(id);
@@ -111,8 +126,6 @@ export class ProjectList {
     problem.id = `project-problem-${id}`;
     problem.className = "project-problem";
     again.type = remove.type = "button";
-    again.textContent = "다시 등록…";
-    remove.textContent = "등록 해제…";
     for (const button of [again, remove]) button.setAttribute("aria-describedby", `${path.id} ${problem.id}`);
     again.addEventListener("click", () => void this.registerAgain(id));
     remove.addEventListener("click", () => this.ask(id));
@@ -126,34 +139,40 @@ export class ProjectList {
   private async registerAgain(id: string) {
     if (this.choosing) return;
     this.choosing = true;
-    const name = this.projects.find((project) => project.id === id)?.name;
-    this.status.textContent = "";
+    const name = this.projects.find((project) => project.id === id)?.name ?? "";
+    this.news = undefined;
+    this.renderNews();
     // An earlier failure may still be told outside.
-    this.report("");
+    this.report();
     try {
       if (!await invoke<boolean>("project_register", { replacing: id })) return;
       await this.update();
       const old = this.projects.find((project) => project.id === id);
-      this.tell(!old ? `선택한 폴더를 등록하고 이전 ${name} 항목은 목록에서 뺐습니다. 디스크의 파일은 그대로입니다.`
-        : old.problem ? "선택한 폴더를 등록했습니다. 이전 항목은 남아 있습니다. 등록 해제하면 경고가 끝납니다."
-          : "다시 등록했습니다.");
+      this.tell(() => !old ? t.registeredOther(name) : old.problem ? t.registeredBeside : t.registeredAgain);
     } catch (error) {
-      this.tell(errorText(error));
+      this.tell(() => errorText(error));
     } finally {
       this.choosing = false;
     }
   }
 
   // The list may have been closed while the folder was checked.
-  private tell(text: string) {
-    if (this.dialog.open) this.status.textContent = text;
-    else this.report(text);
+  private tell(text: Said) {
+    if (!this.dialog.open) return this.report(text);
+    this.news = text;
+    this.renderNews();
+  }
+
+  private renderNews() {
+    setText(this.status, this.news?.() ?? "");
+    setText(this.error, this.failure?.() ?? "");
   }
 
   private ask(id: string) {
     if (this.choosing || this.confirm.open) return;
     this.asked = id;
-    this.status.textContent = this.error.textContent = "";
+    this.news = this.failure = undefined;
+    this.renderNews();
     this.renderQuestion();
     openModal(this.confirm, "alertdialog");
     this.stay.focus();
@@ -164,10 +183,11 @@ export class ProjectList {
     if (this.asked === undefined || this.sending) return;
     const project = this.projects.find(({ id }) => id === this.asked);
     if (project) setText(this.target, `${project.name}\n${project.path}`);
-    setText(this.text, !project ? "이미 목록에 없는 프로젝트입니다."
-      : project.blocked ?? "Mossband 목록에서만 뺍니다. 저장소, 워크트리, 브랜치와 파일은 바꾸거나 지우지 않습니다. " +
-        "같은 폴더를 다시 등록하면 워크트리가 다시 나타납니다.");
-    if (project?.blocked) this.error.textContent = "";
+    this.question = () => !project ? t.faults.projectGone
+      : project.blocked ? errorText(project.blocked) : t.unregisterText;
+    setText(this.text, this.question());
+    if (project?.blocked) this.failure = undefined;
+    this.renderNews();
     const held = document.activeElement === this.agree;
     this.agree.disabled = !project || !!project.blocked;
     if (held && this.agree.disabled) this.stay.focus();
@@ -176,16 +196,17 @@ export class ProjectList {
   private async unregister() {
     const id = this.asked;
     if (id === undefined || this.sending) return;
-    const name = this.projects.find((project) => project.id === id)?.name;
+    const name = this.projects.find((project) => project.id === id)?.name ?? "";
     this.sending = this.agree.disabled = this.stay.disabled = true;
-    this.error.textContent = "";
+    this.failure = undefined;
+    this.renderNews();
     // The disabled buttons drop the focus, and Escape would not reach the listener above.
     this.confirm.focus();
-    let failure: string | undefined;
+    let failure: Said | undefined;
     try {
       await invoke("project_unregister", { projectId: id });
     } catch (error) {
-      failure = errorText(error);
+      failure = () => errorText(error);
     }
     this.sending = this.stay.disabled = false;
     if (failure === undefined) {
@@ -193,10 +214,11 @@ export class ProjectList {
       this.show(this.projects.filter((project) => project.id !== id));
       this.removed(id);
       this.confirm.close();
-      this.status.textContent = `${name} 등록을 해제했습니다. 디스크의 파일은 그대로입니다.`;
+      this.news = () => t.unregistered(name);
+      this.renderNews();
       if (!this.projects.length) this.dialog.close();
     } else {
-      this.error.textContent = failure;
+      this.failure = failure;
       this.renderQuestion();
       this.stay.focus();
     }

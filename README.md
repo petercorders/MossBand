@@ -23,11 +23,11 @@
 <h3 align="center"><a href="#build-from-source">Build from source</a> &nbsp;·&nbsp; <a href="docs/guide.md">User guide (Korean)</a></h3>
 
 <p align="center">
-  <img src="docs/assets/readme/hero.webp" alt="The Mossband window: residents chopping and carrying wood beside a creek, each under a sign with the name of its worktree. One faces the viewer with a raised hand and a mark that says approval needed." width="960" />
+  <img src="docs/assets/readme/en/hero.webp" alt="The Mossband window: residents chopping and carrying wood beside a creek, each under a sign with the name of its worktree. One faces the viewer with a raised hand and a mark that says approval needed." width="960" />
 </p>
 
 > [!NOTE]
-> Mossband is an early version in active development. There is no download yet, so you build it from source. The app speaks Korean only for now; this page gives the Korean button names next to what they mean. The screenshots show the real interface with sample projects.
+> Mossband is an early version in active development. There is no download yet, so you build it from source. The app speaks English and Korean. The screenshots show the real interface with sample projects.
 
 ## Life in the forest
 
@@ -43,7 +43,7 @@ The chores are just for charm. The signs, marks and speech bubbles show what the
 
 </td>
 <td width="50%">
-  <img src="docs/assets/readme/worksite.webp" alt="Four residents watering a round flower bed, each under a sign with a worktree name" width="100%" />
+  <img src="docs/assets/readme/en/worksite.webp" alt="Four residents watering a round flower bed, each under a sign with a worktree name" width="100%" />
 </td>
 </tr>
 <tr>
@@ -57,7 +57,7 @@ Not now? Lower the hand for ten minutes from the speech bubble. Mossband never a
 
 </td>
 <td width="50%">
-  <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/raise-hand-still.webp" /><img src="docs/assets/readme/raise-hand.webp" alt="A resident stops chopping wood, turns around and waves under a mark that says approval needed, then goes back to work" width="100%" /></picture>
+  <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/en/raise-hand-still.webp" /><img src="docs/assets/readme/en/raise-hand.webp" alt="A resident stops chopping wood, turns around and waves under a mark that says approval needed, then goes back to work" width="100%" /></picture>
 </td>
 </tr>
 <tr>
@@ -65,11 +65,11 @@ Not now? Lower the hand for ten minutes from the speech bubble. Mossband never a
 
 ### See who has waited longest
 
-**확인 필요** (needs you) counts everyone who is waiting. Open it for their names, reasons and waiting times, longest first, then pick one to go straight to that resident.
+**Needs you** counts everyone who is waiting. Open it for their names, reasons and waiting times, longest first, then pick one to go straight to that resident.
 
 </td>
 <td width="50%">
-  <img src="docs/assets/readme/waiting-list.webp" alt="A list of three waiting residents with the reason and waiting time of each, next to the forest" width="100%" />
+  <img src="docs/assets/readme/en/waiting-list.webp" alt="A list of three waiting residents with the reason and waiting time of each, next to the forest" width="100%" />
 </td>
 </tr>
 <tr>
@@ -81,7 +81,7 @@ Open a session and the Codex CLI runs in a terminal on the right, with your own 
 
 </td>
 <td width="50%">
-  <img src="docs/assets/readme/terminal.webp" alt="The forest on the left with a waiting resident, and on the right a Codex terminal asking whether to run npm install" width="100%" />
+  <img src="docs/assets/readme/en/terminal.webp" alt="The forest on the left with a waiting resident, and on the right a Codex terminal asking whether to run npm install" width="100%" />
 </td>
 </tr>
 <tr>
@@ -93,7 +93,7 @@ When Codex finishes its answer, the resident takes a seat on the log bench, stro
 
 </td>
 <td width="50%">
-  <img src="docs/assets/readme/resting.webp" alt="One resident sitting on a log bench, one standing up and one walking along the path by the creek" width="100%" />
+  <img src="docs/assets/readme/en/resting.webp" alt="Two residents sitting on a log bench and one walking past it, along the path by the creek" width="100%" />
 </td>
 </tr>
 <tr>
@@ -101,11 +101,11 @@ When Codex finishes its answer, the resident takes a seat on the log bench, stro
 
 ### A new worktree in one step
 
-Type a branch name and Mossband creates a Git worktree from the current commit of the one you selected. It waits in the **시작 전** (not started) row until you start Codex there.
+Type a branch name and Mossband creates a Git worktree from the current commit of the one you selected. It waits in the **Not started** row until you start Codex there.
 
 </td>
 <td width="50%">
-  <img src="docs/assets/readme/new-worktree.webp" alt="The dialog for a new worktree with the branch name daily-note, above a row of worktrees that have not started" width="100%" />
+  <img src="docs/assets/readme/en/new-worktree.webp" alt="The dialog for a new worktree with the branch name daily-note, above a row of worktrees that have not started" width="100%" />
 </td>
 </tr>
 <tr>
@@ -117,7 +117,7 @@ Browse a worktree's files and fix a line yourself. If the file changed on disk i
 
 </td>
 <td width="50%">
-  <img src="docs/assets/readme/editor.webp" alt="The file editor with a list of files on the left and TypeScript code with an unsaved change on the right" width="100%" />
+  <img src="docs/assets/readme/en/editor.webp" alt="The file editor with a list of files on the left and TypeScript code with an unsaved change on the right" width="100%" />
 </td>
 </tr>
 </table>
@@ -141,8 +141,8 @@ open src-tauri/target/release/bundle/macos/Mossband.app
 
 ## Your first resident
 
-1. Mossband checks that Git and Codex are ready. Press **Git 프로젝트 등록** (register a Git project) and choose the top folder of a repository.
-2. Pick a worktree in the **시작 전** (not started) row, then **창에서 보기** (open) and **Codex 시작** (start Codex).
+1. Mossband checks that Git and Codex are ready. Press **Add a Git project** and choose the top folder of a repository.
+2. Pick a worktree in the **Not started** row, then **Open session** and **Start Codex**.
 3. The first time, Codex shows **Hooks need review**. Mossband adds five hooks to the sessions it starts, so that a bubble can say "editing files" or "running tests". They pass on only the kind of activity, never your prompts, commands or file names. If you do not trust them, sessions and raised hands still work, but bubbles cannot say what Codex is doing and residents only rest once their session ends.
 
 Good to know:
@@ -151,6 +151,7 @@ Good to know:
 - Sessions end when you quit Mossband, which asks first. Your files and branches stay.
 - Removing a project from the list leaves its repository untouched.
 - Mossband does not edit your Codex configuration files.
+- Mossband follows the language of macOS: Korean, or English for every other language. To choose one yourself, open **Mossband › Language** in the menu bar. Sessions and unsaved edits stay as they are.
 
 ### Keyboard
 

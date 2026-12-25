@@ -1,6 +1,7 @@
 //! What the first screen can tell before anything is registered: whether Git and Codex answer.
 //! It reads versions only. It does not sign in, install or change anything.
 
+use crate::fault::{Code, Fault};
 use serde::Serialize;
 use std::{
     io::{Read, Seek},
@@ -20,7 +21,7 @@ pub enum Tool {
     Ready(String),
     Missing,
     /// It is there and did not answer: what it said, or that it took too long.
-    Broken(String),
+    Broken(Fault),
 }
 
 #[derive(Serialize)]
@@ -54,7 +55,7 @@ pub fn codex(executable: Option<PathBuf>, paths: &[PathBuf]) -> Tool {
     command.arg("--version");
     match std::env::join_paths(paths) {
         Ok(path) => command.env("PATH", path),
-        Err(error) => return Tool::Broken(error.to_string()),
+        Err(error) => return Tool::Broken(Fault::said(Code::ToolFailed, error)),
     };
     version(command, TIMEOUT)
 }
@@ -64,10 +65,10 @@ fn version(mut command: Command, timeout: Duration) -> Tool {
     let output = tempfile::tempfile().and_then(|out| Ok((out, tempfile::tempfile()?)));
     let (mut out, mut error) = match output {
         Ok(files) => files,
-        Err(error) => return Tool::Broken(error.to_string()),
+        Err(error) => return Tool::Broken(Fault::said(Code::ToolFailed, error)),
     };
     let (Ok(out_copy), Ok(error_copy)) = (out.try_clone(), error.try_clone()) else {
-        return Tool::Broken("출력을 받을 수 없습니다.".into());
+        return Tool::Broken(Code::ToolFailed.into());
     };
     let child = command
         .current_dir(Path::new("/"))
@@ -78,13 +79,13 @@ fn version(mut command: Command, timeout: Duration) -> Tool {
         .spawn();
     let mut child = match child {
         Ok(child) => child,
-        Err(error) => return Tool::Broken(error.to_string()),
+        Err(error) => return Tool::Broken(Fault::said(Code::ToolFailed, error)),
     };
     let Ok(Some(status)) = child.wait_timeout(timeout) else {
         // SAFETY: this child leads its own process group and hasn't been reaped.
         unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
         let _ = child.wait();
-        return Tool::Broken("정해진 시간 안에 응답하지 않았습니다.".into());
+        return Tool::Broken(Code::ToolTimeout.into());
     };
     let first_line = |file: &mut std::fs::File| {
         let mut bytes = Vec::new();
@@ -99,7 +100,10 @@ fn version(mut command: Command, timeout: Duration) -> Tool {
     };
     match (status.success(), first_line(&mut out)) {
         (true, Some(line)) => Tool::Ready(line),
-        _ => Tool::Broken(first_line(&mut error).unwrap_or_else(|| format!("{status}"))),
+        _ => Tool::Broken(Fault::said(
+            Code::ToolFailed,
+            first_line(&mut error).unwrap_or_else(|| format!("{status}")),
+        )),
     }
 }
 
@@ -138,7 +142,10 @@ mod tests {
     fn a_failure_keeps_what_the_program_said() {
         assert_eq!(
             ask("echo 'env: node: No such file or directory' >&2; exit 127"),
-            Tool::Broken("env: node: No such file or directory".into())
+            Tool::Broken(Fault::said(
+                Code::ToolFailed,
+                "env: node: No such file or directory"
+            ))
         );
     }
 

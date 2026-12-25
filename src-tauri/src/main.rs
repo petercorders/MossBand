@@ -1,6 +1,8 @@
 mod activity;
 mod attention;
 mod editor;
+mod fault;
+mod menu;
 mod output;
 #[cfg(target_os = "macos")]
 mod quit;
@@ -8,15 +10,16 @@ mod setup;
 mod terminal;
 mod workspace;
 
+use fault::{Code, Fault};
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard},
 };
 use tauri::{
     ipc::Response,
-    menu::{Menu, MenuItemBuilder, MenuItemKind},
+    menu::{Menu, MenuItemKind},
     webview::{NewWindowResponse, PageLoadEvent},
-    Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent,
+    Emitter, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
 use terminal::{Condition, Ending, Opened, Terminals};
@@ -29,37 +32,37 @@ struct Office {
     unsaved: Mutex<Option<String>>,
     terminal: Mutex<Terminals>,
     known: Known,
+    /// What the window calls things, once it has said so.
+    words: Mutex<Option<menu::Words>>,
 }
 
-fn workspace(app: &tauri::AppHandle) -> Result<Workspace, String> {
+fn workspace(app: &tauri::AppHandle) -> Result<Workspace, Fault> {
     app.path()
         .app_data_dir()
         .map(|data| Workspace::new(data, app.state::<Office>().known.clone()))
-        .map_err(|error| error.to_string())
+        .map_err(|error| Fault::said(Code::System, error))
 }
 
 async fn blocking<T: Send + 'static>(
-    operation: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
+    operation: impl FnOnce() -> Result<T, Fault> + Send + 'static,
+) -> Result<T, Fault> {
     tauri::async_runtime::spawn_blocking(operation)
         .await
-        .map_err(|_| "요청 결과를 확인할 수 없습니다. 새로고침해 주세요.".to_owned())?
+        .map_err(|_| Fault::from(Code::NoAnswer))?
 }
 
 async fn editor_operation<T: Send + 'static>(
     app: tauri::AppHandle,
     worktree_id: String,
-    operation: impl FnOnce(&Office, editor::Root<'_>) -> Result<T, editor::Error> + Send + 'static,
-) -> Result<T, editor::Error> {
+    operation: impl FnOnce(&Office, editor::Root<'_>) -> Result<T, Fault> + Send + 'static,
+) -> Result<T, Fault> {
     tauri::async_runtime::spawn_blocking(move || {
         let office = app.state::<Office>();
-        let tree = workspace(&app)
-            .and_then(|workspace| workspace.resolve(&worktree_id))
-            .map_err(|error| editor::Error::new("worktree", error))?;
+        let tree = workspace(&app)?.resolve(&worktree_id)?;
         operation(&office, editor::Root::worktree(&tree))
     })
     .await
-    .map_err(|_| editor::Error::new("unknown", "요청 결과를 확인할 수 없습니다."))?
+    .map_err(|_| Fault::from(Code::NoAnswer))?
 }
 
 #[tauri::command]
@@ -67,7 +70,7 @@ async fn editor_list(
     app: tauri::AppHandle,
     worktree_id: String,
     path: String,
-) -> Result<editor::Listing, editor::Error> {
+) -> Result<editor::Listing, Fault> {
     editor_operation(app, worktree_id, move |_, root| editor::list(root, &path)).await
 }
 
@@ -76,7 +79,7 @@ async fn editor_read(
     app: tauri::AppHandle,
     worktree_id: String,
     path: String,
-) -> Result<editor::Document, editor::Error> {
+) -> Result<editor::Document, Fault> {
     editor_operation(app, worktree_id, move |_, root| editor::read(root, &path)).await
 }
 
@@ -85,7 +88,7 @@ async fn editor_version(
     app: tauri::AppHandle,
     worktree_id: String,
     path: String,
-) -> Result<String, editor::Error> {
+) -> Result<String, Fault> {
     editor_operation(app, worktree_id, move |_, root| {
         editor::read(root, &path).map(|doc| doc.version)
     })
@@ -99,7 +102,7 @@ async fn editor_save(
     path: String,
     version: String,
     text: String,
-) -> Result<String, editor::Error> {
+) -> Result<String, Fault> {
     editor_operation(app, worktree_id, move |office, root| {
         office.editor.save(root, &path, &version, &text)
     })
@@ -107,25 +110,23 @@ async fn editor_save(
 }
 
 impl Office {
-    fn terminal(&self) -> Result<MutexGuard<'_, Terminals>, String> {
+    fn terminal(&self) -> Result<MutexGuard<'_, Terminals>, Fault> {
         self.terminal
             .lock()
-            .map_err(|_| "터미널 상태를 읽을 수 없습니다.".into())
+            .map_err(|_| Code::TerminalsUnreadable.into())
     }
 
     /// Why a project cannot be taken off the list now.
-    fn blocked(&self, terminals: &mut Terminals, project_id: &str) -> Option<String> {
+    fn blocked(&self, terminals: &mut Terminals, project_id: &str) -> Option<Fault> {
         let live = terminals.live_in(project_id);
         if live > 0 {
-            return Some(format!(
-                "실행 중인 세션이 {live}개 있어 등록을 해제할 수 없습니다. 세션에서 Codex를 끝내 주세요. 세션을 열 수 없으면 앱을 종료했다가 다시 열어 주세요."
-            ));
+            return Some(Fault::with(Code::SessionsRunning, live));
         }
         // What cannot be read may hold something to lose.
         self.unsaved
             .lock()
             .map_or(true, |unsaved| unsaved.as_deref() == Some(project_id))
-            .then(|| "저장하지 않은 파일이 있어 등록을 해제할 수 없습니다. 파일 편집기에서 저장하거나 변경을 버려 주세요.".into())
+            .then(|| Code::UnsavedFile.into())
     }
 
     /// Counts again at the last moment. No session can start until the list is written.
@@ -134,7 +135,7 @@ impl Office {
         workspace: &Workspace,
         project_id: &str,
         broken_only: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), Fault> {
         let mut terminals = self.terminal()?;
         match self.blocked(&mut terminals, project_id) {
             Some(reason) => Err(reason),
@@ -145,10 +146,7 @@ impl Office {
 
 /// `fresh` asks Git even if nothing seems to have changed.
 #[tauri::command]
-async fn office_snapshot(
-    app: tauri::AppHandle,
-    fresh: bool,
-) -> Result<workspace::Snapshot, String> {
+async fn office_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace::Snapshot, Fault> {
     blocking(move || {
         let mut snapshot = workspace(&app)?.snapshot(fresh)?;
         let office = app.state::<Office>();
@@ -160,7 +158,9 @@ async fn office_snapshot(
             project.blocked = office.blocked(&mut terminals, &project.id);
         }
         if terminals.has_unavailable_session(&snapshot.rooms) {
-            snapshot.warnings.push("경로를 확인할 수 없는 워크트리에 Codex 세션이 남아 있습니다. 앱을 종료하면 세션도 정리됩니다.".into());
+            snapshot
+                .warnings
+                .push(workspace::Warning::from(Code::SessionOutOfReach));
         }
         Ok(snapshot)
     })
@@ -168,7 +168,7 @@ async fn office_snapshot(
 }
 
 #[tauri::command]
-async fn readiness() -> Result<setup::Readiness, String> {
+async fn readiness() -> Result<setup::Readiness, Fault> {
     blocking(|| {
         Ok(setup::Readiness {
             git: setup::git(),
@@ -184,19 +184,22 @@ async fn readiness() -> Result<setup::Readiness, String> {
 async fn project_register(
     window: tauri::WebviewWindow,
     replacing: Option<String>,
-) -> Result<bool, String> {
+) -> Result<bool, Fault> {
     blocking(move || {
-        let Some(folder) = window
+        let mut dialog = window
             .dialog()
             .file()
             .set_parent(&window)
-            .set_can_create_directories(false)
-            .set_title("로컬 Git 작업 폴더 선택")
-            .blocking_pick_folder()
-        else {
+            .set_can_create_directories(false);
+        if let Ok(Some(words)) = window.state::<Office>().words.lock().as_deref() {
+            dialog = dialog.set_title(&words.pick_folder);
+        }
+        let Some(folder) = dialog.blocking_pick_folder() else {
             return Ok(false);
         };
-        let path = folder.into_path().map_err(|error| error.to_string())?;
+        let path = folder
+            .into_path()
+            .map_err(|error| Fault::said(Code::System, error))?;
         let workspace = workspace(window.app_handle())?;
         let id = workspace.register(&path)?;
         if let Some(old) = replacing.filter(|old| *old != id) {
@@ -210,7 +213,7 @@ async fn project_register(
 
 /// Takes a project off the list. Its repository, worktrees and branches stay as they are.
 #[tauri::command]
-async fn project_unregister(app: tauri::AppHandle, project_id: String) -> Result<(), String> {
+async fn project_unregister(app: tauri::AppHandle, project_id: String) -> Result<(), Fault> {
     blocking(move || {
         app.state::<Office>()
             .unregister(&workspace(&app)?, &project_id, false)
@@ -223,7 +226,7 @@ async fn worktree_create(
     app: tauri::AppHandle,
     worktree_id: String,
     name: String,
-) -> Result<workspace::Room, String> {
+) -> Result<workspace::Room, Fault> {
     blocking(move || workspace(&app)?.create(&worktree_id, &name)).await
 }
 
@@ -231,7 +234,7 @@ async fn worktree_create(
 async fn terminal_attach(
     app: tauri::AppHandle,
     worktree_id: String,
-) -> Result<Option<Opened>, String> {
+) -> Result<Option<Opened>, Fault> {
     blocking(move || {
         let tree = workspace(&app)?.resolve(&worktree_id)?;
         app.state::<Office>().terminal()?.attach(&tree)
@@ -246,7 +249,7 @@ async fn terminal_start(
     previous_id: Option<u32>,
     cols: u16,
     rows: u16,
-) -> Result<Opened, String> {
+) -> Result<Opened, Fault> {
     blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
@@ -264,12 +267,12 @@ fn terminal_read(
     id: u32,
     from: u64,
     hidden: bool,
-) -> Result<Response, String> {
+) -> Result<Response, Fault> {
     office.terminal()?.read(&worktree_id, id, from, hidden)
 }
 
 #[tauri::command]
-fn terminal_activity(office: State<Office>) -> Result<HashMap<String, Condition>, String> {
+fn terminal_activity(office: State<Office>) -> Result<HashMap<String, Condition>, Fault> {
     Ok(office.terminal()?.activity())
 }
 
@@ -279,7 +282,7 @@ fn terminal_write(
     worktree_id: String,
     id: u32,
     bytes: Vec<u8>,
-) -> Result<usize, String> {
+) -> Result<usize, Fault> {
     office.terminal()?.write(&worktree_id, id, &bytes)
 }
 
@@ -290,34 +293,49 @@ fn terminal_resize(
     id: u32,
     cols: u16,
     rows: u16,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     office.terminal()?.resize(&worktree_id, id, cols, rows)
 }
 
 /// The sessions that quitting now would end.
 #[tauri::command]
-fn quit_check(office: State<Office>) -> Result<Vec<Ending>, String> {
+fn quit_check(office: State<Office>) -> Result<Vec<Ending>, Fault> {
     Ok(office.terminal()?.ending())
 }
 
 /// Refused when a session is running that the user has not agreed to end.
 #[tauri::command]
-fn quit_approve(office: State<Office>, ids: Vec<u32>) -> Result<bool, String> {
+fn quit_approve(office: State<Office>, ids: Vec<u32>) -> Result<bool, Fault> {
     Ok(office.terminal()?.approve_quit(&ids))
 }
 
 /// The window stayed after the approval, so sessions may start and quitting asks again.
 #[tauri::command]
-fn quit_cancel(office: State<Office>) -> Result<(), String> {
+fn quit_cancel(office: State<Office>) -> Result<(), Fault> {
     office.terminal()?.cancel_quit();
     Ok(())
 }
 
 /// The editor tells which project it holds changes of that are not on disk, if any.
 #[tauri::command]
-fn quit_unsaved(office: State<Office>, project_id: Option<String>) -> Result<(), String> {
-    *office.unsaved.lock().map_err(|error| error.to_string())? = project_id;
+fn quit_unsaved(office: State<Office>, project_id: Option<String>) -> Result<(), Fault> {
+    *office
+        .unsaved
+        .lock()
+        .map_err(|_| Fault::from(Code::NoAnswer))? = project_id;
     Ok(())
+}
+
+/// The page speaks another language now, or says at its start which one it speaks. Nothing else
+/// changes. Runs on the main thread, as the menu bar needs.
+#[tauri::command]
+fn language_set(app: tauri::AppHandle, choice: String, words: menu::Words) -> Result<(), Fault> {
+    let menu = menu::build(&app, &choice, &words).and_then(|menu| app.set_menu(menu));
+    if let Ok(mut known) = app.state::<Office>().words.lock() {
+        *known = Some(words);
+    }
+    menu.map(drop)
+        .map_err(|error| Fault::said(Code::System, error))
 }
 
 /// Sessions that cannot be read may be running, so they count.
@@ -366,17 +384,16 @@ fn main() {
                 let quit = application.items()?.len() - 1;
                 application.remove_at(quit)?;
                 let quit_label = format!("Quit {}", app.package_info().name);
-                application.append(
-                    &MenuItemBuilder::with_id("office-quit", quit_label)
-                        .accelerator("CmdOrCtrl+Q")
-                        .build(app)?,
-                )?;
+                application.append(&menu::quit(app, &quit_label)?)?;
             }
             Ok(menu)
         })
         .on_menu_event(|app, event| {
-            if event.id() == "office-quit" {
+            if event.id() == menu::QUIT {
                 request_quit(app);
+            } else if let Some(choice) = event.id().as_ref().strip_prefix(menu::LANGUAGE) {
+                // The page changes its language and answers with language_set.
+                let _ = app.emit_to("office", "language", choice);
             }
         })
         .on_window_event(|window, event| {
@@ -433,7 +450,8 @@ fn main() {
             quit_check,
             quit_unsaved,
             quit_approve,
-            quit_cancel
+            quit_cancel,
+            language_set
         ])
         .build(tauri::generate_context!())
         .expect("initialize Mossband")

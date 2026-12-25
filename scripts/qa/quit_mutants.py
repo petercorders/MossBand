@@ -16,9 +16,9 @@ mutants = {
     "release 336238c": "336238c",
     "asks about files only": ("src/main.ts", "editor ? editor.beforeQuit(() => quit.confirm()) : quit.confirm()",
                               "editor ? editor.beforeQuit(async () => true) : Promise.resolve(true)"),
-    "sessions before the file": ("src/editor.ts", """if (this.dirty && !(await this.confirmLeave("앱 종료"))) return false;
+    "sessions before the file": ("src/editor.ts", """if (this.dirty && !(await this.confirmLeave((path) => t.leaveQuit(path)))) return false;
       return await proceed();""", """if (!(await proceed())) return false;
-      return !this.dirty || await this.confirmLeave("앱 종료");"""),
+      return !this.dirty || await this.confirmLeave((path) => t.leaveQuit(path));"""),
     "ignores a new session": ("src/quit.ts", "if (await this.approve(shown.map(({ id }) => id)).catch(() => false)) return finish(true);",
                               "await this.approve(shown.map(({ id }) => id)).catch(() => false); if (shown) return finish(true);"),
     "text does not follow": ("src/quit.ts", "          if (!sending) await this.follow();\n", ""),

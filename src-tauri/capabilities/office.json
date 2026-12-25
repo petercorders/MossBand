@@ -24,6 +24,7 @@
     "allow-quit-check",
     "allow-quit-unsaved",
     "allow-quit-approve",
-    "allow-quit-cancel"
+    "allow-quit-cancel",
+    "allow-language-set"
   ]
 }

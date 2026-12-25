@@ -27,6 +27,9 @@ button:disabled { cursor: default; opacity: .43; }
   padding: 0 32px;
 }
 .brand, .connection { display: flex; align-items: center; gap: 13px; }
+.brand { flex: none; margin-inline-end: 13px; }
+.connection { min-width: 0; }
+.connection .icon-button { flex: none; }
 .brand h1 { font-family: Georgia, serif; font-size: 25px; font-weight: 500; letter-spacing: -.05em; margin: 0; }
 .mark {
   display: grid;
@@ -296,10 +299,11 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 #robot-task-label { display: block; font-size: 11px; color: #5a6553; }
 #robot-task-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .robot-task[data-waiting] #robot-task-label { color: #6b4513; font-weight: 700; }
-.robot-task[data-waiting] #robot-task-text { font-weight: 650; }
-.robot-actions { display: flex; gap: 6px; }
+.robot-task[data-waiting] #robot-task-text { font-weight: 650; white-space: normal; }
+.robot-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+:root:lang(en) .robot-bubble { width: min(262px, calc(100% - 16px)); }
 #robot-open {
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -315,7 +319,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 }
 #robot-open:hover { background: #426c4e; }
 #robot-lower {
-  flex: none;
+  max-width: 100%;
   padding: 4px 8px;
   border: 1px solid #7a4a10;
   border-radius: 6px;
@@ -479,6 +483,8 @@ kbd {
   #placards .worksite .desk-label { min-height: 24px; padding-block: 2px; }
 }
 @media (max-width: 760px) {
+  /* A long status wraps, and stays inside the bar. */
+  .connection { gap: 8px; }
   .tip { display: none; }
   .floor-footer { grid-template-columns: 1fr auto; }
   .legend { gap: 5px 7px; }
@@ -502,6 +508,7 @@ kbd {
   body:has(#terminal-panel:not([hidden])) .notice { bottom: 51px; }
   /* The forest is only a strip above the panel, so the bubble spreads sideways. */
   body:has(#terminal-panel:not([hidden])) .robot-bubble { width: min(290px, calc(100% - 16px)); }
+  :root:lang(en) body:has(#terminal-panel:not([hidden])) .robot-bubble { width: min(340px, calc(100% - 16px)); }
   body:has(#terminal-panel:not([hidden])) .robot-card { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 8px 10px; }
   body:has(#terminal-panel:not([hidden])) .robot-card > :is(h3, .robot-task, .robot-actions) { grid-column: 1 / -1; }
   body:has(#terminal-panel:not([hidden])) .robot-place { margin: 0; }

@@ -1,4 +1,5 @@
 import { describeWait, waitedText, type Waiting } from "./activity";
+import { t } from "./text";
 
 export interface Caller extends Waiting {
   id: string;
@@ -48,7 +49,7 @@ export class AttentionList {
       const row = this.rows.get(caller.id) ?? this.newRow(caller.id);
       const { reason } = describeWait(caller.kind);
       setText(row.name, caller.name);
-      setText(row.reason, [reason, waitedText(caller.seconds), ...(caller.lowered ? ["잠시 내림"] : [])].join(" · "));
+      setText(row.reason, [reason, waitedText(caller.seconds), ...(caller.lowered ? [t.lowered] : [])].join(" · "));
       row.button.title = caller.name;
       return row.item;
     });
@@ -56,7 +57,7 @@ export class AttentionList {
     if (items.length !== this.list.children.length || items.some((item, index) => this.list.children[index] !== item)) {
       this.list.replaceChildren(...items);
     }
-    const label = `확인 필요 ${callers.length}`;
+    const label = t.needYou(callers.length);
     setText(this.toggle, label);
     this.root.hidden = !callers.length;
     if (!callers.length) this.setOpen(false);

@@ -1,4 +1,7 @@
-use crate::workspace::Worktree;
+use crate::{
+    fault::{Code, Fault},
+    workspace::Worktree,
+};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -24,45 +27,17 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-#[derive(Debug, Serialize)]
-pub struct Error {
-    code: &'static str,
-    message: String,
-}
-
-impl Error {
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-
-    fn blocked() -> Self {
-        Self::new(
-            "blocked",
-            "이 경로 또는 파일은 편집기에서 접근할 수 없습니다.",
-        )
-    }
-
-    fn conflict() -> Self {
-        Self::new("conflict", "디스크의 파일이 변경되었습니다.")
-    }
-}
-
-impl From<std::io::Error> for Error {
+impl From<std::io::Error> for Fault {
     fn from(error: std::io::Error) -> Self {
         match error.raw_os_error() {
-            Some(libc::ENOENT) => {
-                Self::new("missing", "파일 또는 폴더가 이동되었거나 삭제되었습니다.")
-            }
-            Some(libc::ELOOP | libc::ENOTDIR) => Self::blocked(),
-            _ => Self::new("io", format!("디스크 작업 실패 · {error}")),
+            Some(libc::ENOENT) => Code::FileMissing.into(),
+            Some(libc::ELOOP | libc::ENOTDIR) => Code::FileBlocked.into(),
+            _ => Self::said(Code::Disk, error),
         }
     }
 }
 
-impl From<rustix::io::Errno> for Error {
+impl From<rustix::io::Errno> for Fault {
     fn from(error: rustix::io::Errno) -> Self {
         std::io::Error::from(error).into()
     }
@@ -152,7 +127,7 @@ impl<'a> Root<'a> {
     }
 }
 
-fn directory(root: Root<'_>, relative: &str) -> Result<File, Error> {
+fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
     let worktree = root.worktree;
     let root = root.path;
     if root.parent().is_none()
@@ -166,7 +141,7 @@ fn directory(root: Root<'_>, relative: &str) -> Result<File, Error> {
         })
         || relative.len() > 4096
     {
-        return Err(Error::blocked());
+        return Err(Code::FileBlocked.into());
     }
     let mut current = File::from(fs::open("/", DIRECTORY, Mode::empty())?);
     for part in root.components() {
@@ -175,44 +150,40 @@ fn directory(root: Root<'_>, relative: &str) -> Result<File, Error> {
             Component::Normal(name) => {
                 current = File::from(fs::openat(&current, name, DIRECTORY, Mode::empty())?);
             }
-            _ => return Err(Error::blocked()),
+            _ => return Err(Code::FileBlocked.into()),
         }
     }
     let metadata = current.metadata()?;
     if let Some(tree) = worktree {
         if !tree.matches_root(&metadata) {
-            return Err(Error::new(
-                "worktree",
-                "파일을 열기 전에 워크트리가 변경되었습니다.",
-            ));
+            return Err(Code::WorktreeChanged.into());
         }
-        tree.verify()
-            .map_err(|error| Error::new("worktree", error))?;
+        tree.verify()?;
     }
     let device = metadata.dev();
     if !relative.is_empty() {
         for part in relative.split('/') {
             if !allowed_name(part) {
-                return Err(Error::blocked());
+                return Err(Code::FileBlocked.into());
             }
             current = File::from(fs::openat(&current, part, DIRECTORY, Mode::empty())?);
             if current.metadata()?.dev() != device {
-                return Err(Error::blocked());
+                return Err(Code::FileBlocked.into());
             }
         }
     }
     Ok(current)
 }
 
-fn file_target<'a>(root: Root<'_>, path: &'a str) -> Result<(File, &'a str), Error> {
+fn file_target<'a>(root: Root<'_>, path: &'a str) -> Result<(File, &'a str), Fault> {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
     if path.len() > 4096 || path.starts_with('/') || !allowed_name(name) {
-        return Err(Error::blocked());
+        return Err(Code::FileBlocked.into());
     }
     Ok((directory(root, parent)?, name))
 }
 
-pub fn list(root: Root<'_>, path: &str) -> Result<Listing, Error> {
+pub fn list(root: Root<'_>, path: &str) -> Result<Listing, Fault> {
     let parent = directory(root, path)?;
     let mut entries = Vec::new();
     let mut limited = false;
@@ -251,21 +222,15 @@ pub fn list(root: Root<'_>, path: &str) -> Result<Listing, Error> {
     Ok(Listing { entries, limited })
 }
 
-fn validate_text(text: &str) -> Result<(), Error> {
+fn validate_text(text: &str) -> Result<(), Fault> {
     if text.len() > MAX_BYTES {
-        return Err(Error::new(
-            "unsupported",
-            "1 MiB 이하의 UTF-8 텍스트만 편집할 수 있습니다.",
-        ));
+        return Err(Code::FileTooLarge.into());
     }
     if text
         .chars()
         .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t' | '\u{c}'))
     {
-        return Err(Error::new(
-            "unsupported",
-            "UTF-8 텍스트 파일만 편집할 수 있습니다.",
-        ));
+        return Err(Code::NotText.into());
     }
     Ok(())
 }
@@ -299,10 +264,10 @@ struct Snapshot {
     document: Document,
 }
 
-fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Error> {
+fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Fault> {
     let entry = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(entry.st_mode) != FileType::RegularFile || entry.st_nlink != 1 {
-        return Err(Error::blocked());
+        return Err(Code::FileBlocked.into());
     }
     let file = File::from(fs::openat(
         parent,
@@ -312,13 +277,10 @@ fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Error
     )?);
     let before = file.metadata()?;
     if !before.is_file() || before.nlink() != 1 {
-        return Err(Error::blocked());
+        return Err(Code::FileBlocked.into());
     }
     if before.len() > MAX_BYTES as u64 {
-        return Err(Error::new(
-            "unsupported",
-            "1 MiB 이하의 UTF-8 텍스트만 편집할 수 있습니다.",
-        ));
+        return Err(Code::FileTooLarge.into());
     }
     let mut text = String::new();
     (&file)
@@ -326,7 +288,7 @@ fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Error
         .read_to_string(&mut text)
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::InvalidData {
-                Error::new("unsupported", "UTF-8 텍스트 파일만 편집할 수 있습니다.")
+                Fault::from(Code::NotText)
             } else {
                 error.into()
             }
@@ -347,7 +309,7 @@ fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Error
             metadata.ctime_nsec(),
         )
     {
-        return Err(Error::conflict());
+        return Err(Code::FileChanged.into());
     }
     let content_version = content_version(&metadata, &text);
     let document = Document {
@@ -362,7 +324,7 @@ fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Error
     })
 }
 
-pub fn read(root: Root<'_>, path: &str) -> Result<Document, Error> {
+pub fn read(root: Root<'_>, path: &str) -> Result<Document, Fault> {
     let (parent, name) = file_target(root, path)?;
     Ok(snapshot(&parent, name, OFlags::RDONLY)?.document)
 }
@@ -377,7 +339,7 @@ struct Stage<'a> {
 }
 
 impl<'a> Stage<'a> {
-    fn create(parent: &'a File) -> Result<Self, Error> {
+    fn create(parent: &'a File) -> Result<Self, Fault> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..64 {
             let name = format!(
@@ -400,11 +362,11 @@ impl<'a> Stage<'a> {
                 Err(error) => return Err(error.into()),
             }
         }
-        Err(Error::new("io", "임시 저장 경로를 만들 수 없습니다."))
+        Err(Code::Disk.into())
     }
 
     // Both names must exist, and the displaced inode stays in the staging directory.
-    fn swap(&mut self, name: &CStr) -> Result<(), Error> {
+    fn swap(&mut self, name: &CStr) -> Result<(), Fault> {
         if unsafe {
             libc::renameatx_np(
                 self.dir.as_raw_fd(),
@@ -421,7 +383,7 @@ impl<'a> Stage<'a> {
         Ok(())
     }
 
-    fn recovery(&self, root: &Path, path: &str) -> Error {
+    fn recovery(&self, root: &Path, path: &str) -> Fault {
         let parent = Path::new(path).parent().unwrap_or(Path::new(""));
         let mut resolved = [0; libc::PATH_MAX as usize];
         let staging =
@@ -434,13 +396,7 @@ impl<'a> Stage<'a> {
                 root.join(parent).join(&self.name)
             };
         let recovery = staging.join("previous");
-        Error::new(
-            "recovery",
-            format!(
-                "저장과 디스크 변경이 겹쳤습니다. 교환 과정에서 분리된 파일을 보관했습니다 · {}",
-                recovery.display()
-            ),
-        )
+        Fault::with(Code::SaveOverlapped, recovery.display())
     }
 }
 
@@ -465,11 +421,11 @@ impl Editor {
         path: &str,
         expected: &str,
         text: &str,
-    ) -> Result<String, Error> {
+    ) -> Result<String, Fault> {
         let _save = self
             .saving
             .lock()
-            .map_err(|_| Error::new("unknown", "편집기 저장 상태를 확인할 수 없습니다."))?;
+            .map_err(|_| Fault::from(Code::SaveUnknown))?;
         save_inner(root, path, expected, text, || {})
     }
 }
@@ -480,12 +436,12 @@ fn save_inner(
     expected: &str,
     text: &str,
     before_swap: impl FnOnce(),
-) -> Result<String, Error> {
+) -> Result<String, Fault> {
     validate_text(text)?;
     let (parent, name) = file_target(root, path)?;
     let original = snapshot(&parent, name, OFlags::RDWR)?;
     if original.document.version != expected {
-        return Err(Error::conflict());
+        return Err(Code::FileChanged.into());
     }
     if original.document.text == text {
         return Ok(original.document.version);
@@ -521,10 +477,10 @@ fn save_inner(
             .version
             != expected
     {
-        return Err(Error::conflict());
+        return Err(Code::FileChanged.into());
     }
 
-    let name_c = CString::new(name).map_err(|_| Error::blocked())?;
+    let name_c = CString::new(name).map_err(|_| Code::FileBlocked)?;
     before_swap();
     stage.swap(&name_c)?;
     let is_replacement = |file: &Snapshot| {
@@ -552,7 +508,7 @@ fn save_inner(
                 .is_ok_and(|file| is_replacement(&file))
         {
             stage.keep = false;
-            return Err(Error::conflict());
+            return Err(Code::FileChanged.into());
         }
     }
     Err(stage.recovery(root.path, path))
@@ -568,7 +524,7 @@ mod tests {
         sync::Barrier,
     };
 
-    fn save(root: &Path, path: &str, expected: &str, text: &str) -> Result<String, Error> {
+    fn save(root: &Path, path: &str, expected: &str, text: &str) -> Result<String, Fault> {
         Editor::default().save(Root::fixture(root), path, expected, text)
     }
 
@@ -696,7 +652,7 @@ mod tests {
         fixture.put(path, "peer");
         assert_eq!(
             save(&fixture.0, path, &version, "draft").unwrap_err().code,
-            "conflict"
+            Code::FileChanged
         );
         assert_eq!(fs::read_to_string(fixture.0.join(path)).unwrap(), "peer");
         let current = read(Root::fixture(&fixture.0), path).unwrap().version;
@@ -704,12 +660,12 @@ mod tests {
         fs::rename(fixture.0.join("replacement.txt"), fixture.0.join(path)).unwrap();
         assert_eq!(
             save(&fixture.0, path, &current, "draft").unwrap_err().code,
-            "conflict"
+            Code::FileChanged
         );
         fs::remove_file(fixture.0.join(path)).unwrap();
         assert_eq!(
             save(&fixture.0, path, &current, "draft").unwrap_err().code,
-            "missing"
+            Code::FileMissing
         );
         assert!(!fixture.0.join(path).exists());
     }
@@ -724,7 +680,7 @@ mod tests {
             fixture.put(path, "peer")
         })
         .unwrap_err();
-        assert_eq!(error.code, "conflict");
+        assert_eq!(error.code, Code::FileChanged);
         assert_eq!(fs::read_to_string(fixture.0.join(path)).unwrap(), "peer");
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
         let version = read(Root::fixture(&fixture.0), path).unwrap().version;
@@ -736,7 +692,7 @@ mod tests {
             || fs::remove_file(fixture.0.join(path)).unwrap(),
         )
         .unwrap_err();
-        assert_eq!(error.code, "missing");
+        assert_eq!(error.code, Code::FileMissing);
         assert!(!fixture.0.join(path).exists());
     }
 
@@ -761,7 +717,7 @@ mod tests {
         } else {
             ("right", left)
         };
-        assert_eq!(conflict.unwrap_err().code, "conflict");
+        assert_eq!(conflict.unwrap_err().code, Code::FileChanged);
         assert_eq!(
             fs::read_to_string(fixture.0.join("file.txt")).unwrap(),
             expected
@@ -787,8 +743,8 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(error.code, "recovery");
-        let recovery = error.message.split_once(" · ").unwrap().1;
+        assert_eq!(error.code, Code::SaveOverlapped);
+        let recovery = error.value.as_deref().unwrap();
         assert!(Path::new(recovery).starts_with(fixture.0.join("moved")));
         assert_eq!(fs::read_to_string(recovery).unwrap(), "external draft");
     }

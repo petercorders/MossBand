@@ -1,10 +1,10 @@
 // The card of an empty forest: whether Git and Codex answer, and what to do when one does not.
 import { invoke } from "@tauri-apps/api/core";
+import { onLanguage } from "./language";
+import { errorText, type Fault } from "./model";
+import { t } from "./text";
 
-interface Tool {
-  state: "ready" | "missing" | "broken";
-  detail?: string;
-}
+type Tool = { state: "ready"; detail: string } | { state: "missing" } | { state: "broken"; detail: Fault };
 
 interface Readiness {
   git: Tool;
@@ -16,38 +16,20 @@ type Name = keyof Readiness;
 // The version Mossband's waiting signals and activity sentences were checked with.
 const checked = "0.180.0";
 
-const fixes: Record<Name, { missing: string; broken: string; command: string }> = {
-  git: {
-    missing: "Apple 명령어 라인 도구가 필요합니다. 터미널에서 아래 명령을 실행해 설치한 뒤 다시 확인하세요.",
-    broken: "Git이 응답하지 않습니다. 터미널에서 아래 명령의 안내를 따른 뒤 다시 확인하세요.",
-    command: "/usr/bin/git --version",
-  },
-  codex: {
-    missing: "터미널에서 아래 명령으로 설치한 뒤 다시 확인하세요. 설치했는데도 없다고 나오면 " +
-      "~/.local/bin, ~/.codex/bin, ~/.volta/bin, /opt/homebrew/bin, /usr/local/bin처럼 앱이 찾는 폴더에 " +
-      "codex가 있는지 확인하세요.",
-    broken: "설치되어 있지만 실행되지 않습니다. 다시 확인해도 같으면 터미널에서 다시 설치하세요.",
-    command: "npm install -g @openai/codex",
-  },
-};
+const commands: Record<Name, string> = { git: "/usr/bin/git --version", codex: "npm install -g @openai/codex" };
 
 function describe(name: Name, tool: Tool) {
+  const label = t.tool[tool.state];
   if (tool.state === "ready") {
-    const version = tool.detail ?? "";
-    const other = name === "codex" && !version.split(/\s+/).includes(checked);
-    return {
-      label: "준비됨",
-      text: other ? `${version} · Mossband는 ${checked}에서 확인했습니다.` : version,
-      command: "",
-    };
+    const other = name === "codex" && !tool.detail.split(/\s+/).includes(checked);
+    return { label, text: other ? t.toolChecked(tool.detail, checked) : tool.detail, command: "" };
   }
-  const fix = fixes[name];
-  const command = name === "git" && tool.state === "missing" ? "xcode-select --install" : fix.command;
-  return {
-    label: tool.state === "missing" ? "없음" : "실행 안 됨",
-    text: tool.state === "broken" && tool.detail ? `${fix.broken} (${tool.detail})` : fix[tool.state],
-    command,
-  };
+  if (tool.state === "missing") {
+    return name === "git" ? { label, text: t.gitMissing, command: "xcode-select --install" }
+      : { label, text: t.codexMissing, command: commands.codex };
+  }
+  const help = name === "git" ? t.gitBroken : t.codexBroken;
+  return { label, text: t.toolBroken(help, tool.detail.detail ?? errorText(tool.detail)), command: commands[name] };
 }
 
 export class SetupCard {
@@ -56,6 +38,8 @@ export class SetupCard {
   private readonly check = document.getElementById("setup-check") as HTMLButtonElement;
   private running = false;
   private again = false;
+  // The last answer. There is none before the first one and after a failed reading.
+  private found?: Readiness;
 
   constructor(register: () => void) {
     this.check.addEventListener("click", () => void this.refresh());
@@ -67,6 +51,11 @@ export class SetupCard {
     };
     document.addEventListener("visibilitychange", back);
     window.addEventListener("focus", back);
+    onLanguage(() => {
+      if (this.card.hidden) return;
+      this.render();
+      if (this.running) this.summary.textContent = t.setupChecking;
+    });
   }
 
   // `elsewhere` takes the focus when the card goes away with it.
@@ -85,25 +74,27 @@ export class SetupCard {
     }
     this.running = true;
     this.check.setAttribute("aria-disabled", "true");
-    this.summary.textContent = "Git과 Codex를 확인하는 중…";
+    this.summary.textContent = t.setupChecking;
     do {
       this.again = false;
       try {
-        this.render(await invoke<Readiness>("readiness"));
+        this.found = await invoke<Readiness>("readiness");
       } catch {
-        this.render();
+        this.found = undefined;
       }
+      this.render();
     } while (this.again);
     this.running = false;
     this.check.removeAttribute("aria-disabled");
   }
 
-  private render(readiness?: Readiness) {
+  private render() {
+    const readiness = this.found;
     for (const name of ["git", "codex"] as const) {
       const row = document.getElementById(`setup-${name}`)!;
       const found = readiness
         ? describe(name, readiness[name])
-        : { label: "확인 못 함", text: "", command: "" };
+        : { label: t.tool.unknown, text: "", command: "" };
       row.dataset.state = readiness?.[name].state ?? "unknown";
       row.querySelector(".setup-label")!.textContent = found.label;
       row.querySelector(".setup-text")!.textContent = found.text;
@@ -113,11 +104,11 @@ export class SetupCard {
     }
     const missing = readiness && (["git", "codex"] as const).filter((name) => readiness[name].state !== "ready");
     this.summary.textContent = !missing
-      ? "확인하지 못했습니다. 다시 확인해 주세요."
+      ? t.setupUnread
       : missing.length
         ? missing.includes("git")
-          ? "Git을 먼저 준비해야 프로젝트를 등록할 수 있습니다."
-          : "프로젝트는 등록할 수 있습니다. Codex 세션을 시작하려면 Codex를 준비해야 합니다."
-        : "준비됐습니다. Git 프로젝트를 등록하면 숲에 워크트리가 생깁니다.";
+          ? t.setupGitFirst
+          : t.setupCodexNeeded
+        : t.setupReady;
   }
 }

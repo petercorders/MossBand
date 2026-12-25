@@ -32,6 +32,10 @@ MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/quit_mutants.py "$(mktemp
 MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
 ```
 
+화면 시험은 따로 정하지 않으면 한국어 화면을 엽니다. 영어 흐름과 두 언어의 배치는 `language` 시나리오가 봅니다.
+
+화면과 메뉴의 문장은 모두 `src/text.ts`에 한국어와 영어로 있습니다. Rust는 문장 대신 `src-tauri/src/fault.rs`의 코드와 값을 보냅니다. `tests/text.test.mjs`는 한쪽에만 있거나 쓰지 않는 문장, 다른 파일에 적은 한국어, 문장이 없는 Rust 코드를 찾으면 실패합니다.
+
 뒤의 두 명령은 옛 동작이나 고장 난 동작을 복사본에 되살리고, 시험이 실패하는지 확인합니다. `mutants.py`에 넣는 변경은 `scripts/qa/mutants.tsv`에 있습니다. Rust 시험도 돌리므로 의존성을 미리 받아 두어야 합니다.
 
 `python3 scripts/qa/model_requests.py`는 같은 조작에서 일반 터미널의 Codex와 Mossband의 Codex가 보낸 모델 요청 수를 가짜 모델로 셉니다. 설치된 Codex CLI를 임시 홈에서 실행합니다. 쓰는 법은 파일 첫머리에 있고, 잰 값은 [mossband-model-requests.md](mossband-model-requests.md)에 있습니다.
@@ -46,7 +50,7 @@ python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
 python3 scripts/qa/dialog_tree.py <시험용 Mossband.app> "$(mktemp -d)"
 ```
 
-`dialog_tree.py`는 대화상자를 연 뒤 접근성 트리가 비는 횟수를 셉니다. 앱을 40번 새로 열며 약 1분 걸립니다. 하나라도 비면 실패합니다.
+`dialog_tree.py`는 대화상자를 연 뒤 접근성 트리가 비는 횟수를 셉니다. 앱을 40번 새로 열며 약 1분 걸립니다. 하나라도 비면 실패합니다. `quit_native.py`의 `language`는 실제 메뉴에서 언어를 바꿉니다. 그 선택은 시험용 앱의 WebKit 저장소에 남으므로, 두 스크립트를 동시에 돌리지 않습니다.
 
 성능 기준값은 실제 macOS 앱에서 잽니다. `scripts/qa/perf_build.sh <빈 폴더>`가 작업 트리를 복사해 뒤에 머무는 측정용 앱을 만들고, `python3 scripts/qa/perf_native.py <빌드 폴더> <빈 결과 폴더>`가 L0·L4·L12를 번갈아 3회씩(약 30분) 재서 회차별 JSON과 `table.txt`를 남깁니다. 별도 홈 폴더와 가짜 Codex(`scripts/qa/perf-codex`)만 쓰며, 값을 기록할 뿐 목표 통과를 판정하지 않습니다. CPU·메모리는 앱과 WebKit 프로세스 합계이고 WindowServer는 빠집니다. PTY의 막힘·손실·키 응답은 `python3 scripts/qa/pty_native.py <빌드 폴더> <빈 결과 폴더>`(약 2분, 가짜 Codex는 `scripts/qa/pty-codex`)로 재고, 숨김 10분은 `--hidden 600`을 더합니다. 이때 빌드는 `perf_build.sh <빈 폴더> 1`로 만듭니다. 지금까지의 값과 조건은 [mossband-performance-baseline.md](mossband-performance-baseline.md)에 있습니다.
 

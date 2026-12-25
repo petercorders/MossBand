@@ -1,3 +1,4 @@
+use crate::fault::{Code, Fault};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,7 +18,7 @@ use std::{
 use wait_timeout::ChildExt;
 
 const GIT: &str = "/usr/bin/git";
-const CHANGED: &str = "워크트리 경로나 Git 정보가 변경되었습니다. 새로고침해 주세요.";
+const CHANGED: Code = Code::WorktreeChanged;
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 const MAX_POINTER: u64 = 8192;
 const MAX_CONFIG: u64 = 1024 * 1024;
@@ -53,23 +54,29 @@ struct Project {
 }
 
 impl Project {
-    fn verify(&self) -> Result<(), String> {
+    fn verify(&self) -> Result<(), Fault> {
         if directory(&self.git_dir)
             .is_ok_and(|(path, id)| path == self.git_dir && id == self.identity)
         {
             return Ok(());
         }
         if directory(&self.git_dir).is_ok_and(|(_, id)| id == self.identity) {
-            return Err("저장소의 경로가 바뀌었습니다. 현재 폴더를 다시 등록해 주세요.".into());
+            return Err(Code::RepositoryMoved.into());
         }
         Err(match fs::symlink_metadata(&self.git_dir) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                "저장소가 등록한 경로에 없습니다. 옮겼거나 지웠거나, 저장된 디스크가 연결되지 않았습니다."
-            }
-            Ok(_) => "등록한 경로에 있는 저장소가 등록할 때의 저장소와 다릅니다.",
-            Err(_) => "등록한 경로의 저장소를 읽을 수 없습니다.",
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Code::RepositoryMissing,
+            Ok(_) => Code::RepositoryReplaced,
+            Err(_) => Code::RepositoryUnreadable,
         }
         .into())
+    }
+
+    fn warning(&self, worktree: Option<String>, fault: Fault) -> Warning {
+        Warning {
+            project: Some(self.name.clone()),
+            worktree,
+            fault,
+        }
     }
 
     /// The folder the user knows the repository by.
@@ -84,9 +91,9 @@ impl Project {
     /// The content of the files that decide which worktrees Git lists and on which branches. It is
     /// compared instead of running Git, so missed events play no part. When something cannot be
     /// read, only Git can tell.
-    fn mark(&self) -> Result<Mark, String> {
+    fn mark(&self) -> Result<Mark, Fault> {
         let mut files = Vec::new();
-        let mut read = |path: PathBuf, limit| -> Result<Option<Vec<u8>>, String> {
+        let mut read = |path: PathBuf, limit| -> Result<Option<Vec<u8>>, Fault> {
             let mut written = None;
             let bytes = match fs::symlink_metadata(&path) {
                 Err(error)
@@ -106,7 +113,7 @@ impl Project {
             files.push((path, written, bytes.clone()));
             Ok(bytes)
         };
-        let mut common = |folder: &Path| -> Result<(), String> {
+        let mut common = |folder: &Path| -> Result<(), Fault> {
             read(folder.join("HEAD"), MAX_POINTER)?;
             read(folder.join("config.worktree"), MAX_CONFIG)?;
             read(folder.join("reftable/tables.list"), MAX_CONFIG)?;
@@ -145,7 +152,7 @@ impl Project {
     }
 
     /// Asks Git. The answer is final when asking again could only repeat it.
-    fn look(&self) -> Result<(Listing, bool), String> {
+    fn look(&self) -> Result<(Listing, bool), Fault> {
         let mut listing = Listing::default();
         let mut settled = true;
         for entry in self.worktrees()? {
@@ -155,41 +162,37 @@ impl Project {
             match Worktree::inspect(self, entry) {
                 Ok(tree) => listing.trees.push(tree),
                 // Only Git forgets a worktree, and Mossband does not make it.
-                Err(_) if missing => listing.warnings.push(format!(
-                    "{} / {name} · 워크트리 폴더가 없습니다. 지웠으면 터미널의 저장소에서 git worktree prune, 옮겼으면 git worktree repair <새 경로>를 실행해 주세요. 잠근 워크트리는 git worktree unlock이 먼저 필요합니다.",
-                    self.name
-                )),
+                Err(_) if missing => listing
+                    .warnings
+                    .push(self.warning(Some(name), Code::WorktreeMissing.into())),
                 Err(error) => {
                     settled = false;
-                    listing
-                        .warnings
-                        .push(format!("{} / {name} · {error}", self.name));
+                    listing.warnings.push(self.warning(Some(name), error));
                 }
             }
         }
         Ok((listing, settled))
     }
 
-    fn worktrees(&self) -> Result<Vec<Listed>, String> {
+    fn worktrees(&self) -> Result<Vec<Listed>, Fault> {
         self.verify()?;
         let output = git(
             &self.git_dir,
             &["worktree", "list", "--porcelain", "-z"],
             Duration::from_secs(5),
         )?;
-        let text = std::str::from_utf8(&output)
-            .map_err(|_| "Git 워크트리 목록에 지원되지 않는 파일 이름이 있습니다.")?;
+        let text = std::str::from_utf8(&output).map_err(|_| Code::PathUnsupported)?;
         Ok(text
             .split("\0\0")
             .filter_map(|record| {
                 let mut fields = record.split('\0');
                 let mut path = PathBuf::from(fields.next()?.strip_prefix("worktree ")?);
-                let mut branch = "분리된 HEAD".into();
+                let mut branch = None;
                 let mut available = true;
                 let mut bare = false;
                 for field in fields {
                     if let Some(name) = field.strip_prefix("branch refs/heads/") {
-                        branch = name.into();
+                        branch = Some(name.into());
                     } else if field == "bare" {
                         bare = true;
                     } else if field == "prunable" || field.starts_with("prunable ") {
@@ -221,7 +224,7 @@ struct Mark {
 #[derive(Clone, Default)]
 struct Listing {
     trees: Vec<Worktree>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
 }
 
 /// What Git last said about a project.
@@ -231,7 +234,7 @@ struct Seen {
     project: Project,
     /// Nothing when the next request must ask again.
     mark: Option<Mark>,
-    answer: Result<Listing, String>,
+    answer: Result<Listing, Fault>,
 }
 
 #[derive(Default)]
@@ -247,7 +250,7 @@ pub struct Known(Arc<Mutex<HashMap<String, Arc<Entry>>>>);
 
 struct Listed {
     path: PathBuf,
-    branch: String,
+    branch: Option<String>,
     available: bool,
 }
 
@@ -259,7 +262,7 @@ struct GitPointer {
 }
 
 impl GitPointer {
-    fn verify(&self) -> Result<(), String> {
+    fn verify(&self) -> Result<(), Fault> {
         let bytes = small_file(&self.path, MAX_POINTER)?;
         let relative = bytes.strip_prefix(self.prefix).ok_or(CHANGED)?;
         let path = std::str::from_utf8(relative).map_err(|_| CHANGED)?;
@@ -276,7 +279,8 @@ impl GitPointer {
 pub struct Worktree {
     pub id: String,
     pub path: PathBuf,
-    pub branch: String,
+    /// Absent when no branch is checked out.
+    pub branch: Option<String>,
     project: Project,
     identity: Identity,
     admin: PathBuf,
@@ -285,7 +289,7 @@ pub struct Worktree {
 }
 
 impl Worktree {
-    fn inspect(project: &Project, listed: Listed) -> Result<Self, String> {
+    fn inspect(project: &Project, listed: Listed) -> Result<Self, Fault> {
         if !listed.available {
             return Err(CHANGED.into());
         }
@@ -345,7 +349,7 @@ impl Worktree {
         Identity::of(metadata) == self.identity
     }
 
-    pub fn verify(&self) -> Result<(), String> {
+    pub fn verify(&self) -> Result<(), Fault> {
         self.project.verify()?;
         if !directory(&self.path).is_ok_and(|(path, id)| path == self.path && id == self.identity)
             || !directory(&self.admin)
@@ -379,7 +383,8 @@ pub struct Room {
     pub project_id: String,
     pub name: String,
     pub project: String,
-    pub branch: String,
+    /// Absent when no branch is checked out.
+    pub branch: Option<String>,
     pub path: PathBuf,
     pub state: crate::terminal::Status,
 }
@@ -391,9 +396,27 @@ pub struct Registered {
     pub name: String,
     pub path: PathBuf,
     /// Why its worktrees cannot be shown.
-    pub problem: Option<String>,
+    pub problem: Option<Fault>,
     /// Why it cannot be taken off the list now.
-    pub blocked: Option<String>,
+    pub blocked: Option<Fault>,
+}
+
+/// What is wrong, and with which project or worktree of it.
+#[derive(Clone, Serialize)]
+pub struct Warning {
+    project: Option<String>,
+    worktree: Option<String>,
+    fault: Fault,
+}
+
+impl From<Code> for Warning {
+    fn from(code: Code) -> Self {
+        Self {
+            project: None,
+            worktree: None,
+            fault: code.into(),
+        }
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -402,7 +425,7 @@ pub struct Snapshot {
     pub rooms: Vec<Room>,
     pub projects: Vec<Registered>,
     pub project_count: usize,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 pub struct Workspace {
@@ -417,7 +440,7 @@ impl Workspace {
 
     /// The worktrees of a project. Git is asked only when something it reads has changed, when that
     /// cannot be told, or when `fresh` says so.
-    fn listing(&self, project: &Project, fresh: bool) -> Result<Listing, String> {
+    fn listing(&self, project: &Project, fresh: bool) -> Result<Listing, Fault> {
         project.verify()?;
         let entry = {
             let mut known = self.known.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -458,7 +481,7 @@ impl Workspace {
         answer
     }
 
-    fn projects(&self) -> Result<Vec<Project>, String> {
+    fn projects(&self) -> Result<Vec<Project>, Fault> {
         match fs::read(self.data.join("projects.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(storage_error),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
@@ -467,12 +490,12 @@ impl Workspace {
     }
 
     /// Answers with the id the project has on the list.
-    pub fn register(&self, selected: &Path) -> Result<String, String> {
+    pub fn register(&self, selected: &Path) -> Result<String, Fault> {
         let (selected, _) = directory(selected)?;
-        let (path, git_dir, admin) = git_paths(&selected)
-            .map_err(|error| format!("Git 작업 폴더를 확인해 주세요. {error}"))?;
+        let (path, git_dir, admin) =
+            git_paths(&selected).map_err(|error| Fault::because(Code::NotGitFolder, error))?;
         if selected != path {
-            return Err("Git 작업 폴더의 최상위 디렉터리를 선택해 주세요.".into());
+            return Err(Code::NotTopFolder.into());
         }
         let (git_dir, identity) = directory(&git_dir)?;
         let id = key(&identity)?;
@@ -497,7 +520,7 @@ impl Workspace {
                     .as_ref()
                     .is_ok_and(|path| path == &selected)
             })
-            .ok_or("선택한 폴더가 이 저장소의 Git 워크트리 목록에 없습니다.")?;
+            .ok_or(Code::NotInList)?;
         Worktree::inspect(&project, entry)?;
 
         let id = project.id.clone();
@@ -526,29 +549,29 @@ impl Workspace {
 
     /// Takes a project off Mossband's list and touches nothing else on disk. `broken_only` keeps one
     /// whose repository is where it was registered.
-    pub fn unregister(&self, id: &str, broken_only: bool) -> Result<(), String> {
+    pub fn unregister(&self, id: &str, broken_only: bool) -> Result<(), Fault> {
         let _lock = self.lock("projects.lock")?;
         let mut projects = self.projects()?;
         let index = projects
             .iter()
             .position(|project| project.id == id)
-            .ok_or("이미 목록에 없는 프로젝트입니다.")?;
+            .ok_or(Code::ProjectGone)?;
         if broken_only && projects[index].verify().is_ok() {
-            return Err("저장소가 등록한 경로에 있습니다.".into());
+            return Err(Code::RepositoryStillThere.into());
         }
         projects.remove(index);
         self.store(&projects)
     }
 
     /// A worktree found before its project was taken off the list must not get a session after it.
-    pub fn check_registered(&self, tree: &Worktree) -> Result<(), String> {
+    pub fn check_registered(&self, tree: &Worktree) -> Result<(), Fault> {
         if self.projects()?.iter().any(|one| one.id == tree.project.id) {
             return Ok(());
         }
-        Err("등록을 해제한 프로젝트입니다. 다시 등록한 뒤 시작해 주세요.".into())
+        Err(Code::ProjectUnregistered.into())
     }
 
-    fn store(&self, projects: &[Project]) -> Result<(), String> {
+    fn store(&self, projects: &[Project]) -> Result<(), Fault> {
         let mut file = tempfile::NamedTempFile::new_in(&self.data).map_err(storage_error)?;
         let json = serde_json::to_vec_pretty(projects).map_err(storage_error)?;
         file.write_all(&json).map_err(storage_error)?;
@@ -558,7 +581,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn lock(&self, name: &str) -> Result<File, String> {
+    fn lock(&self, name: &str) -> Result<File, Fault> {
         fs::create_dir_all(&self.data).map_err(storage_error)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -572,7 +595,7 @@ impl Workspace {
         Ok(lock)
     }
 
-    pub fn snapshot(&self, fresh: bool) -> Result<Snapshot, String> {
+    pub fn snapshot(&self, fresh: bool) -> Result<Snapshot, Fault> {
         let projects = self.projects()?;
         self.known
             .0
@@ -599,9 +622,7 @@ impl Workspace {
                         .extend(listing.trees.iter().map(Worktree::room));
                     snapshot.warnings.extend(listing.warnings);
                 }
-                Err(error) => snapshot
-                    .warnings
-                    .push(format!("{} · {error}", project.name)),
+                Err(error) => snapshot.warnings.push(project.warning(None, error)),
             }
         }
         snapshot
@@ -610,9 +631,9 @@ impl Workspace {
         Ok(snapshot)
     }
 
-    pub fn resolve(&self, id: &str) -> Result<Worktree, String> {
+    pub fn resolve(&self, id: &str) -> Result<Worktree, Fault> {
         if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("워크트리 식별자를 확인해 주세요.".into());
+            return Err(CHANGED.into());
         }
         for project in self.projects()? {
             let Ok(listing) = self.listing(&project, false) else {
@@ -625,7 +646,7 @@ impl Workspace {
         Err(CHANGED.into())
     }
 
-    pub fn create(&self, worktree_id: &str, name: &str) -> Result<Room, String> {
+    pub fn create(&self, worktree_id: &str, name: &str) -> Result<Room, Fault> {
         if name.is_empty()
             || name.len() > 64
             || !name.as_bytes()[0].is_ascii_alphanumeric()
@@ -633,7 +654,7 @@ impl Workspace {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
         {
-            return Err("브랜치 이름은 영문 또는 숫자로 시작하고 영문, 숫자, 점, 밑줄, 하이픈을 쓸 수 있습니다.".into());
+            return Err(Code::BadBranchName.into());
         }
         let _lock = self.lock("worktrees.lock")?;
         let base = self.resolve(worktree_id)?;
@@ -643,9 +664,9 @@ impl Workspace {
         let path = parent.join(name);
         if !matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         {
-            return Err("같은 이름의 워크트리 경로가 이미 있습니다. 목록을 새로고침하거나 다른 이름을 써 주세요.".into());
+            return Err(Code::WorktreeExists.into());
         }
-        let path_string = path.to_str().ok_or("워크트리 경로를 읽을 수 없습니다.")?;
+        let path_string = path.to_str().ok_or(Code::PathUnsupported)?;
         base.verify()?;
         git(
             &base.path,
@@ -662,21 +683,19 @@ impl Workspace {
             ],
             Duration::from_secs(30),
         )
-        .map_err(|error| {
-            format!("워크트리를 만들지 못했습니다. 목록을 확인한 뒤 다시 시도해 주세요. {error}")
-        })?;
+        .map_err(|error| Fault::because(Code::WorktreeNotCreated, error))?;
         let entry = base
             .project
             .worktrees()?
             .into_iter()
             .find(|entry| entry.path == path)
-            .ok_or("Git 작업 뒤 새 워크트리를 확인할 수 없습니다. 목록을 새로고침해 주세요.")?;
+            .ok_or(Code::WorktreeNotFound)?;
         Ok(Worktree::inspect(&base.project, entry)?.room())
     }
 }
 
-fn storage_error(error: impl std::fmt::Display) -> String {
-    format!("프로젝트 등록 정보를 읽거나 저장할 수 없습니다. {error}")
+fn storage_error(error: impl std::fmt::Display) -> Fault {
+    Fault::said(Code::Storage, error)
 }
 
 fn label(path: &Path) -> String {
@@ -686,17 +705,17 @@ fn label(path: &Path) -> String {
         .into_owned()
 }
 
-fn key(value: &impl Serialize) -> Result<String, String> {
-    let bytes = serde_json::to_vec(value).map_err(|_| "워크트리 경로를 읽을 수 없습니다.")?;
+fn key(value: &impl Serialize) -> Result<String, Fault> {
+    let bytes = serde_json::to_vec(value).map_err(|_| Code::PathUnsupported)?;
     Ok(Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
 }
 
-fn directory(path: &Path) -> Result<(PathBuf, Identity), String> {
+fn directory(path: &Path) -> Result<(PathBuf, Identity), Fault> {
     if !path.is_absolute() {
-        return Err("절대 경로의 로컬 폴더를 선택해 주세요.".into());
+        return Err(Code::NotAbsolute.into());
     }
     let canonical = fs::canonicalize(path).map_err(|_| CHANGED)?;
     let metadata = fs::metadata(&canonical).map_err(|_| CHANGED)?;
@@ -705,12 +724,12 @@ fn directory(path: &Path) -> Result<(PathBuf, Identity), String> {
             .to_str()
             .is_none_or(|path| path.contains(['\r', '\n']))
     {
-        return Err("이 폴더 경로는 지원되지 않습니다.".into());
+        return Err(Code::PathUnsupported.into());
     }
     Ok((canonical, Identity::of(&metadata)))
 }
 
-fn small_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+fn small_file(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
     let metadata = fs::symlink_metadata(path).map_err(|_| CHANGED)?;
     if !metadata.is_file() || metadata.len() > limit {
         return Err(CHANGED.into());
@@ -732,7 +751,7 @@ fn small_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn parse_path(bytes: &[u8]) -> Result<PathBuf, String> {
+fn parse_path(bytes: &[u8]) -> Result<PathBuf, Fault> {
     let text = std::str::from_utf8(bytes).map_err(|_| CHANGED)?;
     let path = PathBuf::from(text.strip_suffix('\n').unwrap_or(text));
     if !path.is_absolute() {
@@ -741,7 +760,7 @@ fn parse_path(bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn git_paths(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+fn git_paths(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), Fault> {
     let output = git(
         path,
         &[
@@ -763,7 +782,7 @@ fn git_paths(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     Ok((directory(&root)?.0, directory(&common)?.0, admin))
 }
 
-fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> {
+fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Fault> {
     let mut command = Command::new(GIT);
     command
         .current_dir(cwd)
@@ -783,7 +802,7 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> 
     tests::git_ran();
     let mut child = command
         .spawn()
-        .map_err(|error| format!("Git을 실행할 수 없습니다. {error}"))?;
+        .map_err(|error| Fault::said(Code::GitNotRun, error))?;
     let read = |source: Box<dyn Read + Send>| {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         thread::spawn(move || {
@@ -803,7 +822,7 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> 
             unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Git 작업의 결과를 확인할 시간이 초과되었습니다.".into());
+            return Err(Code::GitTimeout.into());
         }
     };
     let receive = |receiver: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| {
@@ -811,17 +830,16 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> 
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .ok()
             .and_then(Result::ok)
-            .ok_or("Git 결과를 읽을 수 없습니다.")
+            .ok_or(Code::GitUnreadable)
     };
     if !status.success() {
         let bytes = receive(error)?;
-        return Err(String::from_utf8_lossy(&bytes[..bytes.len().min(4096)])
-            .trim()
-            .to_owned());
+        let said = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+        return Err(Fault::said(Code::GitFailed, said.trim()));
     }
     let bytes = receive(output)?;
     if bytes.len() as u64 > MAX_OUTPUT {
-        return Err("Git 워크트리 목록이 너무 큽니다.".into());
+        return Err(Code::GitListTooLarge.into());
     }
     Ok(bytes)
 }
@@ -954,7 +972,7 @@ pub mod tests {
             .iter()
             .find(|room| room.path == sibling)
             .unwrap();
-        assert_eq!(linked.branch, "분리된 HEAD");
+        assert_eq!(linked.branch, None);
         assert!(matches!(linked.state, crate::terminal::Status::Idle));
         assert_eq!(f.workspace().resolve(&linked.id).unwrap().path, sibling);
         assert!(workspace.resolve(sibling.to_str().unwrap()).is_err());
@@ -1017,7 +1035,7 @@ pub mod tests {
         let (created, failure) = if one.is_ok() { (one, two) } else { (two, one) };
         let created = created.unwrap();
         assert!(failure.is_err());
-        assert_eq!(created.branch, "feature");
+        assert_eq!(created.branch.as_deref(), Some("feature"));
         assert_eq!(
             fs::read_to_string(created.path.join("readme.txt")).unwrap(),
             "original\n"
@@ -1055,7 +1073,10 @@ pub mod tests {
         let error = editor::Editor::default()
             .save(root, "readme.txt", &saved.version, "draft")
             .unwrap_err();
-        assert_eq!(serde_json::to_value(error).unwrap()["code"], "worktree");
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["code"],
+            "worktreeChanged"
+        );
         assert_eq!(
             fs::read_to_string(tree.path.join("readme.txt")).unwrap(),
             "replacement\n"
@@ -1193,7 +1214,7 @@ pub mod tests {
         fs::remove_dir_all(&gone.path).unwrap();
         let warnings = workspace.snapshot(false).unwrap().warnings;
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("git worktree prune"));
+        assert_eq!(warnings[0].fault.code, Code::WorktreeMissing);
         assert_eq!(problem(), None);
         fixture_git(&f.repo, &["worktree", "prune"]);
         assert!(workspace.snapshot(false).unwrap().warnings.is_empty());
@@ -1201,7 +1222,7 @@ pub mod tests {
         // Moved: registering the new place ends the warning, under the same id.
         let moved = f.repo.with_file_name("moved");
         fs::rename(&f.repo, &moved).unwrap();
-        assert!(problem().unwrap().contains("등록한 경로에 없습니다"));
+        assert_eq!(problem().unwrap().code, Code::RepositoryMissing);
         assert_eq!(workspace.snapshot(false).unwrap().projects[0].path, f.repo);
         assert_eq!(workspace.register(&moved).unwrap(), main.project_id);
         let snapshot = workspace.snapshot(false).unwrap();
@@ -1212,7 +1233,7 @@ pub mod tests {
         let beside = moved.with_file_name("beside");
         fs::rename(&moved, &beside).unwrap();
         std::os::unix::fs::symlink(&beside, &moved).unwrap();
-        assert!(problem().unwrap().contains("경로가 바뀌었습니다"));
+        assert_eq!(problem().unwrap().code, Code::RepositoryMoved);
         fs::remove_file(&moved).unwrap();
         fs::rename(&beside, &moved).unwrap();
         assert_eq!(problem(), None);
@@ -1220,7 +1241,7 @@ pub mod tests {
         // Replaced: another repository is there now, so the old entry stays until it is removed.
         fs::rename(moved.join(".git"), moved.join("old-git")).unwrap();
         fixture_git(&moved, &["init", "-q", "-b", "main", "--template="]);
-        assert!(problem().unwrap().contains("다릅니다"));
+        assert_eq!(problem().unwrap().code, Code::RepositoryReplaced);
         assert_ne!(workspace.register(&moved).unwrap(), main.project_id);
         assert_eq!(workspace.snapshot(false).unwrap().project_count, 2);
         workspace.unregister(&main.project_id, true).unwrap();
@@ -1230,7 +1251,7 @@ pub mod tests {
         // Deleted: only taking it off the list ends the warning.
         fs::remove_dir_all(&moved).unwrap();
         let id = workspace.snapshot(false).unwrap().projects[0].id.clone();
-        assert!(problem().unwrap().contains("등록한 경로에 없습니다"));
+        assert_eq!(problem().unwrap().code, Code::RepositoryMissing);
         workspace.unregister(&id, false).unwrap();
         let snapshot = workspace.snapshot(false).unwrap();
         assert_eq!((snapshot.project_count, snapshot.warnings.len()), (0, 0));
@@ -1369,7 +1390,15 @@ pub mod tests {
         Fixture::commit(&repo);
         let workspace = f.workspace();
         workspace.register(&repo.canonicalize().unwrap()).unwrap();
-        let branch = || workspace.snapshot(false).unwrap().rooms.remove(0).branch;
+        let branch = || {
+            workspace
+                .snapshot(false)
+                .unwrap()
+                .rooms
+                .remove(0)
+                .branch
+                .unwrap()
+        };
         assert_eq!(branch(), "main");
         fixture_git(&repo, &["switch", "-qc", "topic"]);
         assert_eq!(runs(branch), ("topic".into(), 2));
@@ -1405,7 +1434,15 @@ pub mod tests {
         MEANWHILE.set(Some(Box::new(move || {
             fixture_git(&repo, &["switch", "-qc", "late"]);
         })));
-        let branch = || workspace.snapshot(false).unwrap().rooms.remove(0).branch;
+        let branch = || {
+            workspace
+                .snapshot(false)
+                .unwrap()
+                .rooms
+                .remove(0)
+                .branch
+                .unwrap()
+        };
         workspace.snapshot(true).unwrap();
         assert_eq!(runs(branch), ("late".into(), 2));
         assert_eq!(runs(branch), ("late".into(), 0));
@@ -1424,7 +1461,7 @@ pub mod tests {
         let seen = |fresh| {
             let rooms = workspace.snapshot(fresh).unwrap().rooms;
             let main = rooms.iter().find(|room| room.path == f.repo).unwrap();
-            (main.branch.clone(), rooms.len())
+            (main.branch.clone().unwrap(), rooms.len())
         };
         // Git sees another branch only while it lists the worktrees.
         let repo = f.repo.clone();

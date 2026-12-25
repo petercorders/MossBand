@@ -25,7 +25,7 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 const browser = await chromium.launch({
   executablePath: process.env.MOSSBAND_CHROMIUM, args: ["--use-angle=metal", "--enable-gpu"],
 });
-const names = ["이끼", "물레", "여울", "고사리", "바위", "개울", "솔잎", "버섯", "안개", "도토리", "나루", "이슬"];
+const korean = ["이끼", "물레", "여울", "고사리", "바위", "개울", "솔잎", "버섯", "안개", "도토리", "나루", "이슬"];
 
 // A browser keeps only so many 3D views alive and drops the oldest, so a scenario holds one page at
 // a time: opening the next one closes it, and so does ending the scenario.
@@ -42,15 +42,16 @@ export function alone(scenario) {
 }
 
 // `first` opens a forest with no project yet, as on the first run. `sessions` were there before the page.
+// The window speaks Korean unless `locale` says otherwise, and `names` are what its worktrees are called.
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
-export async function open({ first, sessions, slow, ...options } = {}) {
+export async function open({ first, sessions, slow, names = korean, project = "숲", ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 840 }, ...options });
+  const context = await browser.newContext({ locale: "ko-KR", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, first, sessions, slow]) => {
+  await page.addInitScript(([names, project, first, sessions, slow]) => {
     const fake = window.fake = {
       calls: 0, fail: false, states: names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null), waited: 0,
       log: [], hold: null,
@@ -62,6 +63,8 @@ export async function open({ first, sessions, slow, ...options } = {}) {
       // for a worktree with no session here; scenarios that start their own set it to null.
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
       files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
+      // What the page told the menu bar.
+      menus: [],
       readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
       // The first run: how many projects there are, what Git and Codex answer, and the folder picker.
       projects: first ? 0 : 1, more: [], problem: null, blocked: null, pickedOther: false, keepsOld: false, registerErrors: [], registers: [], unregisters: [], unregisterErrors: [], checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
@@ -76,12 +79,16 @@ export async function open({ first, sessions, slow, ...options } = {}) {
     window.isTauri = true;
     const callbacks = [];
     const closing = [];
+    const choosing = [];
+    // What the menu bar does when a language is chosen there.
+    window.chooseLanguage = (choice) => { for (const id of choosing) callbacks[id]({ event: "language", id, payload: choice }); };
     window.requestClose = () => { for (const id of closing) callbacks[id]({ event: "tauri://close-requested", id, payload: null }); return closing.length; };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: "office" }, currentWebview: { windowLabel: "office", label: "office" } },
       transformCallback: (callback) => callbacks.push(callback) - 1,
       invoke: async (cmd, args) => {
-        if (cmd === "plugin:event|listen") { if (args.event === "tauri://close-requested") closing.push(args.handler); return args.handler; }
+        if (cmd === "plugin:event|listen") { if (args.event === "tauri://close-requested") closing.push(args.handler); if (args.event === "language") choosing.push(args.handler); return args.handler; }
+        if (cmd === "language_set") { fake.menus.push(structuredClone(args)); return null; }
         if (cmd === "plugin:window|destroy") { if (fake.destroyFails) throw "destroy failed"; fake.closed++; return null; }
         if (cmd === "quit_check") {
           fake.checks++;
@@ -136,20 +143,20 @@ export async function open({ first, sessions, slow, ...options } = {}) {
         if (cmd === "editor_version") return version();
         if (cmd === "editor_save") {
           if (fake.holdSave) await fake.holdSave;
-          if (args.version !== version()) throw { code: "conflict", message: "디스크의 파일이 변경되었습니다." };
+          if (args.version !== version()) throw { code: "fileChanged" };
           fake.saved.push(args.text);
           fake.saves.push({ worktreeId: args.worktreeId, path: args.path });
           fake.files[args.worktreeId] = args.text;
           return fake.versions[args.worktreeId] = String(Number(version()) + 1);
         }
-        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project: "숲", branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
-        if (cmd === "office_snapshot") { if (typeof args.fresh !== "boolean") throw "fresh"; fake.fresh.push(args.fresh); await fake.held["snapshot"]; }
+        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
+        if (cmd === "office_snapshot") { if (fake.lost) throw fake.lost; if (typeof args.fresh !== "boolean") throw "fresh"; fake.fresh.push(args.fresh); await fake.held["snapshot"]; }
         if (cmd === "office_snapshot") {
           fake.snapshots++;
           // `p0` holds the usual worktrees and `more` lists projects without any.
-          const listed = [...(fake.projects ? [{ id: "p0", name: "숲", path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
+          const listed = [...(fake.projects ? [{ id: "p0", name: project, path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
           return { projects: structuredClone(listed), projectCount: listed.length,
-            warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => `${name} · ${problem}`)],
+            warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
         }
         if (cmd === "worktree_create") {
@@ -157,7 +164,7 @@ export async function open({ first, sessions, slow, ...options } = {}) {
           await fake.held["create"];
           if (fake.createErrors.length) throw fake.createErrors.shift();
           const id = "w" + (names.length + fake.added.length);
-          const added = { id, projectId: "p0", name: args.name, project: "숲", branch: args.name, path: "/x/" + args.name, state: "idle" };
+          const added = { id, projectId: "p0", name: args.name, project, branch: args.name, path: "/x/" + args.name, state: "idle" };
           fake.added.push(added);
           return added;
         }
@@ -184,7 +191,7 @@ export async function open({ first, sessions, slow, ...options } = {}) {
           return answer;
         }
         if (cmd === "terminal_start") {
-          if (fake.shuttingDown) throw "앱을 종료하는 중입니다.";
+          if (fake.shuttingDown) throw { code: "quitting" };
           if (fake.startErrors.length) throw fake.startErrors.shift();
           let one = session;
           // A running session is kept: only the exited one the caller names is replaced.
@@ -198,7 +205,7 @@ export async function open({ first, sessions, slow, ...options } = {}) {
         }
         // Like Terminals::get: a session is reached only by its own worktree and number.
         const missing = session ? session.id !== args.id : fake.attach?.id !== args.id;
-        if (["terminal_read", "terminal_write", "terminal_resize"].includes(cmd) && missing) throw "이 워크트리에 해당 터미널이 열려 있지 않습니다.";
+        if (["terminal_read", "terminal_write", "terminal_resize"].includes(cmd) && missing) throw { code: "sessionGone" };
         if (cmd === "terminal_resize") {
           fake.resizes.push({ worktreeId: id, cols: args.cols, rows: args.rows });
           if (session) Object.assign(session, { cols: args.cols, rows: args.rows });
@@ -239,7 +246,7 @@ export async function open({ first, sessions, slow, ...options } = {}) {
         return null;
       },
     };
-  }, [names, !!first, sessions, slow]);
+  }, [names, project, !!first, sessions, slow]);
   await page.goto(url);
   await page.waitForSelector(first ? "#setup:not([hidden])" : ".resident:not([hidden])", { state: "attached" });
   await page.evaluate(() => { fake.found = true; });

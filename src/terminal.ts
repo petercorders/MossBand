@@ -3,7 +3,9 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { recordOutput } from "./perf";
-import { errorText, type Desk, type Room, type SessionState } from "./model";
+import { onLanguage } from "./language";
+import { errorText, type Desk, type Room, type Said, type SessionState } from "./model";
+import { t } from "./text";
 
 interface Opened {
   id: number;
@@ -33,7 +35,7 @@ interface Session extends Opened {
   pending: Uint8Array[];
   pendingBytes: number;
   writing: boolean;
-  error: string;
+  error?: Said;
 }
 
 interface Selection {
@@ -42,7 +44,7 @@ interface Selection {
   checking: boolean;
   openingFiles: boolean;
   verified: boolean;
-  error: string;
+  error?: Said;
 }
 
 function byId<T extends HTMLElement>(id: string) {
@@ -91,7 +93,7 @@ export class WorktreeTerminal {
         await openFiles(selection.room, () => this.selection === selection && selection.verified);
       } catch (error) {
         if (this.selection === selection) {
-          selection.error = errorText(error);
+          selection.error = () => errorText(error);
         }
       } finally {
         selection.openingFiles = false;
@@ -105,6 +107,16 @@ export class WorktreeTerminal {
       const session = this.visibleSession();
       if (session) this.fit(session);
     }).observe(this.output);
+    onLanguage(() => this.relabel());
+    this.relabel();
+  }
+
+  // The names xterm gives its own parts. Its input field keeps the one it was made with.
+  private relabel() {
+    Terminal.strings.promptLabel = t.terminalInput;
+    Terminal.strings.tooMuchOutput = t.terminalTooMuch;
+    for (const { terminal } of this.sessions.values()) terminal.textarea?.setAttribute("aria-label", t.terminalInput);
+    this.render();
   }
 
   hasRoom(room: Room) {
@@ -138,7 +150,7 @@ export class WorktreeTerminal {
 
   open(room: Room, desk: Desk) {
     if (this.selection?.room.id === room.id) return this.focus();
-    const selection = { room, desk, checking: true, openingFiles: false, verified: false, error: "" };
+    const selection = { room, desk, checking: true, openingFiles: false, verified: false };
     this.selection = selection;
     this.output.replaceChildren();
     this.title.textContent = this.title.title = room.name;
@@ -165,7 +177,7 @@ export class WorktreeTerminal {
     const selection = this.selection;
     if (selection?.verified && !valid.has(selection.room.id)) {
       selection.verified = false;
-      selection.error = "워크트리 경로 또는 Git 정보가 변경되었습니다. 열린 파일의 편집 내용은 파일 편집기에서 계속 볼 수 있습니다.";
+      selection.error = () => t.worktreeGoneSession;
       this.render();
     }
   }
@@ -192,21 +204,21 @@ export class WorktreeTerminal {
     this.filesButton.ariaBusy = String(selection.openingFiles);
     this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");
     this.startButton.hidden = busy || !selection.verified || (!!session && session.state !== "exited");
-    this.startButton.textContent = session || selection.error ? "Codex 다시 시작" : "Codex 시작";
+    this.startButton.textContent = session || selection.error ? t.restartCodex : t.startCodex;
     const state = session && {
-      running: "Codex 프로세스 실행 중 · 패널을 닫아도 세션은 유지됩니다.",
-      exited: "Codex 프로세스가 종료되었습니다.",
-      unknown: "Codex 프로세스 상태를 확인할 수 없습니다.",
+      running: t.codexRunning,
+      exited: t.codexExited,
+      unknown: t.codexUnknown,
     }[session.state];
     this.status.textContent = busy
-      ? (selection.checking ? "로컬 워크트리 확인 중…" : "Codex 시작 중…")
-      : selection.error || session?.error || state && (session.skipped ? `${state} 밀린 출력이 너무 많아 오래된 일부를 건너뛰었습니다.` : state)
-        || "이 워크트리에서 Codex를 시작할 수 있습니다.";
+      ? (selection.checking ? t.worktreeChecking : t.codexStarting)
+      : selection.error?.() || session?.error?.() || state && (session.skipped ? `${state} ${t.outputSkipped}` : state)
+        || t.codexReady;
   }
 
   private async attach(selection: Selection) {
     selection.checking = true;
-    selection.error = "";
+    selection.error = undefined;
     this.render();
     try {
       await this.starts.get(selection.room.id);
@@ -218,7 +230,7 @@ export class WorktreeTerminal {
     } catch (error) {
       if (this.selection === selection) {
         selection.verified = false;
-        selection.error = errorText(error);
+        selection.error = () => errorText(error);
       }
     } finally {
       if (this.selection === selection) {
@@ -241,7 +253,7 @@ export class WorktreeTerminal {
   private async launch(selection: Selection) {
     const worktreeId = selection.room.id;
     const previous = this.sessions.get(worktreeId);
-    selection.error = "";
+    selection.error = undefined;
     try {
       const opened = await invoke<Opened>("terminal_start", {
         worktreeId, previousId: previous?.id ?? null,
@@ -250,7 +262,7 @@ export class WorktreeTerminal {
       const session = this.accept(worktreeId, opened);
       if (this.selection === selection && selection.verified) this.show(session);
     } catch (error) {
-      if (this.selection?.room.id === worktreeId) this.selection.error = errorText(error);
+      if (this.selection?.room.id === worktreeId) this.selection.error = () => errorText(error);
     } finally {
       this.starts.delete(worktreeId);
       if (this.selection === selection) {
@@ -269,7 +281,7 @@ export class WorktreeTerminal {
     // The last change may not have arrived.
     const { cols, rows } = session.terminal;
     if (cols !== opened.cols || rows !== opened.rows) this.sendSize(session, cols, rows);
-    session.error = "";
+    session.error = undefined;
     this.allowInput(session);
     if (!session.drained) this.scheduleRead(session, 0);
     return session;
@@ -299,7 +311,7 @@ export class WorktreeTerminal {
     terminal.loadAddon(fit);
     const session: Session = {
       ...opened, roomId, terminal, fit, host, reading: false, position: 0, skipped: false, incomplete: false, drained: false, unavailable: false,
-      pending: [], pendingBytes: 0, writing: false, error: "",
+      pending: [], pendingBytes: 0, writing: false,
     };
     this.sessions.set(roomId, session);
     terminal.onResize(({ cols, rows }) => this.sendSize(session, cols, rows));
@@ -369,7 +381,7 @@ export class WorktreeTerminal {
       if (bytes[0] & 1) {
         session.drained = true;
         session.state = "exited";
-        session.error = "";
+        session.error = undefined;
         session.terminal.options.disableStdin = true;
         if (this.visibleSession() === session) this.render();
         this.changed();
@@ -423,14 +435,14 @@ export class WorktreeTerminal {
 
   private report(session: Session, error: unknown) {
     if (this.sessions.get(session.roomId) !== session) return;
-    session.error = errorText(error);
+    session.error = () => errorText(error);
     if (this.visibleSession() === session) this.render();
   }
 
   private queue(session: Session, bytes: Uint8Array) {
     if (session.state !== "running" || session.unavailable || this.sessions.get(session.roomId) !== session) return;
     if (session.pendingBytes + bytes.length > 128 * 1024) {
-      this.report(session, "입력이 너무 큽니다. 나누어 입력해 주세요.");
+      this.report(session, { code: "inputTooLarge" });
       return;
     }
     session.pending.push(bytes);

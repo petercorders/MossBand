@@ -1,5 +1,6 @@
 """Checks on a real macOS build that quitting never ends a session or drops an edit unasked, that a page
-that loads again finds its session, and that taking a project off the list leaves its files alone.
+that loads again finds its session, that taking a project off the list leaves its files alone, and that
+another language, chosen in the menu bar, changes nothing but the words.
 
   python3 scripts/qa/quit_native.py <Mossband.app built with background-window.patch> <new empty folder> [scenario ...]
 
@@ -30,15 +31,24 @@ data.mkdir(parents=True)
     "separate_primary": None,
 }]))
 running = None
+FOLLOWS = ("    *Follow macOS", "    *macOS 언어 따르기")
 
 
-def launch():
+def launch(language="ko", first="이끼", keep=False):
+    """Follows the language given as that of macOS, unless `keep` leaves what an earlier start has chosen.
+    WebKit keeps that choice outside the home folder, for every run of this build on this Mac."""
     global running
+    (home / "menu.txt").unlink(missing_ok=True)
     env = {"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin", "LANG": "ko_KR.UTF-8", "TMPDIR": os.environ["TMPDIR"]}
     with open(root / "app.log", "a") as log:
         # The scenarios kill the app, and macOS would ask at the next start whether to reopen its windows.
-        running = subprocess.Popen([app / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES"], env=env, stdout=log, stderr=log)
-    wait_for("이끼")
+        running = subprocess.Popen([app / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES",
+                                    "-AppleLanguages", f"({language})"], env=env, stdout=log, stderr=log)
+    chosen = next(line for line in menu(seconds=20, chosen=True).splitlines() if "*" in line)
+    if not keep and chosen not in FOLLOWS:
+        choose_language(0)
+        menu(any_of=FOLLOWS)
+    wait_for(first)
 
 
 def call(*args, shot=None):
@@ -153,8 +163,8 @@ def live_session():
     wait_for("Mossband를 종료할까요?")
     call("press-key", "--key", "Escape")
     wait_for(gone=("Mossband를 종료할까요?",))
-    tree = wait_for("Terminal input")
-    call("type-text", "--element-index", element(tree, "Terminal input"), "--text", "ask permission")
+    tree = wait_for("터미널 입력")
+    call("type-text", "--element-index", element(tree, "터미널 입력"), "--text", "ask permission")
     call("press-key", "--key", "Return")
     wait_for("승인")
     dock_quit()
@@ -169,8 +179,8 @@ def live_session():
     while not sessions():
         assert time.time() < end, call("get-app-state")
         time.sleep(.2)
-    tree = wait_for("Terminal input")
-    call("type-text", "--element-index", element(tree, "Terminal input"), "--text", "ask permission")
+    tree = wait_for("터미널 입력")
+    call("type-text", "--element-index", element(tree, "터미널 입력"), "--text", "ask permission")
     call("press-key", "--key", "Return")
     wait_for("승인")
     dock_quit()
@@ -187,8 +197,8 @@ def reloaded_page():
     before = start_session()
 
     def type_line(text):
-        tree = wait_for("Terminal input")
-        call("type-text", "--element-index", element(tree, "Terminal input"), "--text", text)
+        tree = wait_for("터미널 입력")
+        call("type-text", "--element-index", element(tree, "터미널 입력"), "--text", text)
         call("press-key", "--key", "Return")
 
     type_line("written before")
@@ -196,13 +206,13 @@ def reloaded_page():
     wait_for("승인")
     call("get-app-state", shot="reload-before")
     (home / "reload-page").touch()
-    wait_for("이끼", "승인", gone=("Terminal input",))
+    wait_for("이끼", "승인", gone=("터미널 입력",))
     open_panel()
-    wait_for("Terminal input", "프로세스 실행 중")
+    wait_for("터미널 입력", "프로세스 실행 중")
     time.sleep(1)
     call("get-app-state", shot="reload-after")
     type_line("done")
-    wait_for("Terminal input", gone=("승인",))
+    wait_for("터미널 입력", gone=("승인",))
     call("get-app-state", shot="reload-typed")
     assert sessions() == before, "the session was not kept"
     dock_quit()
@@ -232,6 +242,82 @@ def unsaved_file():
     click("button", "변경 버리기", last=True)
     assert exited(), "it stayed open after discarding"
     assert (repo / "readme.txt").read_text() == "fixture\n"
+
+
+def menu(*lines, seconds=8, chosen=False, any_of=()):
+    """The names in the menu bar, once these are among them, or one of `any_of`, or any chosen language."""
+    end = time.time() + seconds
+    while True:
+        names = (home / "menu.txt").read_text() if (home / "menu.txt").exists() else ""
+        found = names.splitlines()
+        if (all(line in found for line in lines) and (not any_of or any(line in found for line in any_of))
+                and (not chosen or "*" in names)):
+            return names
+        assert time.time() < end, (lines, names)
+        time.sleep(.2)
+
+
+def choose_language(place):
+    """0 follows macOS, 2 is Korean and 3 is English. 1 is the line between them."""
+    (home / "press-language").write_text(str(place))
+
+
+def language():
+    """Follows macOS, changes from the menu bar with a session and an unsaved edit, and is kept."""
+    for system, word in (("ja", "Forest office"), ("en-GB", "Forest office"), ("ko", "숲 사무실")):
+        launch(system, word)
+        menu("  Quit Mossband" if system != "ko" else "  Mossband 종료", "    *Follow macOS" if system != "ko" else "    *macOS 언어 따르기")
+        dock_quit()
+        assert exited()
+    launch("en")
+    call("get-app-state", shot="language-en")
+    click("button", "이끼,", "select")
+    click("button", "Open session")
+    click("button", "Start Codex")
+    end = time.time() + 8
+    while not sessions():
+        assert time.time() < end, call("get-app-state")
+        time.sleep(.2)
+    before = sessions()
+    wait_for("Terminal input", "Codex process running")
+    choose_language(2)
+    tree = wait_for("터미널 입력", "Codex 프로세스 실행 중", gone=("Open session", "Codex process running"))
+    names = menu("    *한국어", "    English", "  Mossband 종료", "편집", "  붙여넣기")
+    assert "Paste" not in names and names.count("*") == 1, names
+    call("get-app-state", shot="language-ko")
+    call("type-text", "--element-index", element(tree, "터미널 입력"), "--text", "ask permission")
+    call("press-key", "--key", "Return")
+    wait_for("승인 필요")
+    assert sessions() == before, "the session was not kept"
+    click("button", "파일 편집")
+    click("button", "readme.txt")
+    tree = wait_for("코드 편집기")
+    index = element(tree, "코드 편집기")
+    call("click", "--element-index", index)
+    call("type-text", "--element-index", index, "--text", "draft ")
+    wait_for("수정됨")
+    choose_language(3)
+    wait_for("Code editor", "Edited", "You have unsaved changes.", gone=("수정됨",))
+    menu("    *English", "  Paste")
+    call("get-app-state", shot="language-editor")
+    assert (repo / "readme.txt").read_text() == "fixture\n"
+    dock_quit()
+    click("button", "Discard changes")
+    wait_for("Quit Mossband?", "Quitting ends this session.")
+    call("get-app-state", shot="language-quit")
+    click("button", "End sessions and quit", last=True)
+    assert exited() and not sessions()
+    # Kept over the next start, whatever macOS speaks.
+    launch("ko", "Forest office", keep=True)
+    menu("    *English", "  Quit Mossband")
+    choose_language(0)
+    wait_for("숲 사무실")
+    menu("    *macOS 언어 따르기")
+    choose_language(0)
+    time.sleep(1)
+    menu("    *macOS 언어 따르기")
+    menu_quit()
+    assert exited()
 
 
 def on_disk():
@@ -276,7 +362,7 @@ def unregister():
 
 
 failed = 0
-every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, unregister)}
+every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, language, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
         scenario()

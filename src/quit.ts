@@ -1,4 +1,6 @@
+import { onLanguage } from "./language";
 import { openModal } from "./modal";
+import { t } from "./text";
 
 // A Codex process that quitting would end.
 export interface EndingSession {
@@ -9,17 +11,17 @@ export interface EndingSession {
 
 // Undefined when the sessions could not be read.
 export function describeQuit(sessions: EndingSession[] | undefined) {
-  if (!sessions) return "세션 상태를 확인할 수 없습니다. 종료하면 실행 중인 세션이 모두 끝납니다.\n저장한 파일은 그대로 남습니다.";
-  if (!sessions.length) return "실행 중이던 세션이 모두 끝났습니다. 지금 종료해도 끊기는 세션이 없습니다.";
+  if (!sessions) return `${t.quitUnread}\n${t.quitFilesStay}`;
+  if (!sessions.length) return t.quitNone;
   const unknown = sessions.filter(({ state }) => state === "unknown").length;
   const waiting = sessions.filter((session) => session.state === "running" && session.waiting).length;
   const running = sessions.length - unknown - waiting;
   const parts = [
-    running && `주민 ${running}명의 세션이 실행 중입니다.`,
-    waiting && `주민 ${waiting}명이 답을 기다립니다.`,
-    unknown && `주민 ${unknown}명의 세션은 상태를 확인할 수 없습니다.`,
+    running && t.quitRunning(running),
+    waiting && t.quitWaiting(waiting),
+    unknown && t.quitUnknown(unknown),
   ].filter(Boolean);
-  return `${parts.join(" ")}\n종료하면 세션 ${sessions.length}개가 모두 끝납니다. 저장한 파일은 그대로 남습니다.`;
+  return `${parts.join(" ")}\n${t.quitEnds(sessions.length)} ${t.quitFilesStay}`;
 }
 
 // Asks once before quitting ends a session, and follows the sessions while it asks.
@@ -36,7 +38,9 @@ export class QuitGuard {
     // Refuses when a session is running that is not among these.
     private readonly approve: (ids: number[]) => Promise<boolean>,
     private readonly interval = 1000,
-  ) {}
+  ) {
+    onLanguage(() => { if (this.dialog.open) this.render(); });
+  }
 
   async confirm() {
     if (this.asking) return false;
@@ -110,8 +114,12 @@ export class QuitGuard {
 
   private async follow() {
     this.shown = await this.list().catch(() => undefined);
+    this.render();
+  }
+
+  private render() {
     const text = describeQuit(this.shown);
     if (this.text.textContent !== text) this.text.textContent = text;
-    this.agree.textContent = this.shown?.length === 0 ? "종료" : "세션 끝내고 종료";
+    this.agree.textContent = this.shown?.length === 0 ? t.quitNow : t.quitAgree;
   }
 }

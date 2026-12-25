@@ -9,7 +9,11 @@ import {
 } from "./activity";
 import { Announcer } from "./announce";
 import { AttentionList } from "./attention";
-import { errorText, isSeated, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
+import { onLanguage } from "./language";
+import {
+  branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState,
+  type Snapshot,
+} from "./model";
 import { workSlot } from "./commons";
 import { keepFocus } from "./focus";
 import { Lowered } from "./lowered";
@@ -18,6 +22,7 @@ import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
 import { parseReservations, reserveSeats } from "./seats";
 import { WorktreeTerminal } from "./terminal";
+import { language, t } from "./text";
 import "./style.css";
 
 function element<T extends HTMLElement>(id: string) {
@@ -92,8 +97,10 @@ let fresh = false;
 let creating = false;
 let createBase: Room | undefined;
 let refreshTimer: number | undefined;
-let problem = "";
-let eventMessage = "";
+let problem: Said | undefined;
+let eventMessage: Said | undefined;
+let createMessage: Said | undefined;
+let workspaceState: "checking" | "ready" | "partly" | "failed" = "checking";
 let gridFallback = false;
 let scene: OfficeScene | undefined;
 let editor: import("./editor").WorktreeEditor | undefined;
@@ -187,11 +194,11 @@ if (isTauri()) {
       await getCurrentWindow().destroy();
     } catch {
       await invoke("quit_cancel");
-      eventMessage = "창을 닫지 못했습니다. 다시 종료해 주세요.";
+      eventMessage = () => t.closeFailed;
       renderNotice();
     }
   }).catch(() => {
-    eventMessage = "종료 확인을 준비하지 못했습니다. 실행 중인 세션이 있으면 앱이 닫히지 않습니다.";
+    eventMessage = () => t.closeUnguarded;
     renderNotice();
     window.addEventListener("beforeunload", (event) => {
       if (!editor?.unsaved) return;
@@ -291,15 +298,15 @@ function placeBubble() {
   if (robotTitle.textContent !== section.room.name) {
     robotTitle.textContent = robotTitle.title = section.room.name;
   }
-  setText(robotPlace, `${section.room.project} · ${section.room.branch}`);
+  setText(robotPlace, `${section.room.project} · ${branchName(section.room)}`);
   robotPlace.title = section.room.path;
-  setText(robotStatus, `${section.desk.agent} · ${state.label}`);
+  setText(robotStatus, `${section.desk.agent} · ${t.states[section.desk.state]}`);
   const started = section.desk.state !== "idle";
   const work = describeActivity(activity.activity(section.room.id), section.desk.state);
   robotTask.hidden = !started;
   const waiting = activity.waiting(section.room.id);
   robotTask.toggleAttribute("data-waiting", !!waiting);
-  setText(robotTaskLabel, waiting ? `확인 필요 · ${waitedText(waiting.seconds)}` : "지금 하는 일");
+  setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds)) : t.doingNow);
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : work.text);
   robotTask.title = waiting ? "" : work.hint;
   const again = !!waiting && lowered.returned(section.room.id, waiting);
@@ -308,9 +315,8 @@ function placeBubble() {
   if (!waiting && document.activeElement === robotLower) bubble.focus({ preventScroll: true });
   robotLower.hidden = !waiting;
   robotLower.ariaDisabled = String(!!section.desk.lowered);
-  setText(robotLower, section.desk.lowered ? "잠시 내림" : again ? "계속 내리기" : "10분 내리기");
-  robotLower.title = section.desk.lowered ? "" : again ? "이 대기가 끝날 때까지 손을 내립니다. 확인 필요 목록에는 남습니다."
-    : "10분 동안 손을 내립니다. 확인 필요 목록에는 남습니다.";
+  setText(robotLower, section.desk.lowered ? t.lowered : again ? t.lowerAgain : t.lower);
+  robotLower.title = section.desk.lowered ? "" : again ? t.lowerAgainHint : t.lowerHint;
   robotDot.style.backgroundColor = state.color;
   bubble.hidden = false;
   button.setAttribute("aria-expanded", "true");
@@ -470,26 +476,30 @@ try {
 } catch { /* Storage may be disabled. */ }
 renderStill();
 
-for (const state of Object.values(states)) {
-  const label = document.createElement("span");
-  const dot = document.createElement("i");
-  dot.className = "status-dot";
-  dot.style.backgroundColor = state.color;
-  label.append(dot, state.label);
-  element("legend").append(label);
+function renderLegend() {
+  element("legend").replaceChildren(...Object.entries(states).map(([state, { color }]) => {
+    const label = document.createElement("span");
+    const dot = document.createElement("i");
+    dot.className = "status-dot";
+    dot.style.backgroundColor = color;
+    label.append(dot, t.states[state as SessionState]);
+    return label;
+  }));
 }
 
-function renderNotice() {
-  const message = [
-    problem, eventMessage, ...(snapshot?.warnings ?? []),
-    gridFallback ? "3D를 사용할 수 없어 주민을 목록으로 표시합니다." : "",
-  ].filter(Boolean).join("\n");
-  notice.hidden = !message;
+// The same lines in another language are no news.
+function renderNotice(news = true) {
+  const lines: Said[] = [
+    ...(problem ? [problem] : []), ...(eventMessage ? [eventMessage] : []),
+    ...(snapshot?.warnings ?? []).map((warning) => () => warningText(warning)),
+    ...(gridFallback ? [() => t.no3D] : []),
+  ];
+  notice.hidden = !lines.length;
   const text = element("notice-text");
-  const known = text.textContent!.split("\n");
-  const news = message.split("\n").filter((line) => line && !known.includes(line));
-  setText(text, message);
-  if (news.length) announcer.say(news.join(" "));
+  const known = `\n${text.textContent}\n`;
+  const fresh = lines.filter((line) => !known.includes(`\n${line()}\n`));
+  setText(text, lines.map((line) => line()).join("\n"));
+  if (news && fresh.length) announcer.say(() => fresh.map((line) => line()).join(" "));
   const focused = document.activeElement === noticeProjects;
   noticeProjects.hidden = !snapshot?.projects.some(({ problem }) => problem);
   if (focused && (notice.hidden || noticeProjects.hidden)) focusProjects();
@@ -513,7 +523,7 @@ function renderNavigation() {
 }
 
 function renderMap() {
-  const key = JSON.stringify(sections);
+  const key = JSON.stringify([language, sections]);
   if (key === shown) return;
   shown = key;
   if (gridFallback) {
@@ -561,7 +571,7 @@ function renderWaiting() {
   for (const [id, button] of waitingDesks) {
     if (!buttons.includes(button)) waitingDesks.delete(id);
   }
-  element("waiting-title").textContent = `시작 전 ${idle.length}`;
+  element("waiting-title").textContent = t.notStarted(idle.length);
   waiting.hidden = idle.length === 0;
   if (buttons.length !== waitingList.children.length || buttons.some((button, index) => waitingList.children[index] !== button)) {
     const active = document.activeElement as HTMLElement | null;
@@ -610,16 +620,44 @@ function announceChanges() {
     if (now !== before && announcer.forget(id) && (before === "permission" || before === "question")) told.delete(id);
     const last = told.get(id) ?? 0;
     const wait = activity.waiting(id)?.number ?? last;
-    const news = describeChange(before, now, wait > last);
+    const news = () => describeChange(before, now, wait > last);
     standings.set(id, now);
     if (wait) told.set(id, wait);
     const inPanel = now === "exited" && terminal.showsEnd(id) && !document.querySelector("dialog[open]");
-    if (news && !inPanel) announcer.say(`${name}, ${news}`, id);
+    if (news() && !inPanel) announcer.say(() => `${name}, ${news()}`, id);
   }
 }
 
 function focusProjects() {
   (projectsButton.hidden ? register : projectsButton).focus({ preventScroll: true });
+}
+
+function renderPicker(options: string[][]) {
+  const key = JSON.stringify(options);
+  if (key === picking) return;
+  picker.replaceChildren(...options.map(([id, name]) => new Option(name, id)));
+  picking = key;
+}
+
+function renderConnection() {
+  setText(connection, {
+    checking: t.workspaceChecking, ready: t.workspaceReady, partly: t.workspacePartly, failed: t.workspaceFailed,
+  }[workspaceState]);
+  if (workspaceState !== "checking") connection.dataset.state = workspaceState === "ready" ? "online" : "offline";
+}
+
+function renderCreate() {
+  if (createBase) element("create-base").textContent = t.createBase(createBase.name, branchName(createBase));
+  setText(createError, createMessage?.() ?? "");
+}
+
+// Before the first answer about the workspace, or without one.
+function renderWithoutSnapshot() {
+  element("counts").textContent = t.workspaceReady;
+  renderPicker([["", t.chooseWorktree]]);
+  if (workspaceState !== "failed") return;
+  empty.hidden = false;
+  empty.textContent = t.workspaceNotLoaded;
 }
 
 function renderSnapshot(data: Snapshot) {
@@ -654,29 +692,23 @@ function renderSnapshot(data: Snapshot) {
     room,
     slot,
     desk: {
-      id: room.id, title: room.branch, agent: "Codex", state: room.state, ...condition(room),
+      id: room.id, title: branchName(room), agent: "Codex", state: room.state, ...condition(room),
     },
   }));
   sectionsById = new Map(sections.map((section) => [section.room.id, section]));
   const located = locationId;
   if (!findSection(locationId)) locationId = sections[0]?.room.id;
   const options = sections.map((section) =>
-    [section.room.id, [section.room.project, sectionName(section), section.room.branch].join(" / ")],
+    [section.room.id, [section.room.project, sectionName(section), branchName(section.room)].join(" / ")],
   );
-  const pickerKey = JSON.stringify(options);
-  if (pickerKey !== picking) {
-    picker.replaceChildren(...(options.length
-      ? options.map(([id, name]) => new Option(name, id))
-      : [new Option("워크트리 선택", "")]));
-    picking = pickerKey;
-  }
+  renderPicker(options.length ? options : [["", t.chooseWorktree]]);
   picker.disabled = sections.length === 0;
   const count = data.rooms.reduce((total, room) => total + Number(room.state === "running" || room.state === "unknown"), 0);
-  element("counts").textContent = `프로젝트 ${data.projectCount}개 · 워크트리 ${data.rooms.length}개 · 연결 세션 ${count}개`;
+  element("counts").textContent = t.counts(data.projectCount, data.rooms.length, count);
   // A forest without a project shows what is needed to get one instead.
   setup.show(data.projectCount === 0, () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
   empty.hidden = sections.length > 0 || data.projectCount === 0;
-  empty.textContent = "열 수 있는 Git 워크트리가 없습니다.";
+  empty.textContent = t.noWorktrees;
   renderMap();
   renderAttention();
   // Follow the worktree in view from the waiting row to its new seat.
@@ -709,22 +741,20 @@ async function refreshWorkspace() {
         if (queuedRefresh) continue;
         if (!snapshot) terminal.resume(data.rooms.filter(({ state }) => state === "running" || state === "unknown").map(({ id }) => id));
         snapshot = data;
-        problem = "";
+        problem = undefined;
         const worktreeIds = new Set(data.rooms.map((room) => room.id));
         terminal.verify(worktreeIds);
         editor?.verify(worktreeIds);
-        connection.textContent = data.warnings.length ? "일부 워크트리 확인 필요" : "로컬 워크스페이스";
-        connection.dataset.state = data.warnings.length ? "offline" : "online";
+        workspaceState = data.warnings.length ? "partly" : "ready";
+        renderConnection();
         renderSnapshot(data);
       } catch (error) {
         if (queuedRefresh) continue;
-        problem = `${errorText(error)} 새로고침으로 다시 시도해 주세요.`;
-        connection.textContent = "워크스페이스 확인 실패";
-        connection.dataset.state = "offline";
-        if (!snapshot) {
-          empty.hidden = false;
-          empty.textContent = "로컬 워크스페이스를 불러오지 못했습니다.";
-        }
+        // "No answer" already says to refresh.
+        problem = () => isFault(error) && error.code !== "noAnswer" ? `${errorText(error)} ${t.tryRefresh}` : errorText(error);
+        workspaceState = "failed";
+        renderConnection();
+        if (!snapshot) renderWithoutSnapshot();
       }
     } while (queuedRefresh);
   } finally {
@@ -738,9 +768,9 @@ async function refreshWorkspace() {
 function openCreate(room: Room) {
   if (createDialog.open) return;
   createBase = room;
-  element("create-base").textContent = `${room.name} · ${room.branch}의 현재 HEAD`;
   createName.value = "";
-  createError.textContent = "";
+  createMessage = undefined;
+  renderCreate();
   openModal(createDialog);
   createName.focus();
 }
@@ -766,7 +796,8 @@ createForm.addEventListener("submit", async (event) => {
   if (!worktree || creating) return;
   creating = true;
   createCancel.disabled = createName.disabled = createSubmit.disabled = true;
-  createError.textContent = "새 Git 워크트리 생성 중…";
+  createMessage = () => t.creating;
+  renderCreate();
   // The disabled controls drop the focus, and Escape would not reach the listener above.
   createDialog.focus();
   try {
@@ -782,12 +813,13 @@ createForm.addEventListener("submit", async (event) => {
       warnings: snapshot?.warnings ?? [],
     };
     renderSnapshot(snapshot);
-    eventMessage = `${room.name} 워크트리를 추가했습니다. Codex를 시작하면 일터에 주민이 나타납니다.`;
+    eventMessage = () => t.created(room.name);
     goToRoom(sections.findIndex(({ room: current }) => current.id === room.id), true);
     selectDesk(room.id);
     void update();
   } catch (error) {
-    createError.textContent = errorText(error);
+    createMessage = () => errorText(error);
+    renderCreate();
     void update();
   } finally {
     creating = false;
@@ -800,11 +832,11 @@ async function registerProject(button: HTMLButtonElement) {
   if (register.disabled) return;
   register.disabled = button.disabled = true;
   button.ariaBusy = "true";
-  eventMessage = "";
+  eventMessage = undefined;
   try {
-    if (await invoke<boolean>("project_register")) eventMessage = "Git 프로젝트를 등록했습니다.";
+    if (await invoke<boolean>("project_register")) eventMessage = () => t.registered;
   } catch (error) {
-    eventMessage = errorText(error);
+    eventMessage = () => errorText(error);
   } finally {
     register.disabled = button.disabled = false;
     button.ariaBusy = null;
@@ -857,7 +889,7 @@ next.addEventListener("click", () => {
   if (next.disabled) previous.focus();
 });
 refresh.addEventListener("click", () => {
-  eventMessage = "";
+  eventMessage = undefined;
   fresh = true;
   void update();
 });
@@ -869,6 +901,20 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+function relabel() {
+  renderLegend();
+  renderConnection();
+  renderCreate();
+  if (snapshot) renderSnapshot(snapshot);
+  else renderWithoutSnapshot();
+  renderNotice(false);
+  renderSelection();
+}
+
+onLanguage(relabel);
+renderLegend();
+renderConnection();
+renderWithoutSnapshot();
 renderMap();
 void update();
 if (import.meta.env.VITE_MOSSBAND_PERF) void run();

@@ -1,10 +1,11 @@
-import type { WorkSlot } from "./commons";
+import type { WorkSlot } from "./commons.ts";
+import { t } from "./text.ts";
 
 export const states = {
-  idle: { label: "시작 전", color: "#66615e" },
-  running: { label: "프로세스 실행 중", color: "#307259" },
-  exited: { label: "프로세스 종료", color: "#9b640d" },
-  unknown: { label: "상태 미확인", color: "#a14533" },
+  idle: { color: "#66615e" },
+  running: { color: "#307259" },
+  exited: { color: "#9b640d" },
+  unknown: { color: "#a14533" },
 };
 
 export type SessionState = keyof typeof states;
@@ -29,7 +30,8 @@ export interface Room {
   projectId: string;
   name: string;
   project: string;
-  branch: string;
+  // Null when no branch is checked out.
+  branch: string | null;
   path: string;
   state: SessionState;
 }
@@ -52,22 +54,62 @@ export interface Project {
   name: string;
   path: string;
   // Why its worktrees cannot be shown, and why it cannot be taken off the list now.
-  problem: string | null;
-  blocked: string | null;
+  problem: Fault | null;
+  blocked: Fault | null;
 }
+
+// What went wrong, as src-tauri/src/fault.rs names it.
+export interface Fault {
+  code: keyof typeof t.faults;
+  value?: string;
+  // What Git or the system said.
+  detail?: string;
+  cause?: Fault;
+}
+
+export interface Warning {
+  project: string | null;
+  worktree: string | null;
+  fault: Fault;
+}
+
+// A sentence that stays on the screen is kept as this, and read again when the language changes.
+export type Said = () => string;
 
 export interface Snapshot {
   rooms: Room[];
   projects: Project[];
   projectCount: number;
-  warnings: string[];
+  warnings: Warning[];
 }
 
 export function sectionName({ room }: Section) {
   return room.name;
 }
 
-export function errorText(error: unknown) {
-  return typeof error === "string" && error ? error
-    : error instanceof Error ? error.message : "요청 결과를 확인할 수 없습니다.";
+export function branchName({ branch }: Room) {
+  return branch ?? t.detached;
+}
+
+export function isFault(error: unknown): error is Fault {
+  return typeof error === "object" && error !== null && "code" in error && Object.hasOwn(t.faults, String(error.code));
+}
+
+export function errorText(error: unknown): string {
+  if (!isFault(error)) {
+    const said = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+    return withDetail(t.faults.noAnswer, said);
+  }
+  const sentence = t.faults[error.code] as string | ((value: string) => string);
+  const text = typeof sentence === "string" ? sentence : sentence(error.value ?? "");
+  return withDetail(error.cause ? `${text} ${errorText(error.cause)}` : text, error.detail);
+}
+
+function withDetail(text: string, detail?: string) {
+  return detail ? `${text} ${t.details}: ${detail}` : text;
+}
+
+export function warningText({ project, worktree, fault }: Warning) {
+  const place = [project, worktree].filter(Boolean).join(" / ");
+  return [place, errorText(fault)].filter(Boolean).join(" · ");
 }

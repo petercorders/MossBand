@@ -33,7 +33,7 @@ export async function setupReady() {
 export async function setupMissing() {
   const p = await firstRun();
   const { page } = p;
-  await set(page, { git: { state: "missing" }, codex: { state: "broken", detail: "env: node: No such file or directory" } });
+  await set(page, { git: { state: "missing" }, codex: { state: "broken", detail: { code: "toolFailed", detail: "env: node: No such file or directory" } } });
   await page.click("#setup-check");
   await p.ok("named", p.summary, "Git을 먼저 준비해야 프로젝트를 등록할 수 있습니다.");
   assert((await p.row("git")).includes("없음") && (await p.row("git")).includes("xcode-select --install"));
@@ -146,7 +146,7 @@ export async function setupNarrow() {
   for (const [width, height] of [[720, 560], [1280, 840]]) {
     const p = await firstRun({ viewport: { width, height } });
     const { page } = p;
-    await set(page, { git: { state: "missing" }, codex: { state: "broken", detail: "x".repeat(180) } });
+    await set(page, { git: { state: "missing" }, codex: { state: "broken", detail: { code: "toolFailed", detail: "x".repeat(180) } } });
     await page.click("#setup-check");
     await p.ok("shown", async () => (await p.row("git")).includes("없음"));
     const layout = await page.evaluate(() => {

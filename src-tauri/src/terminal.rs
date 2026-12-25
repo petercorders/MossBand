@@ -1,6 +1,7 @@
 use crate::{
     activity::{Activity, Report},
     attention::Waiting,
+    fault::{Code, Fault},
     output::Output,
     setup,
     workspace::{Workspace, Worktree},
@@ -111,7 +112,7 @@ impl Terminals {
             .count()
     }
 
-    pub fn attach(&mut self, tree: &Worktree) -> Result<Option<Opened>, String> {
+    pub fn attach(&mut self, tree: &Worktree) -> Result<Option<Opened>, Fault> {
         tree.verify()?;
         Ok(self.sessions.get_mut(&tree.id).map(Session::opened))
     }
@@ -123,7 +124,7 @@ impl Terminals {
         previous_id: Option<u32>,
         cols: u16,
         rows: u16,
-    ) -> Result<Opened, String> {
+    ) -> Result<Opened, Fault> {
         // Unregistering holds these terminals too, so the answer stays true until the session is counted.
         workspace.check_registered(&tree)?;
         self.start_with(tree, previous_id, cols, rows, codex_command)
@@ -135,10 +136,10 @@ impl Terminals {
         previous_id: Option<u32>,
         cols: u16,
         rows: u16,
-        command: impl FnOnce(&Path) -> Result<CommandBuilder, String>,
-    ) -> Result<Opened, String> {
+        command: impl FnOnce(&Path) -> Result<CommandBuilder, Fault>,
+    ) -> Result<Opened, Fault> {
         if self.shutting_down {
-            return Err("앱을 종료하는 중입니다.".into());
+            return Err(Code::Quitting.into());
         }
         tree.verify()?;
         if let Some(session) = self.sessions.get_mut(&tree.id) {
@@ -152,12 +153,9 @@ impl Terminals {
                 && tree.same_checkout(&session.tree)
                 && !matches!(session.opened().state, Status::Exited)
         }) {
-            return Err("이 워크트리의 기존 Codex 세션이 이전 경로에 남아 있습니다. 경로를 복원하거나 앱을 종료해 세션을 정리해 주세요.".into());
+            return Err(Code::SessionElsewhere.into());
         }
-        let next_id = self
-            .next_id
-            .checked_add(1)
-            .ok_or("새 터미널 식별자를 만들 수 없습니다.")?;
+        let next_id = self.next_id.checked_add(1).ok_or(Code::Terminal)?;
         let size = grid(cols, rows)?;
         let mut command = command(&tree.path)?;
         let activity = Activity::listen().ok();
@@ -231,7 +229,7 @@ impl Terminals {
         id: u32,
         from: u64,
         hidden: bool,
-    ) -> Result<Response, String> {
+    ) -> Result<Response, Fault> {
         self.packet(worktree_id, id, from, hidden)
             .map(Response::new)
     }
@@ -242,7 +240,7 @@ impl Terminals {
         id: u32,
         from: u64,
         hidden: bool,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, Fault> {
         let session = self.get(worktree_id, id)?;
         let taken = session
             .pty
@@ -263,9 +261,9 @@ impl Terminals {
         Ok(packet)
     }
 
-    pub fn write(&mut self, worktree_id: &str, id: u32, bytes: &[u8]) -> Result<usize, String> {
+    pub fn write(&mut self, worktree_id: &str, id: u32, bytes: &[u8]) -> Result<usize, Fault> {
         if bytes.len() > 8192 {
-            return Err("터미널 입력이 너무 큽니다.".into());
+            return Err(Code::InputTooLarge.into());
         }
         self.get(worktree_id, id)?
             .pty
@@ -279,7 +277,7 @@ impl Terminals {
         id: u32,
         cols: u16,
         rows: u16,
-    ) -> Result<(), String> {
+    ) -> Result<(), Fault> {
         self.get(worktree_id, id)?
             .pty
             .master
@@ -294,12 +292,12 @@ impl Terminals {
         self.sessions.clear();
     }
 
-    fn get(&mut self, worktree_id: &str, id: u32) -> Result<&mut Session, String> {
+    fn get(&mut self, worktree_id: &str, id: u32) -> Result<&mut Session, Fault> {
         let session = self
             .sessions
             .get_mut(worktree_id)
             .filter(|session| session.id == id)
-            .ok_or("이 워크트리에 해당 터미널이 열려 있지 않습니다.")?;
+            .ok_or(Code::SessionGone)?;
         session.tree.verify()?;
         Ok(session)
     }
@@ -311,7 +309,7 @@ pub fn codex_readiness() -> setup::Tool {
     setup::codex(find_codex(&paths), &paths)
 }
 
-fn codex_command(cwd: &Path) -> Result<CommandBuilder, String> {
+fn codex_command(cwd: &Path) -> Result<CommandBuilder, Fault> {
     command_from_paths(cwd, &codex_paths())
 }
 
@@ -333,10 +331,8 @@ fn codex_paths() -> Vec<PathBuf> {
     paths
 }
 
-fn command_from_paths(cwd: &Path, paths: &[PathBuf]) -> Result<CommandBuilder, String> {
-    let executable = find_codex(paths).ok_or(
-        "Codex CLI를 찾을 수 없습니다. Codex CLI를 설치한 뒤 다시 시작 버튼을 눌러 주세요.",
-    )?;
+fn command_from_paths(cwd: &Path, paths: &[PathBuf]) -> Result<CommandBuilder, Fault> {
+    let executable = find_codex(paths).ok_or(Code::CodexMissing)?;
     let mut command = CommandBuilder::new(executable);
     command.arg("--cd");
     command.arg(cwd);
@@ -355,9 +351,9 @@ fn find_codex(paths: &[PathBuf]) -> Option<PathBuf> {
         })
 }
 
-fn grid(cols: u16, rows: u16) -> Result<PtySize, String> {
+fn grid(cols: u16, rows: u16) -> Result<PtySize, Fault> {
     if !(2..=500).contains(&cols) || !(2..=300).contains(&rows) {
-        return Err("터미널 크기가 지원 범위를 벗어났습니다.".into());
+        return Err(terminal_error(format!("{cols}x{rows}")));
     }
     Ok(PtySize {
         cols,
@@ -367,8 +363,8 @@ fn grid(cols: u16, rows: u16) -> Result<PtySize, String> {
     })
 }
 
-fn terminal_error(error: impl std::fmt::Display) -> String {
-    format!("터미널 오류 · {error}")
+fn terminal_error(error: impl std::fmt::Display) -> Fault {
+    Fault::said(Code::Terminal, error)
 }
 
 struct Pty {
@@ -379,12 +375,9 @@ struct Pty {
 }
 
 impl Pty {
-    fn spawn(mut command: CommandBuilder, cwd: &Path, size: PtySize) -> Result<Self, String> {
+    fn spawn(mut command: CommandBuilder, cwd: &Path, size: PtySize) -> Result<Self, Fault> {
         let pair = native_pty_system().openpty(size).map_err(terminal_error)?;
-        let fd = pair
-            .master
-            .as_raw_fd()
-            .ok_or("PTY 핸들을 열 수 없습니다.")?;
+        let fd = pair.master.as_raw_fd().ok_or(Code::Terminal)?;
         // SAFETY: the owned master keeps fd open. fcntl only changes its I/O mode.
         let result = unsafe {
             let flags = libc::fcntl(fd, libc::F_GETFL);
@@ -829,23 +822,23 @@ mod tests {
                 });
             opened.unwrap().id
         };
-        let refused = |reason: &str| {
+        let refused = |reason: Fault| {
             let error = office
                 .unregister(&workspace, &first.project_id, false)
                 .unwrap_err();
-            assert!(error.contains(reason), "{error}");
+            assert_eq!(error, reason);
             assert_eq!(workspace.snapshot(false).unwrap().project_count, 1);
         };
         let one = start(&first.id);
         let two = start(&second.id);
-        refused("세션이 2개");
+        refused(Fault::with(Code::SessionsRunning, 2));
         let end = |room: &str, id| {
             let mut terminals = office.terminal().unwrap();
             terminals.write(room, id, b"\r").unwrap();
             wait_for_packet(&mut terminals, room, id, None);
         };
         end(&second.id, two);
-        refused("세션이 1개");
+        refused(Fault::with(Code::SessionsRunning, 1));
 
         // Not knowing whether it runs is no permission.
         let mut child = {
@@ -853,7 +846,7 @@ mod tests {
             let session = terminals.sessions.get_mut(&first.id).unwrap();
             std::mem::replace(&mut session.pty.child, Box::new(Unreadable))
         };
-        refused("세션이 1개");
+        refused(Fault::with(Code::SessionsRunning, 1));
         let mut terminals = office.terminal().unwrap();
         std::mem::swap(
             &mut terminals.sessions.get_mut(&first.id).unwrap().pty.child,
@@ -864,12 +857,12 @@ mod tests {
         // The session outlives the path its repository had.
         let moved = f.repo.with_file_name("moved");
         std::fs::rename(&f.repo, &moved).unwrap();
-        refused("세션이 1개");
+        refused(Fault::with(Code::SessionsRunning, 1));
         std::fs::rename(&moved, &f.repo).unwrap();
         end(&first.id, one);
 
         *office.unsaved.lock().unwrap() = Some(first.project_id.clone());
-        refused("저장하지 않은 파일");
+        refused(Code::UnsavedFile.into());
         // Another project's file is no reason.
         *office.unsaved.lock().unwrap() = Some("another".into());
         let tree = workspace.resolve(&first.id).unwrap();
@@ -883,7 +876,7 @@ mod tests {
             .terminal()
             .unwrap()
             .start(&workspace, tree, None, 0, 0);
-        assert!(late.err().unwrap().contains("등록을 해제한"));
+        assert_eq!(late.err().unwrap().code, Code::ProjectUnregistered);
     }
 
     #[test]

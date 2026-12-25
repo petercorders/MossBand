@@ -4,7 +4,7 @@ at a time, in a copy of the sources, and expects a named test to fail.
   MOSSBAND_PLAYWRIGHT=... python3 scripts/qa/mutants.py <new empty folder> [check ...]
 
 A line is: check, file, old text, new text, name. In the texts \\n and \\t stand for a newline and a
-tab. Lines that share a check and a name are one change made in several places. The checks are activity and commons (node), rust (cargo, offline) and each module of tests/e2e
+tab. Lines that share a check and a name are one change made in several places. The checks are activity, commons and text (node), rust (cargo, offline) and each module of tests/e2e
 by its name.
 """
 import os, pathlib, sys
@@ -31,7 +31,7 @@ def test(check, folder):
 
 
 def prepare(check, folder):
-    copy(folder, web + (["src-tauri"] if check == "rust" else ["tests"]))
+    copy(folder, web + {"rust": ["src-tauri"], "text": ["src-tauri", "tests"]}.get(check, ["tests"]))
     # The app's build script needs a built window to exist, not a current one.
     if check == "rust":
         (folder / "dist").mkdir()

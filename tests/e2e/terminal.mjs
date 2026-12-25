@@ -55,7 +55,7 @@ export async function terminalOpen() {
 export async function terminalStartRetry() {
   const p = await start();
   const { page } = p;
-  await page.evaluate(() => { fake.startErrors = ["Codex CLI를 찾을 수 없습니다. Codex CLI를 설치한 뒤 다시 시작 버튼을 눌러 주세요."]; });
+  await page.evaluate(() => { fake.startErrors = [{ code: "codexMissing" }]; });
   await p.preview();
   await page.keyboard.press("Enter");
   await p.ok("focus on start", p.focus, "terminal-start");

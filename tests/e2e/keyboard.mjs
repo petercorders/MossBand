@@ -68,10 +68,10 @@ export async function keyboardReadError() {
   await p.ok("ended one sits", () => p.seated(0));
   // Not knowing is not ending.
   assert.equal(await p.seated(3), false);
-  await page.evaluate(() => { fake.readErrors.w3 = "터미널 오류 · 읽지 못했습니다"; });
+  await page.evaluate(() => { fake.readErrors.w3 = { code: "terminal", detail: "read failed" }; });
   await page.locator(".worksite[data-desk=w3]").click();
   await page.click("#robot-open");
-  await p.ok("told", () => page.locator("#terminal-status").textContent(), "터미널 오류 · 읽지 못했습니다");
+  await p.ok("told", () => page.locator("#terminal-status").textContent(), "터미널에 오류가 생겼습니다. 자세히: read failed");
   assert.equal(await p.seated(3), false);
   assert.equal(await page.locator("#terminal-check").isVisible(), true);
 }

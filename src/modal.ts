@@ -1,5 +1,5 @@
-// WebKit leaves some modal dialogs out of the accessibility tree: 9 to 13 of 48 starts, measured by
-// scripts/qa/dialog_tree.py. The page behind is hidden from it as well, so assistive technology finds
+// WebKit leaves some modal dialogs out of the accessibility tree: 6 and 9 of 48 starts in two runs
+// of scripts/qa/dialog_tree.py. The page behind is hidden from it as well, so assistive technology finds
 // an empty window under a dialog that looks right. A role that changes while the dialog is open makes
 // WebKit take the dialog in again. In the same task as the opening that did not help every time, and
 // right after it in one measurement of two, so it waits longer than any opening took.

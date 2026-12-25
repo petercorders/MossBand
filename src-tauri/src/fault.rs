@@ -1,0 +1,106 @@
+//! What went wrong, as a name and the values around it. The sentences are in src/text.ts, in every
+//! language the window speaks, and a test there compares its names with the ones here.
+
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Code {
+    // The app itself.
+    NoAnswer,
+    System,
+    Storage,
+    // Projects and worktrees.
+    WorktreeChanged,
+    WorktreeMissing,
+    WorktreeExists,
+    WorktreeNotCreated,
+    WorktreeNotFound,
+    RepositoryMoved,
+    RepositoryMissing,
+    RepositoryReplaced,
+    RepositoryUnreadable,
+    RepositoryStillThere,
+    ProjectGone,
+    ProjectUnregistered,
+    NotGitFolder,
+    NotTopFolder,
+    NotInList,
+    NotAbsolute,
+    PathUnsupported,
+    BadBranchName,
+    // Git.
+    GitNotRun,
+    GitTimeout,
+    GitUnreadable,
+    GitFailed,
+    GitListTooLarge,
+    // Sessions.
+    TerminalsUnreadable,
+    SessionsRunning,
+    SessionOutOfReach,
+    SessionElsewhere,
+    SessionGone,
+    Quitting,
+    CodexMissing,
+    InputTooLarge,
+    Terminal,
+    // Files.
+    UnsavedFile,
+    FileBlocked,
+    FileChanged,
+    FileMissing,
+    FileTooLarge,
+    NotText,
+    Disk,
+    SaveOverlapped,
+    SaveUnknown,
+    // The first screen.
+    ToolTimeout,
+    ToolFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Fault {
+    pub code: Code,
+    /// A number or path that belongs in the sentence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// What Git or the system said, word for word. It is not translated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    /// Why the thing named by `code` could not be done, when that has a name too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<Box<Fault>>,
+}
+
+impl Fault {
+    pub fn with(code: Code, value: impl std::fmt::Display) -> Self {
+        let mut fault = Self::from(code);
+        fault.value = Some(value.to_string());
+        fault
+    }
+
+    pub fn said(code: Code, detail: impl std::fmt::Display) -> Self {
+        let mut fault = Self::from(code);
+        fault.detail = Some(detail.to_string());
+        fault
+    }
+
+    pub fn because(code: Code, cause: Fault) -> Self {
+        let mut fault = Self::from(code);
+        fault.cause = Some(Box::new(cause));
+        fault
+    }
+}
+
+impl From<Code> for Fault {
+    fn from(code: Code) -> Self {
+        Self {
+            code,
+            value: None,
+            detail: None,
+            cause: None,
+        }
+    }
+}

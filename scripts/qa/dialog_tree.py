@@ -5,7 +5,7 @@
 Every start is a new app with its own home folder and a throwaway repository, four at a time. It opens the
 project list and reads the tree through `orca computer` four times within three seconds. The first reading
 may come before the dialog is in the tree. A tree that is still empty after that is the defect: it stays so.
-Before src/modal.ts about one start in four failed.
+Before src/modal.ts about one start in four failed. Leave the build following the language of macOS: it reads Korean.
 """
 import collections, json, os, pathlib, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -37,7 +37,8 @@ def start(number):
     fixture(folder, "L0")
     env = {"HOME": str(folder / "home"), "PATH": "/usr/bin:/bin", "LANG": "ko_KR.UTF-8", "TMPDIR": os.environ["TMPDIR"]}
     # Every start ends in a kill, and macOS would ask at the next one whether to reopen the windows.
-    running = subprocess.Popen([app / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES"], env=env,
+    running = subprocess.Popen([app / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES",
+                                "-AppleLanguages", "(ko)"], env=env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         # Read while the page still loads, as VoiceOver does when it is on. Read later, the tree is empty less often.

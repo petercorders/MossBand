@@ -8,6 +8,7 @@ import {
 import { departmentColors, siteLength } from "./commons";
 import { Grove } from "./motion";
 import { describeWait } from "./activity";
+import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
 
 // The bridge, shelter and tree line of the first site reach past its own chunk.
@@ -522,11 +523,12 @@ export function updateDeskButton(
 ) {
   const state = states[desk.state];
   // The process and its last answer are separate facts, so a rest never reads as an ended process.
-  const facts = [state.label];
-  if (desk.waiting) facts.push(describeWait(desk.waiting).mark, ...(desk.lowered ? ["잠시 내림"] : []));
-  else if (desk.resting && desk.state === "running") facts.push("응답 완료");
+  const facts = [t.states[desk.state]];
+  if (desk.waiting) facts.push(describeWait(desk.waiting).mark, ...(desk.lowered ? [t.lowered] : []));
+  else if (desk.resting && desk.state === "running") facts.push(t.answered);
   button.title = [room.name, desk.title, desk.agent, ...facts].join(" · ");
-  button.setAttribute("aria-label", `${room.name}, ${desk.title}, ${desk.agent}, ${facts.join(", ")}, ${resident ? "주민" : slot ? "숲 자리" : "워크트리"} 선택`);
+  const select = resident ? t.selectResident : slot ? t.selectSpot : t.selectWorktree;
+  button.setAttribute("aria-label", select([room.name, desk.title, desk.agent, ...facts].join(", ")));
   button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = state.color;
   button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? room.name : facts.join(" · ");
 }

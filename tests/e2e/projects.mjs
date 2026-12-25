@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { open } from "./harness.mjs";
 
 const gone = "저장소가 등록한 경로에 없습니다.";
-const lost = { id: "p1", name: "옛집", path: "/old/옛집", problem: gone, blocked: null };
+const busy = { code: "sessionsRunning", value: "1" };
+const lost = { id: "p1", name: "옛집", path: "/old/옛집", problem: { code: "repositoryMissing" }, blocked: null };
 
 async function start(options = {}) {
   const p = await open({ reducedMotion: "reduce", ...options });
@@ -110,8 +111,8 @@ export async function projectsUnregister() {
 export async function projectsBlocked() {
   const p = await start();
   const { page } = p;
-  const reason = "실행 중인 세션이 1개 있어 등록을 해제할 수 없습니다.";
-  await page.evaluate((reason) => { fake.blocked = reason; }, reason);
+  const reason = "실행 중인 세션이 1개 있어 등록을 해제할 수 없습니다. 세션에서 Codex를 끝내 주세요. 세션을 열 수 없으면 앱을 종료했다가 다시 열어 주세요.";
+  await page.evaluate((reason) => { fake.blocked = reason; }, busy);
   await p.more({ ...lost, problem: null });
   await page.click("#projects");
   await p.ok("listed", () => page.locator("#projects-list li").count(), 2);
@@ -126,7 +127,7 @@ export async function projectsBlocked() {
   await p.ok("allowed", () => page.locator("#unregister-agree").isDisabled(), false);
   // The list turns around under the question, and a session starts in the project it is about.
   await page.focus("#unregister-agree");
-  await page.evaluate((reason) => { fake.more = [{ id: "p2", name: "새집", path: "/new", problem: null, blocked: null }, { ...fake.more[0], blocked: reason }]; }, reason);
+  await page.evaluate((reason) => { fake.more = [{ id: "p2", name: "새집", path: "/new", problem: null, blocked: null }, { ...fake.more[0], blocked: reason }]; }, busy);
   await p.refresh();
   await p.ok("told meanwhile", () => p.text("#unregister-text"), reason);
   assert((await p.text("#unregister-target")).startsWith("옛집"));
@@ -136,7 +137,7 @@ export async function projectsBlocked() {
   await page.evaluate(() => { fake.more[1].blocked = null; });
   await p.refresh();
   await p.ok("allowed again", () => page.locator("#unregister-agree").isDisabled(), false);
-  await page.evaluate((reason) => { fake.unregisterErrors.push(reason); }, reason);
+  await page.evaluate((reason) => { fake.unregisterErrors.push(reason); }, busy);
   await page.click("#unregister-agree");
   await p.ok("refused", () => p.text("#unregister-error"), reason);
   assert.equal(await p.focus(), "unregister-stay");
@@ -227,7 +228,7 @@ export async function projectsReplaced() {
   await p.more(lost);
   await p.ok("warned", () => p.visible("#notice-projects"));
   await page.click("#notice-projects");
-  await page.evaluate(() => { fake.registerErrors.push("Git 작업 폴더를 확인해 주세요."); gate("register"); });
+  await page.evaluate(() => { fake.registerErrors.push({ code: "notGitFolder" }); gate("register"); });
   await page.click("[aria-label='옛집 다시 등록']");
   await page.keyboard.press("Escape");
   await p.ok("closed", () => p.visible("#projects-dialog"), false);

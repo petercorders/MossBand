@@ -5,6 +5,9 @@ import {
   ActivityWatch, describeActivity, describeChange, describeWait, isResting, longestFirst, standing, waitedText,
 } from "../src/activity.ts";
 import { Lowered } from "../src/lowered.ts";
+import { speak } from "../src/text.ts";
+
+speak("ko");
 
 const names = [
   "request", "working", "test", "build", "install", "git", "read", "edit", "command", "plan",

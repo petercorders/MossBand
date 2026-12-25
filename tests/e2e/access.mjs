@@ -292,12 +292,12 @@ export async function accessNews() {
   await page.waitForTimeout(1200);
   assert.deepEqual(await p.said(), before);
   // A warning is read as well, only the new line of it.
-  await page.evaluate(() => { fake.warnings = ["숲 / 옛가지 · 없음"]; });
+  await page.evaluate(() => { fake.warnings = [{ project: "숲", worktree: "옛가지", fault: { code: "worktreeChanged" } }]; });
   await p.refresh();
-  await p.ok("warned", async () => (await p.said()).at(-1), "숲 / 옛가지 · 없음");
-  await page.evaluate(() => { fake.warnings = ["숲 / 옛가지 · 없음", "숲 / 새가지 · 없음"]; });
+  await p.ok("warned", async () => (await p.said()).at(-1), "숲 / 옛가지 · 워크트리 경로나 Git 정보가 변경되었습니다. 새로고침해 주세요.");
+  await page.evaluate(() => { fake.warnings = ["옛가지", "새가지"].map((worktree) => ({ project: "숲", worktree, fault: { code: "worktreeChanged" } })); });
   await p.refresh();
-  await p.ok("warned again", async () => (await p.said()).at(-1), "숲 / 새가지 · 없음");
+  await p.ok("warned again", async () => (await p.said()).at(-1), "숲 / 새가지 · 워크트리 경로나 Git 정보가 변경되었습니다. 새로고침해 주세요.");
   assert((await p.said()).every((one) => !one.endsWith("(hidden)")));
 }
 
@@ -336,8 +336,8 @@ export async function accessEndedInPanel() {
     });
     await p.panel("w0", "이끼");
     if (lost) {
-      await page.evaluate(() => { fake.readErrors.w0 = "읽지 못했습니다"; });
-      await p.ok("stopped", () => page.locator("#terminal-status").textContent(), "읽지 못했습니다");
+      await page.evaluate(() => { fake.readErrors.w0 = { code: "terminal" }; });
+      await p.ok("stopped", () => page.locator("#terminal-status").textContent(), "터미널에 오류가 생겼습니다.");
     }
     await page.evaluate(() => { fake.sessions.w0.state = "exited"; });
     if (!lost) await p.ok("in the panel", () => page.locator("#terminal-status").textContent(), "Codex 프로세스가 종료되었습니다.");
