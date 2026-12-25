@@ -34,20 +34,20 @@
         </div>
       </div>
       <div id="notice" class="notice" hidden>
-        <p id="notice-text" role="status"></p>
+        <p id="notice-text"></p>
         <button id="notice-projects" type="button" hidden>프로젝트 확인</button>
       </div>
       <div id="attention" class="attention" hidden>
         <button id="attention-toggle" type="button" aria-expanded="false" aria-controls="attention-list"></button>
         <ul id="attention-list" aria-label="확인이 필요한 주민" hidden></ul>
       </div>
-      <p id="attention-status" class="visually-hidden" role="status"></p>
+      <div id="announcements" class="visually-hidden" role="log" aria-label="숲 소식"></div>
       <div id="stage" class="stage">
         <div id="map" class="village-map" tabindex="0" role="region" aria-label="숲 지도">
           <div id="map-track">
             <div class="map-view">
               <canvas id="floor" aria-hidden="true"></canvas>
-              <div id="placards" aria-label="숲 자리와 주민"></div>
+              <div id="placards" role="group" aria-label="숲 자리와 주민"></div>
             </div>
           </div>
         </div>
@@ -55,12 +55,12 @@
           <span id="waiting-title"></span>
           <div id="waiting-list"></div>
         </div>
-        <div id="desk-list" class="desk-list" aria-label="숲 자리 목록" hidden></div>
+        <div id="desk-list" class="desk-list" role="group" aria-label="숲 자리 목록" hidden></div>
         <div id="empty" class="empty" role="status" hidden></div>
         <section id="setup" class="setup" aria-labelledby="setup-title" hidden>
           <h3 id="setup-title">시작 전 준비</h3>
           <p id="setup-summary" role="status"></p>
-          <ul>
+          <ul aria-label="필요한 도구">
             <li id="setup-git">
               <p><strong>Git</strong> <span class="setup-label"></span></p>
               <p class="setup-text"></p>
@@ -90,7 +90,7 @@
         </div>
       </div>
       <footer class="floor-footer">
-        <div id="legend" class="legend" aria-label="세션 상태"></div>
+        <div id="legend" class="legend" role="group" aria-label="세션 상태"></div>
         <nav class="map-controls" aria-label="숲 지도 이동">
           <button id="previous" class="icon-button" type="button" aria-label="이전 워크트리">‹</button>
           <span id="map-position" aria-live="polite">0 / 0</span>
@@ -137,7 +137,7 @@
     </dialog>
     <dialog id="projects-dialog" class="projects-dialog" aria-labelledby="projects-title">
       <h2 id="projects-title">프로젝트 관리</h2>
-      <ul id="projects-list"></ul>
+      <ul id="projects-list" aria-label="등록한 프로젝트"></ul>
       <div class="create-actions">
         <p id="projects-status" role="status"></p>
         <button id="projects-close" type="button">닫기</button>

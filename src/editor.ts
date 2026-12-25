@@ -39,7 +39,7 @@ const editorMarkup = `
         <input id="editor-filter" type="search" aria-label="현재 폴더 파일 이름 검색" placeholder="이름 검색" autofocus>
         <p id="editor-list-note" role="status"></p>
       </div>
-      <ul id="editor-list"></ul>
+      <ul id="editor-list" aria-label="폴더 안의 항목"></ul>
     </nav>
     <section class="editor-document" aria-label="파일 편집">
       <div id="editor-alert" class="editor-alert" hidden>
@@ -56,7 +56,8 @@ const editorMarkup = `
   <footer class="editor-footer">
     <p id="editor-status" role="status"></p>
     <button id="editor-check" type="button">디스크 확인</button>
-  </footer>`;
+  </footer>
+  <div class="visually-hidden" role="log" aria-label="숲 소식"></div>`;
 
 function dialog(className: string, label: string, markup: string) {
   const element = document.createElement("dialog");

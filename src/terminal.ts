@@ -104,6 +104,12 @@ export class WorktreeTerminal {
     return this.selection?.room.id;
   }
 
+  // Whether the panel says that this session ended. It may have stopped reading it before.
+  showsEnd(roomId: string) {
+    const session = this.visibleSession();
+    return session?.roomId === roomId && session.state === "exited" && !session.error;
+  }
+
   get projectId() {
     return this.selection?.room.projectId;
   }

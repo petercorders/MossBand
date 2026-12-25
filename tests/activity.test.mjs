@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  ActivityWatch, describeActivity, describeWait, isResting, longestFirst, waitedText,
+  ActivityWatch, describeActivity, describeChange, describeWait, isResting, longestFirst, standing, waitedText,
 } from "../src/activity.ts";
 
 const names = [
@@ -199,4 +199,22 @@ test("who has waited longest comes first, with short fixed words and a readable 
   for (const [seconds, text] of times) assert.equal(waitedText(seconds), text);
   assert.deepEqual(describeWait("permission"), { mark: "승인 필요", reason: "승인을 기다리는 중" });
   assert.deepEqual(describeWait("question"), { mark: "답변 필요", reason: "답변을 기다리는 중" });
+});
+
+test("a change is told once, and going on with the work is no news", () => {
+  assert.equal(standing("running", false), "working");
+  assert.equal(standing("running", true), "answered");
+  assert.equal(standing("running", false, "question"), "question");
+  assert.equal(standing("exited", true), "exited");
+  // From the start only somebody who waits is news.
+  for (const now of ["answered", "working", "exited", "unknown", "idle"]) assert.equal(describeChange(undefined, now), "", now);
+  assert.equal(describeChange(undefined, "permission"), describeWait("permission").reason);
+  assert.equal(describeChange("permission", "permission"), "");
+  assert.equal(describeChange("permission", "permission", true), describeWait("permission").reason);
+  assert.equal(describeChange("permission", "question"), describeWait("question").reason);
+  assert.equal(describeChange("question", "working"), "");
+  assert.equal(describeChange("working", "answered"), "응답을 마치고 대기 중");
+  assert.equal(describeChange("working", "exited"), "프로세스 종료");
+  assert.equal(describeChange("working", "unknown"), "상태 미확인");
+  assert.equal(describeChange("exited", "working"), "");
 });

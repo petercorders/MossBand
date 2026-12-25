@@ -4,11 +4,14 @@ import { OfficeScene, deskButton, updateDeskButton } from "./office";
 import { run } from "./perf";
 import { SetupCard } from "./setup";
 import {
-  ActivityWatch, describeActivity, describeWait, isResting, longestFirst, waitedText, type Condition,
+  ActivityWatch, describeActivity, describeChange, describeWait, isResting, longestFirst, standing, waitedText, type Condition,
+  type Standing,
 } from "./activity";
+import { Announcer } from "./announce";
 import { AttentionList } from "./attention";
 import { errorText, isSeated, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
 import { workSlot } from "./commons";
+import { keepFocus } from "./focus";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
 import { parseReservations, reserveSeats } from "./seats";
@@ -101,6 +104,20 @@ function setText(target: HTMLElement, text: string) {
   if (target.textContent !== text) target.textContent = text;
 }
 
+// Reads out what changes by itself, and catches the focus when that takes the control in focus.
+const announcer = new Announcer(element("announcements"));
+const standings = new Map<string, { now: Standing; seconds: number }>();
+const checkFocus = keepFocus((lost) => {
+  const id = lost.dataset.desk;
+  if (element("terminal-panel").contains(lost)) terminal.focus();
+  // A sign or resident that only left the view is a place on the map.
+  else if (id && findSection(id) && !gridFallback) map.focus({ preventScroll: true });
+  else if (lost === map) restoreDeskFocus(findSection(locationId)?.desk);
+  else if (lost === previous && !next.disabled) next.focus();
+  else if (lost === next && !previous.disabled) previous.focus();
+  else (picker.disabled ? register : picker).focus({ preventScroll: true });
+});
+
 function restoreDeskFocus(desk?: Desk) {
   if (desk && selectedId === desk.id) {
     if (bubble.hidden) {
@@ -162,7 +179,7 @@ const activity = new ActivityWatch(
 );
 
 const attention = new AttentionList(element("attention"), element<HTMLButtonElement>("attention-toggle"),
-  element("attention-list"), element("attention-status"), findResident,
+  element("attention-list"), findResident,
   () => (picker.disabled ? register : picker).focus({ preventScroll: true }),
   // The list and the bubble would share the top of the forest.
   () => clearSelection());
@@ -199,6 +216,7 @@ function clearSelection(restoreFocus = false) {
 }
 
 function renderSelection() {
+  checkFocus();
   placeBubble();
   placeCallers();
 }
@@ -396,7 +414,11 @@ function renderNotice() {
     gridFallback ? "3D를 사용할 수 없어 주민을 목록으로 표시합니다." : "",
   ].filter(Boolean).join("\n");
   notice.hidden = !message;
-  setText(element("notice-text"), message);
+  const text = element("notice-text");
+  const known = text.textContent!.split("\n");
+  const news = message.split("\n").filter((line) => line && !known.includes(line));
+  setText(text, message);
+  if (news.length) announcer.say(news.join(" "));
   const focused = document.activeElement === noticeProjects;
   noticeProjects.hidden = !snapshot?.projects.some(({ problem }) => problem);
   if (focused && (notice.hidden || noticeProjects.hidden)) focusProjects();
@@ -498,6 +520,24 @@ function renderAttention() {
     const waiting = activity.waiting(id);
     return waiting ? [{ id, name, ...waiting }] : [];
   })));
+  announceChanges();
+}
+
+function announceChanges() {
+  for (const { room: { id, name, state }, desk } of sections) {
+    // Without an answer about the session, the next one is compared with the last known. So is that
+    // of a worktree that was missing for a while.
+    if (state === "running" && ["checking", "failed"].includes(activity.activity(id) ?? "")) continue;
+    const before = standings.get(id);
+    const now = standing(state, desk.resting, desk.waiting);
+    // The time starts over when another request follows between two reads.
+    const seconds = activity.waiting(id)?.seconds ?? 0;
+    const news = describeChange(before?.now, now, !!desk.waiting && seconds < (before?.seconds ?? 0));
+    standings.set(id, { now, seconds });
+    if (now !== before?.now) announcer.forget(id);
+    const told = now === "exited" && terminal.showsEnd(id) && !document.querySelector("dialog[open]");
+    if (news && !told) announcer.say(`${name}, ${news}`, id);
+  }
 }
 
 function focusProjects() {
@@ -678,6 +718,7 @@ createForm.addEventListener("submit", async (event) => {
 async function registerProject(button: HTMLButtonElement) {
   if (register.disabled) return;
   register.disabled = button.disabled = true;
+  button.ariaBusy = "true";
   eventMessage = "";
   try {
     if (await invoke<boolean>("project_register")) eventMessage = "Git 프로젝트를 등록했습니다.";
@@ -685,6 +726,7 @@ async function registerProject(button: HTMLButtonElement) {
     eventMessage = errorText(error);
   } finally {
     register.disabled = button.disabled = false;
+    button.ariaBusy = null;
     await update();
     // Disabling dropped the focus. Give it back, or move on when the card is gone.
     if (document.activeElement === document.body) {

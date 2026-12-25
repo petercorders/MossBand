@@ -172,3 +172,27 @@ projects	src/projects.ts	this.tell(!old ? 	this.tell(false ? 	빠진 항목을 �
 projects	src/projects.ts	    else this.report(text);		닫힌 창의 실패를 숨김
 rust	src-tauri/src/workspace.rs	is_ok_and(|(_, id)| id == self.identity)	is_ok_and(|(_, id)| id == self.identity && false)	같은 저장소를 다른 저장소라고 함
 projects	src/projects.ts	    this.report("");		지난 실패가 성공한 뒤에도 남음
+activity	src/activity.ts	  if (now === before && !again) return "";		같은 상태를 거듭 읽음
+activity	src/activity.ts	before === undefined || now === "working"	now === "working"	처음 본 상태를 새 소식으로 읽음
+access	index.html	 id="placards" role="group"	 id="placards"	역할 없는 영역에 이름만 있음
+access	src/editor.ts	<ul id="editor-list" aria-label="폴더 안의 항목">	<ul id="editor-list">	이름 없는 목록
+access	src/main.ts	  checkFocus();\n		사라진 자리와 함께 포커스를 잃음
+access	src/main.ts	  else if (lost === next && !previous.disabled) previous.focus();\n		꺼진 다음 버튼에서 목록으로 튐
+access	src/main.ts	  else if (id && findSection(id) && !gridFallback) map.focus({ preventScroll: true });\n		스크롤로 나간 간판에서 목록으로 튐
+access	src/main.ts	  else if (lost === map) restoreDeskFocus(findSection(locationId)?.desk);\n		3D가 꺼지면 보던 자리를 잃음
+access	src/main.ts	  if (element("terminal-panel").contains(lost)) terminal.focus();\n	  if (element("terminal-panel").contains(lost)) picker.focus();\n	패널 버튼이 사라지며 포커스를 잃음
+access	src/focus.ts	  document.addEventListener("close", later, true);\n		창을 닫은 뒤 꺼진 버튼으로 돌아감
+access	src/focus.ts	document.hasFocus() && usable(held!)) held = undefined;	document.hasFocus() && false) held = undefined;	일부러 떠난 포커스를 다시 끌어옴
+access	src/focus.ts	document.hasFocus() && usable(held!)) held = undefined;	document.hasFocus()) held = undefined;	없어지는 자리를 일부러 떠난 것으로 봄
+access	src/main.ts	["checking", "failed"].includes(	["checking"].includes(	읽기 실패 뒤 같은 대기를 다시 읽음
+access	src/main.ts	    if (news && !told) announcer.say(`${name}, ${news}`, id);		새 대기를 읽지 않음
+access	src/main.ts	  const news = message.split("\n").filter((line) => line && !known.includes(line));	  const news = [message];	경고 전체를 다시 읽음
+access	src/announce.ts	    if (!region) {	    if (false) {	가려진 곳에서 소식을 잃음
+access	src/announce.ts	      for (const [about, text] of late) this.say(text, about);		창이 열린 동안의 소식을 버림
+access	src/announce.ts	open.length ? open.length === 1 && open[0].querySelector("[role=log]") : this.page	this.page	편집기에 가려진 채 읽음
+access	src/main.ts	seconds < (before?.seconds ?? 0)	false	이어진 새 대기를 읽지 않음
+access	src/main.ts	["checking", "failed"].includes(	["failed"].includes(	돌아온 세션의 상태를 다시 읽음
+access	src/main.ts	    if (now !== before?.now) announcer.forget(id);		이미 답한 대기를 창을 닫은 뒤 읽음
+access	src/main.ts	    if (news && !told)	    if (news)	열린 패널의 종료를 두 번 읽음
+access	src/focus.ts	 && held.ariaBusy !== "true"		폴더를 고르는 동안 포커스를 옮김
+access	src/terminal.ts	 && session.state === "exited" && !session.error;	;	읽기를 멈춘 패널의 종료를 알리지 않음

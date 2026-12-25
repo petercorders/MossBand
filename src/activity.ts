@@ -1,4 +1,4 @@
-import type { SessionState, WaitKind } from "./model";
+import { states, type SessionState, type WaitKind } from "./model.ts";
 
 // Every sentence the bubble can show. The app receives only one of these names for a PTY's
 // Codex session, never the request, a command or a path.
@@ -61,6 +61,23 @@ const waits: Record<WaitKind, { mark: string; reason: string }> = {
 };
 
 export const describeWait = (kind: WaitKind) => waits[kind];
+
+// What a resident is to somebody who does not see the forest.
+export type Standing = WaitKind | "answered" | "working" | "exited" | "unknown" | "idle";
+
+export function standing(state: SessionState, resting: boolean, waiting?: WaitKind): Standing {
+  if (state !== "running") return state;
+  return waiting ?? (resting ? "answered" : "working");
+}
+
+// The news in a change, if any. Work that goes on is none, and what was so from the start is none
+// either, unless somebody waits for the user. `again` tells a new wait from the one before it.
+export function describeChange(before: Standing | undefined, now: Standing, again = false) {
+  if (now === before && !again) return "";
+  if (now === "permission" || now === "question") return waits[now].reason;
+  if (before === undefined || now === "working" || now === "idle") return "";
+  return now === "answered" ? sentences.done : states[now].label;
+}
 
 export function waitedText(seconds: number) {
   const minutes = Math.floor(seconds / 60);

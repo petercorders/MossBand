@@ -8,7 +8,6 @@ export async function list() {
   assert.equal(await p.count(), null); await p.page.focus("#room-select");
   await p.wait(3, "permission", 10); await p.wait(11, "question", 7500); await p.wait(2, "permission", 200);
   await p.ok("count", p.count, "확인 필요 3"); assert.equal(await p.focus(), "room-select", "focus was taken");
-  assert.equal(await p.page.locator("#attention-status").textContent(), "확인이 필요한 주민 3명");
   assert.equal(await p.page.locator("#attention-list").isVisible(), false);
   assert.equal((await p.see(3)).mark, "승인 필요"); assert((await p.see(3)).label.includes("프로세스 실행 중, 승인 필요"));
   await p.page.waitForTimeout(400); await p.shot("wave-1-two-wave");
@@ -28,7 +27,6 @@ export async function list() {
   await nothingOpened(p); await p.page.keyboard.press("Enter"); assert.equal(await p.page.locator("#attention-list").isVisible(), true); await p.page.keyboard.press("Escape"); assert.equal(await p.page.locator("#attention-list").isVisible(), false);
   // Everything is answered while the list has focus.
   await p.page.keyboard.press("ArrowDown"); for (const i of [3, 5, 11]) await p.wait(i, null); await p.ok("empty", p.count, null); assert.equal(await p.focus(), "room-select"); assert.equal((await p.see(11)).mark, undefined);
-  assert.equal(await p.page.locator("#attention-status").textContent(), "");
 
 }
 export async function panel() {

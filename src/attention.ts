@@ -24,7 +24,6 @@ export class AttentionList {
     private readonly root: HTMLElement,
     private readonly toggle: HTMLButtonElement,
     private readonly list: HTMLElement,
-    private readonly status: HTMLElement,
     private readonly find: (id: string) => void,
     private readonly leave: () => void,
     private readonly opened: () => void,
@@ -58,7 +57,6 @@ export class AttentionList {
     }
     const label = `확인 필요 ${callers.length}`;
     setText(this.toggle, label);
-    setText(this.status, callers.length ? `확인이 필요한 주민 ${callers.length}명` : "");
     this.root.hidden = !callers.length;
     if (!callers.length) this.setOpen(false);
     if (!active || active === document.activeElement && !this.root.hidden) return;
