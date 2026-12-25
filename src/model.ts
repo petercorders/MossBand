@@ -24,6 +24,7 @@ export interface Desk {
 
 export interface Room {
   id: string;
+  projectId: string;
   name: string;
   project: string;
   branch: string;
@@ -44,8 +45,18 @@ export function isSeated(section: Section): section is SeatedSection {
   return section.slot !== undefined;
 }
 
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  // Why its worktrees cannot be shown, and why it cannot be taken off the list now.
+  problem: string | null;
+  blocked: string | null;
+}
+
 export interface Snapshot {
   rooms: Room[];
+  projects: Project[];
   projectCount: number;
   warnings: string[];
 }

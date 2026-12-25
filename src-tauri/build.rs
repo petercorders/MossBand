@@ -3,6 +3,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "office_snapshot",
             "project_register",
+            "project_unregister",
             "readiness",
             "worktree_create",
             "editor_list",

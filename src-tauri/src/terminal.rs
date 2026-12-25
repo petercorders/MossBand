@@ -2,7 +2,7 @@ use crate::{
     activity::{Activity, Report},
     attention::{Attention, Waiting},
     setup,
-    workspace::Worktree,
+    workspace::{Workspace, Worktree},
 };
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
@@ -89,6 +89,15 @@ impl Terminals {
         })
     }
 
+    /// Sessions of a project that may be running, wherever its worktrees are by now.
+    pub fn live_in(&mut self, project_id: &str) -> usize {
+        self.sessions
+            .values_mut()
+            .filter(|session| session.tree.project_id() == project_id)
+            .filter_map(|session| (!matches!(session.opened().state, Status::Exited)).then_some(()))
+            .count()
+    }
+
     pub fn attach(&mut self, tree: &Worktree) -> Result<Option<Opened>, String> {
         tree.verify()?;
         Ok(self.sessions.get_mut(&tree.id).map(Session::opened))
@@ -96,11 +105,14 @@ impl Terminals {
 
     pub fn start(
         &mut self,
+        workspace: &Workspace,
         tree: Worktree,
         previous_id: Option<u32>,
         cols: u16,
         rows: u16,
     ) -> Result<Opened, String> {
+        // Unregistering holds these terminals too, so the answer stays true until the session is counted.
+        workspace.check_registered(&tree)?;
         self.start_with(tree, previous_id, cols, rows, codex_command)
     }
 
@@ -630,6 +642,84 @@ mod tests {
         assert!(terminals.approve_quit(&[two, three]));
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_project_with_a_live_session_or_unsaved_file_stays_registered() {
+        use crate::{workspace::tests::Fixture, Office};
+
+        let f = Fixture::new(true);
+        let first = f.register();
+        let workspace = f.workspace();
+        let second = workspace.create(&first.id, "second").unwrap();
+        let office = Office::default();
+        let start = |room: &str| {
+            let tree = workspace.resolve(room).unwrap();
+            let opened = office
+                .terminal()
+                .unwrap()
+                .start_with(tree, None, 80, 24, |_| {
+                    let mut command = CommandBuilder::new("/bin/sh");
+                    command.args(["-c", "read -r line"]);
+                    Ok(command)
+                });
+            opened.unwrap().id
+        };
+        let refused = |reason: &str| {
+            let error = office
+                .unregister(&workspace, &first.project_id, false)
+                .unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(workspace.snapshot().unwrap().project_count, 1);
+        };
+        let one = start(&first.id);
+        let two = start(&second.id);
+        refused("세션이 2개");
+        let end = |room: &str, id| {
+            let mut terminals = office.terminal().unwrap();
+            terminals.write(room, id, b"\r").unwrap();
+            wait_for_packet(&mut terminals, room, id, None);
+        };
+        end(&second.id, two);
+        refused("세션이 1개");
+
+        // Not knowing whether it runs is no permission.
+        let mut child = {
+            let mut terminals = office.terminal().unwrap();
+            let session = terminals.sessions.get_mut(&first.id).unwrap();
+            std::mem::replace(&mut session.pty.child, Box::new(Unreadable))
+        };
+        refused("세션이 1개");
+        let mut terminals = office.terminal().unwrap();
+        std::mem::swap(
+            &mut terminals.sessions.get_mut(&first.id).unwrap().pty.child,
+            &mut child,
+        );
+        drop(terminals);
+
+        // The session outlives the path its repository had.
+        let moved = f.repo.with_file_name("moved");
+        std::fs::rename(&f.repo, &moved).unwrap();
+        refused("세션이 1개");
+        std::fs::rename(&moved, &f.repo).unwrap();
+        end(&first.id, one);
+
+        *office.unsaved.lock().unwrap() = Some(first.project_id.clone());
+        refused("저장하지 않은 파일");
+        // Another project's file is no reason.
+        *office.unsaved.lock().unwrap() = Some("another".into());
+        let tree = workspace.resolve(&first.id).unwrap();
+        office
+            .unregister(&workspace, &first.project_id, false)
+            .unwrap();
+        assert_eq!(workspace.snapshot().unwrap().project_count, 0);
+
+        // A start that found its worktree before that. The empty size starts nothing by itself.
+        let late = office
+            .terminal()
+            .unwrap()
+            .start(&workspace, tree, None, 0, 0);
+        assert!(late.err().unwrap().contains("등록을 해제한"));
     }
 
     #[test]

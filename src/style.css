@@ -496,7 +496,7 @@ kbd {
   #terminal-output { margin-bottom: 8px; }
 }
 
-#register, #add-desk, #create-dialog button, #quit-dialog button, .setup button {
+#register, #projects, #notice-projects, #add-desk, #create-dialog button, #quit-dialog button, .projects-dialog button, .setup button {
   min-height: 34px;
   padding: 0 12px;
   border: 1px solid #cbd0c2;
@@ -505,12 +505,14 @@ kbd {
   color: #314d3c;
   font-weight: 650;
 }
-#register:hover:not(:disabled), #add-desk:hover:not(:disabled), #create-dialog button:hover:not(:disabled), #quit-dialog button:hover:not(:disabled), .setup button:hover:not(:disabled) { background: #e7ebde; }
-#add-desk { flex: none; white-space: nowrap; }
+#register:hover:not(:disabled), #projects:hover, #notice-projects:hover, .projects-dialog button:hover:not(:disabled), #add-desk:hover:not(:disabled), #create-dialog button:hover:not(:disabled), #quit-dialog button:hover:not(:disabled), .setup button:hover:not(:disabled) { background: #e7ebde; }
+#register, #projects, #notice-projects, #add-desk, .projects-dialog button { flex: none; white-space: nowrap; }
 #add-desk:disabled { opacity: .55; }
-.notice { white-space: pre-line; max-height: 28%; overflow: auto; overflow-wrap: anywhere; }
+.notice { display: flex; align-items: center; gap: 12px; max-height: 28%; overflow: auto; }
+.notice p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+#notice-projects { min-height: 28px; }
 .terminal-screen { height: 100%; }
-#create-dialog, #quit-dialog {
+#create-dialog, #quit-dialog, .projects-dialog {
   width: min(420px, calc(100vw - 48px));
   padding: 23px;
   border: 1px solid #cbd0c2;
@@ -519,10 +521,10 @@ kbd {
   color: #233a2e;
   box-shadow: 0 22px 55px #14261b55;
 }
-#create-dialog::backdrop, #quit-dialog::backdrop { background: #172b226b; }
-#create-form, #quit-dialog form { display: grid; gap: 10px; }
-#create-form h2, #quit-dialog h2 { margin: 0; font-size: 21px; }
-#create-form p, #quit-dialog p { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
+#create-dialog::backdrop, #quit-dialog::backdrop, .projects-dialog::backdrop { background: #172b226b; }
+#create-form, #quit-dialog form, .projects-dialog[open] { display: grid; gap: 10px; }
+#create-form h2, #quit-dialog h2, .projects-dialog h2 { margin: 0; font-size: 21px; }
+#create-form p, #quit-dialog p, .projects-dialog p { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
 #create-form label { margin-top: 7px; font-size: 13px; font-weight: 650; }
 #create-form input {
   min-height: 36px;
@@ -538,6 +540,18 @@ kbd {
 #quit-dialog #quit-agree { border-color: #a5614b; color: #854431; }
 #quit-dialog #quit-stay { border-color: var(--green); background: var(--green); color: #fffdf4; }
 #quit-dialog #quit-stay:hover { background: #35634d; }
+#projects-dialog { width: min(620px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); grid-template-rows: auto minmax(0, 1fr) auto; }
+#projects-list { display: grid; gap: 8px; margin: 0; padding: 4px; overflow-y: auto; list-style: none; }
+#projects-list li { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid #cbd0c2; border-radius: 8px; }
+#projects-list li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+#projects-list .project-path { color: var(--muted); font-size: 12px; }
+#projects-list .project-problem { color: #854431; font-size: 12px; }
+#projects-dialog #projects-status { flex: 1; min-width: 0; align-self: center; }
+#unregister-dialog p { white-space: pre-line; line-height: 1.5; }
+#unregister-error { color: #854431; }
+#unregister-dialog #unregister-agree { border-color: #a5614b; color: #854431; }
+#unregister-dialog #unregister-stay { border-color: var(--green); background: var(--green); color: #fffdf4; }
+#unregister-dialog #unregister-stay:hover { background: #35634d; }
 @media (max-height: 640px) {
   #waiting-list { padding-block: 4px; scrollbar-width: none; }
 }

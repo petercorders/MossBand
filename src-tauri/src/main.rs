@@ -9,10 +9,7 @@ mod workspace;
 
 use std::{
     collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex, MutexGuard,
-    },
+    sync::{Mutex, MutexGuard},
 };
 use tauri::{
     ipc::Response,
@@ -27,7 +24,8 @@ use workspace::Workspace;
 #[derive(Default)]
 struct Office {
     editor: editor::Editor,
-    unsaved: AtomicBool,
+    /// The project whose file the editor holds with changes that are not on disk.
+    unsaved: Mutex<Option<String>>,
     terminal: Mutex<Terminals>,
 }
 
@@ -112,6 +110,35 @@ impl Office {
             .lock()
             .map_err(|_| "터미널 상태를 읽을 수 없습니다.".into())
     }
+
+    /// Why a project cannot be taken off the list now.
+    fn blocked(&self, terminals: &mut Terminals, project_id: &str) -> Option<String> {
+        let live = terminals.live_in(project_id);
+        if live > 0 {
+            return Some(format!(
+                "실행 중인 세션이 {live}개 있어 등록을 해제할 수 없습니다. 세션에서 Codex를 끝내 주세요. 세션을 열 수 없으면 앱을 종료했다가 다시 열어 주세요."
+            ));
+        }
+        // What cannot be read may hold something to lose.
+        self.unsaved
+            .lock()
+            .map_or(true, |unsaved| unsaved.as_deref() == Some(project_id))
+            .then(|| "저장하지 않은 파일이 있어 등록을 해제할 수 없습니다. 파일 편집기에서 저장하거나 변경을 버려 주세요.".into())
+    }
+
+    /// Counts again at the last moment. No session can start until the list is written.
+    fn unregister(
+        &self,
+        workspace: &Workspace,
+        project_id: &str,
+        broken_only: bool,
+    ) -> Result<(), String> {
+        let mut terminals = self.terminal()?;
+        match self.blocked(&mut terminals, project_id) {
+            Some(reason) => Err(reason),
+            None => workspace.unregister(project_id, broken_only),
+        }
+    }
 }
 
 #[tauri::command]
@@ -122,6 +149,9 @@ async fn office_snapshot(app: tauri::AppHandle) -> Result<workspace::Snapshot, S
         let mut terminals = office.terminal()?;
         for room in &mut snapshot.rooms {
             room.state = terminals.status(&room.id);
+        }
+        for project in &mut snapshot.projects {
+            project.blocked = office.blocked(&mut terminals, &project.id);
         }
         if terminals.has_unavailable_session(&snapshot.rooms) {
             snapshot.warnings.push("경로를 확인할 수 없는 워크트리에 Codex 세션이 남아 있습니다. 앱을 종료하면 세션도 정리됩니다.".into());
@@ -142,8 +172,13 @@ async fn readiness() -> Result<setup::Readiness, String> {
     .await
 }
 
+/// `replacing` is a project whose repository is gone. Choosing its new folder ends its entry, unless
+/// that has a session left or can be read again.
 #[tauri::command]
-async fn project_register(window: tauri::WebviewWindow) -> Result<bool, String> {
+async fn project_register(
+    window: tauri::WebviewWindow,
+    replacing: Option<String>,
+) -> Result<bool, String> {
     blocking(move || {
         let Some(folder) = window
             .dialog()
@@ -156,8 +191,23 @@ async fn project_register(window: tauri::WebviewWindow) -> Result<bool, String> 
             return Ok(false);
         };
         let path = folder.into_path().map_err(|error| error.to_string())?;
-        workspace(window.app_handle())?.register(&path)?;
+        let workspace = workspace(window.app_handle())?;
+        let id = workspace.register(&path)?;
+        if let Some(old) = replacing.filter(|old| *old != id) {
+            // The window shows what is left of it, with the reason.
+            let _ = window.state::<Office>().unregister(&workspace, &old, true);
+        }
         Ok(true)
+    })
+    .await
+}
+
+/// Takes a project off the list. Its repository, worktrees and branches stay as they are.
+#[tauri::command]
+async fn project_unregister(app: tauri::AppHandle, project_id: String) -> Result<(), String> {
+    blocking(move || {
+        app.state::<Office>()
+            .unregister(&workspace(&app)?, &project_id, false)
     })
     .await
 }
@@ -192,10 +242,11 @@ async fn terminal_start(
     rows: u16,
 ) -> Result<Opened, String> {
     blocking(move || {
-        let tree = workspace(&app)?.resolve(&worktree_id)?;
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
         app.state::<Office>()
             .terminal()?
-            .start(tree, previous_id, cols, rows)
+            .start(&workspace, tree, previous_id, cols, rows)
     })
     .await
 }
@@ -250,10 +301,11 @@ fn quit_cancel(office: State<Office>) -> Result<(), String> {
     Ok(())
 }
 
-/// The editor tells whether it holds changes that are not on disk.
+/// The editor tells which project it holds changes of that are not on disk, if any.
 #[tauri::command]
-fn quit_unsaved(office: State<Office>, unsaved: bool) {
-    office.unsaved.store(unsaved, Ordering::Relaxed);
+fn quit_unsaved(office: State<Office>, project_id: Option<String>) -> Result<(), String> {
+    *office.unsaved.lock().map_err(|error| error.to_string())? = project_id;
+    Ok(())
 }
 
 /// Sessions that cannot be read may be running, so they count.
@@ -268,7 +320,12 @@ fn has_sessions(app: &tauri::AppHandle) -> bool {
 #[cfg(target_os = "macos")]
 fn must_ask(app: &tauri::AppHandle) -> bool {
     app.get_webview_window("office").is_some()
-        && (app.state::<Office>().unsaved.load(Ordering::Relaxed) || has_sessions(app))
+        && (app
+            .state::<Office>()
+            .unsaved
+            .lock()
+            .map_or(true, |unsaved| unsaved.is_some())
+            || has_sessions(app))
 }
 
 /// The window asks about unsaved files and live sessions, then closes itself.
@@ -328,12 +385,16 @@ fn main() {
                             && url.origin().ascii_serialization() == "http://127.0.0.1:1420")
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
-                // A page that loads again has no question open and no close under way.
+                // A page that loads again has no question open, no close under way and no file open.
                 .on_page_load(|window, payload| {
                     if payload.event() == PageLoadEvent::Started {
-                        if let Ok(mut terminal) = window.state::<Office>().terminal() {
+                        let office = window.state::<Office>();
+                        if let Ok(mut terminal) = office.terminal() {
                             terminal.cancel_quit();
                         }
+                        if let Ok(mut unsaved) = office.unsaved.lock() {
+                            *unsaved = None;
+                        };
                     }
                 })
                 .build()?;
@@ -344,6 +405,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             office_snapshot,
             project_register,
+            project_unregister,
             readiness,
             worktree_create,
             editor_list,

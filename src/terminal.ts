@@ -104,6 +104,10 @@ export class WorktreeTerminal {
     return this.selection?.room.id;
   }
 
+  get projectId() {
+    return this.selection?.room.projectId;
+  }
+
   focus() {
     if (!this.selection) return;
     this.closeButton.focus({ preventScroll: true });

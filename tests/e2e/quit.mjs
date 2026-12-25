@@ -148,7 +148,7 @@ export async function quitUnsaved() {
   await page.keyboard.type("draft ");
   // The app hears of the change once, so that Quit from the Dock asks too.
   const unsaved = () => page.evaluate(() => fake.unsaved);
-  await p.ok("reported", unsaved, [true]);
+  await p.ok("reported", unsaved, ["p0"]);
   assert.equal(await p.quit(), 1);
   await p.ok("file first", prompt);
   assert.equal(await p.asked(), false);
@@ -176,7 +176,7 @@ export async function quitUnsaved() {
   await p.ok("sessions once more", p.asked);
   const saved = await page.evaluate(() => fake.saved);
   assert.equal(saved.length, 1);
-  assert.deepEqual(await unsaved(), [true, false]);
+  assert.deepEqual(await unsaved(), ["p0", null]);
   assert(saved[0].includes("draft") && saved[0].includes("more"), saved[0]);
   await page.click("#quit-agree");
   await p.ok("closed", p.closed, 1);

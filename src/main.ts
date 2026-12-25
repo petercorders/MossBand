@@ -9,6 +9,7 @@ import {
 import { AttentionList } from "./attention";
 import { errorText, isSeated, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
 import { workSlot } from "./commons";
+import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
 import { parseReservations, reserveSeats } from "./seats";
 import { WorktreeTerminal } from "./terminal";
@@ -31,6 +32,8 @@ const connection = element("connection");
 const notice = element("notice");
 const empty = element("empty");
 const register = element<HTMLButtonElement>("register");
+const projectsButton = element<HTMLButtonElement>("projects");
+const noticeProjects = element<HTMLButtonElement>("notice-projects");
 const bubble = element("robot-bubble");
 const robotTitle = element("robot-title");
 const robotStatus = element("robot-status");
@@ -393,7 +396,10 @@ function renderNotice() {
     gridFallback ? "3D를 사용할 수 없어 주민을 목록으로 표시합니다." : "",
   ].filter(Boolean).join("\n");
   notice.hidden = !message;
-  if (notice.textContent !== message) notice.textContent = message;
+  setText(element("notice-text"), message);
+  const focused = document.activeElement === noticeProjects;
+  noticeProjects.hidden = !snapshot?.projects.some(({ problem }) => problem);
+  if (focused && (notice.hidden || noticeProjects.hidden)) focusProjects();
 }
 
 function renderNavigation() {
@@ -494,7 +500,15 @@ function renderAttention() {
   })));
 }
 
+function focusProjects() {
+  (projectsButton.hidden ? register : projectsButton).focus({ preventScroll: true });
+}
+
 function renderSnapshot(data: Snapshot) {
+  const managing = document.activeElement === projectsButton;
+  projectsButton.hidden = !data.projects.length;
+  if (managing && projectsButton.hidden) register.focus({ preventScroll: true });
+  projects.show(data.projects);
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
   if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
   const wasSeated = !!findSection(locationId)?.slot;
@@ -642,6 +656,7 @@ createForm.addEventListener("submit", async (event) => {
     const existing = snapshot?.rooms ?? [];
     snapshot = {
       rooms: [...existing.filter(({ id }) => id !== room.id), room],
+      projects: snapshot?.projects ?? [],
       projectCount: snapshot?.projectCount ?? 1,
       warnings: snapshot?.warnings ?? [],
     };
@@ -679,6 +694,22 @@ async function registerProject(button: HTMLButtonElement) {
 }
 
 register.addEventListener("click", () => void registerProject(register));
+let projectsOpener = projectsButton;
+const projects = new ProjectList(update, (id) => {
+  if (terminal.projectId === id) terminal.close();
+}, () => {
+  if (projectsOpener.offsetParent && snapshot?.projects.length) projectsOpener.focus({ preventScroll: true });
+  else focusProjects();
+}, (text) => {
+  eventMessage = text;
+  renderNotice();
+});
+for (const button of [projectsButton, noticeProjects]) {
+  button.addEventListener("click", () => {
+    projectsOpener = button;
+    projects.open();
+  });
+}
 const setup = new SetupCard(() => void registerProject(element<HTMLButtonElement>("setup-register")));
 
 function goToRoom(index: number, reveal = false) {

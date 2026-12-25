@@ -195,7 +195,7 @@ export class WorktreeEditor {
     if (this.reported !== this.unsaved) {
       // Quit from the Dock never reaches this window unless the app knows there is something to lose.
       this.reported = this.unsaved;
-      void invoke("quit_unsaved", { unsaved: this.reported }).catch(() => { this.reported = !this.reported; });
+      void invoke("quit_unsaved", { projectId: this.reported ? this.room!.projectId : null }).catch(() => { this.reported = !this.reported; });
     }
     const buffer = this.buffer;
     const held = document.activeElement;

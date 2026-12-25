@@ -63,7 +63,7 @@ export async function open({ first, ...options } = {}) {
       files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
       readErrors: {}, resizes: [], warnings: [], snapshots: 0,
       // The first run: how many projects there are, what Git and Codex answer, and the folder picker.
-      projects: first ? 0 : 1, checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
+      projects: first ? 0 : 1, more: [], problem: null, blocked: null, pickedOther: false, keepsOld: false, registerErrors: [], registers: [], unregisters: [], unregisterErrors: [], checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
       readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" } },
     };
     // Holds the next answers of one command for one worktree until it is released.
@@ -88,7 +88,7 @@ export async function open({ first, ...options } = {}) {
           if (fake.holdEnding) await fake.holdEnding;
           return now;
         }
-        if (cmd === "quit_unsaved") { fake.unsaved.push(args.unsaved); return null; }
+        if (cmd === "quit_unsaved") { fake.unsaved.push(args.projectId); return null; }
         if (cmd === "quit_approve") {
           if (fake.unreadable) throw "lost";
           if (args.ids.length && fake.holdApprove) await fake.holdApprove;
@@ -107,9 +107,26 @@ export async function open({ first, ...options } = {}) {
         if (cmd === "project_register") {
           await fake.held["register"];
           if (fake.pickCancels) return false;
+          if (fake.registerErrors.length) throw fake.registerErrors.shift();
           fake.projects = 1;
           fake.registered++;
+          fake.registers.push(args.replacing ?? null);
+          // The picker chose the moved repository, or one that is new to the list.
+          if (args.replacing === "p0" && !fake.pickedOther) fake.problem = null;
+          fake.more = fake.more.map((one) => one.id === args.replacing && !fake.pickedOther ? { ...one, problem: null } : one);
+          if (fake.pickedOther) {
+            if (!fake.keepsOld) fake.more = fake.more.filter(({ id }) => id !== args.replacing);
+            fake.more.push({ id: "p9", name: "새집", path: "/new", problem: null, blocked: null });
+          }
           return true;
+        }
+        if (cmd === "project_unregister") {
+          fake.unregisters.push(args.projectId);
+          await fake.held["unregister"];
+          if (fake.unregisterErrors.length) throw fake.unregisterErrors.shift();
+          if (args.projectId === "p0") fake.projects = 0;
+          else fake.more = fake.more.filter(({ id }) => id !== args.projectId);
+          return null;
         }
         if (cmd === "editor_list") return { entries: [{ name: "readme.txt", directory: false }], limited: false };
         const version = () => fake.versions[args.worktreeId] ?? "1";
@@ -123,16 +140,22 @@ export async function open({ first, ...options } = {}) {
           fake.files[args.worktreeId] = args.text;
           return fake.versions[args.worktreeId] = String(Number(version()) + 1);
         }
-        const room = (name, i) => ({ id: "w" + i, name, project: "숲", branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
+        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project: "숲", branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
         if (cmd === "office_snapshot") await fake.held["snapshot"];
-        if (cmd === "office_snapshot" && !fake.projects) return { projectCount: 0, warnings: (fake.snapshots++, []), rooms: [] };
-        if (cmd === "office_snapshot") return { projectCount: fake.projects, warnings: (fake.snapshots++, fake.warnings), rooms: [...names.map(room), ...fake.added].map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
+        if (cmd === "office_snapshot") {
+          fake.snapshots++;
+          // `p0` holds the usual worktrees and `more` lists projects without any.
+          const listed = [...(fake.projects ? [{ id: "p0", name: "숲", path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
+          return { projects: structuredClone(listed), projectCount: listed.length,
+            warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => `${name} · ${problem}`)],
+            rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
+        }
         if (cmd === "worktree_create") {
           fake.creates.push({ worktreeId: args.worktreeId, name: args.name });
           await fake.held["create"];
           if (fake.createErrors.length) throw fake.createErrors.shift();
           const id = "w" + (names.length + fake.added.length);
-          const added = { id, name: args.name, project: "숲", branch: args.name, path: "/x/" + args.name, state: "idle" };
+          const added = { id, projectId: "p0", name: args.name, project: "숲", branch: args.name, path: "/x/" + args.name, state: "idle" };
           fake.added.push(added);
           return added;
         }

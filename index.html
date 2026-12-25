@@ -14,6 +14,7 @@
       <div class="connection">
         <span id="connection" role="status">워크스페이스 확인 중</span>
         <button id="register" type="button">프로젝트 등록</button>
+        <button id="projects" type="button" hidden>프로젝트 관리</button>
         <button id="refresh" class="icon-button" type="button" aria-label="워크스페이스 새로고침" title="새로고침">↻</button>
       </div>
     </header>
@@ -32,7 +33,10 @@
           <button id="add-desk" type="button" disabled>숲 자리 추가</button>
         </div>
       </div>
-      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="notice" class="notice" hidden>
+        <p id="notice-text" role="status"></p>
+        <button id="notice-projects" type="button" hidden>프로젝트 확인</button>
+      </div>
       <div id="attention" class="attention" hidden>
         <button id="attention-toggle" type="button" aria-expanded="false" aria-controls="attention-list"></button>
         <ul id="attention-list" aria-label="확인이 필요한 주민" hidden></ul>
@@ -130,6 +134,24 @@
           <button id="create-submit" type="submit">워크트리 만들기</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="projects-dialog" class="projects-dialog" aria-labelledby="projects-title">
+      <h2 id="projects-title">프로젝트 관리</h2>
+      <ul id="projects-list"></ul>
+      <div class="create-actions">
+        <p id="projects-status" role="status"></p>
+        <button id="projects-close" type="button">닫기</button>
+      </div>
+    </dialog>
+    <dialog id="unregister-dialog" class="projects-dialog" role="alertdialog" aria-labelledby="unregister-title" aria-describedby="unregister-target unregister-text">
+      <h2 id="unregister-title">프로젝트 등록을 해제할까요?</h2>
+      <p id="unregister-target"></p>
+      <p id="unregister-text" role="status"></p>
+      <p id="unregister-error" role="status"></p>
+      <div class="create-actions">
+        <button id="unregister-agree" type="button">등록 해제</button>
+        <button id="unregister-stay" type="button">취소</button>
+      </div>
     </dialog>
     <dialog id="quit-dialog" role="alertdialog" aria-labelledby="quit-title" aria-describedby="quit-text">
       <form method="dialog">

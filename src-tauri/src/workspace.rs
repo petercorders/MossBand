@@ -50,12 +50,27 @@ impl Project {
         if directory(&self.git_dir)
             .is_ok_and(|(path, id)| path == self.git_dir && id == self.identity)
         {
-            Ok(())
-        } else {
-            Err(
-                "등록한 Git 저장소 경로가 이동했거나 교체되었습니다. 현재 폴더를 등록해 주세요."
-                    .into(),
-            )
+            return Ok(());
+        }
+        if directory(&self.git_dir).is_ok_and(|(_, id)| id == self.identity) {
+            return Err("저장소의 경로가 바뀌었습니다. 현재 폴더를 다시 등록해 주세요.".into());
+        }
+        Err(match fs::symlink_metadata(&self.git_dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                "저장소가 등록한 경로에 없습니다. 옮겼거나 지웠거나, 저장된 디스크가 연결되지 않았습니다."
+            }
+            Ok(_) => "등록한 경로에 있는 저장소가 등록할 때의 저장소와 다릅니다.",
+            Err(_) => "등록한 경로의 저장소를 읽을 수 없습니다.",
+        }
+        .into())
+    }
+
+    /// The folder the user knows the repository by.
+    fn path(&self) -> &Path {
+        match (&self.separate_primary, self.git_dir.parent()) {
+            (Some(root), _) => root,
+            (None, Some(root)) if self.git_dir.ends_with(".git") => root,
+            _ => &self.git_dir,
         }
     }
 
@@ -187,6 +202,10 @@ impl Worktree {
         Ok(worktree)
     }
 
+    pub fn project_id(&self) -> &str {
+        &self.project.id
+    }
+
     pub fn same_checkout(&self, other: &Self) -> bool {
         self.identity == other.identity
     }
@@ -212,6 +231,7 @@ impl Worktree {
     pub fn room(&self) -> Room {
         Room {
             id: self.id.clone(),
+            project_id: self.project.id.clone(),
             name: label(&self.path),
             project: self.project.name.clone(),
             branch: self.branch.clone(),
@@ -222,8 +242,10 @@ impl Worktree {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Room {
     pub id: String,
+    pub project_id: String,
     pub name: String,
     pub project: String,
     pub branch: String,
@@ -231,10 +253,23 @@ pub struct Room {
     pub state: crate::terminal::Status,
 }
 
+/// A project on Mossband's list, whether or not its repository can still be read.
+#[derive(Serialize)]
+pub struct Registered {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    /// Why its worktrees cannot be shown.
+    pub problem: Option<String>,
+    /// Why it cannot be taken off the list now.
+    pub blocked: Option<String>,
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub rooms: Vec<Room>,
+    pub projects: Vec<Registered>,
     pub project_count: usize,
     pub warnings: Vec<String>,
 }
@@ -256,7 +291,8 @@ impl Workspace {
         }
     }
 
-    pub fn register(&self, selected: &Path) -> Result<(), String> {
+    /// Answers with the id the project has on the list.
+    pub fn register(&self, selected: &Path) -> Result<String, String> {
         let (selected, _) = directory(selected)?;
         let (path, git_dir, admin) = git_paths(&selected)
             .map_err(|error| format!("Git 작업 폴더를 확인해 주세요. {error}"))?;
@@ -289,6 +325,7 @@ impl Workspace {
             .ok_or("선택한 폴더가 이 저장소의 Git 워크트리 목록에 없습니다.")?;
         Worktree::inspect(&project, entry)?;
 
+        let id = project.id.clone();
         let _lock = self.lock("projects.lock")?;
         let mut projects = self.projects()?;
         if let Some(entry) = projects.iter_mut().find(|entry| entry.id == project.id) {
@@ -296,20 +333,49 @@ impl Workspace {
                 && entry.git_dir == project.git_dir
                 && entry.separate_primary.is_some()
             {
-                return Ok(());
+                return Ok(id);
             }
             if entry.git_dir == project.git_dir
                 && entry.name == project.name
                 && entry.separate_primary == project.separate_primary
             {
-                return Ok(());
+                return Ok(id);
             }
             *entry = project;
         } else {
             projects.push(project);
         }
+        self.store(&projects)?;
+        Ok(id)
+    }
+
+    /// Takes a project off Mossband's list and touches nothing else on disk. `broken_only` keeps one
+    /// whose repository is where it was registered.
+    pub fn unregister(&self, id: &str, broken_only: bool) -> Result<(), String> {
+        let _lock = self.lock("projects.lock")?;
+        let mut projects = self.projects()?;
+        let index = projects
+            .iter()
+            .position(|project| project.id == id)
+            .ok_or("이미 목록에 없는 프로젝트입니다.")?;
+        if broken_only && projects[index].verify().is_ok() {
+            return Err("저장소가 등록한 경로에 있습니다.".into());
+        }
+        projects.remove(index);
+        self.store(&projects)
+    }
+
+    /// A worktree found before its project was taken off the list must not get a session after it.
+    pub fn check_registered(&self, tree: &Worktree) -> Result<(), String> {
+        if self.projects()?.iter().any(|one| one.id == tree.project.id) {
+            return Ok(());
+        }
+        Err("등록을 해제한 프로젝트입니다. 다시 등록한 뒤 시작해 주세요.".into())
+    }
+
+    fn store(&self, projects: &[Project]) -> Result<(), String> {
         let mut file = tempfile::NamedTempFile::new_in(&self.data).map_err(storage_error)?;
-        let json = serde_json::to_vec_pretty(&projects).map_err(storage_error)?;
+        let json = serde_json::to_vec_pretty(projects).map_err(storage_error)?;
         file.write_all(&json).map_err(storage_error)?;
         file.as_file().sync_all().map_err(storage_error)?;
         file.persist(self.data.join("projects.json"))
@@ -338,12 +404,27 @@ impl Workspace {
             ..Snapshot::default()
         };
         for project in projects {
-            match project.worktrees() {
+            let listed = project.worktrees();
+            snapshot.projects.push(Registered {
+                id: project.id.clone(),
+                name: project.name.clone(),
+                path: project.path().to_owned(),
+                problem: listed.as_ref().err().cloned(),
+                blocked: None,
+            });
+            match listed {
                 Ok(entries) => {
                     for entry in entries {
                         let name = label(&entry.path);
+                        let missing = matches!(fs::symlink_metadata(&entry.path),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound);
                         match Worktree::inspect(&project, entry) {
                             Ok(tree) => snapshot.rooms.push(tree.room()),
+                            // Only Git forgets a worktree, and Mossband does not make it.
+                            Err(_) if missing => snapshot.warnings.push(format!(
+                                "{} / {name} · 워크트리 폴더가 없습니다. 지웠으면 터미널의 저장소에서 git worktree prune, 옮겼으면 git worktree repair <새 경로>를 실행해 주세요. 잠근 워크트리는 git worktree unlock이 먼저 필요합니다.",
+                                project.name
+                            )),
                             Err(error) => snapshot
                                 .warnings
                                 .push(format!("{} / {name} · {error}", project.name)),
@@ -816,5 +897,146 @@ pub mod tests {
         assert!(workspace.resolve(&main.id).is_err());
         workspace.register(&f.repo).unwrap();
         assert_ne!(workspace.snapshot().unwrap().rooms[0].id, main.id);
+    }
+
+    /// Every file and folder below `dir` with what a change to it would show.
+    fn on_disk(dir: &Path) -> Vec<(PathBuf, u64, i64, i64, u32, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut left = vec![dir.to_owned()];
+        while let Some(path) = left.pop() {
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let bytes = if metadata.is_file() {
+                fs::read(&path).unwrap()
+            } else {
+                Vec::new()
+            };
+            if metadata.is_dir() {
+                left.extend(fs::read_dir(&path).unwrap().map(|one| one.unwrap().path()));
+            }
+            found.push((
+                path,
+                metadata.ino(),
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+                metadata.mode(),
+                bytes,
+            ));
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn unregistering_changes_only_the_list() {
+        let f = Fixture::new(true);
+        let main = f.register();
+        let workspace = f.workspace();
+        // One worktree of Mossband's own and one of the user's, with work that is not committed.
+        let own = workspace.create(&main.id, "feature").unwrap();
+        fs::write(own.path.join("draft.txt"), "draft\n").unwrap();
+        let linked = f.repo.with_file_name("linked");
+        fixture_git(
+            &f.repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "side",
+                "--",
+                linked.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let other = f.repo.with_file_name("other");
+        fs::create_dir(&other).unwrap();
+        fixture_git(&other, &["init", "-q", "-b", "main", "--template="]);
+        Fixture::commit(&other);
+        let other_id = workspace.register(&other).unwrap();
+
+        let tree = workspace.resolve(&own.id).unwrap();
+        let worktrees = f.data.join("worktrees");
+        let state = || [&f.repo, &linked, &other, &worktrees].map(|dir| on_disk(dir));
+        let before = state();
+        assert!(workspace.unregister(&main.project_id, true).is_err());
+        assert_eq!(workspace.snapshot().unwrap().project_count, 2);
+        workspace.unregister(&main.project_id, false).unwrap();
+        assert!(before == state(), "a file on disk changed");
+
+        let snapshot = workspace.snapshot().unwrap();
+        assert_eq!(snapshot.project_count, 1);
+        assert_eq!(snapshot.projects[0].id, other_id);
+        assert!(snapshot.warnings.is_empty());
+        assert!(snapshot
+            .rooms
+            .iter()
+            .all(|room| room.project_id == other_id));
+        assert!(workspace.resolve(&own.id).is_err());
+        assert!(workspace.check_registered(&tree).is_err());
+        // Asking twice removes nothing else.
+        assert!(workspace.unregister(&main.project_id, false).is_err());
+        assert_eq!(workspace.snapshot().unwrap().project_count, 1);
+
+        // Registering again brings every worktree back as it was.
+        assert_eq!(workspace.register(&f.repo).unwrap(), main.project_id);
+        assert!(workspace.check_registered(&tree).is_ok());
+        assert!(workspace.resolve(&own.id).is_ok());
+        assert_eq!(workspace.snapshot().unwrap().rooms.len(), 4);
+        assert!(before == state(), "a file on disk changed");
+    }
+
+    #[test]
+    fn a_moved_deleted_or_replaced_repository_says_why_and_can_be_ended() {
+        let f = Fixture::new(true);
+        let main = f.register();
+        let workspace = f.workspace();
+        let problem = || workspace.snapshot().unwrap().projects[0].problem.clone();
+        assert_eq!(problem(), None);
+
+        // A deleted worktree says how Git forgets it. The project itself is fine.
+        let gone = workspace.create(&main.id, "gone").unwrap();
+        fs::remove_dir_all(&gone.path).unwrap();
+        let warnings = workspace.snapshot().unwrap().warnings;
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("git worktree prune"));
+        assert_eq!(problem(), None);
+        fixture_git(&f.repo, &["worktree", "prune"]);
+        assert!(workspace.snapshot().unwrap().warnings.is_empty());
+
+        // Moved: registering the new place ends the warning, under the same id.
+        let moved = f.repo.with_file_name("moved");
+        fs::rename(&f.repo, &moved).unwrap();
+        assert!(problem().unwrap().contains("등록한 경로에 없습니다"));
+        assert_eq!(workspace.snapshot().unwrap().projects[0].path, f.repo);
+        assert_eq!(workspace.register(&moved).unwrap(), main.project_id);
+        let snapshot = workspace.snapshot().unwrap();
+        assert_eq!((snapshot.project_count, snapshot.warnings.len()), (1, 0));
+        assert_eq!(snapshot.projects[0].path, moved);
+
+        // The same repository, reached by a link from its registered path.
+        let beside = moved.with_file_name("beside");
+        fs::rename(&moved, &beside).unwrap();
+        std::os::unix::fs::symlink(&beside, &moved).unwrap();
+        assert!(problem().unwrap().contains("경로가 바뀌었습니다"));
+        fs::remove_file(&moved).unwrap();
+        fs::rename(&beside, &moved).unwrap();
+        assert_eq!(problem(), None);
+
+        // Replaced: another repository is there now, so the old entry stays until it is removed.
+        fs::rename(moved.join(".git"), moved.join("old-git")).unwrap();
+        fixture_git(&moved, &["init", "-q", "-b", "main", "--template="]);
+        assert!(problem().unwrap().contains("다릅니다"));
+        assert_ne!(workspace.register(&moved).unwrap(), main.project_id);
+        assert_eq!(workspace.snapshot().unwrap().project_count, 2);
+        workspace.unregister(&main.project_id, true).unwrap();
+        let snapshot = workspace.snapshot().unwrap();
+        assert_eq!((snapshot.project_count, snapshot.warnings.len()), (1, 0));
+
+        // Deleted: only taking it off the list ends the warning.
+        fs::remove_dir_all(&moved).unwrap();
+        let id = workspace.snapshot().unwrap().projects[0].id.clone();
+        assert!(problem().unwrap().contains("등록한 경로에 없습니다"));
+        workspace.unregister(&id, false).unwrap();
+        let snapshot = workspace.snapshot().unwrap();
+        assert_eq!((snapshot.project_count, snapshot.warnings.len()), (0, 0));
     }
 }

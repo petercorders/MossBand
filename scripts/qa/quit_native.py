@@ -1,4 +1,5 @@
-"""Checks on a real macOS build that quitting never ends a session or drops an edit unasked.
+"""Checks on a real macOS build that quitting never ends a session or drops an edit unasked, and that
+taking a project off the list leaves its files alone.
 
   python3 scripts/qa/quit_native.py <Mossband.app built with background-window.patch> <new empty folder> [scenario ...]
 
@@ -202,8 +203,49 @@ def unsaved_file():
     assert (repo / "readme.txt").read_text() == "fixture\n"
 
 
+def on_disk():
+    return {str(path): (path.lstat().st_mtime_ns, path.lstat().st_ino, path.is_file() and path.read_bytes())
+            for path in [repo, *repo.rglob("*")]}
+
+
+def unregister():
+    """Last: the project is off the list afterwards."""
+    launch()
+    before = start_session()
+    click("button", "프로젝트 관리")
+    click("button", "이끼 등록 해제")
+    wait_for("실행 중인 세션이 1개 있어")
+    call("get-app-state", shot="unregister-blocked")
+    click("button", "취소")
+    for pid in before:
+        os.kill(pid, signal.SIGKILL)
+    click("button", "이끼 등록 해제")
+    wait_for("Mossband 목록에서만 뺍니다", gone=("실행 중인 세션이 1개",))
+    click("button", "취소")
+    click("button", "닫기")
+    # Moved away: the warning says so and leads to the same place.
+    away = repo.with_name("옮긴 이끼")
+    files = on_disk()
+    repo.rename(away)
+    click("button", "프로젝트 확인")
+    wait_for("이끼 다시 등록", "저장소가 등록한 경로에 없습니다")
+    call("get-app-state", shot="unregister-moved")
+    away.rename(repo)
+    click("button", "이끼 등록 해제")
+    wait_for("Mossband 목록에서만 뺍니다")
+    tree = wait_for("취소")
+    lines = [line for line in tree.splitlines() if "button" in line and "등록 해제" in line and "이끼" not in line]
+    call("click", "--element-index", re.match(r"\s*(\d+)", lines[-1])[1])
+    wait_for("시작 전 준비", gone=("프로젝트 확인",))
+    call("get-app-state", shot="unregister-done")
+    assert json.loads((data / "projects.json").read_text()) == []
+    assert on_disk() == files, "a file of the repository changed"
+    dock_quit()
+    assert exited()
+
+
 failed = 0
-every = {one.__name__: one for one in (nothing_running, live_session, unsaved_file)}
+every = {one.__name__: one for one in (nothing_running, live_session, unsaved_file, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
         scenario()
