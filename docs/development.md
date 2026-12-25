@@ -1,0 +1,50 @@
+# 개발과 macOS 빌드
+
+[README](readme/README.ko.md) · [사용 안내](guide.md)
+
+명령은 모두 저장소의 최상위 폴더에서 실행합니다.
+
+Node.js, Rust 및 macOS Command Line Tools가 필요합니다.
+
+```sh
+npm ci
+npm run tauri dev
+npm run tauri build -- --bundles app
+```
+
+빌드 결과는 `src-tauri/target/release/bundle/macos/Mossband.app`에 있습니다.
+
+```sh
+npm run typecheck
+node --test tests/*.test.mjs
+npm run build
+cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo check --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
+
+화면 시험은 빌드한 화면을 가짜 백엔드와 함께 Chromium에서 돌립니다. `playwright-core`는 의존성에 넣지 않았으므로 설치된 폴더를 알려 줍니다. 그 버전이 찾는 Chromium이 설치되어 있지 않거나 다른 브라우저를 쓰려면 `MOSSBAND_CHROMIUM`에 실행 파일을 지정합니다.
+
+```sh
+npm run build
+MOSSBAND_PLAYWRIGHT=<node_modules/playwright-core가 있는 폴더> node tests/e2e/run.mjs
+MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/quit_mutants.py "$(mktemp -d)"
+MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
+```
+
+뒤의 두 명령은 옛 동작이나 고장 난 동작을 복사본에 되살리고, 시험이 실패하는지 확인합니다. `mutants.py`에 넣는 변경은 `scripts/qa/mutants.tsv`에 있습니다. Rust 시험도 돌리므로 의존성을 미리 받아 두어야 합니다.
+
+`python3 scripts/qa/model_requests.py`는 같은 조작에서 일반 터미널의 Codex와 Mossband의 Codex가 보낸 모델 요청 수를 가짜 모델로 셉니다. 설치된 Codex CLI를 임시 홈에서 실행합니다. 쓰는 법은 파일 첫머리에 있고, 잰 값은 [mossband-model-requests.md](mossband-model-requests.md)에 있습니다.
+
+실제 Codex CLI를 모델과 계정 없이 시험할 때는 `python3 scripts/qa/fake_model.py <로그 파일>`이 이 기기 안에서만 응답하는 가짜 모델을 엽니다. 쓰는 법은 파일 첫머리에 있습니다.
+
+종료 확인은 실제 macOS 앱에서도 시험합니다. 저장소를 다른 폴더에 복사해 `scripts/qa/background-window.patch`를 적용하고 빌드하면, 앞으로 나오지 않는 시험용 앱(`local.agentoffice.qa`)이 됩니다. 이 시험은 `orca computer`를 쓰고, 별도 홈 폴더와 가짜 Codex(`scripts/qa/codex`)로만 돕니다.
+
+```sh
+patch -p1 < scripts/qa/background-window.patch && npx tauri build --bundles app
+python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
+```
+
+성능 기준값은 실제 macOS 앱에서 잽니다. `scripts/qa/perf_build.sh <빈 폴더>`가 작업 트리를 복사해 뒤에 머무는 측정용 앱을 만들고, `python3 scripts/qa/perf_native.py <빌드 폴더> <빈 결과 폴더>`가 L0·L4·L12를 번갈아 3회씩(약 30분) 재서 회차별 JSON과 `table.txt`를 남깁니다. 별도 홈 폴더와 가짜 Codex(`scripts/qa/perf-codex`)만 쓰며, 값을 기록할 뿐 목표 통과를 판정하지 않습니다. CPU·메모리는 앱과 WebKit 프로세스 합계이고 WindowServer는 빠집니다. 지금까지의 값과 조건은 [mossband-performance-baseline.md](mossband-performance-baseline.md)에 있습니다.
+
+Rust 테스트는 임시 Git 저장소와 가짜 Codex 실행 파일을 사용합니다. 등록 복원, 워크트리 생성 충돌·재시도, 경로 교체, PTY 입출력·크기 조절 및 동시 실행을 검증합니다.

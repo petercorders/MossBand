@@ -559,9 +559,9 @@ D1·D2·D3 ─→ M-11 ─→ M-12 ─→ 베타 후보
 
 ## 16. 근거
 
-- 제품 동작: [README.md](../README.md), `336238c`의 소스와 시험
+- 제품 동작: [사용 안내](guide.md), `336238c`의 소스와 시험
 - 기존 검증: `src-tauri/target/qa/wave-report.md`와 같은 폴더의 화면(로컬 전용, Git 제외), `/private/tmp/mossband-forest.OwLhj7/report.md`, `/private/tmp/mossband-commons.EVggsO/report.md`, `/private/tmp/mossband-forest-work.TI2Bve/verification.md`(임시 폴더)
-- Codex: 설치된 `codex-cli 0.180.0`의 도움말과 기능 목록, [hook](https://learn.chatgpt.com/docs/hooks), [명령](https://learn.chatgpt.com/docs/developer-commands?surface=cli), [변경 기록](https://learn.chatgpt.com/docs/changelog). README의 `developers.openai.com` 주소는 이 주소로 넘어간다. 세 문서는 일부를 요약으로 읽었으므로 구현 전에 원문을 다시 확인한다.
+- Codex: 설치된 `codex-cli 0.180.0`의 도움말과 기능 목록, [hook](https://learn.chatgpt.com/docs/hooks), [명령](https://learn.chatgpt.com/docs/developer-commands?surface=cli), [변경 기록](https://learn.chatgpt.com/docs/changelog). [사용 안내](guide.md)의 `developers.openai.com` 주소는 이 주소로 넘어간다. 세 문서는 일부를 요약으로 읽었으므로 구현 전에 원문을 다시 확인한다.
 - 배포: 11절의 Tauri와 Apple 문서
 - Agent Teams와 Claude 비용: [인계서 1절](mossband-agent-teams-handoff.md#1-agent-teams-현재-사실)과 [8절](mossband-agent-teams-handoff.md#8-토큰과-비용-관리)에 정리
 
