@@ -42,14 +42,15 @@ export function alone(scenario) {
 }
 
 // `first` opens a forest with no project yet, as on the first run. `sessions` were there before the page.
-export async function open({ first, sessions, ...options } = {}) {
+// With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
+export async function open({ first, sessions, slow, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, first, sessions]) => {
+  await page.addInitScript(([names, first, sessions, slow]) => {
     const fake = window.fake = {
       calls: 0, fail: false, states: names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null), waited: 0,
       log: [], hold: null,
@@ -68,6 +69,7 @@ export async function open({ first, sessions, ...options } = {}) {
     };
     // Holds the next answers of one command for one worktree until it is released.
     window.gate = (name) => { fake.held[name] = new Promise((ok) => { fake.release[name] = () => { delete fake.held[name]; ok(); }; }); };
+    if (slow) gate("first");
     window.hiddenNow = false;
     Object.defineProperty(document, "hidden", { get: () => window.hiddenNow });
     document.hasFocus = () => true;
@@ -177,6 +179,7 @@ export async function open({ first, sessions, ...options } = {}) {
         if (cmd === "terminal_attach") {
           // The answer is what was true when the request arrived, however late it leaves.
           const answer = session ? opened(session) : fake.attach;
+          if (!fake.found) await fake.held["first"];
           await fake.held["attach " + id];
           return answer;
         }
@@ -209,12 +212,14 @@ export async function open({ first, sessions, ...options } = {}) {
           const begin = Math.max(args.from, one.start ?? 0);
           // Where output is missing, output.rs ends whatever sequence the terminal was in.
           const cut = begin > args.from;
-          const data = [...cut ? [0x18, 0x1b, 0x5b, 0x6d] : [], ...one.out.slice(begin)];
+          // `packet` makes one answer as small as output.rs makes it for much output.
+          const next = Math.min(one.out.length, begin + (fake.packet ?? Infinity));
+          const data = [...cut ? [0x18, 0x1b, 0x5b, 0x6d] : [], ...one.out.slice(begin, next)];
           const packet = new Uint8Array(9 + data.length);
           packet[0] = (one.state === "exited" && !data.length ? 1 : 0) | (begin > Math.max(args.from, one.sent ?? 0) ? 2 : 0) | (cut ? 4 : 0);
-          new DataView(packet.buffer).setBigUint64(1, BigInt(one.out.length), true);
+          new DataView(packet.buffer).setBigUint64(1, BigInt(next), true);
           packet.set(data, 9);
-          one.sent = Math.max(one.sent ?? 0, one.out.length);
+          one.sent = Math.max(one.sent ?? 0, next);
           await fake.held["read " + id];
           return packet.buffer;
         }
@@ -234,7 +239,7 @@ export async function open({ first, sessions, ...options } = {}) {
         return null;
       },
     };
-  }, [names, !!first, sessions]);
+  }, [names, !!first, sessions, slow]);
   await page.goto(url);
   await page.waitForSelector(first ? "#setup:not([hidden])" : ".resident:not([hidden])", { state: "attached" });
   await page.evaluate(() => { fake.found = true; });

@@ -266,6 +266,9 @@ export class WorktreeTerminal {
     const session = previous?.id === opened.id ? previous : this.newSession(roomId, opened);
     if (!session.drained) session.state = opened.state;
     session.unavailable = false;
+    // The last change may not have arrived.
+    const { cols, rows } = session.terminal;
+    if (cols !== opened.cols || rows !== opened.rows) this.sendSize(session, cols, rows);
     session.error = "";
     this.allowInput(session);
     if (!session.drained) this.scheduleRead(session, 0);
@@ -299,15 +302,17 @@ export class WorktreeTerminal {
       pending: [], pendingBytes: 0, writing: false, error: "",
     };
     this.sessions.set(roomId, session);
-    terminal.onResize(({ cols, rows }) => {
-      if (session.state !== "running" || session.unavailable) return;
-      void invoke("terminal_resize", { id: session.id, worktreeId: roomId, cols, rows }).catch((error: unknown) => {
-        this.report(session, error);
-      });
-    });
+    terminal.onResize(({ cols, rows }) => this.sendSize(session, cols, rows));
     terminal.onData((data) => this.queue(session, new TextEncoder().encode(data)));
     terminal.onBinary((data) => this.queue(session, Uint8Array.from(data, (byte) => byte.charCodeAt(0))));
     return session;
+  }
+
+  private sendSize(session: Session, cols: number, rows: number) {
+    if (session.state !== "running" || session.unavailable) return;
+    void invoke("terminal_resize", { id: session.id, worktreeId: session.roomId, cols, rows }).catch((error: unknown) => {
+      this.report(session, error);
+    });
   }
 
   private show(session: Session) {
@@ -394,9 +399,10 @@ export class WorktreeTerminal {
   private redraw(session: Session) {
     session.incomplete = false;
     const { cols, rows } = session.terminal;
-    session.terminal.resize(cols, rows - 1);
+    const other = rows > 2 ? rows - 1 : rows + 1;
+    session.terminal.resize(cols, other);
     setTimeout(() => {
-      if (session.terminal.cols === cols && session.terminal.rows === rows - 1) session.terminal.resize(cols, rows);
+      if (session.terminal.cols === cols && session.terminal.rows === other) session.terminal.resize(cols, rows);
       this.fit(session);
     }, 100);
   }

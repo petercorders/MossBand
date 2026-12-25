@@ -7,7 +7,7 @@
 
 use crate::attention::{Attention, Waiting};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     io,
     os::{
         fd::{AsRawFd, RawFd},
@@ -30,6 +30,8 @@ const AHEAD: usize = MIB / 2;
 /// A window that has not asked for this long is not waited for.
 const PATIENCE: Duration = Duration::from_millis(500);
 const PACKET: usize = MIB / 4;
+/// How much the thread reads at once.
+const CHUNK: usize = 64 * 1024;
 /// How much more is dropped to begin outside a control sequence.
 const SEAM: usize = 64 * 1024;
 
@@ -136,6 +138,10 @@ impl Output {
         Arc::downgrade(&self.shared)
     }
 
+    pub fn stopped(&self) -> bool {
+        self.thread.is_none()
+    }
+
     /// Returns when nothing uses the file descriptor any more.
     pub fn stop(&mut self) {
         self.shared.kept().stopped = true;
@@ -162,7 +168,7 @@ impl Shared {
     }
 
     fn read_all(&self, fd: RawFd, stopped: &UnixStream) {
-        let mut buffer = vec![0; 64 * 1024];
+        let mut buffer = vec![0; CHUNK];
         let end = loop {
             match readable(fd, stopped.as_raw_fd()) {
                 Ok(true) => {}
@@ -237,6 +243,12 @@ impl Kept {
 
     fn add(&mut self, bytes: &[u8]) {
         self.attention.read(bytes);
+        // Room grows with the output, but not to twice of what can ever be there.
+        let needed = self.bytes.len() + bytes.len();
+        if needed > self.bytes.capacity() {
+            let room = (2 * needed).min(UNREAD + CHUNK).max(needed);
+            self.bytes.reserve_exact(room - self.bytes.len());
+        }
         self.bytes.extend(bytes);
         self.trim();
     }
@@ -307,7 +319,8 @@ impl Kept {
 /// sets them once, so a window that never got that part would send it the wrong input.
 #[derive(Default)]
 struct Modes {
-    set: BTreeMap<u16, bool>,
+    /// In the order in which they were last set, because some replace others.
+    set: Vec<(u16, bool)>,
     place: Place,
 }
 
@@ -357,8 +370,10 @@ impl Modes {
             .ok()
             .and_then(|parameters| parameters.strip_prefix('?'));
         for number in numbers.into_iter().flat_map(|numbers| numbers.split(';')) {
-            if let Ok(number) = number.parse() {
-                self.set.insert(number, on);
+            // The cursor saved by 1048 is from a place that is gone.
+            if let Some(number) = number.parse().ok().filter(|number| *number != 1048) {
+                self.set.retain(|(known, _)| *known != number);
+                self.set.push((number, on));
             }
         }
     }
@@ -368,7 +383,13 @@ impl Modes {
     fn restore(&self) -> Vec<u8> {
         let mut bytes = b"\x18\x1b[m".to_vec();
         for (number, on) in &self.set {
-            bytes.extend(format!("\x1b[?{number}{}", if *on { 'h' } else { 'l' }).bytes());
+            let mode = match (number, on) {
+                // Leaves the alternate screen without moving the cursor over what is there.
+                (1049, false) => "47l".to_owned(),
+                (number, true) => format!("{number}h"),
+                (number, false) => format!("{number}l"),
+            };
+            bytes.extend(format!("\x1b[?{mode}").bytes());
         }
         bytes
     }
@@ -420,6 +441,9 @@ mod tests {
         assert!(again.len() >= TAKEN && again.len() < TAKEN + 2 * PACKET);
         // Behind what ends an unfinished sequence.
         assert!(output.ends_with(&again[4..]));
+        // A question from before, or a page that starts over, moves nothing back.
+        kept.take(0, Instant::now()).unwrap();
+        assert_eq!((kept.sent, kept.taken), (end, end));
     }
 
     #[test]
@@ -435,7 +459,7 @@ mod tests {
         let from = kept.take(0, Instant::now()).unwrap().next;
         for _ in 0..3 {
             output.chunks(1000).for_each(|part| kept.add(part));
-            assert!(kept.bytes.len() <= UNREAD);
+            assert!(kept.bytes.len() <= UNREAD && kept.bytes.capacity() < UNREAD + 2 * CHUNK);
         }
         let (bytes, skipped, end) = all(&mut kept, from);
         assert!(skipped && end == 4 + 3 * UNREAD as u64);
@@ -454,16 +478,20 @@ mod tests {
             "\x1b[38;5;1",
             "\x1b]0;a long title",
             "\x1b]0;title\x1b",
+            "\x1b(",
             "\u{c232}",
         ] {
             let rest = match cut {
                 "\x1b[38;5;1" => "2m",
                 "\x1b]0;a long title" => " goes on\x07",
                 "\x1b]0;title\x1b" => "\\",
+                "\x1b(" => "B",
                 _ => "",
             };
             let mut kept = Kept::new();
-            kept.add(b"\x1b[?2004;1h\x1b[?25l\x1b[?1049h\x1b[4h");
+            kept.add(
+                b"\x1b[?1000;2004;1h\x1b[?25l\x1b[?1049h\x1b[4h\x1b[?1048h\x1b[?1049l\x1b[?1000h",
+            );
             kept.add(cut.as_bytes());
             kept.add(rest.as_bytes());
             let head = kept.end();
@@ -472,7 +500,7 @@ mod tests {
             kept.add(&text(UNREAD - last + 1));
             assert_eq!(kept.start, head, "{cut:?}");
             let packet = kept.take(0, Instant::now()).unwrap();
-            let modes = b"\x18\x1b[m\x1b[?1h\x1b[?25l\x1b[?1049h\x1b[?2004h";
+            let modes = b"\x18\x1b[m\x1b[?2004h\x1b[?1h\x1b[?25l\x1b[?47l\x1b[?1000h";
             assert!(packet.bytes.starts_with(modes), "{cut:?}");
             assert!(packet.bytes[modes.len()..].starts_with(b"abc"), "{cut:?}");
             assert_eq!(

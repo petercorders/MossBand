@@ -58,6 +58,8 @@ export async function walkingEnded() {
   assert(later.off !== null && later.off < 2, JSON.stringify(later));
   await page.click("#robot-open");
   await p.ok("same output", async () => (await page.locator("#terminal-output").textContent()).includes("PTY w0"));
+  // In the terminal it was in: what is kept outside the page may be less.
+  assert.equal(await page.evaluate(() => fake.reads.filter((one) => one.worktreeId === "w0" && one.from === 0).length), 1);
   assert.equal(await page.locator("#terminal-title").textContent(), "이끼");
 }
 

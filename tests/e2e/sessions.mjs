@@ -90,6 +90,8 @@ export async function sessionLateStart() {
   await p.show(1);
   await p.has("WHILE AWAY");
   await p.has("SESSION w1");
+  // It is the same terminal as before: the output is not asked for once more.
+  assert.equal(await page.evaluate(() => fake.reads.filter((one) => one.worktreeId === "w1" && one.from === 0).length), 1);
 }
 
 export async function sessionLateAttach() {

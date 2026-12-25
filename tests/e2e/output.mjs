@@ -33,6 +33,8 @@ export async function outputFoundAgain() {
   await page.waitForTimeout(300);
   // Nothing is known of the session yet: it gets no size and no keys.
   assert.deepEqual([await p.sent(), await p.sizes()], ["", []]);
+  // It comes in parts, and one of them holds the end of the old and the start of the new.
+  await page.evaluate(() => { fake.packet = 50; });
   await p.release();
   await p.ok("the kept output and the new one", async () => /BEFORE[^]*MISSED/.test(await p.text()));
   // It was shown at the size it was written for, where the long line is one line, before it was fitted.
@@ -119,4 +121,38 @@ export async function outputGap() {
   await p.ok("whole again, under what was there", async () => /FIRST\s+AFTER/.test(await p.text()));
   await p.ok("told", async () => (await p.status()).includes("오래된 일부를 건너뛰었습니다"));
   await p.ok("drawn again", async () => (await p.sizes()).length, before + 2);
+}
+
+// The page's first question about a session is answered when that one has ended and another one runs.
+export async function outputLateFind() {
+  const p = await open({ slow: true, sessions: { w0: { id: 20, state: "running", queue: [], input: "", out: bytes("OLD"), sent: 0 } } });
+  const { page } = p;
+  const status = () => page.locator("#terminal-status").textContent();
+  await page.click(".worksite[data-desk=w0]");
+  await page.click("#robot-open");
+  await p.ok("found by the panel", status, "Codex 프로세스 실행 중 · 패널을 닫아도 세션은 유지됩니다.");
+  await page.evaluate(() => { fake.sessions.w0.state = "exited"; });
+  await p.ok("ended", async () => (await status()).includes("종료되었습니다"));
+  await page.click("#terminal-start");
+  await p.ok("another one", async () => (await page.locator("#terminal-output .xterm-rows").innerText()).includes("SESSION w0"));
+  await page.evaluate(() => fake.release.first());
+  await page.waitForTimeout(300);
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.type("go");
+  await page.keyboard.press("Enter");
+  await p.ok("goes on", async () => (await page.locator("#terminal-output .xterm-rows").innerText()).includes("ECHO go"));
+  assert((await status()).includes("실행 중"));
+}
+
+// Codex keeps the size of the window, also when the last change of it did not arrive.
+export async function outputSizeAgain() {
+  const p = await found({ had: "BEFORE" });
+  const { page } = p;
+  await p.release();
+  await p.ok("fitted", async () => (await p.sizes()).length, 1);
+  const [size] = await p.sizes();
+  await page.evaluate(() => { fake.sessions.w0.rows -= 1; });
+  await page.click("#terminal-close");
+  await page.click("#robot-open");
+  await p.ok("sent again", p.sizes, [size, size]);
 }

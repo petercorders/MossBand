@@ -3,9 +3,10 @@
 
 The folder given to --cd picks what it does: load-flow-N writes 2 KB ten times a second until PERF_LOG/stop
 exists, load-ask-N waits for an approval and, once PERF_LOG/turn exists, for an answer, and load-pty-N writes
-nothing by itself. Each answers a key with "~" and writes 10 MB once PERF_LOG/go-<name> exists. A write that
-the terminal does not take blocks, and PERF_LOG/<name>.json tells for how long, with the length and the CRC-32
-of everything written."""
+nothing by itself. Each answers a key with "~" and writes 10 MB once PERF_LOG/go-<name> exists, again and again
+if that says "repeat", until PERF_LOG/enough exists. A write that the terminal does not take blocks, and
+PERF_LOG/<name>.json tells for how long, with the length and the CRC-32 of everything written. Its `slow` lists
+when writes of more than 20 ms ended and what they took."""
 import json, os, pathlib, sys, threading, time, tty, zlib
 
 name = pathlib.Path(sys.argv[sys.argv.index("--cd") + 1]).name
@@ -13,7 +14,7 @@ logs = pathlib.Path(os.environ["PERF_LOG"])
 kind = name.split("-")[1]
 tty.setraw(0)
 lock = threading.Lock()
-state = {"bytes": 0, "crc": 0, "writes": 0, "longest_ms": 0.0, "over_1s": 0, "blocked_ms": 0.0, "bulk_s": None}
+state = {"bytes": 0, "crc": 0, "writes": 0, "slow": [], "bulk_s": None, "rounds": 0, "bulk_over": False}
 writing = None
 
 
@@ -28,9 +29,8 @@ def write(data):
         took = 1000 * (time.monotonic() - began)
         writing = None
         state["writes"] += 1
-        state["longest_ms"] = max(state["longest_ms"], took)
-        state["over_1s"] += took > 1000
-        state["blocked_ms"] += took if took > 5 else 0
+        if took > 20:
+            state["slow"].append([time.time(), took])
 
 
 def keep_log():
@@ -57,9 +57,12 @@ def bulk():
     while not go.exists():
         time.sleep(.1)
     data, began = lines(10_000_000), time.monotonic()
-    for start in range(0, len(data), 4096):
-        write(data[start:start + 4096])
-    state["bulk_s"] = time.monotonic() - began
+    while state["rounds"] == 0 or go.read_text() == "repeat" and not (logs / "enough").exists():
+        for start in range(0, len(data), 4096):
+            write(data[start:start + 4096])
+        state["bulk_s"] = state["bulk_s"] or time.monotonic() - began
+        state["rounds"] += 1
+    state["bulk_over"] = True
 
 
 def flow():

@@ -1,5 +1,5 @@
-"""Checks on a real macOS build that quitting never ends a session or drops an edit unasked, and that
-taking a project off the list leaves its files alone.
+"""Checks on a real macOS build that quitting never ends a session or drops an edit unasked, that a page
+that loads again finds its session, and that taking a project off the list leaves its files alone.
 
   python3 scripts/qa/quit_native.py <Mossband.app built with background-window.patch> <new empty folder> [scenario ...]
 
@@ -180,6 +180,36 @@ def live_session():
     assert not sessions(), "a session outlived the app"
 
 
+def reloaded_page():
+    """The page starts over: the session, what it wrote and its wait are still there, and it takes keys."""
+    launch()
+    before = start_session()
+
+    def type_line(text):
+        tree = wait_for("Terminal input")
+        call("type-text", "--element-index", element(tree, "Terminal input"), "--text", text)
+        call("press-key", "--key", "Return")
+
+    type_line("written before")
+    type_line("ask permission")
+    wait_for("승인")
+    call("get-app-state", shot="reload-before")
+    (home / "reload-page").touch()
+    wait_for("이끼", "승인", gone=("Terminal input",))
+    open_panel()
+    wait_for("Terminal input", "프로세스 실행 중")
+    time.sleep(1)
+    call("get-app-state", shot="reload-after")
+    type_line("done")
+    wait_for("Terminal input", gone=("승인",))
+    call("get-app-state", shot="reload-typed")
+    assert sessions() == before, "the session was not kept"
+    dock_quit()
+    wait_for("세션 1개가 모두 끝납니다")
+    click("button", "세션 끝내고 종료", last=True)
+    assert exited() and not sessions()
+
+
 def unsaved_file():
     launch()
     open_panel()
@@ -245,7 +275,7 @@ def unregister():
 
 
 failed = 0
-every = {one.__name__: one for one in (nothing_running, live_session, unsaved_file, unregister)}
+every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
         scenario()

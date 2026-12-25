@@ -462,6 +462,7 @@ impl Drop for Pty {
         }
         // The reader uses the descriptor that closes with the master.
         self.output.stop();
+        debug_assert!(self.output.stopped());
         // Closing the master also hangs up the tty and releases pending I/O.
         self.master.take();
         for _ in 0..10 {
@@ -692,6 +693,24 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(output.chunks_exact(8).all(|line| line == b"0123456\n"));
+        // When the window falls behind the program waits, and goes on as soon as some is taken.
+        let mut waited = Duration::ZERO;
+        for _ in 0..4 {
+            while pty.output.behind() <= 512 * 1024 {
+                pty.output.take(from, false).unwrap();
+                thread::sleep(Duration::from_millis(2));
+            }
+            let end = from + pty.output.behind();
+            while from < end {
+                from = pty.output.take(from, false).unwrap().next;
+            }
+            let began = Instant::now();
+            while pty.output.take(from, false).unwrap().bytes.is_empty() {
+                thread::sleep(Duration::from_millis(2));
+            }
+            waited += began.elapsed();
+        }
+        assert!(waited < Duration::from_secs(1), "{waited:?}");
         // Out of sight it is not waited for, however often it asks.
         let deadline = Instant::now() + Duration::from_secs(5);
         while pty.output.behind() < 5_000_000 {

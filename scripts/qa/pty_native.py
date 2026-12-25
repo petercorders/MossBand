@@ -6,7 +6,7 @@ the window gets every byte, how fast a key comes back, and what a page that load
 It starts 12 sessions of scripts/qa/pty-codex in 3 throwaway projects (6 write all the time, 3 wait for the
 user, 3 are quiet) with a home folder of their own, so no real project, setting or account is touched. The steps:
   keys    keys typed into a quiet session
-  bulk    keys typed into a session while it writes 10 MB
+  bulk    keys typed into a session while it writes 10 MB over and over
   hidden  the window is hidden for --hidden seconds. A quiet session writes 10 MB meanwhile, and the waiting ones
           go from one question to the next
   reload  the page loads again and opens the session that wrote 10 MB in sight
@@ -71,10 +71,11 @@ def main():
         wrote, has = written(name), seen()["terminals"].get(name, {"bytes": 0, "crc": 0})
         return {"wrote": wrote["bytes"], "got": has["bytes"], "same": (wrote["bytes"], wrote["crc"]) == (has["bytes"], has["crc"])}
 
-    def held_up(before, name):
+    def held_up(since, name):
+        """The writes that ended or still last after a moment. One of 20 ms or less counts as none."""
         now = written(name)
-        return {"longest_ms": round(max(now["longest_ms"], now["writing_ms"])), "over_1s": now["over_1s"] - before[name]["over_1s"] + (now["writing_ms"] > 1000),
-                "blocked_ms": round(now["blocked_ms"] - before[name]["blocked_ms"])}
+        slow = [took for ended, took in now["slow"] if ended >= since] + [now["writing_ms"]] * (now["writing_ms"] > 20)
+        return {"longest_ms": round(max(slow, default=0)), "over_1s": sum(took > 1000 for took in slow), "blocked_ms": round(sum(slow))}
 
     def press(what):
         (home / what).touch()
@@ -90,27 +91,32 @@ def main():
             result["keys"] = until("keys", lambda: seen().get("keys"), 120)
         ask(open=SIGHT)
         if "bulk" in steps:
-            before = {name: written(name) for name in names}
+            began, before = time.time(), written(SIGHT)["bytes"]
+            (logs / f"go-{SIGHT}").write_text("repeat")
+            until("the output", lambda: written(SIGHT)["bytes"] > before)
             ask(keys=options.keys)
-            (logs / f"go-{SIGHT}").touch()
-            wrote = until("10 MB", lambda: written(SIGHT)["bulk_s"], 280)
             during = until("keys", lambda: seen().get("keys"), 200)
-            time.sleep(1)
-            result["bulk"] = {"seconds_to_write": round(wrote, 2), "keys": during, **held_up(before, SIGHT), **got(SIGHT)}
+            assert not written(SIGHT)["bulk_over"]
+            (logs / "enough").touch()
+            until("the end of it", lambda: written(SIGHT)["bulk_over"], 60)
+            time.sleep(2)
+            result["bulk"] = {"seconds_for_10_mb": round(written(SIGHT)["bulk_s"], 2), "rounds": written(SIGHT)["rounds"], "keys": during,
+                              **held_up(began, SIGHT), **got(SIGHT)}
         if "hidden" in steps:
-            before = {name: written(name) for name in names}
+            before = {name: written(name)["bytes"] for name in names}
             press("hide-window")
+            time.sleep(1)
             began = time.time()
             time.sleep(options.hidden / 2)
             (logs / "turn").touch()
-            (logs / f"go-{UNSEEN}").touch()
+            (logs / f"go-{UNSEEN}").write_text("once")
             time.sleep(max(0, began + options.hidden - time.time()))
             state = seen()
             result["hidden"] = {
                 "seconds": round(time.time() - began, 1), "page_hidden": state["hidden"], "report_age_s": round(time.time() - state.get("at", 0) / 1000, 1),
                 "waits": {name: kind for name, kind in state["waits"].items() if kind},
-                "bulk_seconds": written(UNSEEN)["bulk_s"], "sessions": {name: held_up(before, name) for name in names},
-                "bytes_written": {name: written(name)["bytes"] - before[name]["bytes"] for name in names},
+                "bulk_seconds": written(UNSEEN)["bulk_s"], "sessions": {name: held_up(began, name) for name in names},
+                "bytes_written": {name: written(name)["bytes"] - before[name] for name in names},
             }
             (logs / "stop").touch()
             press("show-window")
