@@ -293,7 +293,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .robot-status { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 11px; color: #405344; }
 .robot-place { margin: -3px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: #5a6553; }
 .robot-task { margin: 0; padding-top: 6px; border-top: 1px solid #ddd0ab; font-size: 12px; line-height: 1.3; }
-#robot-task-label { display: block; font-size: 10px; color: #5a6553; }
+#robot-task-label { display: block; font-size: 11px; color: #5a6553; }
 #robot-task-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .robot-task[data-waiting] #robot-task-label { color: #6b4513; font-weight: 700; }
 .robot-task[data-waiting] #robot-task-text { font-weight: 650; }
@@ -422,7 +422,7 @@ kbd {
   .attention[data-end] :is(#attention-toggle, #attention-list) { left: auto; right: 22px; }
 }
 @media (max-width: 1120px), (max-height: 790px) {
-  #placards .desk-label { justify-content: center; min-width: 39px; padding-inline: 5px; font-size: 10px; gap: 3px; }
+  #placards .desk-label { justify-content: center; min-width: 39px; padding-inline: 5px; font-size: 11px; gap: 3px; }
   #placards .status-dot { width: 5px; height: 5px; }
   #placards .worksite .desk-label { min-height: 24px; padding-block: 2px; }
 }
