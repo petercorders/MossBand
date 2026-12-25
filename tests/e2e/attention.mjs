@@ -59,6 +59,31 @@ export async function signals() {
   await p.page.evaluate(() => { fake.hold = null; release(); }); await p.page.waitForTimeout(500); assert.equal(await p.count(), null, "late answer");
 
 }
+// The next question follows without a release, reads fail around the answer, and an old answer is late.
+export async function sequences() {
+  const p = await open(); await p.page.waitForTimeout(600);
+  const reasons = async () => (await p.rows()).map((r) => r.split(" · ")[0]);
+  await p.wait(2, "permission", 200); await p.ok("first", p.count, "확인 필요 1"); await p.page.click("#attention-toggle");
+  await p.wait(2, "question", 0); await p.ok("next question", reasons, ["여울 답변을 기다리는 중"]); assert.equal(await p.count(), "확인 필요 1");
+  await p.page.evaluate(() => { fake.fail = true; }); await p.ok("unread", p.count, null);
+  await p.wait(2, null); const before = await p.page.evaluate(() => fake.calls); await p.ok("read while failing", async () => (await p.page.evaluate(() => fake.calls)) > before);
+  await p.page.evaluate(() => { fake.fail = false; }); const failed = await p.page.evaluate(() => fake.calls); await p.ok("recovered", async () => (await p.page.evaluate(() => fake.calls)) > failed + 1); assert.equal(await p.count(), null);
+  // A read that left before the answer is shown until the next one, and no other read overtakes it.
+  await p.wait(4, "question", 0); await p.ok("asks", p.count, "확인 필요 1");
+  await p.page.evaluate(() => { fake.hold = new Promise((ok) => { window.release = ok; }); }); await p.page.waitForTimeout(1300);
+  const held = await p.page.evaluate(() => fake.calls); await p.wait(4, null); await p.page.waitForTimeout(1300);
+  assert.equal(await p.page.evaluate(() => fake.calls), held, "a second read while one is out");
+  await p.page.evaluate(() => { fake.hold = null; release(); }); await p.ok("answered", p.count, null);
+}
+// A forest that is out of view draws nothing, and draws again when it is back.
+export async function offscreen() {
+  const p = await open();
+  await p.page.evaluate(() => { window.draws = 0; for (const name of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"]) { const real = WebGL2RenderingContext.prototype[name]; WebGL2RenderingContext.prototype[name] = function (...args) { window.draws++; return real.apply(this, args); }; } });
+  const drawn = async (ms) => { const from = await p.page.evaluate(() => window.draws); await p.page.waitForTimeout(ms); return (await p.page.evaluate(() => window.draws)) - from; };
+  await p.ok("drawing", async () => (await drawn(300)) > 0);
+  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = "translateX(-10000px)"; }); await p.ok("still", () => drawn(500), 0);
+  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = ""; }); await p.ok("again", async () => (await drawn(300)) > 0);
+}
 export async function reduced() {
   const p = await open({ reducedMotion: "reduce" }); await p.page.waitForTimeout(600); await p.wait(1, "permission", 65); await p.wait(3, "question", 5); await p.until(3, (s) => s.mark === "답변 필요");
   await p.wait(9, "permission", 5); await p.until(9, (s) => s.mark === "승인 필요"); await p.wait(0, "permission", 5); await p.until(0, (s) => s.mark === "승인 필요"); await p.page.waitForTimeout(400); const a = await p.page.locator("#stage").screenshot(); await p.page.waitForTimeout(1500); const b = await p.page.locator("#stage").screenshot(); assert(a.equals(b), "moved"); await p.shot("wave-5-reduced");

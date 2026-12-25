@@ -1,0 +1,49 @@
+# check	file	old	new	name
+activity	src/activity.ts	(state === "running" && answered && !waiting)	state === "running"	실행 중이면 늘 휴식
+activity	src/activity.ts	(state === "running" && answered && !waiting)	(answered && !waiting)	상태 미확인도 휴식
+activity	src/activity.ts	entry.answered = activity === "done"	entry.answered = activity === "done" || activity === "interrupted"	중단을 완료로
+activity	src/activity.ts	entry.answered = activity === "done"	entry.answered = activity === "done" || activity === "quiet"	만료를 완료로
+activity	src/activity.ts	entry.answered = activity === "done"	entry.answered = activity === "done" || activity === null	정보 없음을 완료로
+activity	src/activity.ts	if (conditions) entry.answered	entry.answered	조회 실패가 휴식을 끝냄
+activity	src/activity.ts	if (this.watched.get(id) !== entry) continue;	const current = this.watched.get(id); if (!current) continue; current.answered = conditions?.[id]?.report === "done";	옛 세션 답을 새 세션에
+activity	src/activity.ts	if (this.asking) this.again = true;\n    else void this.poll();	void this.poll();	겹친 조회
+activity	src/activity.ts	if (this.asking) this.again = true;	if (this.asking) return;	복귀 때 묻기 버림
+activity	src/activity.ts	return entry ? entry.activity : "checking";	return entry?.activity ?? "checking";	정보 없음이 확인 중으로
+activity	src/activity.ts	answered && !waiting)	answered)	대기 중에도 쉼
+activity	src/activity.ts	b.seconds - a.seconds	a.seconds - b.seconds	정렬 반대
+activity	src/activity.ts	!Object.hasOwn(waits, waiting.kind) || 		모르는 이유를 받아들임
+activity	src/activity.ts	!Number.isFinite(waiting.seconds) || waiting.seconds < 0	false	시간 없는 대기
+activity	src/activity.ts	 || !!waiting || !!entry.waiting		경과 시간이 멈춤
+activity	src/activity.ts	confirmed(conditions?.[id]?.waiting)	conditions ? confirmed(conditions[id]?.waiting) : entry.waiting	실패한 조회 뒤 대기 유지
+activity	src/activity.ts	if (this.watched.get(id) !== entry) continue;	entry; const now = this.watched.get(id); if (now) now.waiting = confirmed(conditions?.[id]?.waiting); if (now !== entry) continue;	늦은 답이 다음 세션으로
+commons	src/motion.ts	if (resting !== walker.resting || (!resting && (state !== walker.state || waiting !== walker.waiting))) {	if (resting !== walker.resting || state !== walker.state) {	종료가 산책을 끊음
+commons	src/motion.ts	if (resting !== walker.resting || (!resting && (state !== walker.state || waiting !== walker.waiting))) {	if (state !== walker.state) {	옛 구조: 프로세스 상태만
+commons	src/motion.ts	        this.leaveWork(walker, time);\n        walker.goal = resting	        walker.goal = resting	나르던 자리에서 건너뜀
+commons	src/motion.ts	const place = walker.resting ? logPlace	const place = walker.state === "exited" ? logPlace	모션 감소에서 완료 무시
+commons	src/motion.ts	 || waiting !== walker.waiting		대기가 이동을 바꾸지 않음
+commons	src/motion.ts	!resting && !waiting && !goal	!resting && !goal	대기 중 공용 쉼터 방문
+commons	src/motion.ts	  if (calling) return { x, z, face: 0, y: 0, action: "wave" };\n		손을 흔들지 않음
+commons	src/motion.ts	time / (2.6 + (index % 5) * 0.23) + index * 0.618	time / 2.6	모두 같은 박자
+commons	src/commons.ts	return creekZ(x) - 2.05 + 0.08 * Math.sin(x * 0.8);	return creekZ(x) - 1.15 + 0.08 * Math.sin(x * 0.8);	trail overlaps creek
+attention	src/attention.ts	else if (active.isConnected) active.focus({ preventScroll: true });	else if (active.isConnected) return;	순서가 바뀔 때 포커스를 잃음
+attention	src/attention.ts	if (this.root.hidden) this.leave();	if (this.root.hidden) return;	목록이 사라질 때 포커스를 잃음
+attention	src/main.ts	!(selectedFromList && attention.focus())	true	Esc 가 목록으로 돌아가지 않음
+rust	src-tauri/src/activity.rs	        if self.past.contains(&turn) {\n            return;\n        }\n		지난 turn 되살아남
+rust	src-tauri/src/activity.rs	                self.tool = None;\n                self.past.insert(turn);\n	                self.tool = None;\n	중단 뒤 Stop 이 완료로
+rust	src-tauri/src/activity.rs	            self.past.insert(self.turn);\n		밀린 turn 을 잊음
+rust	src-tauri/src/activity.rs	Signal::Tool { .. } if ended => {}	Signal::Tool { .. } => {}	진행 중 낯선 turn 이 가로챔
+rust	src-tauri/src/activity.rs	Signal::Tool { .. } if ended => {}	Signal::Tool { .. } if ended && turn == 0 => {}	스스로 시작한 turn 무시
+rust	src-tauri/src/activity.rs	                _ => return,\n            }\n            self.past	                _ => {}\n            }\n            self.past	다른 turn 의 Stop 을 완료로
+rust	src-tauri/src/attention.rs	"id" => return,	"id" => {}	시작 대화상자를 대기로 봄
+rust	src-tauri/src/attention.rs	("blocked", "codex", "permission")	("blocked", _, "permission")	다른 프로그램의 신호
+rust	src-tauri/src/attention.rs	followed.then(||	Some(followed).map(|_|	만료 없음
+rust	src-tauri/src/attention.rs	Some((same, since)) if same == kind => (kind, since),	Some((same, since)) if same == kind && false => (kind, since),	같은 대기에서 시간이 처음부터
+rust	src-tauri/src/attention.rs	            _ => return,\n        };\n        self.waiting	            _ => None,\n        };\n        self.waiting	모르는 상태가 대기를 지움
+rust	src-tauri/src/attention.rs	                    self.waiting = None;\n		터미널 초기화 무시
+rust	src-tauri/src/attention.rs	byte >= 0x20 && command.len()	command.len()	제어 문자로 끊긴 신호
+rust	src-tauri/src/attention.rs	(Scan::Escape | Scan::CommandEscape(_), b']')	(Scan::Escape, b']')	끊긴 신호 뒤의 새 신호를 놓침
+rust	src-tauri/src/attention.rs	        self.read = now.awake;\n		읽은 시각을 적지 않음
+rust	src-tauri/src/terminal.rs	session.attention.waiting().filter(|_| running)	session.attention.waiting().filter(|_| running || true)	끝난 프로세스의 대기
+rust	src-tauri/src/terminal.rs	        session.attention.read(&packet[1..1 + length]);\n		출력을 읽지 않음
+attention	src/office.ts	this.time += Math.min(elapsed, 100) / 1000;	this.time += Math.min(elapsed, 100) * 0;	freeze-walk
+attention	src/office.ts	this.inView = entry.isIntersecting;	this.inView = entry.isIntersecting || this.canvas.clientWidth > 0;	ignore-intersection

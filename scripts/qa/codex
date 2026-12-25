@@ -1,12 +1,14 @@
 #!/bin/sh
 # A stand-in for the Codex CLI. It never reaches a model or an account.
 # ask <kind>: start waiting for the user.  done: stop waiting.  exit: end.
+# next <kind>: the wait is answered and the next question follows at once, in one write.
 report() { printf '\033]7501;%s\033\\' "$1"; }
 printf 'FAKE CODEX READY\n'
 while IFS= read -r line; do
   case $line in
     exit) exit 0 ;;
     ask*) report "state=blocked:app=codex:kind=${line#ask }"; echo asked ;;
+    next*) printf '\033]7501;state=working:app=codex\033\\\033]7501;state=blocked:app=codex:kind=%s\033\\' "${line#next }"; echo asked again ;;
     done) report "state=working:app=codex"; echo released ;;
     *) printf 'echo: %s\n' "$line" ;;
   esac

@@ -2,13 +2,13 @@
 
   MOSSBAND_PLAYWRIGHT=... python3 scripts/qa/quit_mutants.py <new empty folder>
 """
-import os, pathlib, shutil, subprocess, sys
+import subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
-root = pathlib.Path(__file__).resolve().parents[2]
-out = pathlib.Path(sys.argv[1]).resolve()
-assert not any(out.iterdir()), f"{out} is not empty"
-web = ["src", "index.html", "package.json", "tsconfig.json", "vite.config.ts"]
+sys.dont_write_bytecode = True
+from mutation import copy, empty_folder, replace, root, screens, web
+
+out = empty_folder(sys.argv[1])
 close = 'this.dialog.addEventListener("close", () => { if (!this.dialog.open) finish(false); }, { signal });'
 mutants = {
     "unchanged": None,
@@ -31,27 +31,16 @@ mutants = {
 def run(item):
     name, change = item
     folder = out / name.replace(" ", "-")
-    folder.mkdir()
     if isinstance(change, str):
+        folder.mkdir()
         archive = subprocess.run(["git", "archive", change, *web], cwd=root, capture_output=True, check=True).stdout
         subprocess.run(["tar", "-x", "-C", folder], input=archive, check=True)
+        (folder / "node_modules").symlink_to(root / "node_modules")
     else:
-        for entry in web:
-            (shutil.copytree if (root / entry).is_dir() else shutil.copy)(root / entry, folder / entry)
+        copy(folder, web)
     if isinstance(change, tuple):
-        path, old, new = change
-        text = (folder / path).read_text()
-        assert text.count(old) == 1, (name, text.count(old))
-        (folder / path).write_text(text.replace(old, new))
-    os.symlink(root / "node_modules", folder / "node_modules")
-    subprocess.run(["node_modules/.bin/vite", "build"], cwd=folder, capture_output=True, check=True)
-    names = [line.split("function ")[1].split("(")[0] for line in (root / "tests/e2e/quit.mjs").read_text().splitlines()
-             if line.startswith("export async function")]
-    done = subprocess.run(["node", "tests/e2e/run.mjs", *names], cwd=root, capture_output=True, text=True, timeout=170,
-                          env={**os.environ, "MOSSBAND_DIST": str(folder / "dist"), "MOSSBAND_SHOTS": str(folder / "shots")})
-    results = [line.split() for line in done.stdout.splitlines() if line.startswith(("ok ", "FAIL "))]
-    assert len(results) == len(names), (name, done.stdout, done.stderr)
-    return name, [words[1] for words in results if words[0] == "FAIL"]
+        replace(folder, *change, name)
+    return name, screens(folder, "quit")
 
 
 wrong = 0
