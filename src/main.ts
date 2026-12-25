@@ -549,6 +549,11 @@ createCancel.addEventListener("click", () => createDialog.close());
 createDialog.addEventListener("cancel", (event) => {
   if (creating) event.preventDefault();
 });
+// A browser closes a dialog on a second Escape whatever its cancel listener says, and the reason of a
+// refusal would then be written where nobody sees it.
+createDialog.addEventListener("keydown", (event) => {
+  if (creating && event.key === "Escape") event.preventDefault();
+});
 createDialog.addEventListener("close", () => { createBase = undefined; });
 createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -557,6 +562,8 @@ createForm.addEventListener("submit", async (event) => {
   creating = true;
   createCancel.disabled = createName.disabled = createSubmit.disabled = true;
   createError.textContent = "새 Git 워크트리 생성 중…";
+  // The disabled controls drop the focus, and Escape would not reach the listener above.
+  createDialog.focus();
   try {
     const room = await invoke<Room>("worktree_create", { worktreeId: worktree.id, name: createName.value.trim() });
     createDialog.close();
