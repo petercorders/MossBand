@@ -331,3 +331,11 @@ language	src/style.css	  .connection { gap: 8px; }		긴 상태 문구가 위쪽 
 language	src/style.css	.robot-task[data-waiting] #robot-task-text { font-weight: 650; white-space: normal; }	.robot-task[data-waiting] #robot-task-text { font-weight: 650; }	기다리는 까닭이 잘림
 language	src/style.css	min(340px, calc(100% - 16px))	min(290px, calc(100% - 16px))	영어 말풍선이 좁음
 language	src/main.ts	isFault(error) && error.code !== "noAnswer" ?	isFault(error) ?	새로고침하라는 말이 두 번 나옴
+rust	src-tauri/src/single.rs	FlockOperation::NonBlockingLockExclusive	FlockOperation::NonBlockingLockShared	앱이 여럿 첫 앱이 됨
+rust	src-tauri/src/single.rs	(Some(at), None) if at.elapsed() >= SETTLE => settled = Some(now),	(Some(at), None) if at.elapsed() >= SETTLE => settled = Some(before),	끝나는 앱의 답을 믿고 끝남
+rust	src-tauri/src/single.rs	(None, None) => ask(&data.join(PIPE), SHOW),	(None, None) => {}	첫 앱에 묻지 않음
+rust	src-tauri/src/single.rs	Ok(count) if window(bytes[..count].contains(&SHOW)) =>	Ok(count) if window(bytes[..count].contains(&SHOW)) || true =>	창이 없는데 보였다고 답함
+rust	src-tauri/src/single.rs	Ok(found) if found.file_type().is_fifo() => {}	Ok(_) => {}	파이프 자리의 다른 파일을 그대로 씀
+rust	src-tauri/src/single.rs	_ if begun.elapsed() >= patience =>	_ if begun.elapsed() >= patience || true =>	첫 앱을 기다리지 않음
+rust	src-tauri/src/single.rs	let before = answers(&lock);	let before = 0;	지난 답을 새 답으로 봄
+rust	src-tauri/src/single.rs	(_, Some(_)) => ask(&data.join(PIPE), STILL),	(_, Some(_)) => ask(&data.join(PIPE), SHOW),	남아 있는지 물으며 창을 다시 앞으로 냄

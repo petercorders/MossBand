@@ -7,13 +7,15 @@ mod output;
 #[cfg(target_os = "macos")]
 mod quit;
 mod setup;
+mod single;
 mod terminal;
 mod workspace;
 
 use fault::{Code, Fault};
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard},
+    sync::{mpsc, Mutex, MutexGuard},
+    time::Duration,
 };
 use tauri::{
     ipc::Response,
@@ -367,6 +369,58 @@ fn request_quit(app: &tauri::AppHandle) {
     }
 }
 
+/// For a later start of the app, and for a click on its Dock icon. Whether there is a window.
+fn bring_forward(app: &tauri::AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("office") else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    true
+}
+
+/// Whether this is the only app on its data folder. Otherwise the other one has come forward.
+fn is_first(app: &tauri::AppHandle) -> bool {
+    let started = app
+        .path()
+        .app_data_dir()
+        .map_err(std::io::Error::other)
+        .and_then(|data| single::start(&data, Duration::from_secs(15)));
+    match started {
+        Ok(single::Start::First(first)) => {
+            let app = app.clone();
+            first.listen(move |forward| {
+                let (answer, shown) = mpsc::channel();
+                let window = app.clone();
+                // An app that is ending drops the question, and the later start waits for the end.
+                let _ = app.run_on_main_thread(move || {
+                    let there = if forward {
+                        bring_forward(&window)
+                    } else {
+                        window.get_webview_window("office").is_some()
+                    };
+                    let _ = answer.send(there);
+                });
+                shown.recv().unwrap_or(false)
+            });
+            true
+        }
+        Ok(single::Start::Shown) => false,
+        Ok(single::Start::Stuck) => {
+            eprintln!("Mossband is already running and does not answer.");
+            false
+        }
+        // A disk without locks must not keep the only app from starting.
+        Err(error) => {
+            eprintln!("Mossband cannot tell whether it is already running: {error}");
+            true
+        }
+    }
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -374,7 +428,7 @@ fn main() {
     {
         return activity::run_hook();
     }
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(Office::default())
         .plugin(tauri_plugin_dialog::init())
         .menu(|app| {
@@ -454,12 +508,22 @@ fn main() {
             language_set
         ])
         .build(tauri::generate_context!())
-        .expect("initialize Mossband")
-        .run(|app, event| {
-            if matches!(event, RunEvent::ExitRequested { .. }) {
-                if let Ok(mut terminal) = app.state::<Office>().terminal() {
-                    terminal.shutdown();
-                }
+        .expect("initialize Mossband");
+    // Before the app runs, so that a later start shows no window and no Dock icon.
+    if !is_first(app.handle()) {
+        return;
+    }
+    app.run(|app, event| match event {
+        RunEvent::ExitRequested { .. } => {
+            if let Ok(mut terminal) = app.state::<Office>().terminal() {
+                terminal.shutdown();
             }
-        });
+        }
+        // macOS sends this instead of starting an app that runs already, and for the Dock icon.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            bring_forward(app);
+        }
+        _ => {}
+    });
 }

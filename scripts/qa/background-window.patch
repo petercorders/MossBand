@@ -5,7 +5,7 @@
  tauri-plugin-dialog = "2"
  tempfile = "3"
 +objc2 = "0.6"
- 
+
  [profile.release]
  strip = true
 --- a/src-tauri/Cargo.lock
@@ -40,7 +40,7 @@
        "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
 --- a/src-tauri/src/main.rs
 +++ b/src-tauri/src/main.rs
-@@ -362,7 +362,6 @@
+@@ -364,7 +364,6 @@
  fn request_quit(app: &tauri::AppHandle) {
      if let Some(window) = app.get_webview_window("office") {
          let _ = window.unminimize();
@@ -48,15 +48,26 @@
          let _ = window.close();
      }
  }
-@@ -375,6 +374,7 @@
+@@ -378,7 +377,9 @@
+     let _ = app.show();
+     let _ = window.show();
+     let _ = window.unminimize();
+-    let _ = window.set_focus();
++    if std::env::var_os("MOSSBAND_QA_FRONT").is_some() {
++        let _ = window.set_focus();
++    }
+     true
+ }
+
+@@ -424,6 +425,7 @@
          return activity::run_hook();
      }
-     tauri::Builder::default()
+     let app = tauri::Builder::default()
 +        .activate_ignoring_other_apps(false)
          .manage(Office::default())
          .plugin(tauri_plugin_dialog::init())
          .menu(|app| {
-@@ -406,8 +406,9 @@
+@@ -455,8 +457,9 @@
              }
          })
          .setup(|app| {
@@ -67,7 +78,7 @@
                  .on_navigation(|url| {
                      (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
                          || (cfg!(debug_assertions)
-@@ -427,6 +428,103 @@
+@@ -476,6 +479,111 @@
                      }
                  })
                  .build()?;
@@ -150,13 +161,15 @@
 +            let home = app.path().home_dir()?;
 +            std::thread::spawn(move || loop {
 +                std::thread::sleep(std::time::Duration::from_millis(100));
-+                for name in ["hide-window", "show-window", "reload-page", "open-projects"] {
++                for name in ["hide-window", "show-window", "minimize-window", "hide-app", "reload-page", "open-projects"] {
 +                    if std::fs::remove_file(home.join(name)).is_err() {
 +                        continue;
 +                    }
 +                    let Some(window) = handle.get_webview_window("office") else { continue };
 +                    let _ = match name {
 +                        "hide-window" => window.hide(),
++                        "minimize-window" => window.minimize(),
++                        "hide-app" => handle.hide(),
 +                        "reload-page" => window.eval("location.reload()"),
 +                        "open-projects" => window.eval("document.getElementById('projects').click()"),
 +                        _ => window.with_webview(|view| unsafe {
@@ -166,6 +179,12 @@
 +                            let _: () = objc2::msg_send![window, orderBack: nil];
 +                        }),
 +                    };
++                }
++                if let Some(window) = handle.get_webview_window("office") {
++                    let state = format!("visible={} minimized={}", window.is_visible().unwrap_or(false), window.is_minimized().unwrap_or(false));
++                    if std::fs::read_to_string(home.join("window.txt")).ok().as_deref() != Some(&state) {
++                        let _ = std::fs::write(home.join("window.txt"), state);
++                    }
 +                }
 +            });
              #[cfg(target_os = "macos")]

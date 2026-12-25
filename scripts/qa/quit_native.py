@@ -1,6 +1,7 @@
 """Checks on a real macOS build that quitting never ends a session or drops an edit unasked, that a page
-that loads again finds its session, that taking a project off the list leaves its files alone, and that
-another language, chosen in the menu bar, changes nothing but the words.
+that loads again finds its session, that taking a project off the list leaves its files alone, that
+another language, chosen in the menu bar, changes nothing but the words, and that a second start of the
+app shows the window of the first one instead of its own.
 
   python3 scripts/qa/quit_native.py <Mossband.app built with background-window.patch> <new empty folder> [scenario ...]
 
@@ -34,16 +35,20 @@ running = None
 FOLLOWS = ("    *Follow macOS", "    *macOS 언어 따르기")
 
 
+def spawn(language="ko", bundle=app, house=home):
+    env = {"HOME": str(house), "PATH": f"{tools}:/usr/bin:/bin", "LANG": "ko_KR.UTF-8", "TMPDIR": os.environ["TMPDIR"]}
+    with open(root / "app.log", "a") as log:
+        # The scenarios kill the app, and macOS would ask at the next start whether to reopen its windows.
+        return subprocess.Popen([bundle / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES",
+                                 "-AppleLanguages", f"({language})"], env=env, stdout=log, stderr=log)
+
+
 def launch(language="ko", first="이끼", keep=False):
     """Follows the language given as that of macOS, unless `keep` leaves what an earlier start has chosen.
     WebKit keeps that choice outside the home folder, for every run of this build on this Mac."""
     global running
     (home / "menu.txt").unlink(missing_ok=True)
-    env = {"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin", "LANG": "ko_KR.UTF-8", "TMPDIR": os.environ["TMPDIR"]}
-    with open(root / "app.log", "a") as log:
-        # The scenarios kill the app, and macOS would ask at the next start whether to reopen its windows.
-        running = subprocess.Popen([app / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES",
-                                    "-AppleLanguages", f"({language})"], env=env, stdout=log, stderr=log)
+    running = spawn(language)
     chosen = next(line for line in menu(seconds=20, chosen=True).splitlines() if "*" in line)
     if not keep and chosen not in FOLLOWS:
         choose_language(0)
@@ -320,6 +325,148 @@ def language():
     assert exited()
 
 
+def window(state, house=home, seconds=8):
+    """Waits until the app says this of its window."""
+    end = time.time() + seconds
+    while True:
+        told = (house / "window.txt").read_text() if (house / "window.txt").exists() else ""
+        if told == state:
+            return
+        assert time.time() < end, (state, told)
+        time.sleep(.1)
+
+
+SHOWN = "visible=True minimized=False".lower()
+
+
+def start_again(**how):
+    """A second start: it ends by itself, without a window, and the first app is still there."""
+    second = spawn(**how)
+    try:
+        assert second.wait(10) == 0, second.returncode
+    finally:
+        second.kill()
+    assert running.poll() is None, "the first app ended"
+    window(SHOWN)
+
+
+def second_start():
+    """The window comes back from wherever it was, and session, edit and question stay."""
+    launch()
+    before = start_session()
+    start_again()
+    for away, state in (("hide-window", "visible=false minimized=false"), ("minimize-window", "minimized=true"),
+                        ("hide-app", "visible=false")):
+        (home / away).touch()
+        end = time.time() + 8
+        while state not in (home / "window.txt").read_text():
+            assert time.time() < end, (away, (home / "window.txt").read_text())
+            time.sleep(.1)
+        time.sleep(1)
+        start_again()
+    copied = root / "copy/Mossband.app"
+    subprocess.run(["ditto", app, copied], check=True)
+    start_again(bundle=copied)
+    click("button", "파일 편집")
+    click("button", "readme.txt")
+    tree = wait_for("코드 편집기")
+    index = element(tree, "코드 편집기")
+    call("click", "--element-index", index)
+    call("type-text", "--element-index", index, "--text", "draft ")
+    wait_for("수정됨")
+    start_again()
+    wait_for("수정됨", "draft")
+    dock_quit()
+    wait_for("앱 종료")
+    start_again()
+    wait_for("앱 종료")
+    click("button", "변경 버리기")
+    wait_for("Mossband를 종료할까요?")
+    start_again()
+    wait_for("Mossband를 종료할까요?", "세션 1개가 모두 끝납니다")
+    call("get-app-state", shot="second-start-question")
+    assert sessions() == before and (repo / "readme.txt").read_text() == "fixture\n"
+    # Another data folder is another app. Neither stops the other.
+    other = root / "other home"
+    other.mkdir()
+    apart = spawn(house=other)
+    try:
+        window(SHOWN, house=other)
+        assert apart.poll() is None and running.poll() is None
+    finally:
+        apart.kill()
+        apart.wait()
+    click("button", "세션 끝내고 종료", last=True)
+    assert exited() and not sessions()
+
+
+def only_one(starts, seconds=8):
+    """One of these stays, the others end well. Gives the one that stays."""
+    global running
+    end = time.time() + seconds
+    while sum(one.poll() is None for one in starts) > 1:
+        assert time.time() < end, "more than one app runs"
+        time.sleep(.05)
+    time.sleep(1)
+    left = [one for one in starts if one.poll() is None]
+    assert len(left) == 1 and all(one.returncode == 0 for one in starts if one is not left[0]), [one.returncode for one in starts]
+    running = left[0]
+    window(SHOWN)
+
+
+def starts_together():
+    global running
+    for _ in range(5):
+        (home / "window.txt").unlink(missing_ok=True)
+        starts = [spawn() for _ in range(3)]
+        try:
+            only_one(starts)
+        finally:
+            for one in starts:
+                one.kill()
+                one.wait()
+
+
+def start_after_kill():
+    """The lock of an app that was killed holds nobody up, and neither does what its session left."""
+    for _ in range(3):
+        launch()
+        start_session()
+        running.kill()
+        running.wait()
+        (home / "window.txt").unlink()
+        begun = time.time()
+        launch()
+        window(SHOWN)
+        assert time.time() - begun < 8
+        running.kill()
+        running.wait()
+
+
+def start_while_quitting():
+    """Whenever the second start comes, one app is there in the end."""
+    for with_session in (False, True):
+        for pause in (0, .02, .05, .1, .2, .4):
+            launch()
+            first = running
+            if with_session:
+                start_session()
+                dock_quit()
+                click("button", "세션 끝내고 종료", last=True)
+            else:
+                dock_quit()
+            time.sleep(pause)
+            second = spawn()
+            try:
+                first.wait(8)
+                time.sleep(1)
+                assert second.poll() is None, f"nothing runs, {with_session} {pause}"
+                only_one([second])
+            finally:
+                second.kill()
+                second.wait()
+
+
 def on_disk():
     return {str(path): (path.lstat().st_mtime_ns, path.lstat().st_ino, path.is_file() and path.read_bytes())
             for path in [repo, *repo.rglob("*")]}
@@ -362,7 +509,8 @@ def unregister():
 
 
 failed = 0
-every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, language, unregister)}
+every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, language, second_start,
+                                          starts_together, start_after_kill, start_while_quitting, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
         scenario()
@@ -370,10 +518,10 @@ for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     except Exception as error:
         failed = 1
         print("FAIL", scenario.__name__, repr(error)[:3000], flush=True)
-        if running.poll() is None:
+        if running and running.poll() is None:
             call("get-app-state", shot=f"failed-{scenario.__name__}")
     finally:
-        if running.poll() is None:
+        if running and running.poll() is None:
             running.kill()
             running.wait()
         for pid in sessions():
