@@ -198,9 +198,12 @@ export class WorktreeEditor {
       void invoke("quit_unsaved", { unsaved: this.reported }).catch(() => { this.reported = !this.reported; });
     }
     const buffer = this.buffer;
+    const held = document.activeElement;
     this.saveButton.disabled = !dirty || this.saving || this.transitioning || !!this.conflict;
     this.check.disabled = !buffer || this.checking || this.saving || this.transitioning;
     this.reload.disabled = this.saving || this.transitioning;
+    // A button that turns off drops the focus, and then Escape would not reach the key listener.
+    if (held instanceof HTMLButtonElement && held.disabled && this.dialog.contains(held)) this.dialog.focus();
     this.get("editor-alert").hidden = !this.conflict;
     this.get("editor-alert-text").textContent = this.conflict;
     this.get("editor-empty").hidden = !!buffer;

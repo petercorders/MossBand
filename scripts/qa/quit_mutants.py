@@ -29,6 +29,7 @@ mutants = {
     "Escape closes while agreeing": ("src/quit.ts", "if (!sending) finish(false);", "finish(false);"),
     "a cancel closes while agreeing": ("src/quit.ts", "if (sending) event.preventDefault(); else finish(false);", "if (!sending) finish(false);"),
     "the editor leaves Escape to the browser": ("src/editor.ts", 'event.key === "Escape" && !event.isComposing', 'event.key === "" && !event.isComposing'),
+    "a save drops the focus out of the editor": ("src/editor.ts", "if (held instanceof HTMLButtonElement && held.disabled && this.dialog.contains(held)) this.dialog.focus();", ""),
     "refusal leaves it closed": ("src/quit.ts", "if (!this.dialog.open) this.dialog.showModal();", ""),
     "forced close stays closed": ("src/quit.ts", "if (sending) this.dialog.showModal(); else finish(false);", "finish(false);"),
     "keeps the approval": ("src/main.ts", 'await invoke("quit_cancel");', ""),

@@ -207,6 +207,9 @@ export async function quitEditorEscape() {
   // While a save is on its way there is nothing to ask, and the editor still has to stay.
   await page.evaluate(() => { fake.holdSave = new Promise(() => {}); });
   await page.click("#editor-save");
+  // The button turns off and the browser moves the focus a moment later. Pressing before that
+  // would reach the editor's listener through the button and prove nothing.
+  await page.waitForFunction(() => document.querySelector("#editor-save").disabled && document.activeElement?.id !== "editor-save");
   for (let press = 1; press <= 3; press++) await page.keyboard.press("Escape");
   await p.settle();
   assert.equal(await page.locator("dialog.editor").isVisible(), true, "Escape while saving");
