@@ -56,4 +56,6 @@ python3 scripts/qa/dialog_tree.py <시험용 Mossband.app> "$(mktemp -d)"
 
 성능 기준값은 실제 macOS 앱에서 잽니다. `scripts/qa/perf_build.sh <빈 폴더>`가 작업 트리를 복사해 뒤에 머무는 측정용 앱을 만들고, `python3 scripts/qa/perf_native.py <빌드 폴더> <빈 결과 폴더>`가 L0·L4·L12를 번갈아 3회씩(약 30분) 재서 회차별 JSON과 `table.txt`를 남깁니다. 별도 홈 폴더와 가짜 Codex(`scripts/qa/perf-codex`)만 쓰며, 값을 기록할 뿐 목표 통과를 판정하지 않습니다. CPU·메모리는 앱과 WebKit 프로세스 합계이고 WindowServer는 빠집니다. PTY의 막힘·손실·키 응답은 `python3 scripts/qa/pty_native.py <빌드 폴더> <빈 결과 폴더>`(약 2분, 가짜 Codex는 `scripts/qa/pty-codex`)로 재고, 숨김 10분은 `--hidden 600`을 더합니다. 이때 빌드는 `perf_build.sh <빈 폴더> 1`로 만듭니다. 지금까지의 값과 조건은 [mossband-performance-baseline.md](mossband-performance-baseline.md)에 있습니다.
 
+주민 100명·200명의 전경과 창 전환은 `sh scripts/qa/forest_native.sh <빈 폴더>`로 만든 앱에서 `python3 scripts/qa/forest_native.py <빌드 폴더> <빈 결과 폴더>`(약 26분)로 잽니다. 주민의 상태만 합성하고 PTY와 Codex는 띄우지 않습니다. 이 앱은 실제로 앞에 나오고, 가려지고, 최소화되고, 다른 Space로 갑니다. 그래서 60초 동안 키보드와 마우스를 쓰지 않아야 시작합니다. `--loads 4,12 --steps front,choose`로 적은 주민도 잽니다. 측정하는 동안 다른 검사를 함께 돌리지 않습니다.
+
 Rust 테스트는 임시 Git 저장소와 가짜 Codex 실행 파일을 사용합니다. 등록 복원, 워크트리 생성 충돌·재시도, 경로 교체, PTY 입출력·크기 조절 및 동시 실행을 검증합니다.

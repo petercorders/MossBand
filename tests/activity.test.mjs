@@ -127,15 +127,20 @@ test("nothing is asked while hidden, and coming back asks at once, also during a
   state.paused = false;
   watch.refresh();
   assert.equal(calls.length, 2);
-  // Shown again while an answer from before is still on its way.
-  watch.refresh();
+  // Shown again while an answer from before is still on its way, which is not the one to wait for.
+  let answered = false;
+  void watch.refresh().then(() => { answered = true; });
   assert.equal(calls.length, 2);
   await answer({ a: "done" });
   assert.equal(calls.length, 3);
+  assert.equal(answered, false);
   await answer({ a: "request" });
   assert.equal(watch.answered("a"), false);
+  assert.equal(answered, true);
   assert.equal(state.most, 1);
   watch.watch([]);
+  // With nobody to ask about there is nothing to wait for.
+  assert.equal(await Promise.race([watch.refresh().then(() => "done"), new Promise((ok) => setImmediate(ok, "waits"))]), "done");
   const closed = calls.length;
   await sleep(100);
   assert.equal(calls.length, closed);

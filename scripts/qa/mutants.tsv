@@ -93,8 +93,8 @@ keyboard	src/terminal.ts	this.report(session, error);\n      this.suspend(sessio
 keyboard	src/activity.ts	state === "exited" || 	state === "exited" || state === "unknown" || 	상태를 모르는 주민도 앉힘
 hidden	src/main.ts	() => document.hidden,\n);	() => false,\n);	숨은 창에서도 활동을 물음
 hidden	src/main.ts	if (!document.hidden) refreshTimer = window.setTimeout	refreshTimer = window.setTimeout	숨은 창에서도 워크스페이스를 읽음
-hidden	src/main.ts	activity.refresh();\n    void update();	activity.refresh();	돌아와도 워크스페이스를 다시 읽지 않음
-hidden	src/office.ts	if (!this.size || !this.inView || document.hidden || this.lost) return;	if (!this.size || !this.inView || this.lost) return;	숨은 창에서도 그리고 움직임
+hidden	src/main.ts	scene?.hold(answer);\n    void update();	scene?.hold(answer);	돌아와도 워크스페이스를 다시 읽지 않음
+hidden	src/office.ts	if (!this.size || !this.inView || document.hidden || this.lost || this.held) return;	if (!this.size || !this.inView || this.lost || this.held) return;	숨은 창에서도 그리고 움직임
 hidden	src/office.ts	if (document.hidden || !this.inView) this.stopFrames();	if (!this.inView) this.stopFrames();	숨은 창에서도 그리고 움직임
 hidden	src/office.ts	this.size && this.inView && !document.hidden && !this.lost	this.size && this.inView && !this.lost	숨은 창에서도 그리고 움직임
 hidden	src/main.ts	window.clearTimeout(refreshTimer);\n  if (!document.hidden) {	if (!document.hidden) {	숨을 때 예약한 읽기를 두고 감
@@ -338,4 +338,19 @@ rust	src-tauri/src/single.rs	Ok(count) if window(bytes[..count].contains(&SHOW))
 rust	src-tauri/src/single.rs	Ok(found) if found.file_type().is_fifo() => {}	Ok(_) => {}	파이프 자리의 다른 파일을 그대로 씀
 rust	src-tauri/src/single.rs	_ if begun.elapsed() >= patience =>	_ if begun.elapsed() >= patience || true =>	첫 앱을 기다리지 않음
 rust	src-tauri/src/single.rs	let before = answers(&lock);	let before = 0;	지난 답을 새 답으로 봄
+hidden	src/office.ts	elapsed >= frameInterval - early	elapsed >= frameInterval - 1	세 프레임마다 그림
+hidden	src/office.ts	elapsed >= frameInterval - early	elapsed >= frameInterval / 2 - early	프레임마다 그림
+hidden	src/main.ts	    scene?.hold(answer);\n		돌아온 첫 장면에 끝난 대기가 손을 듦
+hidden	src/office.ts	{ if (!document.hidden) this.invalidate(); }	this.invalidate()	보이기 전에 옛 상태를 그림
+hidden	src/office.ts	    window.setTimeout(release, patience);\n		답이 없으면 그리지 않음
+hidden	src/activity.ts	    if (this.asking) this.again = true;\n    else void this.poll();\n    return done;	    if (this.asking) this.again = true;\n    else void this.poll();\n    return Promise.resolve();	답을 기다리지 않고 그림
+activity	src/activity.ts	    const waiters = this.waiters.splice(0);	    const waiters = this.waiters;	앞 질문의 답으로 기다림을 끝냄
 rust	src-tauri/src/single.rs	(_, Some(_)) => ask(&data.join(PIPE), STILL),	(_, Some(_)) => ask(&data.join(PIPE), SHOW),	남아 있는지 물으며 창을 다시 앞으로 냄
+many	src/office.ts	if (Math.abs(position.x - this.offset) > halfWidth + 3) {	if (Math.abs(position.x - this.offset) > halfWidth - 0.4) {	가장자리에 걸친 주민이 사라짐
+many	src/office.ts	const halfSiteBounds = siteLength / 2 + 8;	const halfSiteBounds = siteLength / 2 - 2;	가장자리에 걸친 일터가 사라짐
+hidden	src/office.ts	const patience = 300;	const patience = 1000;	답이 없을 때 오래 멈춰 있음
+hidden	src/office.ts	      this.held = undefined;\n      this.requestFrame();	      this.requestFrame();	답이 온 뒤에도 그리지 않음
+many	src/office.ts	if (waiting && !lowered) button.dataset.waiting =	if (waiting && !lowered && slot.origin < 300) button.dataset.waiting =	먼 주민의 대기 표시가 없음
+many	src/office.ts	button.hidden = x < 15 || x > width - 15 ||	button.hidden = slot.origin > 300 || x < 15 || x > width - 15 ||	먼 주민을 누를 자리가 없음
+hidden	src/office.ts	      if (this.held !== held) return;\n		앞선 기다림이 끝나면 다음 것도 끝남
+activity	src/activity.ts	if (!this.watched.size) return tell();	if (!this.watched.size) return;	아무도 없을 때 답을 끝없이 기다림

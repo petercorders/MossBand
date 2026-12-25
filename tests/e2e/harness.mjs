@@ -171,7 +171,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
         if (cmd === "terminal_activity") {
           fake.calls++;
           if (fake.fail) throw "lost";
-          const now = Object.fromEntries(names.map((_, i) => ["w" + i, { report: fake.reports[i], waiting: fake.waits[i] && { number: fake.waits[i][3], kind: fake.waits[i][0], seconds: Math.floor(fake.waits[i][1] + (performance.now() - fake.waits[i][2]) / 1000) } }]));
+          const now = Object.fromEntries([...names, ...fake.added].map((_, i) => ["w" + i, { report: fake.reports[i], waiting: fake.waits[i] && { number: fake.waits[i][3], kind: fake.waits[i][0], seconds: Math.floor(fake.waits[i][1] + (performance.now() - fake.waits[i][2]) / 1000) } }]).filter((_, i) => i < names.length || fake.waits[i]));
           if (fake.hold) await fake.hold;
           return now;
         }

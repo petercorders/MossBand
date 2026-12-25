@@ -85,6 +85,7 @@ export class ActivityWatch {
   private asking = false;
   private again = false;
   private timer?: ReturnType<typeof setTimeout>;
+  private waiters: (() => void)[] = [];
 
   private readonly ask: () => Promise<Record<string, Condition>>;
   private readonly changed: () => void;
@@ -120,14 +121,19 @@ export class ActivityWatch {
     return this.watched.get(id)?.waiting;
   }
 
+  // Done when a question that was asked from now on is answered and shown, or could not be answered.
   refresh() {
+    const done = new Promise<void>((ok) => this.waiters.push(ok));
     if (this.asking) this.again = true;
     else void this.poll();
+    return done;
   }
 
   private async poll() {
     clearTimeout(this.timer);
-    if (!this.watched.size) return;
+    const waiters = this.waiters.splice(0);
+    const tell = () => waiters.forEach((ok) => ok());
+    if (!this.watched.size) return tell();
     if (!this.paused()) {
       const asked = [...this.watched];
       this.asking = true;
@@ -148,11 +154,13 @@ export class ActivityWatch {
         if (conditions) entry.answered = activity === "done";
       }
       if (changed) this.changed();
+      tell();
       if (this.again) {
         this.again = false;
         return void this.poll();
       }
     }
+    tell();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.poll(), this.interval);
   }

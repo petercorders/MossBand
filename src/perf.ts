@@ -12,12 +12,30 @@ const calls: number[] = [];
 const triangles: number[] = [];
 const models: number[] = [];
 let draws = 0;
+
+// With VITE_MOSSBAND_PERF_WINDOW=1, scripts/qa/forest_native.py makes up the residents and moves the real
+// window. It reads what macOS told the page and what each picture showed: whose hand is up, and
+// where the first few walkers are.
+const windowed = import.meta.env.VITE_MOSSBAND_PERF_WINDOW === "1";
+const told: { at: number; event: string }[] = [];
+const pictures: { at: number; hands: string[]; walkers: Record<string, number[]> }[] = [];
+
+function describePicture() {
+  const shown = (kind: string) => [...document.querySelectorAll<HTMLElement>(`.resident${kind}:not([hidden])`)];
+  return {
+    at: Date.now(),
+    hands: shown("[data-waiting]").map((button) => button.dataset.desk!),
+    walkers: Object.fromEntries(shown("[data-outing]").map((button) =>
+      [button.dataset.desk!, button.style.transform.match(/-?[\d.]+px/g)!.slice(0, 2).map(parseFloat)])),
+  };
+}
 let since: number | undefined;
 
 const measuring = () => since !== undefined && performance.now() - since >= warmupMs;
 
 export function recordDraw(info: { calls: number; triangles: number }, count: number, milliseconds: number) {
   draws++;
+  if (windowed) pictures.push(describePicture());
   if (!measuring()) return;
   drawTimes.push(milliseconds);
   calls.push(info.calls);
@@ -169,7 +187,48 @@ async function report(rooms: Room[], failedStarts: string[]) {
   }
 }
 
+// From the click on a resident in view until the frame after the one that shows their bubble.
+async function chooseResidents(count: number) {
+  const times: number[] = [];
+  const bubble = document.querySelector<HTMLElement>("#robot-bubble")!;
+  const frame = () => new Promise((ok) => requestAnimationFrame(ok));
+  for (let one = 0; one < count; one++) {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    await pause(100 + 50 * Math.random());
+    const near = [...document.querySelectorAll<HTMLButtonElement>(".resident:not([hidden])")];
+    const button = near[one % near.length];
+    const name = button.querySelector(".desk-label > :last-child")!.textContent;
+    const began = performance.now();
+    button.click();
+    do await frame(); while (performance.now() - began < 5000 &&
+      (bubble.hidden || document.querySelector("#robot-title")!.textContent !== name));
+    await frame();
+    times.push(performance.now() - began);
+  }
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+  return times;
+}
+
+function followWindow() {
+  const tell = (event: string) => told.push({ at: Date.now(), event });
+  document.addEventListener("visibilitychange", () => tell(document.hidden ? "hidden" : "visible"), true);
+  window.addEventListener("focus", () => tell("focus"), true);
+  window.addEventListener("blur", () => tell("blur"), true);
+  let chosen: number[] | undefined;
+  Object.assign(window, {
+    mossbandPerf: summary,
+    mossbandWindow: () => ({ told, pictures, chosen, hidden: document.hidden, focus: document.hasFocus() }),
+    mossbandChoose: (count: number) => { chosen = undefined; void chooseResidents(count).then((times) => { chosen = times; }); },
+    mossbandReset: () => {
+      for (const list of [intervals, drawTimes, calls, triangles, models, told, pictures]) list.length = 0;
+      since = performance.now() - warmupMs;
+      draws = 0;
+    },
+  });
+}
+
 export async function run() {
+  if (windowed) return followWindow();
   // The forest animates only for a focused window, and a measured one stays behind the others.
   document.hasFocus = () => true;
   window.addEventListener("blur", (event) => event.stopImmediatePropagation(), true);

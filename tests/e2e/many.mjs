@@ -89,3 +89,77 @@ export async function manyFarSeated() {
   await page.locator(`.resident[data-desk=w${i}]`).click();
   await p.ok("own bubble", () => page.locator("#robot-title").textContent(), name);
 }
+
+// Whoever is partly in view is drawn. The forest moves by a few pixels at a time, and what both pictures
+// show must be the same: a resident who comes or goes at an edge would be in one of them only.
+export async function manyEdges() {
+  const p = await start();
+  const { page } = p;
+  await p.grow(100);
+  await page.evaluate(() => {
+    // The 3D picture alone, read right after it is drawn.
+    const canvas = document.querySelector("#floor");
+    const copy = document.createElement("canvas");
+    const map = document.querySelector("#map");
+    window.look = async (left) => {
+      map.scrollLeft = left;
+      const next = () => new Promise((ok) => requestAnimationFrame(ok));
+      await next(); await next();
+      window.dispatchEvent(new Event("focus"));
+      await new Promise((ok) => requestAnimationFrame(() => ok()));
+      copy.width = canvas.width;
+      copy.height = canvas.height;
+      const pen = copy.getContext("2d", { willReadFrequently: true });
+      pen.drawImage(canvas, 0, 0);
+      return { left: map.scrollLeft, data: pen.getImageData(0, 0, copy.width, copy.height).data, width: copy.width, height: copy.height };
+    };
+    window.compare = async (from, to, step) => {
+      const worst = { changed: 0 };
+      let before = await look(from);
+      for (let at = from + step; at <= to; at += step) {
+        const now = await look(at);
+        const shift = now.left - before.left;
+        // The strips at both sides, where somebody could come or go.
+        for (const [begin, end] of [[0, 90], [now.width - shift - 90, now.width - shift]]) {
+          let changed = 0;
+          for (let y = 0; y < now.height; y++) for (let x = begin; x < end; x++) {
+            const a = 4 * (y * now.width + x), b = 4 * (y * now.width + x + shift);
+            if (Math.abs(now.data[a] - before.data[b]) + Math.abs(now.data[a + 1] - before.data[b + 1]) + Math.abs(now.data[a + 2] - before.data[b + 2]) > 120) changed++;
+          }
+          if (changed > worst.changed) Object.assign(worst, { changed, at, begin });
+        }
+        before = now;
+      }
+      return worst;
+    };
+  });
+  // Three sites, each of them with all of its residents, come in on one side and leave on the other.
+  const worst = await page.evaluate(() => compare(2000, 3500, 12));
+  assert(worst.changed < 60, JSON.stringify(worst));
+}
+
+// Along the whole forest everybody has a place, and whoever waits has a raised hand and is counted.
+export async function manyWait() {
+  for (const count of [100, 200]) {
+    const p = await start();
+    const { page } = p;
+    await p.grow(count);
+    const waits = Array.from({ length: count / 10 }, (_, i) => `w${10 * i}`);
+    for (const id of waits) await p.wait(Number(id.slice(1)), "permission");
+    await p.ok("counted", () => page.locator("#attention-toggle").textContent().then((text) => parseInt(text.match(/\d+/)[0])), waits.length);
+    const found = await page.evaluate(async () => {
+      const map = document.querySelector("#map");
+      const seen = new Set(), raised = new Set();
+      for (let left = 0; left < map.scrollWidth; left += 400) {
+        map.scrollLeft = left;
+        for (let i = 0; i < 3; i++) await new Promise((ok) => requestAnimationFrame(ok));
+        for (const one of document.querySelectorAll(".resident:not([hidden])")) {
+          seen.add(one.dataset.desk);
+          if (one.dataset.waiting) raised.add(one.dataset.desk);
+        }
+      }
+      return { seen: seen.size, raised: [...raised].sort() };
+    });
+    assert.deepEqual(found, { seen: count, raised: waits.sort() });
+  }
+}

@@ -15,6 +15,11 @@ import { recordDraw, recordInterval } from "./perf";
 const halfSiteBounds = siteLength / 2 + 8;
 const initialCamera = new T.Vector3(5.4, 16.8, 17.2);
 const frameInterval = 1000 / 30;
+// Frames do not come evenly, and WebKit rounds their times to whole milliseconds. One that is this
+// much early still counts, or the picture would wait for the next one and come at 50 ms.
+const early = 4;
+// How long the first picture after a return waits to hear who still needs the user.
+const patience = 300;
 
 interface Parcel {
   section: SeatedSection;
@@ -76,6 +81,7 @@ export class OfficeScene {
   private still = false;
   private reduced = false;
   private lost = false;
+  private held?: object;
 
   constructor(
     private readonly viewport: HTMLElement,
@@ -114,7 +120,8 @@ export class OfficeScene {
       this.visibilityChanged();
     }).observe(canvas);
     this.reduceMotion.addEventListener("change", () => this.checkMotion());
-    window.addEventListener("focus", () => this.invalidate());
+    // macOS gives a window the focus before it says that the window is seen again. That draws it.
+    window.addEventListener("focus", () => { if (!document.hidden) this.invalidate(); });
     window.addEventListener("blur", () => this.stopFrames());
     viewport.addEventListener("scroll", () => {
       // Programmatic navigation and resize already set the camera.
@@ -225,6 +232,19 @@ export class OfficeScene {
     this.checkMotion();
   }
 
+  // While the window was out of sight nobody asked who waits. The picture from before stays until the
+  // answer is there, so that no hand is raised for a wait that is over.
+  hold(answer: Promise<void>) {
+    const held = this.held = {};
+    const release = () => {
+      if (this.held !== held) return;
+      this.held = undefined;
+      this.requestFrame();
+    };
+    void answer.then(release);
+    window.setTimeout(release, patience);
+  }
+
   stopFollowing() {
     if (!this.focus?.resident) return;
     this.focus = undefined;
@@ -297,7 +317,7 @@ export class OfficeScene {
   }
 
   private requestFrame() {
-    if (!this.frame && this.size && this.inView && !document.hidden && !this.lost) {
+    if (!this.frame && !this.held && this.size && this.inView && !document.hidden && !this.lost) {
       this.frame = requestAnimationFrame(this.render);
     }
   }
@@ -446,7 +466,7 @@ export class OfficeScene {
 
   private render = (now: number) => {
     this.frame = 0;
-    if (!this.size || !this.inView || document.hidden || this.lost) return;
+    if (!this.size || !this.inView || document.hidden || this.lost || this.held) return;
     this.checkMotion();
     const reach = this.size.halfWidth + 3;
     const near = this.reduced || !document.hasFocus() ? []
@@ -455,7 +475,7 @@ export class OfficeScene {
       (state === "running" && !resting) || this.grove.moving(id, this.time);
     const animate = near.some((parcel) => parcel.section.desk.resting || active(parcel));
     const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
-    if (this.dirty || (animate && elapsed >= frameInterval - 1)) {
+    if (this.dirty || (animate && elapsed >= frameInterval - early)) {
       if (animate) {
         this.time += Math.min(elapsed, 100) / 1000;
         const ids = new Set(near.map(({ section }) => section.room.id));

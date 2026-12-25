@@ -1,0 +1,105 @@
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -2,7 +2,7 @@
+   "$schema": "https://schema.tauri.app/config/2",
+   "productName": "Mossband",
+   "version": "0.1.0",
+-  "identifier": "local.agentoffice.desktop",
++  "identifier": "local.agentoffice.qa",
+   "build": {
+     "beforeDevCommand": "npm run dev",
+     "devUrl": "http://127.0.0.1:1420",
+--- a/src-tauri/src/main.rs
++++ b/src-tauri/src/main.rs
+@@ -146,9 +146,53 @@
+     }
+ }
+
+-/// `fresh` asks Git even if nothing seems to have changed.
++/// scripts/qa/forest_native.py writes the answers: residents without a repository, a PTY or Codex.
++fn made_up(name: &str) -> Result<serde_json::Value, Fault> {
++    let home = std::env::var_os("HOME").unwrap_or_default();
++    let text = std::fs::read(std::path::Path::new(&home).join(name))
++        .map_err(|error| Fault::said(Code::System, error))?;
++    serde_json::from_slice(&text).map_err(|error| Fault::said(Code::System, error))
++}
++
++/// Carries out do.json once, and says in done.json when and what came of it.
++fn follow_orders(app: tauri::AppHandle) {
++    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
++    std::thread::spawn(move || loop {
++        std::thread::sleep(Duration::from_millis(5));
++        let Ok(order) = made_up("do.json") else { continue };
++        let _ = std::fs::remove_file(home.join("do.json"));
++        let (handle, home) = (app.clone(), home.clone());
++        let _ = app.run_on_main_thread(move || {
++            let Some(window) = handle.get_webview_window("office") else { return };
++            let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
++            let (n, at) = (order["n"].clone(), now());
++            let done = move |result: String| {
++                let text = format!("{{\"n\": {n}, \"at\": {at}, \"result\": {}}}", if result.is_empty() { "null" } else { &result });
++                let _ = std::fs::write(home.join("done.part"), text);
++                let _ = std::fs::rename(home.join("done.part"), home.join("done.json"));
++            };
++            match order["do"].as_str().unwrap_or_default() {
++                "front" => drop(bring_forward(&handle)),
++                "minimize" => drop(window.minimize()),
++                "hide" => drop(handle.hide()),
++                script => {
++                    let _ = window.eval_with_callback(script, done);
++                    return;
++                }
++            }
++            done(String::new());
++        });
++    });
++}
++
+ #[tauri::command]
+-async fn office_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace::Snapshot, Fault> {
++async fn office_snapshot() -> Result<serde_json::Value, Fault> {
++    blocking(|| made_up("snapshot.json")).await
++}
++
++/// `fresh` asks Git even if nothing seems to have changed.
++#[allow(dead_code)]
++async fn real_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace::Snapshot, Fault> {
+     blocking(move || {
+         let mut snapshot = workspace(&app)?.snapshot(fresh)?;
+         let office = app.state::<Office>();
+@@ -237,11 +281,8 @@
+     app: tauri::AppHandle,
+     worktree_id: String,
+ ) -> Result<Option<Opened>, Fault> {
+-    blocking(move || {
+-        let tree = workspace(&app)?.resolve(&worktree_id)?;
+-        app.state::<Office>().terminal()?.attach(&tree)
+-    })
+-    .await
++    let _ = (app, worktree_id);
++    Ok(None)
+ }
+
+ #[tauri::command]
+@@ -274,7 +315,12 @@
+ }
+
+ #[tauri::command]
+-fn terminal_activity(office: State<Office>) -> Result<HashMap<String, Condition>, Fault> {
++fn terminal_activity() -> Result<serde_json::Value, Fault> {
++    made_up("activity.json")
++}
++
++#[allow(dead_code)]
++fn real_activity(office: State<Office>) -> Result<HashMap<String, Condition>, Fault> {
+     Ok(office.terminal()?.activity())
+ }
+
+@@ -478,6 +524,7 @@
+                 .build()?;
+             #[cfg(target_os = "macos")]
+             quit::guard_termination(app.handle());
++            follow_orders(app.handle().clone());
+             Ok(())
+         })
+         .invoke_handler(tauri::generate_handler![

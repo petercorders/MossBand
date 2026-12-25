@@ -58,6 +58,128 @@ export async function hiddenStops() {
   assert.equal((await p.read()).snapshots, after);
 }
 
+// Every picture with whose hand was up in it.
+const watchPictures = (page) => page.evaluate(() => {
+  window.pictures = [];
+  let clock = 0;
+  const real = WebGL2RenderingContext.prototype.clear;
+  WebGL2RenderingContext.prototype.clear = function (...args) {
+    // One picture clears more than once: its shadows first.
+    if (performance.now() - clock > 5) pictures.push([...document.querySelectorAll(".resident[data-waiting]:not([hidden])")].map((one) => one.dataset.desk));
+    clock = performance.now();
+    return real.apply(this, args);
+  };
+});
+
+// Whoever stopped waiting while the window was out of sight does not raise a hand when it is back.
+export async function hiddenWaits() {
+  const p = await start();
+  const { page } = p;
+  const pictures = () => page.evaluate(() => pictures.splice(0));
+  await p.wait(0, "permission");
+  await p.ok("raised", async () => (await p.see(0)).mark, "승인 필요");
+  await p.turn(true);
+  await page.waitForTimeout(300);
+  await p.wait(0, null);
+  await p.wait(3, "question");
+  await watchPictures(page);
+  await page.evaluate(() => { fake.hold = new Promise((ok) => { fake.answer = () => { fake.hold = undefined; ok(); }; }); });
+  // The focus comes first.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForTimeout(100);
+  assert.deepEqual(await pictures(), [], "drawn before the window was seen");
+  await p.turn(false);
+  await page.waitForTimeout(120);
+  assert.deepEqual(await pictures(), [], "drawn without an answer");
+  await page.evaluate(() => fake.answer());
+  await p.ok("drawn", () => page.evaluate(() => pictures.length > 3));
+  for (const hands of await pictures()) assert.deepEqual(hands, ["w3"]);
+  // Without an answer the forest does not stand still for long.
+  await p.turn(true);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { fake.hold = new Promise((ok) => { fake.answer = ok; }); });
+  await pictures();
+  // The forest's own clock: how long after the return its first picture came.
+  const wait = () => page.evaluate(async () => {
+    window.hiddenNow = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    const began = performance.now();
+    while (!pictures.length && performance.now() - began < 3000) await new Promise((ok) => setTimeout(ok, 5));
+    return performance.now() - began;
+  });
+  const without = await wait();
+  assert(without > 200 && without < 700, `${without} ms without an answer`);
+  await page.evaluate(() => { fake.hold = undefined; fake.answer(); });
+  // The end of an earlier wait does not end a later one.
+  await p.turn(true);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { fake.hold = new Promise((ok) => { fake.answer = ok; }); });
+  await pictures();
+  await p.turn(false);
+  await page.waitForTimeout(200);
+  await p.turn(true);
+  const later = await wait();
+  assert(later > 200 && later < 700, `${later} ms after an earlier wait`);
+  await page.evaluate(() => { fake.hold = undefined; fake.answer(); });
+  // Nor does it wait any longer when it hears that there is none.
+  await p.turn(true);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { fake.hold = Promise.reject("no"); fake.hold.catch(() => undefined); });
+  await pictures();
+  const refused = await wait();
+  assert(refused < 200, `${refused} ms after a refusal`);
+  await page.evaluate(() => { fake.hold = undefined; });
+}
+
+// In and out of sight again and again, with answers still on their way, and another size meanwhile.
+export async function hiddenFlaps() {
+  const p = await start();
+  const { page } = p;
+  await p.walking();
+  await page.evaluate(() => { fake.hold = new Promise((ok) => { fake.answer = () => { fake.hold = undefined; ok(); }; }); });
+  for (let i = 0; i < 10; i++) {
+    await p.turn(i % 2 === 0);
+    await page.waitForTimeout(50);
+  }
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.waitForTimeout(50);
+  await page.evaluate(() => fake.answer());
+  const shape = () => page.evaluate(() => {
+    const canvas = document.querySelector("#floor");
+    return Math.abs(canvas.width / canvas.height - canvas.clientWidth / canvas.clientHeight) < 0.02;
+  });
+  await p.ok("fits the new size", shape);
+  const before = await p.read();
+  const where = await p.place();
+  await p.ok("draws", async () => (await p.read()).draws > before.draws);
+  await p.ok("moves on", async () => String(await p.place()) !== String(where));
+}
+
+// WebKit gives frame times in whole milliseconds, so two frames at 60 Hz may be 32 ms apart.
+export async function evenFrames() {
+  const p = await start();
+  const { page } = p;
+  const share = await page.evaluate(async () => {
+    const real = requestAnimationFrame;
+    let now = performance.now() + 1000;
+    let frames = 0;
+    let drawn = 0;
+    const tick = () => { now += 16; frames++; real(tick); };
+    real(tick);
+    window.requestAnimationFrame = (call) => real(() => {
+      window.draws = 0;
+      call(now);
+      if (window.draws) drawn++;
+    });
+    await new Promise((ok) => setTimeout(ok, 500));
+    frames = drawn = 0;
+    await new Promise((ok) => setTimeout(ok, 2000));
+    return { frames, drawn };
+  });
+  // Every second frame, neither every third nor every one.
+  assert(share.frames > 20 && Math.abs(share.drawn / share.frames - 0.5) < 0.08, JSON.stringify(share));
+}
+
 // A change from outside is on the screen within five seconds, and only the button insists on Git.
 export async function periodicRefresh() {
   const p = await start();

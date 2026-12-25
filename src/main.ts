@@ -896,7 +896,8 @@ refresh.addEventListener("click", () => {
 document.addEventListener("visibilitychange", () => {
   window.clearTimeout(refreshTimer);
   if (!document.hidden) {
-    activity.refresh();
+    const answer = activity.refresh();
+    scene?.hold(answer);
     void update();
   }
 });
