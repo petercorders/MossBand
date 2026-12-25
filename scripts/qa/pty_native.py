@@ -139,7 +139,7 @@ def main():
             state = seen()
             result["reload"] = {"waits": {name: kind for name, kind in state["waits"].items() if kind},
                                 "terminals": {name: got(name) for name in (SIGHT, QUIET, "load-ask-3")}}
-            ask(open=QUIET, keys=10)
+            ask(open=QUIET, keys=options.keys)
             result["reload"]["keys"] = until("keys", lambda: seen().get("keys"), 60)
         result["alive"] = len(native.stand_ins(root))
     except AssertionError as error:

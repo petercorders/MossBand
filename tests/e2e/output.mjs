@@ -85,6 +85,7 @@ export async function outputTakenUp() {
     w1: running(21, "GONE", "", { state: "exited" }),
     // Its oldest output is gone, so its screen may lack what was drawn there.
     w2: running(22, "x".repeat(30) + "KEPT", "", { start: 30 }),
+    w3: running(23, "x".repeat(30) + "KEPT", "", { start: 30, cols: 80, rows: 2 }),
   } });
   const { page } = p;
   const taken = () => page.evaluate(() => ["w0", "w1", "w2"].map((id) => fake.reads.filter((one) => one.worktreeId === id).at(-1)?.from ?? null));
@@ -93,7 +94,10 @@ export async function outputTakenUp() {
   assert.equal(await page.locator("#terminal-panel").isVisible(), false);
   assert.deepEqual(await page.evaluate(() => fake.writes.map((one) => [one.worktreeId, String.fromCharCode(...one.bytes)])), [["w0", "\x1b[1;10R"]]);
   // Codex draws a whole screen for a new size only, so it gets one and then its own again.
-  await p.ok("drawn again", () => page.evaluate(() => fake.resizes), [{ worktreeId: "w2", cols: 80, rows: 23 }, { worktreeId: "w2", cols: 80, rows: 24 }]);
+  const resizes = (id) => page.evaluate((id) => fake.resizes.filter((one) => one.worktreeId === id), id);
+  // Two rows are the fewest there can be.
+  await p.ok("drawn again with two rows", () => resizes("w3"), [{ worktreeId: "w3", cols: 80, rows: 3 }, { worktreeId: "w3", cols: 80, rows: 2 }]);
+  await p.ok("drawn again", () => resizes("w2"), [{ worktreeId: "w2", cols: 80, rows: 23 }, { worktreeId: "w2", cols: 80, rows: 24 }]);
   // Reading goes on out of sight, and says so.
   const last = () => page.evaluate(() => fake.reads.at(-1).hidden);
   assert.equal(await last(), false);

@@ -322,7 +322,7 @@ L100과 L200은 권장 사용 규모가 아니다. 주민 수가 늘 때 비용�
 |---|---|---|
 | 5초마다 모든 워크트리에 Git을 실행한다 | 프로젝트당 1회 + 워크트리당 1회([main.ts](../src/main.ts#L499), [workspace.rs](../src-tauri/src/workspace.rs#L334)). 3개 프로젝트·30개 워크트리면 33회, 실측 단가로 약 0.3초로 **추정** | CPU, 배터리 |
 | 화면이 세션마다 40~200ms 간격으로 출력을 받아 간다 | 받아 갈 때마다 폴더 신원도 다시 확인한다([terminal.rs](../src-tauri/src/terminal.rs)). PTY는 M-04부터 Rust가 화면과 따로 읽는다 | 12세션 PTY 응답 |
-| 읽기를 화면이 맡는다 | WebView가 느려지거나 죽으면 출력이 쌓여 Codex가 멈출 수 있다([terminal.ts](../src/terminal.ts#L298)) | 숨김, 화면 재시작 |
+| 받아 가기를 화면이 맡는다 | M-04부터 WebView가 느려지거나 죽어도 Codex는 멈추지 않는다. 대신 16MiB를 넘게 밀리면 오래된 출력을 버린다([output.rs](../src-tauri/src/output.rs)) | 숨김, 화면 재시작 |
 | 일하는 주민이 있으면 계속 그린다 | 창이 앞에 있는 동안 30fps([office.ts](../src/office.ts#L443)) | 전력 |
 
 ## 8. 데이터 보호와 복구

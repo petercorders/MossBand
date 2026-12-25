@@ -384,8 +384,9 @@ impl Modes {
         let mut bytes = b"\x18\x1b[m".to_vec();
         for (number, on) in &self.set {
             let mode = match (number, on) {
-                // Leaves the alternate screen without moving the cursor over what is there.
-                (1049, false) => "47l".to_owned(),
+                // Leaving the alternate screen moves the cursor to where it was on entering, so this
+                // enters first. Else what comes next is written over what is there.
+                (1049, false) => "1049h\x1b[?1049l".to_owned(),
                 (number, true) => format!("{number}h"),
                 (number, false) => format!("{number}l"),
             };
@@ -500,7 +501,7 @@ mod tests {
             kept.add(&text(UNREAD - last + 1));
             assert_eq!(kept.start, head, "{cut:?}");
             let packet = kept.take(0, Instant::now()).unwrap();
-            let modes = b"\x18\x1b[m\x1b[?2004h\x1b[?1h\x1b[?25l\x1b[?47l\x1b[?1000h";
+            let modes = b"\x18\x1b[m\x1b[?2004h\x1b[?1h\x1b[?25l\x1b[?1049h\x1b[?1049l\x1b[?1000h";
             assert!(packet.bytes.starts_with(modes), "{cut:?}");
             assert!(packet.bytes[modes.len()..].starts_with(b"abc"), "{cut:?}");
             assert_eq!(

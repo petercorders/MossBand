@@ -269,9 +269,10 @@ rust	src-tauri/src/output.rs	        self.shared.asked.notify_all();\n        pa
 rust	src-tauri/src/output.rs	self.sent = self.sent.max(next);	self.sent = next;	보낸 위치가 뒤로 감
 rust	src-tauri/src/output.rs	self.taken = self.taken.max(from.min(self.end()));	self.taken = from.min(self.end());	받은 위치가 뒤로 감
 rust	src-tauri/src/output.rs	(Place::Escape, 0x20..=0x2f) => Place::Escape,	(Place::Escape, 0x20..=0x2f) => Place::Text,	문자 집합을 고르는 중간에서 시작함
-rust	src-tauri/src/output.rs	(1049, false) => "47l".to_owned(),\n		모드를 되돌리며 보던 기록을 덮음
+rust	src-tauri/src/output.rs	(1049, false) => "1049h\x1b[?1049l".to_owned(),\n		모드를 되돌리며 보던 기록을 덮음
 rust	src-tauri/src/output.rs	self.set.retain(|(known, _)| *known != number);\n                self.set.push((number, on));	self.set.retain(|(known, _)| *known != number);\n                self.set.push((number, on));\n                self.set.sort();	모드를 번호 순서로 되돌림
 rust	src-tauri/src/output.rs	let room = (2 * needed).min(UNREAD + CHUNK).max(needed);	let room = 2 * needed;	한도의 두 배를 잡아 둠
 rust	src-tauri/src/terminal.rs	        self.output.stop();\n		읽는 스레드가 끝나기 전에 PTY를 닫음
 output	src/terminal.ts	 && !this.sessions.has(worktreeId) && !this.starts.has(worktreeId)		늦게 찾은 옛 세션이 새 세션을 덮음
 output	src/terminal.ts	if (cols !== opened.cols || rows !== opened.rows) this.sendSize(session, cols, rows);		잃어버린 크기를 다시 보내지 않음
+output	src/terminal.ts	rows > 2 ? rows - 1 : rows + 1	rows - 1	두 줄 화면을 한 줄로 줄임
