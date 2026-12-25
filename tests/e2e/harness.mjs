@@ -35,6 +35,8 @@ export async function open(options = {}) {
       log: [], hold: null,
       // What the app would do on quit. `ending` lists the sessions, `agreed` what the user accepted.
       ending: [], unreadable: false, holdEnding: null, agreed: null, checks: 0, closed: 0, saved: [], unsaved: [],
+      // Like terminal.rs: an approval lists nothing and starts nothing until it is taken back.
+      shuttingDown: false, holdApprove: null, destroyFails: false, attach: { id: 1, state: "running" },
     };
     window.hiddenNow = false;
     Object.defineProperty(document, "hidden", { get: () => window.hiddenNow });
@@ -48,21 +50,23 @@ export async function open(options = {}) {
       transformCallback: (callback) => callbacks.push(callback) - 1,
       invoke: async (cmd, args) => {
         if (cmd === "plugin:event|listen") { if (args.event === "tauri://close-requested") closing.push(args.handler); return args.handler; }
-        if (cmd === "plugin:window|destroy") { fake.closed++; return null; }
+        if (cmd === "plugin:window|destroy") { if (fake.destroyFails) throw "destroy failed"; fake.closed++; return null; }
         if (cmd === "quit_check") {
           fake.checks++;
           if (fake.unreadable) throw "lost";
-          const now = structuredClone(fake.ending);
+          const now = fake.shuttingDown ? [] : structuredClone(fake.ending);
           if (fake.holdEnding) await fake.holdEnding;
           return now;
         }
         if (cmd === "quit_unsaved") { fake.unsaved.push(args.unsaved); return null; }
         if (cmd === "quit_approve") {
           if (fake.unreadable) throw "lost";
-          const approved = fake.ending.every(({ id }) => args.ids.includes(id));
-          if (approved) fake.agreed = args.ids;
+          if (args.ids.length && fake.holdApprove) await fake.holdApprove;
+          const approved = fake.shuttingDown || fake.ending.every(({ id }) => args.ids.includes(id));
+          if (approved) { fake.agreed = args.ids; fake.shuttingDown = true; }
           return approved;
         }
+        if (cmd === "quit_cancel") { fake.shuttingDown = false; return null; }
         if (cmd === "editor_list") return { entries: [{ name: "readme.txt", directory: false }], limited: false };
         if (cmd === "editor_read") return { text: "hello\n", version: "1" };
         if (cmd === "editor_version") return "1";
@@ -76,7 +80,11 @@ export async function open(options = {}) {
           return now;
         }
         fake.log.push(cmd);
-        if (cmd === "terminal_attach") return { id: 1, state: "running" };
+        if (cmd === "terminal_attach") return fake.attach;
+        if (cmd === "terminal_start") {
+          if (fake.shuttingDown) throw "앱을 종료하는 중입니다.";
+          return { id: 2, state: "running" };
+        }
         if (cmd === "terminal_read") return new Uint8Array([0]).buffer;
         return null;
       },

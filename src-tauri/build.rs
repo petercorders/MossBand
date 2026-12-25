@@ -17,6 +17,7 @@ fn main() {
             "quit_check",
             "quit_unsaved",
             "quit_approve",
+            "quit_cancel",
         ]),
     ))
     .expect("build Mossband permissions");

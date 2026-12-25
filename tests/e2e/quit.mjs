@@ -182,6 +182,100 @@ export async function quitUnsaved() {
   await p.ok("closed", p.closed, 1);
 }
 
+// Holds the answer to the agreement, so that the user can act while it is on its way.
+async function agreeLate(p) {
+  await p.page.evaluate(() => { fake.holdApprove = new Promise((ok) => { window.answer = () => { fake.holdApprove = null; ok(); }; }); });
+  await p.page.click("#quit-agree");
+}
+
+// A new session really starts: the backend does not refuse it.
+async function startsSession(p) {
+  const { page } = p;
+  await page.evaluate(() => { fake.attach = null; });
+  await page.locator(".worksite[data-desk=w0]").click();
+  await page.click("#robot-open");
+  await page.click("#terminal-start");
+  await p.ok("started", () => page.locator("#terminal-status").innerText(), "Codex 프로세스 실행 중 · 패널을 닫아도 세션은 유지됩니다.");
+}
+
+// Once the agreement is on its way, staying would leave an app that had agreed to quit.
+export async function quitLateStay() {
+  for (const how of ["button", "escape", "escape twice"]) {
+    const p = await start();
+    await p.sessions([running(1)]);
+    await p.quit();
+    await p.ok("asked", p.asked);
+    await agreeLate(p);
+    for (const id of ["#quit-stay", "#quit-agree"]) assert.equal(await p.page.locator(id).isDisabled(), true, id);
+    await p.page.evaluate(() => {
+      window.closes = 0;
+      document.getElementById("quit-dialog").addEventListener("close", () => closes++);
+    });
+    if (how === "button") await p.page.click("#quit-stay", { force: true });
+    else await p.page.keyboard.press("Escape");
+    if (how === "escape twice") await p.page.keyboard.press("Escape");
+    await p.quit();
+    await p.settle();
+    assert.equal(await p.closed(), 0, how);
+    // A browser closes a dialog on a second Escape; it comes back, so nothing can be edited meanwhile.
+    assert.equal(await p.asked(), true, how);
+    if (how !== "escape twice") assert.equal(await p.page.evaluate(() => closes), 0, "the question never left");
+    await p.page.evaluate(() => answer());
+    await p.ok(`closed after ${how}`, p.closed, 1);
+    assert.equal(await p.asked(), false, how);
+  }
+}
+
+// A late refusal leaves the question open, and staying then works as before.
+export async function quitLateRefusal() {
+  for (const how of ["stay", "escape twice", "closed as the answer comes"]) {
+    const p = await start();
+    await p.sessions([running(1)]);
+    await p.quit();
+    await p.ok("asked", p.asked);
+    await agreeLate(p);
+    if (how === "escape twice") for (let i = 0; i < 2; i++) await p.page.keyboard.press("Escape");
+    await p.sessions([running(1), running(3)]);
+    // The browser reports a closed dialog late, so the refusal can arrive first.
+    await p.page.evaluate((how) => {
+      if (how === "closed as the answer comes") document.getElementById("quit-dialog").close();
+      answer();
+    }, how);
+    await p.ok("new one", async () => (await p.text()).includes("세션 2개가 모두 끝납니다"));
+    await p.ok("still asked", p.asked);
+    await p.page.click("#quit-stay");
+    await p.ok("stayed", p.asked, false);
+    await startsSession(p);
+    await p.quit();
+    await p.ok("asked again", p.asked);
+    assert.equal(await p.closed(), 0, how);
+  }
+}
+
+// A window that stays after the agreement takes it back.
+export async function quitCloseFails() {
+  for (const sessions of [[running(1)], []]) {
+    const p = await start();
+    await p.sessions(sessions);
+    await p.page.evaluate(() => { fake.destroyFails = true; });
+    await p.quit();
+    if (sessions.length) {
+      await p.ok("asked", p.asked);
+      await p.page.click("#quit-agree");
+    }
+    await p.ok("told", async () => (await p.page.locator("#notice").innerText()).includes("창을 닫지 못했습니다"));
+    await p.ok("taken back", () => p.page.evaluate(() => fake.shuttingDown), false);
+    await startsSession(p);
+    await p.sessions([running(2)]);
+    await p.page.evaluate(() => { fake.destroyFails = false; });
+    await p.quit();
+    await p.ok("asked again", p.asked);
+    assert.equal(await p.closed(), 0);
+    await p.page.click("#quit-agree");
+    await p.ok("closed", p.closed, 1);
+  }
+}
+
 export async function quitNarrow() {
   const p = await start({ viewport: { width: 720, height: 560 } });
   await p.sessions([running(1), asking(2), { id: 3, state: "unknown", waiting: false }]);

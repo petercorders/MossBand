@@ -9,7 +9,8 @@ sys.dont_write_bytecode = True
 from mutation import copy, empty_folder, replace, root, screens, web
 
 out = empty_folder(sys.argv[1])
-close = 'this.dialog.addEventListener("close", () => { if (!this.dialog.open) finish(false); }, { signal });'
+close = """      this.dialog.addEventListener("close", () => {
+        if (this.dialog.open) return;"""
 mutants = {
     "unchanged": None,
     "release 336238c": "336238c",
@@ -18,12 +19,20 @@ mutants = {
     "sessions before the file": ("src/editor.ts", """if (this.dirty && !(await this.confirmLeave("앱 종료"))) return false;
       return await proceed();""", """if (!(await proceed())) return false;
       return !this.dirty || await this.confirmLeave("앱 종료");"""),
-    "ignores a new session": ("src/quit.ts", "if (!shown || await this.approve(shown.map(({ id }) => id)).catch(() => false)) finish(true);",
-                              "await this.approve(shown?.map(({ id }) => id) ?? []).catch(() => false); if (shown || !shown) finish(true);"),
-    "text does not follow": ("src/quit.ts", "          await this.follow();\n          if (!signal", "          if (!signal"),
+    "ignores a new session": ("src/quit.ts", "if (await this.approve(shown.map(({ id }) => id)).catch(() => false)) return finish(true);",
+                              "await this.approve(shown.map(({ id }) => id)).catch(() => false); if (shown) return finish(true);"),
+    "text does not follow": ("src/quit.ts", "          if (!sending) await this.follow();\n", ""),
     "stacks questions": ("src/quit.ts", "if (this.asking) return false;", ""),
     "answers on the close event": ("src/quit.ts", 'this.stay.addEventListener("click", () => finish(false), { signal });', ""),
-    "late close event ends the next question": ("src/quit.ts", close, 'this.dialog.addEventListener("close", () => finish(false), { signal });'),
+    "late close event ends the next question": ("src/quit.ts", close, close.replace("\n        if (this.dialog.open) return;", "")),
+    "buttons stay live": ("src/quit.ts", "sending = this.agree.disabled = this.stay.disabled = value;", "sending = value;"),
+    "Escape closes while agreeing": ("src/quit.ts", "if (sending) event.preventDefault(); else finish(false);", "if (!sending) finish(false);"),
+    "refusal leaves it closed": ("src/quit.ts", "if (!this.dialog.open) this.dialog.showModal();", ""),
+    "forced close stays closed": ("src/quit.ts", "if (sending) this.dialog.showModal(); else finish(false);", "finish(false);"),
+    "keeps the approval": ("src/main.ts", 'await invoke("quit_cancel");', ""),
+    "the window library closes": ("src/main.ts", """      await getCurrentWindow().destroy();
+    } catch {""", """      await Promise.resolve();
+    } catch {"""),
     "app never hears of unsaved text": ("src/editor.ts", 'void invoke("quit_unsaved"', 'void (async (..._: unknown[]) => {})("quit_unsaved"'),
 }
 

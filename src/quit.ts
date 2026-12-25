@@ -25,7 +25,7 @@ export class QuitGuard {
   private readonly dialog = document.getElementById("quit-dialog") as HTMLDialogElement;
   private readonly text = document.getElementById("quit-text")!;
   private readonly agree = document.getElementById("quit-agree") as HTMLButtonElement;
-  private readonly stay = document.getElementById("quit-stay")!;
+  private readonly stay = document.getElementById("quit-stay") as HTMLButtonElement;
   private asking = false;
   private shown?: EndingSession[];
 
@@ -53,15 +53,21 @@ export class QuitGuard {
       const done = new AbortController();
       const { signal } = done;
       let timer = 0;
+      // While the agreement is on its way only its answer decides: staying could not take it back.
+      let sending = false;
+      const send = (value: boolean) => {
+        sending = this.agree.disabled = this.stay.disabled = value;
+      };
       const poll = () => {
         timer = window.setTimeout(async () => {
-          await this.follow();
+          if (!sending) await this.follow();
           if (!signal.aborted) poll();
         }, this.interval);
       };
       const finish = (agreed: boolean) => {
         if (signal.aborted) return;
         done.abort();
+        send(false);
         clearTimeout(timer);
         resolve(agreed);
         this.dialog.close();
@@ -70,13 +76,23 @@ export class QuitGuard {
       // taken for a second one, so the button and Escape answer at once. The event may then arrive
       // when the dialog is open again.
       this.stay.addEventListener("click", () => finish(false), { signal });
-      this.dialog.addEventListener("cancel", () => finish(false), { signal });
-      this.dialog.addEventListener("close", () => { if (!this.dialog.open) finish(false); }, { signal });
+      this.dialog.addEventListener("cancel", (event) => { if (sending) event.preventDefault(); else finish(false); }, { signal });
+      // A second Escape closes a dialog whatever the page says, so it is opened again while sending.
+      this.dialog.addEventListener("close", () => {
+        if (this.dialog.open) return;
+        if (sending) this.dialog.showModal(); else finish(false);
+      }, { signal });
       this.agree.addEventListener("click", async () => {
         const shown = this.shown;
         // What could not be read was agreed to as a whole.
-        if (!shown || await this.approve(shown.map(({ id }) => id)).catch(() => false)) finish(true);
-        else await this.follow();
+        if (!shown) return finish(true);
+        send(true);
+        if (await this.approve(shown.map(({ id }) => id)).catch(() => false)) return finish(true);
+        send(false);
+        // The close event comes late, so a refusal may find the dialog gone before it was reopened.
+        if (!this.dialog.open) this.dialog.showModal();
+        this.stay.focus();
+        await this.follow();
       }, { signal });
       this.dialog.showModal();
       poll();

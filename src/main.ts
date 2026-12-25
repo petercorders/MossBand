@@ -124,11 +124,19 @@ const quit = new QuitGuard(
   (ids) => invoke<boolean>("quit_approve", { ids }),
 );
 
-// The only listener: each one closes the window by itself unless it prevents that.
+// The only listener: each one closes the window by itself unless it prevents that. This one always
+// does and closes it here, to take the agreement back if the window stays.
 if (isTauri()) {
   getCurrentWindow().onCloseRequested(async (event) => {
-    const agreed = await (editor ? editor.beforeQuit(() => quit.confirm()) : quit.confirm());
-    if (!agreed) event.preventDefault();
+    event.preventDefault();
+    if (!await (editor ? editor.beforeQuit(() => quit.confirm()) : quit.confirm())) return;
+    try {
+      await getCurrentWindow().destroy();
+    } catch {
+      await invoke("quit_cancel");
+      eventMessage = "창을 닫지 못했습니다. 다시 종료해 주세요.";
+      renderNotice();
+    }
   }).catch(() => {
     eventMessage = "종료 확인을 준비하지 못했습니다. 실행 중인 세션이 있으면 앱이 닫히지 않습니다.";
     renderNotice();

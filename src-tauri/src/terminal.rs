@@ -185,11 +185,16 @@ impl Terminals {
     }
 
     /// Lets the app quit if the user agreed to end every session there is by now. Nothing can
-    /// start afterwards.
+    /// start afterwards, unless the window stays and the approval is taken back.
     pub fn approve_quit(&mut self, agreed: &[u32]) -> bool {
         let approved = self.ending().iter().all(|one| agreed.contains(&one.id));
         self.shutting_down |= approved;
         approved
+    }
+
+    /// Takes an approval back. Not for an app that is already exiting.
+    pub fn cancel_quit(&mut self) {
+        self.shutting_down = false;
     }
 
     pub fn read(&mut self, worktree_id: &str, id: u32) -> Result<Response, String> {
@@ -606,6 +611,12 @@ mod tests {
         assert!(terminals.approve_quit(&[one, two]));
         assert_eq!(ending(&mut terminals), serde_json::json!([]));
         assert!(start(&mut terminals, &third.id, idle).is_err());
+
+        // The window stayed after all: sessions start again and quitting asks again.
+        terminals.cancel_quit();
+        let three = start(&mut terminals, &third.id, idle).unwrap().id;
+        assert!(!terminals.approve_quit(&[one, two]));
+        assert!(terminals.approve_quit(&[two, three]));
         child.kill().unwrap();
         child.wait().unwrap();
     }

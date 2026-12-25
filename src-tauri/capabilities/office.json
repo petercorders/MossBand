@@ -21,6 +21,7 @@
     "allow-terminal-resize",
     "allow-quit-check",
     "allow-quit-unsaved",
-    "allow-quit-approve"
+    "allow-quit-approve",
+    "allow-quit-cancel"
   ]
 }

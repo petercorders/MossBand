@@ -16,7 +16,7 @@ use std::{
 use tauri::{
     ipc::Response,
     menu::{Menu, MenuItemBuilder, MenuItemKind},
-    webview::NewWindowResponse,
+    webview::{NewWindowResponse, PageLoadEvent},
     Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
@@ -231,6 +231,13 @@ fn quit_approve(office: State<Office>, ids: Vec<u32>) -> Result<bool, String> {
     Ok(office.terminal()?.approve_quit(&ids))
 }
 
+/// The window stayed after the approval, so sessions may start and quitting asks again.
+#[tauri::command]
+fn quit_cancel(office: State<Office>) -> Result<(), String> {
+    office.terminal()?.cancel_quit();
+    Ok(())
+}
+
 /// The editor tells whether it holds changes that are not on disk.
 #[tauri::command]
 fn quit_unsaved(office: State<Office>, unsaved: bool) {
@@ -309,6 +316,14 @@ fn main() {
                             && url.origin().ascii_serialization() == "http://127.0.0.1:1420")
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
+                // A page that loads again has no question open and no close under way.
+                .on_page_load(|window, payload| {
+                    if payload.event() == PageLoadEvent::Started {
+                        if let Ok(mut terminal) = window.state::<Office>().terminal() {
+                            terminal.cancel_quit();
+                        }
+                    }
+                })
                 .build()?;
             #[cfg(target_os = "macos")]
             quit::guard_termination(app.handle());
@@ -330,7 +345,8 @@ fn main() {
             terminal_resize,
             quit_check,
             quit_unsaved,
-            quit_approve
+            quit_approve,
+            quit_cancel
         ])
         .build(tauri::generate_context!())
         .expect("initialize Mossband")
