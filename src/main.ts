@@ -86,6 +86,8 @@ let shown = "";
 let picking = "";
 let refreshTask: Promise<void> | undefined;
 let queuedRefresh = false;
+// The next list has to come from Git itself.
+let fresh = false;
 let creating = false;
 let createBase: Room | undefined;
 let refreshTimer: number | undefined;
@@ -699,8 +701,10 @@ async function refreshWorkspace() {
   try {
     do {
       queuedRefresh = false;
+      const asked = { fresh };
+      fresh = false;
       try {
-        const data = await invoke<Snapshot>("office_snapshot");
+        const data = await invoke<Snapshot>("office_snapshot", asked);
         if (queuedRefresh) continue;
         snapshot = data;
         problem = "";
@@ -725,7 +729,7 @@ async function refreshWorkspace() {
     renderNotice();
     refreshTask = undefined;
     refresh.setAttribute("aria-busy", "false");
-    if (!document.hidden) refreshTimer = window.setTimeout(() => void update(), 5000);
+    if (!document.hidden) refreshTimer = window.setTimeout(() => void update(), 4000);
   }
 }
 
@@ -852,6 +856,7 @@ next.addEventListener("click", () => {
 });
 refresh.addEventListener("click", () => {
   eventMessage = "";
+  fresh = true;
   void update();
 });
 document.addEventListener("visibilitychange", () => {

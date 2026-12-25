@@ -1,11 +1,16 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs::{self, File, Metadata, OpenOptions},
     io::{Read, Write},
     os::unix::{fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, PoisonError,
+    },
     thread,
     time::{Duration, UNIX_EPOCH},
 };
@@ -14,6 +19,8 @@ use wait_timeout::ChildExt;
 const GIT: &str = "/usr/bin/git";
 const CHANGED: &str = "워크트리 경로나 Git 정보가 변경되었습니다. 새로고침해 주세요.";
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
+const MAX_POINTER: u64 = 8192;
+const MAX_CONFIG: u64 = 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Identity {
@@ -36,7 +43,7 @@ impl Identity {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Project {
     id: String,
     name: String,
@@ -72,6 +79,95 @@ impl Project {
             (None, Some(root)) if self.git_dir.ends_with(".git") => root,
             _ => &self.git_dir,
         }
+    }
+
+    /// The content of the files that decide which worktrees Git lists and on which branches. It is
+    /// compared instead of running Git, so missed events play no part. When something cannot be
+    /// read, only Git can tell.
+    fn mark(&self) -> Result<Mark, String> {
+        let mut files = Vec::new();
+        let mut read = |path: PathBuf, limit| -> Result<Option<Vec<u8>>, String> {
+            let mut written = None;
+            let bytes = match fs::symlink_metadata(&path) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    None
+                }
+                metadata => {
+                    // Git may have read a branch that was left again since.
+                    written = metadata.ok().map(|of| (of.ctime(), of.ctime_nsec()));
+                    Some(small_file(&path, limit)?)
+                }
+            };
+            files.push((path, written, bytes.clone()));
+            Ok(bytes)
+        };
+        let mut common = |folder: &Path| -> Result<(), String> {
+            read(folder.join("HEAD"), MAX_POINTER)?;
+            read(folder.join("config.worktree"), MAX_CONFIG)?;
+            read(folder.join("reftable/tables.list"), MAX_CONFIG)?;
+            Ok(())
+        };
+        common(&self.git_dir)?;
+        let folder = self.git_dir.join("worktrees");
+        let mut names = match fs::read_dir(&folder) {
+            Ok(entries) => entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| CHANGED)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(_) => return Err(CHANGED.into()),
+        };
+        names.sort();
+        for admin in &names {
+            common(admin)?;
+        }
+        read(self.git_dir.join("config"), MAX_CONFIG)?;
+        // A missing worktree may come back, and a repository without these two is none.
+        let folder = |path: &Path| fs::metadata(path).ok().map(|of| Identity::of(&of));
+        let mut folders = vec![
+            self.path().join(".git").parent().and_then(folder),
+            folder(&self.git_dir.join("objects")),
+            folder(&self.git_dir.join("refs")),
+        ];
+        for admin in names {
+            if let Some(bytes) = read(admin.join("gitdir"), MAX_POINTER)? {
+                let text = std::str::from_utf8(&bytes).map_err(|_| CHANGED)?;
+                let marker = admin.join(text.strip_suffix('\n').unwrap_or(text));
+                folders.push(marker.parent().and_then(folder));
+            }
+        }
+        Ok(Mark { files, folders })
+    }
+
+    /// Asks Git. The answer is final when asking again could only repeat it.
+    fn look(&self) -> Result<(Listing, bool), String> {
+        let mut listing = Listing::default();
+        let mut settled = true;
+        for entry in self.worktrees()? {
+            let name = label(&entry.path);
+            let missing = matches!(fs::symlink_metadata(&entry.path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+            match Worktree::inspect(self, entry) {
+                Ok(tree) => listing.trees.push(tree),
+                // Only Git forgets a worktree, and Mossband does not make it.
+                Err(_) if missing => listing.warnings.push(format!(
+                    "{} / {name} · 워크트리 폴더가 없습니다. 지웠으면 터미널의 저장소에서 git worktree prune, 옮겼으면 git worktree repair <새 경로>를 실행해 주세요. 잠근 워크트리는 git worktree unlock이 먼저 필요합니다.",
+                    self.name
+                )),
+                Err(error) => {
+                    settled = false;
+                    listing
+                        .warnings
+                        .push(format!("{} / {name} · {error}", self.name));
+                }
+            }
+        }
+        Ok((listing, settled))
     }
 
     fn worktrees(&self) -> Result<Vec<Listed>, String> {
@@ -116,12 +212,46 @@ impl Project {
     }
 }
 
+#[derive(PartialEq)]
+struct Mark {
+    files: Vec<(PathBuf, Option<(i64, i64)>, Option<Vec<u8>>)>,
+    folders: Vec<Option<Identity>>,
+}
+
+#[derive(Clone, Default)]
+struct Listing {
+    trees: Vec<Worktree>,
+    warnings: Vec<String>,
+}
+
+/// What Git last said about a project.
+struct Seen {
+    /// Which of the looks it was.
+    look: usize,
+    project: Project,
+    /// Nothing when the next request must ask again.
+    mark: Option<Mark>,
+    answer: Result<Listing, String>,
+}
+
+#[derive(Default)]
+struct Entry {
+    /// How many looks have begun.
+    looks: AtomicUsize,
+    last: Mutex<Option<Seen>>,
+}
+
+/// The entry of each project, by its id.
+#[derive(Clone, Default)]
+pub struct Known(Arc<Mutex<HashMap<String, Arc<Entry>>>>);
+
 struct Listed {
     path: PathBuf,
     branch: String,
     available: bool,
 }
 
+#[derive(Clone)]
 struct GitPointer {
     path: PathBuf,
     prefix: &'static [u8],
@@ -130,7 +260,7 @@ struct GitPointer {
 
 impl GitPointer {
     fn verify(&self) -> Result<(), String> {
-        let bytes = small_file(&self.path)?;
+        let bytes = small_file(&self.path, MAX_POINTER)?;
         let relative = bytes.strip_prefix(self.prefix).ok_or(CHANGED)?;
         let path = std::str::from_utf8(relative).map_err(|_| CHANGED)?;
         let path = path.strip_suffix('\n').unwrap_or(path);
@@ -142,6 +272,7 @@ impl GitPointer {
     }
 }
 
+#[derive(Clone)]
 pub struct Worktree {
     pub id: String,
     pub path: PathBuf,
@@ -276,11 +407,55 @@ pub struct Snapshot {
 
 pub struct Workspace {
     data: PathBuf,
+    known: Known,
 }
 
 impl Workspace {
-    pub fn new(data: PathBuf) -> Self {
-        Self { data }
+    pub fn new(data: PathBuf, known: Known) -> Self {
+        Self { data, known }
+    }
+
+    /// The worktrees of a project. Git is asked only when something it reads has changed, when that
+    /// cannot be told, or when `fresh` says so.
+    fn listing(&self, project: &Project, fresh: bool) -> Result<Listing, String> {
+        project.verify()?;
+        let entry = {
+            let mut known = self.known.0.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(known.entry(project.id.clone()).or_default())
+        };
+        let begun = entry.looks.load(Ordering::SeqCst);
+        let mut last = entry.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(seen) = last.as_ref().filter(|seen| seen.project == *project) {
+            // Git was asked after this request came, so its answer serves both, also a failure:
+            // however many wait for a Git that hangs, they wait for two looks at most.
+            if seen.look > begun {
+                return seen.answer.clone();
+            }
+        }
+        let mark = project.mark().ok();
+        if let (false, Some(seen)) = (fresh, &*last) {
+            if let (true, Ok(listing)) = (mark.is_some() && seen.mark == mark, &seen.answer) {
+                if seen.project == *project
+                    && listing.trees.iter().all(|tree| tree.verify().is_ok())
+                {
+                    return Ok(listing.clone());
+                }
+            }
+        }
+        let look = entry.looks.fetch_add(1, Ordering::SeqCst) + 1;
+        let (answer, settled) = match project.look() {
+            Ok((listing, settled)) => (Ok(listing), settled),
+            Err(error) => (Err(error), false),
+        };
+        // Something that changed meanwhile may be back as it was by the next request.
+        let mark = mark.filter(|mark| settled && project.mark().is_ok_and(|now| now == *mark));
+        *last = Some(Seen {
+            look,
+            project: project.clone(),
+            mark,
+            answer: answer.clone(),
+        });
+        answer
     }
 
     fn projects(&self) -> Result<Vec<Project>, String> {
@@ -397,14 +572,19 @@ impl Workspace {
         Ok(lock)
     }
 
-    pub fn snapshot(&self) -> Result<Snapshot, String> {
+    pub fn snapshot(&self, fresh: bool) -> Result<Snapshot, String> {
         let projects = self.projects()?;
+        self.known
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|id, _| projects.iter().any(|project| &project.id == id));
         let mut snapshot = Snapshot {
             project_count: projects.len(),
             ..Snapshot::default()
         };
         for project in projects {
-            let listed = project.worktrees();
+            let listed = self.listing(&project, fresh);
             snapshot.projects.push(Registered {
                 id: project.id.clone(),
                 name: project.name.clone(),
@@ -413,23 +593,11 @@ impl Workspace {
                 blocked: None,
             });
             match listed {
-                Ok(entries) => {
-                    for entry in entries {
-                        let name = label(&entry.path);
-                        let missing = matches!(fs::symlink_metadata(&entry.path),
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-                        match Worktree::inspect(&project, entry) {
-                            Ok(tree) => snapshot.rooms.push(tree.room()),
-                            // Only Git forgets a worktree, and Mossband does not make it.
-                            Err(_) if missing => snapshot.warnings.push(format!(
-                                "{} / {name} · 워크트리 폴더가 없습니다. 지웠으면 터미널의 저장소에서 git worktree prune, 옮겼으면 git worktree repair <새 경로>를 실행해 주세요. 잠근 워크트리는 git worktree unlock이 먼저 필요합니다.",
-                                project.name
-                            )),
-                            Err(error) => snapshot
-                                .warnings
-                                .push(format!("{} / {name} · {error}", project.name)),
-                        }
-                    }
+                Ok(listing) => {
+                    snapshot
+                        .rooms
+                        .extend(listing.trees.iter().map(Worktree::room));
+                    snapshot.warnings.extend(listing.warnings);
                 }
                 Err(error) => snapshot
                     .warnings
@@ -447,15 +615,11 @@ impl Workspace {
             return Err("워크트리 식별자를 확인해 주세요.".into());
         }
         for project in self.projects()? {
-            let Ok(entries) = project.worktrees() else {
+            let Ok(listing) = self.listing(&project, false) else {
                 continue;
             };
-            for entry in entries {
-                if let Ok(tree) = Worktree::inspect(&project, entry) {
-                    if tree.id == id {
-                        return Ok(tree);
-                    }
-                }
+            if let Some(tree) = listing.trees.into_iter().find(|tree| tree.id == id) {
+                return Ok(tree);
             }
         }
         Err(CHANGED.into())
@@ -546,9 +710,9 @@ fn directory(path: &Path) -> Result<(PathBuf, Identity), String> {
     Ok((canonical, Identity::of(&metadata)))
 }
 
-fn small_file(path: &Path) -> Result<Vec<u8>, String> {
+fn small_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let metadata = fs::symlink_metadata(path).map_err(|_| CHANGED)?;
-    if !metadata.is_file() || metadata.len() > 8192 {
+    if !metadata.is_file() || metadata.len() > limit {
         return Err(CHANGED.into());
     }
     let mut bytes = Vec::new();
@@ -559,10 +723,10 @@ fn small_file(path: &Path) -> Result<Vec<u8>, String> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| CHANGED)?
-        .take(8193)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| CHANGED)?;
-    if bytes.len() > 8192 {
+    if bytes.len() as u64 > limit {
         return Err(CHANGED.into());
     }
     Ok(bytes)
@@ -615,6 +779,8 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> 
     }) {
         command.env_remove(key);
     }
+    #[cfg(test)]
+    tests::git_ran();
     let mut child = command
         .spawn()
         .map_err(|error| format!("Git을 실행할 수 없습니다. {error}"))?;
@@ -670,6 +836,7 @@ pub mod tests {
         pub dir: tempfile::TempDir,
         pub repo: PathBuf,
         pub data: PathBuf,
+        known: Known,
     }
 
     impl Fixture {
@@ -683,7 +850,12 @@ pub mod tests {
             if commit {
                 Self::commit(&repo);
             }
-            Self { dir, repo, data }
+            Self {
+                dir,
+                repo,
+                data,
+                known: Known::default(),
+            }
         }
 
         pub fn commit(repo: &Path) {
@@ -693,14 +865,34 @@ pub mod tests {
         }
 
         pub fn workspace(&self) -> Workspace {
-            Workspace::new(self.data.clone())
+            Workspace::new(self.data.clone(), self.known.clone())
         }
 
         pub fn register(&self) -> Room {
             let workspace = self.workspace();
             workspace.register(&self.repo).unwrap();
-            workspace.snapshot().unwrap().rooms.remove(0)
+            workspace.snapshot(false).unwrap().rooms.remove(0)
         }
+    }
+
+    thread_local! {
+        static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub fn git_ran() {
+        RUNS.set(RUNS.get() + 1);
+        if let Some(change) = MEANWHILE.take() {
+            change();
+        }
+    }
+
+    /// How often Git ran for an operation.
+    fn runs<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+        let before = RUNS.get();
+        let result = operation();
+        (result, RUNS.get() - before)
     }
 
     fn fixture_git(cwd: &Path, args: &[&str]) {
@@ -746,10 +938,10 @@ pub mod tests {
         );
         let workspace = f.workspace();
         assert!(workspace.register(f.repo.parent().unwrap()).is_err());
-        assert_eq!(workspace.snapshot().unwrap().project_count, 0);
+        assert_eq!(workspace.snapshot(false).unwrap().project_count, 0);
         workspace.register(&sibling).unwrap();
         workspace.register(&f.repo).unwrap();
-        let restored = f.workspace().snapshot().unwrap();
+        let restored = f.workspace().snapshot(false).unwrap();
         assert_eq!(restored.project_count, 1);
         assert_eq!(restored.rooms.len(), 2);
         assert!(restored.warnings.is_empty());
@@ -789,13 +981,13 @@ pub mod tests {
             ],
         );
         Fixture::commit(&root);
-        let workspace = Workspace::new(dir.path().join("app"));
+        let workspace = Workspace::new(dir.path().join("app"), Known::default());
         workspace.register(&root).unwrap();
-        let base = workspace.snapshot().unwrap().rooms.remove(0);
+        let base = workspace.snapshot(false).unwrap().rooms.remove(0);
         assert_eq!(base.path, root);
         let second = workspace.create(&base.id, "feature").unwrap();
         workspace.register(&second.path).unwrap();
-        let snapshot = workspace.snapshot().unwrap();
+        let snapshot = workspace.snapshot(false).unwrap();
         assert_eq!(snapshot.project_count, 1);
         assert_eq!(snapshot.rooms.len(), 2);
         assert!(snapshot.warnings.is_empty());
@@ -809,7 +1001,7 @@ pub mod tests {
         let workspace = f.workspace();
         assert!(workspace.create(&main.id, "--force").is_err());
         assert!(workspace.create(&main.id, "feature").is_err());
-        assert_eq!(workspace.snapshot().unwrap().rooms.len(), 1);
+        assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 1);
         Fixture::commit(&f.repo);
 
         let barrier = Barrier::new(2);
@@ -830,7 +1022,7 @@ pub mod tests {
             fs::read_to_string(created.path.join("readme.txt")).unwrap(),
             "original\n"
         );
-        assert_eq!(workspace.snapshot().unwrap().rooms.len(), 2);
+        assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 2);
         let another = workspace.create(&created.id, "second").unwrap();
         assert!(workspace.resolve(&another.id).is_ok());
     }
@@ -874,7 +1066,7 @@ pub mod tests {
 "
         );
 
-        let refreshed = workspace.snapshot().unwrap();
+        let refreshed = workspace.snapshot(false).unwrap();
         let moved_room = refreshed
             .rooms
             .iter()
@@ -890,13 +1082,13 @@ pub mod tests {
         let workspace = f.workspace();
         fs::rename(f.repo.join(".git"), f.repo.join("old-git")).unwrap();
         fixture_git(&f.repo, &["init", "-q", "-b", "main", "--template="]);
-        let snapshot = workspace.snapshot().unwrap();
+        let snapshot = workspace.snapshot(false).unwrap();
         assert_eq!(snapshot.project_count, 1);
         assert_eq!(snapshot.warnings.len(), 1);
         assert!(snapshot.rooms.is_empty());
         assert!(workspace.resolve(&main.id).is_err());
         workspace.register(&f.repo).unwrap();
-        assert_ne!(workspace.snapshot().unwrap().rooms[0].id, main.id);
+        assert_ne!(workspace.snapshot(false).unwrap().rooms[0].id, main.id);
     }
 
     /// Every file and folder below `dir` with what a change to it would show.
@@ -958,11 +1150,11 @@ pub mod tests {
         let state = || [&f.repo, &linked, &other, &worktrees].map(|dir| on_disk(dir));
         let before = state();
         assert!(workspace.unregister(&main.project_id, true).is_err());
-        assert_eq!(workspace.snapshot().unwrap().project_count, 2);
+        assert_eq!(workspace.snapshot(false).unwrap().project_count, 2);
         workspace.unregister(&main.project_id, false).unwrap();
         assert!(before == state(), "a file on disk changed");
 
-        let snapshot = workspace.snapshot().unwrap();
+        let snapshot = workspace.snapshot(false).unwrap();
         assert_eq!(snapshot.project_count, 1);
         assert_eq!(snapshot.projects[0].id, other_id);
         assert!(snapshot.warnings.is_empty());
@@ -974,13 +1166,13 @@ pub mod tests {
         assert!(workspace.check_registered(&tree).is_err());
         // Asking twice removes nothing else.
         assert!(workspace.unregister(&main.project_id, false).is_err());
-        assert_eq!(workspace.snapshot().unwrap().project_count, 1);
+        assert_eq!(workspace.snapshot(false).unwrap().project_count, 1);
 
         // Registering again brings every worktree back as it was.
         assert_eq!(workspace.register(&f.repo).unwrap(), main.project_id);
         assert!(workspace.check_registered(&tree).is_ok());
         assert!(workspace.resolve(&own.id).is_ok());
-        assert_eq!(workspace.snapshot().unwrap().rooms.len(), 4);
+        assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 4);
         assert!(before == state(), "a file on disk changed");
     }
 
@@ -989,26 +1181,30 @@ pub mod tests {
         let f = Fixture::new(true);
         let main = f.register();
         let workspace = f.workspace();
-        let problem = || workspace.snapshot().unwrap().projects[0].problem.clone();
+        let problem = || {
+            workspace.snapshot(false).unwrap().projects[0]
+                .problem
+                .clone()
+        };
         assert_eq!(problem(), None);
 
         // A deleted worktree says how Git forgets it. The project itself is fine.
         let gone = workspace.create(&main.id, "gone").unwrap();
         fs::remove_dir_all(&gone.path).unwrap();
-        let warnings = workspace.snapshot().unwrap().warnings;
+        let warnings = workspace.snapshot(false).unwrap().warnings;
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("git worktree prune"));
         assert_eq!(problem(), None);
         fixture_git(&f.repo, &["worktree", "prune"]);
-        assert!(workspace.snapshot().unwrap().warnings.is_empty());
+        assert!(workspace.snapshot(false).unwrap().warnings.is_empty());
 
         // Moved: registering the new place ends the warning, under the same id.
         let moved = f.repo.with_file_name("moved");
         fs::rename(&f.repo, &moved).unwrap();
         assert!(problem().unwrap().contains("등록한 경로에 없습니다"));
-        assert_eq!(workspace.snapshot().unwrap().projects[0].path, f.repo);
+        assert_eq!(workspace.snapshot(false).unwrap().projects[0].path, f.repo);
         assert_eq!(workspace.register(&moved).unwrap(), main.project_id);
-        let snapshot = workspace.snapshot().unwrap();
+        let snapshot = workspace.snapshot(false).unwrap();
         assert_eq!((snapshot.project_count, snapshot.warnings.len()), (1, 0));
         assert_eq!(snapshot.projects[0].path, moved);
 
@@ -1026,17 +1222,282 @@ pub mod tests {
         fixture_git(&moved, &["init", "-q", "-b", "main", "--template="]);
         assert!(problem().unwrap().contains("다릅니다"));
         assert_ne!(workspace.register(&moved).unwrap(), main.project_id);
-        assert_eq!(workspace.snapshot().unwrap().project_count, 2);
+        assert_eq!(workspace.snapshot(false).unwrap().project_count, 2);
         workspace.unregister(&main.project_id, true).unwrap();
-        let snapshot = workspace.snapshot().unwrap();
+        let snapshot = workspace.snapshot(false).unwrap();
         assert_eq!((snapshot.project_count, snapshot.warnings.len()), (1, 0));
 
         // Deleted: only taking it off the list ends the warning.
         fs::remove_dir_all(&moved).unwrap();
-        let id = workspace.snapshot().unwrap().projects[0].id.clone();
+        let id = workspace.snapshot(false).unwrap().projects[0].id.clone();
         assert!(problem().unwrap().contains("등록한 경로에 없습니다"));
         workspace.unregister(&id, false).unwrap();
-        let snapshot = workspace.snapshot().unwrap();
+        let snapshot = workspace.snapshot(false).unwrap();
         assert_eq!((snapshot.project_count, snapshot.warnings.len()), (0, 0));
+    }
+
+    #[test]
+    fn git_is_asked_again_only_for_a_change_or_on_request() {
+        let f = Fixture::new(true);
+        let base = f.register();
+        let workspace = f.workspace();
+        for name in ["one", "two"] {
+            workspace.create(&base.id, name).unwrap();
+        }
+        // Many branches make a long config, and Finder leaves files of its own.
+        let config = f.repo.join(".git/config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        for index in 0..300 {
+            text += &format!("[branch \"feature-{index}\"]\n\tremote = origin\n");
+        }
+        fs::write(&config, text).unwrap();
+        fs::write(f.repo.join(".git/worktrees/.DS_Store"), "").unwrap();
+        let (first, asked) = runs(|| workspace.snapshot(false).unwrap());
+        assert_eq!((first.rooms.len(), asked), (3, 4));
+        // Every command of the window has a workspace of its own.
+        let ((), asked) = runs(|| {
+            for _ in 0..20 {
+                assert_eq!(f.workspace().snapshot(false).unwrap().rooms.len(), 3);
+                f.workspace().resolve(&first.rooms[1].id).unwrap();
+                assert!(f.workspace().resolve(&"a".repeat(64)).is_err());
+            }
+        });
+        assert_eq!(asked, 0);
+        // A commit changes no worktree.
+        fs::write(f.repo.join("readme.txt"), "second\n").unwrap();
+        fixture_git(&f.repo, &["commit", "-qam", "second", "--no-gpg-sign"]);
+        assert_eq!(runs(|| workspace.snapshot(false).unwrap()).1, 0);
+        assert_eq!(runs(|| workspace.snapshot(true).unwrap()).1, 4);
+        assert_eq!(runs(|| workspace.snapshot(false).unwrap()).1, 0);
+    }
+
+    #[test]
+    fn every_change_from_outside_is_in_the_next_list() {
+        let f = Fixture::new(true);
+        f.register();
+        let path = |name: &str| f.repo.parent().unwrap().join(name);
+        let text = |name: &str| path(name).to_str().unwrap().to_owned();
+        let git = |args: &[&str]| fixture_git(&f.repo, args);
+        let changes: [(&str, &dyn Fn()); 15] = [
+            ("nothing", &|| ()),
+            ("add", &|| {
+                git(&["worktree", "add", "-qb", "one", &text("one")])
+            }),
+            ("add another", &|| {
+                git(&["worktree", "add", "-qb", "two", &text("two")])
+            }),
+            ("switch", &|| git(&["switch", "-qc", "topic"])),
+            ("rename", &|| git(&["branch", "-m", "topic", "other"])),
+            ("detach", &|| {
+                fixture_git(&path("one"), &["switch", "-q", "--detach"])
+            }),
+            ("switch in a worktree", &|| {
+                fixture_git(&path("one"), &["switch", "-qc", "late"])
+            }),
+            ("move with git", &|| {
+                git(&["worktree", "move", &text("one"), &text("three")])
+            }),
+            ("move by hand", &|| {
+                fs::rename(path("three"), path("four")).unwrap()
+            }),
+            ("move back", &|| {
+                fs::rename(path("four"), path("three")).unwrap()
+            }),
+            ("lock", &|| git(&["worktree", "lock", &text("three")])),
+            ("lose a locked one", &|| {
+                fs::remove_dir_all(path("three")).unwrap()
+            }),
+            ("unlock", &|| git(&["worktree", "unlock", &text("three")])),
+            ("prune", &|| git(&["worktree", "prune"])),
+            ("remove", &|| git(&["worktree", "remove", &text("two")])),
+        ];
+        let json = |snapshot: Snapshot| serde_json::to_value(snapshot).unwrap();
+        for (name, change) in changes {
+            change();
+            let seen = json(f.workspace().snapshot(false).unwrap());
+            let new = Workspace::new(f.data.clone(), Known::default());
+            assert_eq!(seen, json(new.snapshot(false).unwrap()), "{name}");
+            let again = runs(|| f.workspace().snapshot(false).unwrap());
+            assert_eq!((json(again.0), again.1), (seen, 0), "{name}");
+        }
+        // The repository itself.
+        fs::rename(&f.repo, path("moved")).unwrap();
+        assert!(f.workspace().snapshot(false).unwrap().rooms.is_empty());
+        fs::rename(path("moved"), &f.repo).unwrap();
+        assert_eq!(f.workspace().snapshot(false).unwrap().rooms.len(), 1);
+    }
+
+    #[test]
+    fn a_primary_checkout_that_comes_back_beside_its_metadata_is_seen() {
+        let f = Fixture::new(false);
+        let (root, metadata) = (f.dir.path().join("root"), f.dir.path().join("metadata"));
+        fixture_git(
+            f.dir.path(),
+            &[
+                "init",
+                "-q",
+                "--separate-git-dir",
+                metadata.to_str().unwrap(),
+                root.to_str().unwrap(),
+            ],
+        );
+        let workspace = f.workspace();
+        workspace.register(&root).unwrap();
+        assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 1);
+        let away = f.dir.path().join("away");
+        fs::rename(&root, &away).unwrap();
+        assert_eq!(workspace.snapshot(false).unwrap().warnings.len(), 1);
+        fs::rename(&away, &root).unwrap();
+        assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 1);
+    }
+
+    #[test]
+    fn a_branch_kept_in_a_reftable_is_seen() {
+        let f = Fixture::new(false);
+        let repo = f.dir.path().join("tables");
+        fixture_git(
+            f.dir.path(),
+            &[
+                "init",
+                "-q",
+                "-b",
+                "main",
+                "--ref-format=reftable",
+                "tables",
+            ],
+        );
+        Fixture::commit(&repo);
+        let workspace = f.workspace();
+        workspace.register(&repo.canonicalize().unwrap()).unwrap();
+        let branch = || workspace.snapshot(false).unwrap().rooms.remove(0).branch;
+        assert_eq!(branch(), "main");
+        fixture_git(&repo, &["switch", "-qc", "topic"]);
+        assert_eq!(runs(branch), ("topic".into(), 2));
+        assert_eq!(runs(branch), ("topic".into(), 0));
+    }
+
+    #[test]
+    fn what_cannot_be_watched_is_asked_every_time() {
+        let f = Fixture::new(true);
+        f.register();
+        let workspace = f.workspace();
+        let asked = || runs(|| assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 1)).1;
+        assert_eq!((asked(), asked()), (0, 0));
+        // Git does not read it, but Mossband cannot tell.
+        fs::create_dir(f.repo.join(".git/config.worktree")).unwrap();
+        assert_eq!((asked(), asked(), asked()), (2, 2, 2));
+        fs::remove_dir(f.repo.join(".git/config.worktree")).unwrap();
+        assert_eq!((asked(), asked()), (2, 0));
+        // An answer that failed is no answer to keep.
+        let git = f.repo.join(".git");
+        fixture_git(&f.repo, &["worktree", "add", "-qb", "broken", "../broken"]);
+        fs::write(f.repo.parent().unwrap().join("broken/.git"), "nonsense").unwrap();
+        assert!(git.exists());
+        assert_eq!((asked(), asked()), (3, 3));
+    }
+
+    #[test]
+    fn a_change_while_git_runs_is_asked_about_once_more() {
+        let f = Fixture::new(true);
+        f.register();
+        let workspace = f.workspace();
+        let repo = f.repo.clone();
+        MEANWHILE.set(Some(Box::new(move || {
+            fixture_git(&repo, &["switch", "-qc", "late"]);
+        })));
+        let branch = || workspace.snapshot(false).unwrap().rooms.remove(0).branch;
+        workspace.snapshot(true).unwrap();
+        assert_eq!(runs(branch), ("late".into(), 2));
+        assert_eq!(runs(branch), ("late".into(), 0));
+    }
+
+    #[test]
+    fn what_changes_back_after_git_read_it_is_not_kept() {
+        let f = Fixture::new(true);
+        let linked = f.repo.with_file_name("linked");
+        fixture_git(
+            &f.repo,
+            &["worktree", "add", "-qb", "feat", linked.to_str().unwrap()],
+        );
+        f.register();
+        let workspace = f.workspace();
+        let seen = |fresh| {
+            let rooms = workspace.snapshot(fresh).unwrap().rooms;
+            let main = rooms.iter().find(|room| room.path == f.repo).unwrap();
+            (main.branch.clone(), rooms.len())
+        };
+        // Git sees another branch only while it lists the worktrees.
+        let repo = f.repo.clone();
+        MEANWHILE.set(Some(Box::new(move || {
+            fixture_git(&repo, &["switch", "-qc", "side"]);
+            MEANWHILE.set(Some(Box::new(move || {
+                fixture_git(&repo, &["switch", "-q", "main"]);
+            })));
+        })));
+        assert_eq!(seen(true).0, "side");
+        assert_eq!(seen(false), ("main".into(), 2));
+        // A folder that was away while Git looked.
+        let away = f.repo.with_file_name("away");
+        let (from, to) = (linked.clone(), away.clone());
+        MEANWHILE.set(Some(Box::new(move || fs::rename(from, to).unwrap())));
+        assert_eq!(seen(true).1, 1);
+        fs::rename(away, linked).unwrap();
+        assert_eq!(seen(false).1, 2);
+    }
+
+    #[test]
+    fn a_repository_that_broke_is_not_shown_from_memory() {
+        for part in ["objects", "refs"] {
+            let f = Fixture::new(true);
+            f.register();
+            let workspace = f.workspace();
+            assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 1);
+            let git = f.repo.join(".git");
+            fs::rename(git.join(part), git.join("gone")).unwrap();
+            assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 0, "{part}");
+        }
+    }
+
+    #[test]
+    fn a_failure_serves_everyone_who_waited_for_it() {
+        let f = Fixture::new(true);
+        let id = f.register().project_id;
+        fs::write(f.repo.join(".git/config"), "[nonsense").unwrap();
+        let workspace = f.workspace();
+        workspace.snapshot(false).unwrap();
+        let entry = Arc::clone(&workspace.known.0.lock().unwrap()[&id]);
+        // An earlier look is still under way when they come.
+        let held = entry.last.lock().unwrap();
+        let asked: usize = thread::scope(|scope| {
+            let requests: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| runs(|| workspace.snapshot(false).unwrap()).1))
+                .collect();
+            thread::sleep(Duration::from_millis(300));
+            drop(held);
+            requests.into_iter().map(|one| one.join().unwrap()).sum()
+        });
+        assert_eq!(asked, 1);
+        // Later it is asked again.
+        assert_eq!(runs(|| workspace.snapshot(false).unwrap()).1, 1);
+    }
+
+    #[test]
+    fn simultaneous_requests_share_one_answer() {
+        let f = Fixture::new(true);
+        f.register();
+        fixture_git(&f.repo, &["switch", "-qc", "topic"]);
+        let start = Barrier::new(4);
+        let asked: usize = thread::scope(|scope| {
+            let requests: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        runs(|| f.workspace().snapshot(false).unwrap()).1
+                    })
+                })
+                .collect();
+            requests.into_iter().map(|one| one.join().unwrap()).sum()
+        });
+        assert_eq!(asked, 2);
     }
 }

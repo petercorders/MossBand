@@ -80,7 +80,7 @@ async function report(rooms: Room[], failedStarts: string[]) {
   for (const { id: worktreeId } of rooms) {
     try {
       const { version } = await invoke<{ version: string }>("editor_read", { worktreeId, path: "perf.json" });
-      const running = (await invoke<Snapshot>("office_snapshot")).rooms.filter(({ state }) => state === "running").length;
+      const running = (await invoke<Snapshot>("office_snapshot", { fresh: false })).rooms.filter(({ state }) => state === "running").length;
       const text = JSON.stringify({ ...summary(), running, failedStarts }) + "\n";
       await invoke("editor_save", { worktreeId, path: "perf.json", version, text });
       return;
@@ -93,6 +93,9 @@ export async function run() {
   document.hasFocus = () => true;
   window.addEventListener("blur", (event) => event.stopImmediatePropagation(), true);
   Object.assign(window, { mossbandPerf: summary });
+  // Kept from an earlier run: every folder made by perf_build.sh shares one web storage.
+  const still = document.querySelector<HTMLButtonElement>("#still")!;
+  if (still.ariaPressed === "true") still.click();
   const failedStarts = await startLoad();
   // Every run is measured from the same view: no bubble, the first worktree in sight.
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
@@ -102,6 +105,6 @@ export async function run() {
   since = performance.now();
   for (;;) {
     await pause(reportMs);
-    if (measuring()) await report((await invoke<Snapshot>("office_snapshot")).rooms, failedStarts);
+    if (measuring()) await report((await invoke<Snapshot>("office_snapshot", { fresh: false })).rooms, failedStarts);
   }
 }

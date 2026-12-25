@@ -222,3 +222,19 @@ lowered	src/main.ts	gridFallback;\n  checkFocus();	gridFallback;	사라진 멈�
 lowered	src/main.ts	["checking", "failed"].includes(	["checking"].includes(	읽지 못한 때를 응답 완료로 읽음
 lowered	src/main.ts	 && (before === "permission" || before === "question")) told	) told	다른 소식을 거두며 같은 대기를 다시 알림
 lowered	src/main.ts	  if (event.repeat) event.preventDefault();		누르고 있는 키가 새 질문도 내림
+rust	src-tauri/src/workspace.rs	(mark.is_some() && seen.mark == mark,	(mark.is_some() && seen.mark.is_some(),	바뀐 저장소의 옛 목록을 씀
+rust	src-tauri/src/workspace.rs	(false, Some(seen)) = (fresh, &*last)	(false, Some(seen)) = (false, &*last)	새로고침이 Git에 묻지 않음
+rust	src-tauri/src/workspace.rs	|mark| settled && project	|mark| project	실패한 답을 기억함
+rust	src-tauri/src/workspace.rs	project.mark().is_ok_and(|now| now == *mark)	project.mark().is_ok_and(|_| true)	Git이 도는 동안의 변경을 놓침
+rust	src-tauri/src/workspace.rs	            self.path().join(".git").parent().and_then(folder),\n		돌아온 기본 폴더를 놓침
+rust	src-tauri/src/workspace.rs	                folders.push(marker.parent().and_then(folder));	                drop(marker);	돌아온 워크트리를 놓침
+rust	src-tauri/src/workspace.rs	std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory	std::io::ErrorKind::NotFound	Finder 파일이 감시를 끔
+rust	src-tauri/src/workspace.rs	const MAX_CONFIG: u64 = 1024 * 1024;	const MAX_CONFIG: u64 = 8192;	긴 설정이 감시를 끔
+rust	src-tauri/src/workspace.rs	            read(folder.join("reftable/tables.list"), MAX_CONFIG)?;\n		reftable의 브랜치를 놓침
+rust	src-tauri/src/workspace.rs	if seen.look > begun {	if false {	겹친 요청이 저마다 Git을 부름
+hidden	src/main.ts	void update(), 4000)	void update(), 6000)	외부 변경이 5초 넘게 늦음
+hidden	src/main.ts	  fresh = true;\n		새로고침이 평소처럼 물음
+hidden	src/main.ts	      fresh = false;\n		한 번 누른 뒤 늘 Git에 물음
+rust	src-tauri/src/workspace.rs	metadata.ok().map(|of| (of.ctime(), of.ctime_nsec()))	metadata.ok().map(|_| (0, 0))	바뀌었다 돌아온 브랜치의 옛 목록을 씀
+rust	src-tauri/src/workspace.rs	            folder(&self.git_dir.join("objects")),\n		깨진 저장소를 기억으로 보여 줌
+rust	src-tauri/src/workspace.rs	            folder(&self.git_dir.join("refs")),\n		refs가 없는 저장소를 기억으로 보여 줌

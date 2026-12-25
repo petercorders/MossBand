@@ -672,7 +672,7 @@ mod tests {
                 .unregister(&workspace, &first.project_id, false)
                 .unwrap_err();
             assert!(error.contains(reason), "{error}");
-            assert_eq!(workspace.snapshot().unwrap().project_count, 1);
+            assert_eq!(workspace.snapshot(false).unwrap().project_count, 1);
         };
         let one = start(&first.id);
         let two = start(&second.id);
@@ -714,7 +714,7 @@ mod tests {
         office
             .unregister(&workspace, &first.project_id, false)
             .unwrap();
-        assert_eq!(workspace.snapshot().unwrap().project_count, 0);
+        assert_eq!(workspace.snapshot(false).unwrap().project_count, 0);
 
         // A start that found its worktree before that. The empty size starts nothing by itself.
         let late = office

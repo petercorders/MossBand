@@ -19,7 +19,7 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 use terminal::{Condition, Ending, Opened, Terminals};
-use workspace::Workspace;
+use workspace::{Known, Workspace};
 
 #[derive(Default)]
 struct Office {
@@ -27,12 +27,13 @@ struct Office {
     /// The project whose file the editor holds with changes that are not on disk.
     unsaved: Mutex<Option<String>>,
     terminal: Mutex<Terminals>,
+    known: Known,
 }
 
 fn workspace(app: &tauri::AppHandle) -> Result<Workspace, String> {
     app.path()
         .app_data_dir()
-        .map(Workspace::new)
+        .map(|data| Workspace::new(data, app.state::<Office>().known.clone()))
         .map_err(|error| error.to_string())
 }
 
@@ -141,10 +142,14 @@ impl Office {
     }
 }
 
+/// `fresh` asks Git even if nothing seems to have changed.
 #[tauri::command]
-async fn office_snapshot(app: tauri::AppHandle) -> Result<workspace::Snapshot, String> {
+async fn office_snapshot(
+    app: tauri::AppHandle,
+    fresh: bool,
+) -> Result<workspace::Snapshot, String> {
     blocking(move || {
-        let mut snapshot = workspace(&app)?.snapshot()?;
+        let mut snapshot = workspace(&app)?.snapshot(fresh)?;
         let office = app.state::<Office>();
         let mut terminals = office.terminal()?;
         for room in &mut snapshot.rooms {

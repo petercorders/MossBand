@@ -37,7 +37,7 @@ export async function hiddenStops() {
   await page.waitForTimeout(300);
   const at = await p.read();
   const where = await p.place();
-  // Longer than both periods: activity every second and the workspace every five.
+  // Longer than both periods: activity every second and the workspace every four.
   await page.waitForTimeout(5600);
   assert.deepEqual(await p.read(), at);
   assert.deepEqual(await p.place(), where);
@@ -56,4 +56,27 @@ export async function hiddenStops() {
   const after = (await p.read()).snapshots;
   await page.waitForTimeout(5600);
   assert.equal((await p.read()).snapshots, after);
+}
+
+// A change from outside is on the screen within five seconds, and only the button insists on Git.
+export async function periodicRefresh() {
+  const p = await start();
+  const { page } = p;
+  const asked = () => page.evaluate(() => fake.fresh.splice(0));
+  const options = () => page.locator("#room-select option").count();
+  await p.ok("an unforced list", async () => (await asked()).includes(false));
+  const add = (id) => page.evaluate((id) => {
+    fake.added.push({ id, projectId: "p0", name: id, project: "숲", branch: id, path: "/x/" + id, state: "idle" });
+  }, id);
+  const before = await options();
+  await add("n1");
+  await p.ok("within five seconds", options, before + 1, 5000);
+  await asked();
+  // Pressed while an earlier list is still on its way: that one is dropped and Git is asked.
+  await page.evaluate(() => gate("snapshot"));
+  await p.ok("on its way", () => page.evaluate(() => fake.fresh.length), 1);
+  await page.click("#refresh");
+  await page.evaluate(() => fake.release.snapshot());
+  await p.ok("asked again", () => page.evaluate(() => fake.fresh), [false, true]);
+  await p.ok("then as before", () => page.evaluate(() => fake.fresh), [false, true, false]);
 }

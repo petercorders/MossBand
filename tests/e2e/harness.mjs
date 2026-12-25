@@ -61,7 +61,7 @@ export async function open({ first, ...options } = {}) {
       // for a worktree with no session here; scenarios that start their own set it to null.
       sessions: {}, nextId: 1, starts: [], writes: [], startErrors: [], held: {}, release: {},
       files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
-      readErrors: {}, resizes: [], warnings: [], snapshots: 0,
+      readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
       // The first run: how many projects there are, what Git and Codex answer, and the folder picker.
       projects: first ? 0 : 1, more: [], problem: null, blocked: null, pickedOther: false, keepsOld: false, registerErrors: [], registers: [], unregisters: [], unregisterErrors: [], checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
       readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" } },
@@ -141,7 +141,7 @@ export async function open({ first, ...options } = {}) {
           return fake.versions[args.worktreeId] = String(Number(version()) + 1);
         }
         const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project: "숲", branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
-        if (cmd === "office_snapshot") await fake.held["snapshot"];
+        if (cmd === "office_snapshot") { if (typeof args.fresh !== "boolean") throw "fresh"; fake.fresh.push(args.fresh); await fake.held["snapshot"]; }
         if (cmd === "office_snapshot") {
           fake.snapshots++;
           // `p0` holds the usual worktrees and `more` lists projects without any.
