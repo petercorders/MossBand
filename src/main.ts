@@ -706,6 +706,7 @@ async function refreshWorkspace() {
       try {
         const data = await invoke<Snapshot>("office_snapshot", asked);
         if (queuedRefresh) continue;
+        if (!snapshot) terminal.resume(data.rooms.filter(({ state }) => state === "running" || state === "unknown").map(({ id }) => id));
         snapshot = data;
         problem = "";
         const worktreeIds = new Set(data.rooms.map((room) => room.id));

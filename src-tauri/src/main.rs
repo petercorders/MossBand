@@ -1,6 +1,7 @@
 mod activity;
 mod attention;
 mod editor;
+mod output;
 #[cfg(target_os = "macos")]
 mod quit;
 mod setup;
@@ -257,8 +258,14 @@ async fn terminal_start(
 }
 
 #[tauri::command]
-fn terminal_read(office: State<Office>, worktree_id: String, id: u32) -> Result<Response, String> {
-    office.terminal()?.read(&worktree_id, id)
+fn terminal_read(
+    office: State<Office>,
+    worktree_id: String,
+    id: u32,
+    from: u64,
+    hidden: bool,
+) -> Result<Response, String> {
+    office.terminal()?.read(&worktree_id, id, from, hidden)
 }
 
 #[tauri::command]

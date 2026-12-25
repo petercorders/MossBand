@@ -1,6 +1,7 @@
 use crate::{
     activity::{Activity, Report},
-    attention::{Attention, Waiting},
+    attention::Waiting,
+    output::Output,
     setup,
     workspace::{Workspace, Worktree},
 };
@@ -29,7 +30,6 @@ struct Session {
     pty: Pty,
     // Absent when its socket could not be opened. The session runs all the same.
     activity: Option<Activity>,
-    attention: Attention,
 }
 
 #[derive(Serialize)]
@@ -46,6 +46,11 @@ pub enum Status {
 pub struct Opened {
     id: u32,
     state: Status,
+    /// The size its output was written for.
+    cols: u16,
+    rows: u16,
+    /// The output before this was in a window already, which answered what it asked the terminal.
+    sent: u64,
 }
 
 /// What the window may know about a session: fixed names and a number of seconds.
@@ -71,7 +76,15 @@ impl Session {
             Ok(None) => Status::Running,
             Err(_) => Status::Unknown,
         };
-        Opened { id: self.id, state }
+        let master = self.pty.master.as_ref().unwrap();
+        let size = master.get_size().unwrap_or_default();
+        Opened {
+            id: self.id,
+            state,
+            cols: size.cols,
+            rows: size.rows,
+            sent: self.pty.output.sent(),
+        }
     }
 }
 
@@ -160,7 +173,6 @@ impl Terminals {
             pty,
             tree,
             activity,
-            attention: Attention::new(),
         };
         let opened = session.opened();
         self.sessions.insert(session.tree.id.clone(), session);
@@ -175,7 +187,7 @@ impl Terminals {
                 let running = matches!(session.opened().state, Status::Running);
                 let condition = Condition {
                     report: session.activity.as_ref().and_then(Activity::report),
-                    waiting: session.attention.waiting().filter(|_| running),
+                    waiting: session.pty.output.waiting().filter(|_| running),
                 };
                 (id.clone(), condition)
             })
@@ -189,9 +201,9 @@ impl Terminals {
         self.sessions
             .values_mut()
             .filter_map(|session| {
-                let Opened { id, state } = session.opened();
+                let Opened { id, state, .. } = session.opened();
                 let waiting =
-                    matches!(state, Status::Running) && session.attention.waiting().is_some();
+                    matches!(state, Status::Running) && session.pty.output.waiting().is_some();
                 (!matches!(state, Status::Exited)).then_some(Ending { id, state, waiting })
             })
             .collect()
@@ -210,26 +222,44 @@ impl Terminals {
         self.shutting_down = false;
     }
 
-    pub fn read(&mut self, worktree_id: &str, id: u32) -> Result<Response, String> {
-        self.packet(worktree_id, id).map(Response::new)
+    /// What the window needs next: flags, the position to ask from after this, and the output.
+    /// Flag 1 says the session ended and this was all, flag 2 that no window ever had some output
+    /// before this, and flag 4 that some is missing here.
+    pub fn read(
+        &mut self,
+        worktree_id: &str,
+        id: u32,
+        from: u64,
+        hidden: bool,
+    ) -> Result<Response, String> {
+        self.packet(worktree_id, id, from, hidden)
+            .map(Response::new)
     }
 
-    fn packet(&mut self, worktree_id: &str, id: u32) -> Result<Vec<u8>, String> {
-        let mut packet = vec![0; 1 + 32 * 1024];
+    fn packet(
+        &mut self,
+        worktree_id: &str,
+        id: u32,
+        from: u64,
+        hidden: bool,
+    ) -> Result<Vec<u8>, String> {
         let session = self.get(worktree_id, id)?;
-        let length = session.pty.read(&mut packet[1..]).map_err(terminal_error)?;
-        session.attention.read(&packet[1..1 + length]);
-        if length == 0
+        let taken = session
+            .pty
+            .output
+            .take(from, hidden)
+            .map_err(terminal_error)?;
+        let ended = taken.finished
             && session
                 .pty
                 .child
                 .try_wait()
                 .map_err(terminal_error)?
-                .is_some()
-        {
-            packet[0] = 1;
-        }
-        packet.truncate(1 + length);
+                .is_some();
+        let mut packet = Vec::with_capacity(9 + taken.bytes.len());
+        packet.push(u8::from(ended) | u8::from(taken.skipped) << 1 | u8::from(taken.cut) << 2);
+        packet.extend(taken.next.to_le_bytes());
+        packet.extend(taken.bytes);
         Ok(packet)
     }
 
@@ -342,6 +372,7 @@ fn terminal_error(error: impl std::fmt::Display) -> String {
 }
 
 struct Pty {
+    output: Output,
     master: Option<Box<dyn MasterPty + Send>>,
     child: Box<dyn Child + Send + Sync>,
     fd: RawFd,
@@ -387,37 +418,29 @@ impl Pty {
         }) {
             command.env_remove(key);
         }
+        // Before the program, so that nothing runs that nobody reads. Our own end of the PTY is
+        // open until this returns, so the reader does not take the empty PTY for one that ended.
+        let output = Output::follow(fd).map_err(terminal_error)?;
         let child = pair.slave.spawn_command(command).map_err(terminal_error)?;
         Ok(Self {
+            output,
             master: Some(pair.master),
             child,
             fd,
         })
     }
 
-    fn read(&self, bytes: &mut [u8]) -> io::Result<usize> {
-        // SAFETY: master owns fd and bytes is writable for its full length.
-        let length = unsafe { libc::read(self.fd, bytes.as_mut_ptr().cast(), bytes.len()) };
-        match io_length(length) {
-            Err(error) if error.raw_os_error() == Some(libc::EIO) => Ok(0),
-            length => length,
-        }
-    }
-
     fn write(&self, bytes: &[u8]) -> io::Result<usize> {
         // SAFETY: master owns fd and bytes is readable for its full length.
-        io_length(unsafe { libc::write(self.fd, bytes.as_ptr().cast(), bytes.len()) })
-    }
-}
-
-fn io_length(length: isize) -> io::Result<usize> {
-    if length >= 0 {
-        return Ok(length as usize);
-    }
-    let error = io::Error::last_os_error();
-    match error.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(0),
-        _ => Err(error),
+        let length = unsafe { libc::write(self.fd, bytes.as_ptr().cast(), bytes.len()) };
+        if length >= 0 {
+            return Ok(length as usize);
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(0),
+            _ => Err(error),
+        }
     }
 }
 
@@ -437,6 +460,8 @@ impl Drop for Pty {
             }
             let _ = self.child.kill();
         }
+        // The reader uses the descriptor that closes with the master.
+        self.output.stop();
         // Closing the master also hangs up the tty and releases pending I/O.
         self.master.take();
         for _ in 0..10 {
@@ -459,12 +484,13 @@ mod tests {
     use std::time::Instant;
 
     fn read_until(pty: &Pty, marker: &str) -> String {
-        let mut buffer = [0; 4096];
         let mut output = Vec::new();
+        let mut from = 0;
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
-            let length = pty.read(&mut buffer).unwrap();
-            output.extend_from_slice(&buffer[..length]);
+            let packet = pty.output.take(from, false).unwrap();
+            from = packet.next;
+            output.extend(packet.bytes);
             if String::from_utf8_lossy(&output).contains(marker) {
                 return String::from_utf8_lossy(&output).into_owned();
             }
@@ -503,9 +529,12 @@ mod tests {
     ) -> String {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut captured = Vec::new();
+        // On from what an earlier call was given.
+        let mut from = terminals.sessions[room].pty.output.sent();
         while Instant::now() < deadline {
-            let packet = terminals.packet(room, id).unwrap();
-            captured.extend_from_slice(&packet[1..]);
+            let packet = terminals.packet(room, id, from, false).unwrap();
+            from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            captured.extend_from_slice(&packet[9..]);
             let matches = marker.map_or(packet[0] == 1, |needle| {
                 String::from_utf8_lossy(&captured).contains(needle)
             });
@@ -565,6 +594,117 @@ mod tests {
         fn process_id(&self) -> Option<u32> {
             None
         }
+    }
+
+    fn shell(script: &str) -> CommandBuilder {
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    /// Everything from a position on, until the program has ended.
+    fn rest(terminals: &mut Terminals, room: &str, id: u32, mut from: u64) -> Vec<u8> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut output = Vec::new();
+        loop {
+            assert!(Instant::now() < deadline, "{} bytes", output.len());
+            let packet = terminals.packet(room, id, from, false).unwrap();
+            assert_eq!(packet[0] & 2, 0, "some of it was dropped");
+            from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            output.extend(&packet[9..]);
+            if packet[0] & 1 == 1 {
+                return output;
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_runs_on_and_is_followed_while_no_window_reads() {
+        use crate::workspace::tests::Fixture;
+
+        let f = Fixture::new(true);
+        let room = f.register();
+        let tree = || f.workspace().resolve(&room.id).unwrap();
+        let mut terminals = Terminals::default();
+        // Ten megabytes, how long the longest write took, and a question.
+        let script = r#"stty raw; exec /usr/bin/perl -MTime::HiRes=time -e '
+            my ($longest, $line) = (0, 0);
+            while ($line < 100_000) {
+                my $text = "";
+                $text .= sprintf("%099d\n", $line++) for 1 .. 40;
+                my $began = time;
+                for (my $at = 0; $at < length $text;) {
+                    $at += syswrite(STDOUT, $text, length($text) - $at, $at);
+                }
+                $longest = time - $began if time - $began > $longest;
+            }
+            syswrite(STDOUT, sprintf("longest=%d;", 1000 * $longest));
+            syswrite(STDOUT, "\e]7501;state=blocked:app=codex:kind=question\a");
+            sysread(STDIN, my $answer, 1)'"#;
+        let one = terminals
+            .start_with(tree(), None, 91, 31, |_| Ok(shell(script)))
+            .unwrap();
+        assert_eq!((one.cols, one.rows, one.sent), (91, 31, 0));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while waiting(&mut terminals, &room.id) != "question" {
+            assert!(Instant::now() < deadline, "nobody saw it wait");
+            thread::sleep(Duration::from_millis(5));
+        }
+        terminals.write(&room.id, one.id, b"y").unwrap();
+        let output = rest(&mut terminals, &room.id, one.id, 0);
+        let expected: String = (0..100_000).map(|line| format!("{line:099}\n")).collect();
+        assert_eq!(expected.len(), 10_000_000);
+        assert!(output.starts_with(expected.as_bytes()), "it was changed");
+        let end = String::from_utf8_lossy(&output[expected.len()..]).into_owned();
+        let longest = end.split(['=', ';']).nth(1).unwrap();
+        assert!(longest.parse::<u32>().unwrap() < 1000, "held up: {end}");
+
+        // A page that loads again finds the recent output, although the program has ended.
+        let again = terminals.attach(&tree()).unwrap().unwrap();
+        assert_eq!((again.id, again.sent), (one.id, output.len() as u64));
+        let recent = rest(&mut terminals, &room.id, one.id, 0);
+        assert!(recent.len() > 1_000_000 && output.ends_with(&recent[4..]));
+
+        // The next session starts from nothing, and the number before reaches it no more.
+        let two = terminals
+            .start_with(tree(), Some(one.id), 80, 24, |_| {
+                Ok(shell("printf next; (trap '' HUP; sleep 9) &"))
+            })
+            .unwrap();
+        assert_eq!(two.sent, 0);
+        assert!(terminals.packet(&room.id, one.id, 0, false).is_err());
+        // Its end is seen although a program it left behind still has the terminal.
+        assert_eq!(rest(&mut terminals, &room.id, two.id, 0), b"next");
+    }
+
+    #[test]
+    fn endless_output_stays_whole_for_a_window_that_keeps_reading_and_ends_with_the_pty() {
+        let endless = shell("stty raw; exec yes 0123456");
+        let pty = Pty::spawn(endless, Path::new("/private/tmp"), grid(80, 24).unwrap()).unwrap();
+        let mut output = Vec::new();
+        let mut from = 0;
+        while output.len() < 6_000_000 {
+            let packet = pty.output.take(from, false).unwrap();
+            let behind = pty.output.behind();
+            assert!(!packet.skipped && behind < 1_000_000, "{behind}");
+            from = packet.next;
+            output.extend(packet.bytes);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(output.chunks_exact(8).all(|line| line == b"0123456\n"));
+        // Out of sight it is not waited for, however often it asks.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pty.output.behind() < 5_000_000 {
+            assert!(Instant::now() < deadline, "{}", pty.output.behind());
+            pty.output.take(from, true).unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Closing neither waits for the output nor leaves the reader behind.
+        let reader = pty.output.watch();
+        let began = Instant::now();
+        drop(pty);
+        assert!(began.elapsed() < Duration::from_millis(400));
+        assert_eq!(reader.strong_count(), 0);
     }
 
     #[test]
@@ -904,17 +1044,18 @@ done
         let deadline = Instant::now() + Duration::from_secs(4);
         while matches!(terminals.status(&room.id), Status::Running) {
             assert!(Instant::now() < deadline);
-            // The process stays until its last output has been read.
-            terminals.packet(&room.id, restarted.id).unwrap();
             thread::sleep(Duration::from_millis(5));
         }
         assert!(waiting(&mut terminals, &room.id).is_null());
 
         let renamed = second.path.with_file_name("unavailable");
         fs::rename(&second.path, renamed).unwrap();
-        assert!(terminals.packet(&second.id, two.id).is_err());
+        assert!(terminals.packet(&second.id, two.id, 0, false).is_err());
         assert!(terminals.write(&second.id, two.id, b"exit\r").is_err());
         assert!(terminals.resize(&second.id, two.id, 70, 20).is_err());
+        // Its output is followed all the same, so quitting still knows that it waits.
+        assert_eq!(waiting(&mut terminals, &second.id), "question");
+        assert!(terminals.ending().iter().any(|one| one.waiting));
         terminals.shutdown();
         assert!(terminals
             .start_with(resolve(&room.id), None, 80, 24, |_| panic!("shutdown"))

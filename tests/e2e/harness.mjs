@@ -41,25 +41,25 @@ export function alone(scenario) {
   });
 }
 
-// `first` opens a forest with no project yet, as on the first run.
-export async function open({ first, ...options } = {}) {
+// `first` opens a forest with no project yet, as on the first run. `sessions` were there before the page.
+export async function open({ first, sessions, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, first]) => {
+  await page.addInitScript(([names, first, sessions]) => {
     const fake = window.fake = {
       calls: 0, fail: false, states: names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null), waited: 0,
       log: [], hold: null,
       // What the app would do on quit. `ending` lists the sessions, `agreed` what the user accepted.
       ending: [], unreadable: false, holdEnding: null, agreed: null, checks: 0, closed: 0, saved: [], unsaved: [],
       // Like terminal.rs: an approval lists nothing and starts nothing until it is taken back.
-      shuttingDown: false, holdApprove: null, destroyFails: false, attach: { id: 1, state: "running" },
+      shuttingDown: false, holdApprove: null, destroyFails: false, attach: { id: 1, state: "running", cols: 80, rows: 24, sent: 0 },
       // Sessions, files and worktrees per id, as terminal.rs and editor.rs keep them. `attach` answers
       // for a worktree with no session here; scenarios that start their own set it to null.
-      sessions: {}, nextId: 1, starts: [], writes: [], startErrors: [], held: {}, release: {},
+      sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
       files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
       readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
       // The first run: how many projects there are, what Git and Codex answer, and the folder picker.
@@ -166,10 +166,14 @@ export async function open({ first, ...options } = {}) {
           if (fake.hold) await fake.hold;
           return now;
         }
-        fake.log.push(cmd);
         const id = args.worktreeId;
         const session = fake.sessions[id];
-        const opened = (one) => ({ id: one.id, state: one.state });
+        // A page takes up what it finds running. `attach` only answers for a panel that is opened.
+        if (cmd === "terminal_attach" && !session && !fake.found) return null;
+        fake.log.push(cmd);
+        // Like output.rs: what was written stays, and a page asks from a position. A scenario puts text
+        // into `queue`. `sent` is what a page was given, and `start` where the kept output begins.
+        const opened = (one) => ({ id: one.id, state: one.state, cols: one.cols ?? 80, rows: one.rows ?? 24, sent: one.sent ?? 0 });
         if (cmd === "terminal_attach") {
           // The answer is what was true when the request arrived, however late it leaves.
           const answer = session ? opened(session) : fake.attach;
@@ -192,13 +196,26 @@ export async function open({ first, ...options } = {}) {
         // Like Terminals::get: a session is reached only by its own worktree and number.
         const missing = session ? session.id !== args.id : fake.attach?.id !== args.id;
         if (["terminal_read", "terminal_write", "terminal_resize"].includes(cmd) && missing) throw "이 워크트리에 해당 터미널이 열려 있지 않습니다.";
-        if (cmd === "terminal_resize") fake.resizes.push({ worktreeId: id, cols: args.cols, rows: args.rows });
+        if (cmd === "terminal_resize") {
+          fake.resizes.push({ worktreeId: id, cols: args.cols, rows: args.rows });
+          if (session) Object.assign(session, { cols: args.cols, rows: args.rows });
+        }
         if (cmd === "terminal_read") {
           if (fake.readErrors[id]) throw fake.readErrors[id];
-          const data = new TextEncoder().encode(session?.queue.shift() ?? "");
-          const packet = new Uint8Array(1 + data.length);
-          packet[0] = session?.state === "exited" && !data.length ? 1 : 0;
-          packet.set(data, 1);
+          if (!Number.isSafeInteger(args.from) ) throw "from";
+          fake.reads.push({ worktreeId: id, from: args.from, hidden: args.hidden });
+          const one = session ?? {};
+          one.out = [...one.out ?? [], ...new TextEncoder().encode(one.queue?.shift() ?? "")];
+          const begin = Math.max(args.from, one.start ?? 0);
+          // Where output is missing, output.rs ends whatever sequence the terminal was in.
+          const cut = begin > args.from;
+          const data = [...cut ? [0x18, 0x1b, 0x5b, 0x6d] : [], ...one.out.slice(begin)];
+          const packet = new Uint8Array(9 + data.length);
+          packet[0] = (one.state === "exited" && !data.length ? 1 : 0) | (begin > Math.max(args.from, one.sent ?? 0) ? 2 : 0) | (cut ? 4 : 0);
+          new DataView(packet.buffer).setBigUint64(1, BigInt(one.out.length), true);
+          packet.set(data, 9);
+          one.sent = Math.max(one.sent ?? 0, one.out.length);
+          await fake.held["read " + id];
           return packet.buffer;
         }
         if (cmd === "terminal_write") {
@@ -217,9 +234,10 @@ export async function open({ first, ...options } = {}) {
         return null;
       },
     };
-  }, [names, !!first]);
+  }, [names, !!first, sessions]);
   await page.goto(url);
   await page.waitForSelector(first ? "#setup:not([hidden])" : ".resident:not([hidden])", { state: "attached" });
+  await page.evaluate(() => { fake.found = true; });
   const p = {
     page,
     set: (i, r) => page.evaluate(([i, r]) => { fake.reports[i] = r; }, [i, r]),

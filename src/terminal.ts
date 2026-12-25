@@ -8,6 +8,11 @@ import { errorText, type Desk, type Room, type SessionState } from "./model";
 interface Opened {
   id: number;
   state: Exclude<SessionState, "idle">;
+  // The size of the PTY, which its output was written for.
+  cols: number;
+  rows: number;
+  // An earlier page was given the output before this position.
+  sent: number;
 }
 
 interface Session extends Opened {
@@ -17,6 +22,12 @@ interface Session extends Opened {
   host: HTMLDivElement;
   timer?: number;
   reading: boolean;
+  // How much of the output xterm has read, counted from the start of the PTY.
+  position: number;
+  // Some output was dropped before this page could have it.
+  skipped: boolean;
+  // Output is missing on the screen, so Codex has to draw it again.
+  incomplete: boolean;
   drained: boolean;
   unavailable: boolean;
   pending: Uint8Array[];
@@ -92,7 +103,7 @@ export class WorktreeTerminal {
     });
     new ResizeObserver(() => {
       const session = this.visibleSession();
-      if (session?.host.parentElement === this.output) session.fit.fit();
+      if (session) this.fit(session);
     }).observe(this.output);
   }
 
@@ -137,6 +148,16 @@ export class WorktreeTerminal {
     void this.attach(selection);
   }
 
+  // Takes up the sessions that were there before this page, so that their output has a reader.
+  resume(worktreeIds: string[]) {
+    for (const worktreeId of worktreeIds) {
+      void invoke<Opened | null>("terminal_attach", { worktreeId }).then((opened) => {
+        // The panel may have been faster.
+        if (opened && !this.sessions.has(worktreeId) && !this.starts.has(worktreeId)) this.accept(worktreeId, opened);
+      }).catch(() => { /* Opening the panel tries again and says why. */ });
+    }
+  }
+
   verify(valid: ReadonlySet<string>) {
     for (const session of this.sessions.values()) {
       if (!valid.has(session.roomId)) this.suspend(session);
@@ -179,7 +200,8 @@ export class WorktreeTerminal {
     }[session.state];
     this.status.textContent = busy
       ? (selection.checking ? "로컬 워크트리 확인 중…" : "Codex 시작 중…")
-      : selection.error || session?.error || state || "이 워크트리에서 Codex를 시작할 수 있습니다.";
+      : selection.error || session?.error || state && (session.skipped ? `${state} 밀린 출력이 너무 많아 오래된 일부를 건너뛰었습니다.` : state)
+        || "이 워크트리에서 Codex를 시작할 수 있습니다.";
   }
 
   private async attach(selection: Selection) {
@@ -245,7 +267,7 @@ export class WorktreeTerminal {
     if (!session.drained) session.state = opened.state;
     session.unavailable = false;
     session.error = "";
-    session.terminal.options.disableStdin = session.state !== "running";
+    this.allowInput(session);
     if (!session.drained) this.scheduleRead(session, 0);
     return session;
   }
@@ -257,6 +279,8 @@ export class WorktreeTerminal {
       previous.terminal.dispose();
     }
     const terminal = new Terminal({
+      cols: opened.cols,
+      rows: opened.rows,
       fontFamily: "Menlo, Monaco, monospace",
       fontSize: 13,
       lineHeight: 1.2,
@@ -271,7 +295,7 @@ export class WorktreeTerminal {
     host.className = "terminal-screen";
     terminal.loadAddon(fit);
     const session: Session = {
-      ...opened, roomId, terminal, fit, host, reading: false, drained: false, unavailable: false,
+      ...opened, roomId, terminal, fit, host, reading: false, position: 0, skipped: false, incomplete: false, drained: false, unavailable: false,
       pending: [], pendingBytes: 0, writing: false, error: "",
     };
     this.sessions.set(roomId, session);
@@ -289,7 +313,18 @@ export class WorktreeTerminal {
   private show(session: Session) {
     if (session.host.parentElement !== this.output) this.output.replaceChildren(session.host);
     if (!session.terminal.element) session.terminal.open(session.host);
-    session.fit.fit();
+    this.fit(session);
+  }
+
+  // Output that is repeated belongs to the size it was written for.
+  private fit(session: Session) {
+    if (session.position >= session.sent && session.host.parentElement === this.output) session.fit.fit();
+  }
+
+  // Repeated output repeats what the program once asked the terminal. An earlier page has answered
+  // that, and a second answer would be typed into Codex, so xterm may not send anything until then.
+  private allowInput(session: Session) {
+    session.terminal.options.disableStdin = session.state !== "running" || session.unavailable || session.position < session.sent;
   }
 
   private focusAction() {
@@ -315,19 +350,35 @@ export class WorktreeTerminal {
     session.reading = true;
     let nextRead = document.hidden ? 200 : this.visibleSession() === session ? 40 : 120;
     try {
-      const bytes = new Uint8Array(await invoke<ArrayBuffer>("terminal_read", { id: session.id, worktreeId: session.roomId }));
+      const bytes = new Uint8Array(await invoke<ArrayBuffer>("terminal_read", {
+        id: session.id, worktreeId: session.roomId, from: session.position, hidden: document.hidden,
+      }));
       if (this.sessions.get(session.roomId) !== session) return;
-      if (bytes[0] === 1) {
+      const next = Number(new DataView(bytes.buffer).getBigUint64(1, true));
+      const output = bytes.subarray(9);
+      if (bytes[0] & 2) {
+        session.skipped = true;
+        if (this.visibleSession() === session) this.render();
+      }
+      if (bytes[0] & 4) session.incomplete = true;
+      if (bytes[0] & 1) {
         session.drained = true;
         session.state = "exited";
         session.error = "";
         session.terminal.options.disableStdin = true;
         if (this.visibleSession() === session) this.render();
         this.changed();
-      } else if (bytes.length > 1) {
-        // Wait for xterm's parser before pulling more output.
-        await new Promise<void>((resolve) => session.terminal.write(bytes.subarray(1), resolve));
-        if (import.meta.env.VITE_MOSSBAND_PERF) recordOutput(session.roomId, bytes.subarray(1));
+      } else if (output.length) {
+        if (session.position < session.sent) {
+          const live = Math.min(output.length, Math.max(0, next - session.sent));
+          await this.showOutput(session, output.subarray(0, output.length - live));
+          session.position = next - live;
+          this.allowInput(session);
+          this.fit(session);
+          await this.showOutput(session, output.subarray(output.length - live));
+        } else await this.showOutput(session, output);
+        session.position = next;
+        if (session.incomplete && next >= session.sent) this.redraw(session);
         nextRead = 0;
       }
     } catch (error) {
@@ -339,9 +390,26 @@ export class WorktreeTerminal {
     }
   }
 
+  // Codex draws only what changes, except for a new size.
+  private redraw(session: Session) {
+    session.incomplete = false;
+    const { cols, rows } = session.terminal;
+    session.terminal.resize(cols, rows - 1);
+    setTimeout(() => {
+      if (session.terminal.cols === cols && session.terminal.rows === rows - 1) session.terminal.resize(cols, rows);
+      this.fit(session);
+    }, 100);
+  }
+
+  // Waits for xterm's parser, so that no more output is pulled than it can read.
+  private async showOutput(session: Session, output: Uint8Array) {
+    await new Promise<void>((resolve) => session.terminal.write(output, resolve));
+    if (import.meta.env.VITE_MOSSBAND_PERF) recordOutput(session.roomId, output);
+  }
+
   private suspend(session: Session) {
     session.unavailable = true;
-    session.terminal.options.disableStdin = true;
+    this.allowInput(session);
     clearTimeout(session.timer);
     session.pending.length = 0;
     session.pendingBytes = 0;

@@ -7,14 +7,11 @@
 use serde::Serialize;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant, SystemTime},
+    time::SystemTime,
 };
 
 /// The protocol's limit for a whole sequence. A longer one is dropped.
 const MAX_SEQUENCE: usize = 4096;
-/// The window reads every PTY several times a second. A state it could not follow for this long
-/// may be over, so it is no longer claimed.
-const UNREAD: Duration = Duration::from_secs(10);
 /// Counts the waits of all sessions, so a number belongs to one wait of one session and a later wait
 /// always has a greater one.
 static WAITS: AtomicU64 = AtomicU64::new(0);
@@ -33,22 +30,6 @@ pub struct Waiting {
     seconds: u64,
 }
 
-/// The wall clock counts the time a Mac spends asleep. The other clock does not.
-#[derive(Clone, Copy)]
-struct Now {
-    awake: Instant,
-    wall: SystemTime,
-}
-
-impl Now {
-    fn get() -> Self {
-        Self {
-            awake: Instant::now(),
-            wall: SystemTime::now(),
-        }
-    }
-}
-
 enum Scan {
     Text,
     Escape,
@@ -59,8 +40,8 @@ enum Scan {
 
 pub struct Attention {
     scan: Scan,
+    /// The wall clock counts the time a Mac spends asleep.
     waiting: Option<(u64, Kind, SystemTime)>,
-    read: Instant,
 }
 
 impl Attention {
@@ -68,21 +49,19 @@ impl Attention {
         Self {
             scan: Scan::Text,
             waiting: None,
-            read: Instant::now(),
         }
     }
 
     /// Takes the next output of the PTY, which may be empty or end in the middle of a sequence.
     pub fn read(&mut self, bytes: &[u8]) {
-        self.read_at(bytes, Now::get());
+        self.read_at(bytes, SystemTime::now());
     }
 
     pub fn waiting(&self) -> Option<Waiting> {
-        self.waiting_at(Now::get())
+        self.waiting_at(SystemTime::now())
     }
 
-    fn read_at(&mut self, bytes: &[u8], now: Now) {
-        self.read = now.awake;
+    fn read_at(&mut self, bytes: &[u8], now: SystemTime) {
         for &byte in bytes {
             self.scan = match (std::mem::replace(&mut self.scan, Scan::Text), byte) {
                 (Scan::Command(command), 0x07) | (Scan::CommandEscape(command), b'\\') => {
@@ -108,7 +87,7 @@ impl Attention {
         }
     }
 
-    fn report(&mut self, command: &[u8], now: Now) {
+    fn report(&mut self, command: &[u8], now: SystemTime) {
         let Some(pairs) = std::str::from_utf8(command)
             .ok()
             .and_then(|command| command.strip_prefix("7501;"))
@@ -135,17 +114,15 @@ impl Attention {
         };
         self.waiting = kind.map(|kind| match self.waiting {
             Some(same) if same.1 == kind => same,
-            _ => (WAITS.fetch_add(1, Ordering::Relaxed) + 1, kind, now.wall),
+            _ => (WAITS.fetch_add(1, Ordering::Relaxed) + 1, kind, now),
         });
     }
 
-    fn waiting_at(&self, now: Now) -> Option<Waiting> {
-        let (number, kind, since) = self.waiting?;
-        let followed = now.awake.saturating_duration_since(self.read) < UNREAD;
-        followed.then(|| Waiting {
+    fn waiting_at(&self, now: SystemTime) -> Option<Waiting> {
+        self.waiting.map(|(number, kind, since)| Waiting {
             number,
             kind,
-            seconds: now.wall.duration_since(since).unwrap_or_default().as_secs(),
+            seconds: now.duration_since(since).unwrap_or_default().as_secs(),
         })
     }
 }
@@ -153,6 +130,7 @@ impl Attention {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const APPROVAL: &str = "\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\";
     const QUESTION: &str = "\x1b]7501;state=blocked:app=codex:kind=question\x1b\\";
@@ -238,12 +216,9 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_counts_from_its_first_report_and_expires_when_it_cannot_be_followed() {
-        let start = Now::get();
-        let later = |seconds| Now {
-            awake: start.awake + Duration::from_secs(seconds),
-            wall: start.wall + Duration::from_secs(seconds),
-        };
+    fn a_wait_counts_from_its_first_report_however_quiet_it_is() {
+        let start = SystemTime::now();
+        let later = |seconds| start + Duration::from_secs(seconds);
         let mut attention = Attention::new();
         let mut see = |output: &str, seconds| {
             attention.read_at(output.as_bytes(), later(seconds));
@@ -258,7 +233,7 @@ mod tests {
             })
         };
         assert_eq!(see(APPROVAL, 70), waiting(Kind::Permission, 70));
-        assert_eq!(see("", 90_000), waiting(Kind::Permission, 90_000));
+        assert_eq!(see("text", 90_000), waiting(Kind::Permission, 90_000));
         let second = see(QUESTION, 90_010).unwrap().number;
         assert!(second > first);
         let waiting = |kind, seconds| {
@@ -272,9 +247,6 @@ mod tests {
             attention.waiting_at(later(90_019)),
             waiting(Kind::Question, 9)
         );
-        assert_eq!(attention.waiting_at(later(90_020)), None);
-        // Reading goes on, for example after the window was reloaded, and it is still the same wait.
-        attention.read_at(b"", later(90_030));
         assert_eq!(
             attention.waiting_at(later(90_030)),
             waiting(Kind::Question, 20)

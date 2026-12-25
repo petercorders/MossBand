@@ -37,14 +37,13 @@ rust	src-tauri/src/activity.rs	Signal::Tool { .. } if ended => {}	Signal::Tool {
 rust	src-tauri/src/activity.rs	                _ => return,\n            }\n            self.past	                _ => {}\n            }\n            self.past	다른 turn 의 Stop 을 완료로
 rust	src-tauri/src/attention.rs	"id" => return,	"id" => {}	시작 대화상자를 대기로 봄
 rust	src-tauri/src/attention.rs	("blocked", "codex", "permission")	("blocked", _, "permission")	다른 프로그램의 신호
-rust	src-tauri/src/attention.rs	followed.then(||	Some(followed).map(|_|	만료 없음
 rust	src-tauri/src/attention.rs	            _ => return,\n        };\n        self.waiting	            _ => None,\n        };\n        self.waiting	모르는 상태가 대기를 지움
 rust	src-tauri/src/attention.rs	                    self.waiting = None;\n		터미널 초기화 무시
 rust	src-tauri/src/attention.rs	byte >= 0x20 && command.len()	command.len()	제어 문자로 끊긴 신호
 rust	src-tauri/src/attention.rs	(Scan::Escape | Scan::CommandEscape(_), b']')	(Scan::Escape, b']')	끊긴 신호 뒤의 새 신호를 놓침
-rust	src-tauri/src/attention.rs	        self.read = now.awake;\n		읽은 시각을 적지 않음
-rust	src-tauri/src/terminal.rs	session.attention.waiting().filter(|_| running)	session.attention.waiting().filter(|_| running || true)	끝난 프로세스의 대기
-rust	src-tauri/src/terminal.rs	        session.attention.read(&packet[1..1 + length]);\n		출력을 읽지 않음
+rust	src-tauri/src/terminal.rs	let running = matches!(session.opened().state, Status::Running);	let running = !matches!(session.opened().state, Status::Unknown) || true;	끝난 프로세스의 대기
+rust	src-tauri/src/output.rs	.filter(|_| followed)	.filter(|_| followed || true)	끝난 프로세스의 대기
+rust	src-tauri/src/output.rs	        self.attention.read(bytes);\n		출력을 읽지 않음
 attention	src/office.ts	this.time += Math.min(elapsed, 100) / 1000;	this.time += Math.min(elapsed, 100) * 0;	freeze-walk
 attention	src/office.ts	this.inView = entry.isIntersecting;	this.inView = entry.isIntersecting || this.canvas.clientWidth > 0;	ignore-intersection
 sessions	src/office.ts	viewport.scrollLeft += event.deltaY * unit;		휠이 숲을 옮기지 않음
@@ -101,7 +100,7 @@ hidden	src/office.ts	this.size && this.inView && !document.hidden && !this.lost	
 hidden	src/main.ts	window.clearTimeout(refreshTimer);\n  if (!document.hidden) {	if (!document.hidden) {	숨을 때 예약한 읽기를 두고 감
 layout	src/style.css	@media (max-width: 840px) {	@media (max-width: 600px) {	좁은 창에서 패널이 아래로 가지 않음
 layout	src/style.css	grid-template-rows: 58px minmax(235px, 49fr) minmax(225px, 51fr);	grid-template-rows: 58px minmax(235px, 1fr) 130px;	좁은 창에서 터미널이 너무 낮음
-layout	src/terminal.ts	if (session?.host.parentElement === this.output) session.fit.fit();		창 크기를 바꿔도 터미널 크기가 그대로
+layout	src/terminal.ts	      if (session) this.fit(session);		창 크기를 바꿔도 터미널 크기가 그대로
 layout	src/office.ts	new ResizeObserver(() => this.invalidate()).observe(canvas);		창 크기를 바꿔도 숲을 다시 그리지 않음
 layout	src/style.css	@container (max-width: 550px) {\n  .tip { display: none; }	@container (max-width: 550px) {\n  .tip { display: block; }	중간 너비에서 도움말이 남음
 layout	src/main.ts	bubble.style.setProperty("--tail-x", `${x - left}px`);	bubble.style.setProperty("--tail-x", `${width / 2 + 12}px`);	꼬리가 주민을 가리키지 않음
@@ -157,7 +156,7 @@ projects	src/main.ts	  if (terminal.projectId === id) terminal.close();		해제�
 projects	src/main.ts	  if (focused && (notice.hidden || noticeProjects.hidden)) focusProjects();		경고가 끝나며 포커스를 잃음
 projects	src/main.ts	  if (managing && projectsButton.hidden) register.focus({ preventScroll: true });		관리 버튼이 사라지며 포커스를 잃음
 projects	src/focus.ts	elsewhere(held);	void elsewhere;	관리 버튼이 사라지며 포커스를 잃음
-projects	src/main.ts	        if (queuedRefresh) continue;\n        snapshot = data;	        snapshot = data;	옛 응답이 해제한 프로젝트를 되살림
+projects	src/main.ts	        if (queuedRefresh) continue;\n        if (!snapshot)	        if (!snapshot)	옛 응답이 해제한 프로젝트를 되살림
 projects	src/style.css	max-height: calc(100dvh - 48px); grid-template-rows: auto minmax(0, 1fr) auto;	max-height: none;	긴 목록이 닫기를 창 밖으로 밀어냄
 rust	src-tauri/src/main.rs	        match self.blocked(&mut terminals, project_id) {	        match Some(&mut terminals).and(None::<String>) {	실행 직전에 다시 세지 않음
 rust	src-tauri/src/terminal.rs	            .filter(|session| session.tree.project_id() == project_id)	            .filter(|session| session.tree.project_id() == project_id && session.tree.verify().is_ok())	옮긴 저장소의 세션을 세지 않음
@@ -241,3 +240,29 @@ hidden	src/main.ts	      fresh = false;\n		한 번 누른 뒤 늘 Git에 물음
 rust	src-tauri/src/workspace.rs	metadata.ok().map(|of| (of.ctime(), of.ctime_nsec()))	metadata.ok().map(|_| (0, 0))	바뀌었다 돌아온 브랜치의 옛 목록을 씀
 rust	src-tauri/src/workspace.rs	            folder(&self.git_dir.join("objects")),\n		깨진 저장소를 기억으로 보여 줌
 rust	src-tauri/src/workspace.rs	            folder(&self.git_dir.join("refs")),\n		refs가 없는 저장소를 기억으로 보여 줌
+rust	src-tauri/src/output.rs	    fn wait(&self, now: Instant) -> Option<Duration> {\n        let since = now.saturating_duration_since(self.asked?);	    fn wait(&self, now: Instant) -> Option<Duration> {\n        if self.end() > self.taken && !self.stopped {\n            return Some(PATIENCE);\n        }\n        let since = now.saturating_duration_since(self.asked?);	화면이 받아 가야 PTY를 읽음(옛 구조)
+rust	src-tauri/src/output.rs	.filter(|_| followed)	.filter(|_| followed || true)	읽기가 끝난 뒤에도 대기를 주장함
+rust	src-tauri/src/output.rs	(behind && !self.stopped)	(false && behind && !self.stopped)	빠른 출력이 화면을 기다리지 않음
+rust	src-tauri/src/output.rs	let from = (end.saturating_sub(UNREAD as u64)).max(	let from = 0.max(	받지 않은 출력에 한도가 없음
+rust	src-tauri/src/output.rs	self.taken.saturating_sub(TAKEN as u64)	self.taken	받아 간 출력을 바로 버림
+rust	src-tauri/src/output.rs	self.taken.saturating_sub(TAKEN as u64)	0	받아 간 출력을 모두 둠
+rust	src-tauri/src/output.rs	let skipped = begin > self.sent.max(from);	let skipped = false;	버린 출력을 알리지 않음
+rust	src-tauri/src/output.rs	let skipped = begin > self.sent.max(from);	let skipped = begin > from;	앞 화면이 받은 것을 버렸다고 함
+rust	src-tauri/src/output.rs	self.modes.restore()	Vec::new()	잘린 앞부분의 모드를 잃음
+rust	src-tauri/src/output.rs	let whole = self.modes.between() && byte & 0xc0 != 0x80;	let whole = true;	제어 문자열 중간에서 시작함
+rust	src-tauri/src/output.rs	let seam = from + SEAM as u64;	let seam = u64::MAX;	끝나지 않는 문자열이 출력을 모두 버림
+rust	src-tauri/src/output.rs	finished: length == 0 && self.end.is_some()	finished: length == 0	끝나지 않은 출력을 끝으로 봄
+rust	src-tauri/src/output.rs	finished: length == 0 && self.end.is_some()	finished: self.end.is_some()	마지막 출력보다 먼저 끝을 알림
+rust	src-tauri/src/terminal.rs	.take(from, hidden)	.take(0, hidden)	늘 처음부터 줌
+output	src/terminal.ts	from: session.position,	from: 0,	처리한 위치를 보내지 않음
+output	src/terminal.ts	 || session.unavailable || session.position < session.sent;	 || session.unavailable;	옛 질의에 다시 답함
+output	src/terminal.ts	session.position >= session.sent && session.host.parentElement	session.host.parentElement	되풀이하기 전에 크기를 바꿈
+output	src/terminal.ts	      cols: opened.cols,\n      rows: opened.rows,\n		되풀이할 때 PTY 크기를 쓰지 않음
+output	src/terminal.ts	const live = Math.min(output.length, Math.max(0, next - session.sent));	const live = 0;	새 질의에도 답하지 않음
+output	src/terminal.ts	        session.skipped = true;\n		건너뛴 것을 말하지 않음
+rust	src-tauri/src/output.rs	        if hidden {\n	        if false && hidden {\n	숨은 화면도 기다림
+rust	src-tauri/src/output.rs	b"\x18\x1b[m".to_vec()	b"\x1b[m".to_vec()	끊긴 제어 문자열을 끝내지 않음
+output	src/terminal.ts	hidden: document.hidden,	hidden: false,	숨었다고 말하지 않음
+output	src/terminal.ts	if (session.incomplete && next >= session.sent) this.redraw(session);		빠진 화면을 다시 그리게 하지 않음
+output	src/terminal.ts	&& !this.sessions.has(worktreeId) && !this.starts.has(worktreeId)	&& false	화면이 다시 시작해도 세션에 붙지 않음
+output	src/main.ts	state === "running" || state === "unknown"	state !== "idle"	끝난 세션까지 미리 붙음

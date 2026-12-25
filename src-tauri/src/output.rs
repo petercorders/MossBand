@@ -1,0 +1,539 @@
+//! Follows the output of one PTY, whether or not a window reads it.
+//!
+//! macOS holds about a kilobyte of a PTY's output and then stops the program that writes it. So one
+//! thread per PTY, and nothing else, reads it: into memory, and past the watch for waits. A window
+//! takes the output from there by position, so an answer that got lost is asked for again and a
+//! window that starts over gets the recent output once more. Nothing is written to disk.
+
+use crate::attention::{Attention, Waiting};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io,
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::UnixStream,
+    },
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const MIB: usize = 1024 * 1024;
+/// Output no window has taken yet. Beyond this the oldest is dropped, because stopping the program
+/// is what this file is here to prevent.
+const UNREAD: usize = 16 * MIB;
+/// Output a window has taken, for the next one that starts over. Several times 3,000 lines.
+const TAKEN: usize = 2 * MIB;
+/// How far a window that keeps reading may fall behind before the program has to wait for it, as in
+/// any terminal. It keeps endless output whole and the answer to a key close.
+const AHEAD: usize = MIB / 2;
+/// A window that has not asked for this long is not waited for.
+const PATIENCE: Duration = Duration::from_millis(500);
+const PACKET: usize = MIB / 4;
+/// How much more is dropped to begin outside a control sequence.
+const SEAM: usize = 64 * 1024;
+
+pub struct Output {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+    /// Closing this end wakes the thread and ends it.
+    stop: Option<UnixStream>,
+}
+
+/// What a window gets for one question.
+pub struct Packet {
+    /// Where the next question starts.
+    pub next: u64,
+    pub bytes: Vec<u8>,
+    /// Output was dropped that no window has ever had.
+    pub skipped: bool,
+    /// Older output is missing in front of this, so the screen may be incomplete.
+    pub cut: bool,
+    /// The program can write nothing more, and this window has everything.
+    pub finished: bool,
+}
+
+struct Shared {
+    kept: Mutex<Kept>,
+    asked: Condvar,
+}
+
+enum End {
+    Closed,
+    Failed(String),
+}
+
+/// Positions count the bytes since the PTY was opened.
+struct Kept {
+    bytes: VecDeque<u8>,
+    start: u64,
+    /// Everything before this has been processed by a window.
+    taken: u64,
+    /// Everything before this has been given to a window, which may not have received it.
+    sent: u64,
+    asked: Option<Instant>,
+    /// What the dropped output before `start` left switched on or off.
+    modes: Modes,
+    attention: Attention,
+    end: Option<End>,
+    stopped: bool,
+}
+
+impl Output {
+    /// `fd` must not block, and stay open until this is stopped or dropped.
+    pub fn follow(fd: RawFd) -> io::Result<Self> {
+        let (stop, stopped) = UnixStream::pair()?;
+        let shared = Arc::new(Shared {
+            kept: Mutex::new(Kept::new()),
+            asked: Condvar::new(),
+        });
+        let reader = shared.clone();
+        let thread = thread::Builder::new()
+            .name("pty output".into())
+            .spawn(move || reader.read_all(fd, &stopped))?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+            stop: Some(stop),
+        })
+    }
+
+    /// The output from a position on, or from the oldest there is. The program never waits for a
+    /// window out of sight, which macOS lets run only now and then.
+    pub fn take(&self, from: u64, hidden: bool) -> Result<Packet, String> {
+        let mut kept = self.shared.kept();
+        let packet = kept.take(from, Instant::now());
+        if hidden {
+            kept.asked = None;
+        }
+        drop(kept);
+        self.shared.asked.notify_all();
+        packet
+    }
+
+    /// Everything before this has been given to a window.
+    pub fn sent(&self) -> u64 {
+        self.shared.kept().sent
+    }
+
+    /// Claimed only while the output is followed. After that the wait may be over.
+    pub fn waiting(&self) -> Option<Waiting> {
+        let followed = self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished());
+        self.shared.kept().attention.waiting().filter(|_| followed)
+    }
+
+    #[cfg(test)]
+    pub fn behind(&self) -> u64 {
+        let kept = self.shared.kept();
+        kept.end() - kept.taken
+    }
+
+    #[cfg(test)]
+    pub fn watch(&self) -> std::sync::Weak<impl Sized> {
+        Arc::downgrade(&self.shared)
+    }
+
+    /// Returns when nothing uses the file descriptor any more.
+    pub fn stop(&mut self) {
+        self.shared.kept().stopped = true;
+        self.shared.asked.notify_all();
+        self.stop.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Shared {
+    /// What is kept stays usable whatever happened to a thread that held it.
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn read_all(&self, fd: RawFd, stopped: &UnixStream) {
+        let mut buffer = vec![0; 64 * 1024];
+        let end = loop {
+            match readable(fd, stopped.as_raw_fd()) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => break End::Failed(error.to_string()),
+            }
+            // SAFETY: the owner keeps fd open until this thread has ended, and buffer is writable
+            // for its full length.
+            let length = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if length == 0 {
+                break End::Closed;
+            }
+            if length < 0 {
+                let error = io::Error::last_os_error();
+                match error.kind() {
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => continue,
+                    _ if error.raw_os_error() == Some(libc::EIO) => break End::Closed,
+                    _ => break End::Failed(error.to_string()),
+                }
+            }
+            let mut kept = self.kept();
+            kept.add(&buffer[..length as usize]);
+            while let Some(time) = kept.wait(Instant::now()) {
+                kept = self
+                    .asked
+                    .wait_timeout(kept, time)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0;
+            }
+        };
+        self.kept().end = Some(end);
+    }
+}
+
+/// Sleeps until there is output, or an end of it. False when the reader has to stop.
+fn readable(fd: RawFd, stopped: RawFd) -> io::Result<bool> {
+    let mut wanted = [fd, stopped].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    loop {
+        // SAFETY: wanted holds as many entries as its length says.
+        if unsafe { libc::poll(wanted.as_mut_ptr(), wanted.len() as libc::nfds_t, -1) } >= 0 {
+            return Ok(wanted[1].revents == 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+impl Kept {
+    fn new() -> Self {
+        Self {
+            bytes: VecDeque::new(),
+            start: 0,
+            taken: 0,
+            sent: 0,
+            asked: None,
+            modes: Modes::default(),
+            attention: Attention::new(),
+            end: None,
+            stopped: false,
+        }
+    }
+
+    fn end(&self) -> u64 {
+        self.start + self.bytes.len() as u64
+    }
+
+    fn add(&mut self, bytes: &[u8]) {
+        self.attention.read(bytes);
+        self.bytes.extend(bytes);
+        self.trim();
+    }
+
+    /// How long the reader has to wait for the window, if at all.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        let since = now.saturating_duration_since(self.asked?);
+        let behind = self.end() - self.taken > AHEAD as u64;
+        (behind && !self.stopped)
+            .then(|| PATIENCE.checked_sub(since))
+            .flatten()
+            .filter(|time| !time.is_zero())
+    }
+
+    fn take(&mut self, from: u64, now: Instant) -> Result<Packet, String> {
+        self.asked = Some(now);
+        self.taken = self.taken.max(from.min(self.end()));
+        self.trim();
+        let begin = from.clamp(self.start, self.end());
+        let mut bytes = if from < begin {
+            self.modes.restore()
+        } else {
+            Vec::new()
+        };
+        let offset = (begin - self.start) as usize;
+        let length = PACKET.min(self.bytes.len() - offset);
+        bytes.extend(self.bytes.range(offset..offset + length));
+        let next = begin + length as u64;
+        let skipped = begin > self.sent.max(from);
+        self.sent = self.sent.max(next);
+        if let (0, Some(End::Failed(error))) = (length, &self.end) {
+            return Err(error.clone());
+        }
+        Ok(Packet {
+            next,
+            bytes,
+            skipped,
+            cut: from < begin,
+            finished: length == 0 && self.end.is_some(),
+        })
+    }
+
+    fn trim(&mut self) {
+        let end = self.end();
+        let from = (end.saturating_sub(UNREAD as u64)).max(self.taken.saturating_sub(TAKEN as u64));
+        if from <= self.start {
+            return;
+        }
+        // A window that starts here must not get the rest of a control sequence or a character.
+        let seam = from + SEAM as u64;
+        while let Some(&byte) = self.bytes.front() {
+            let whole = self.modes.between() && byte & 0xc0 != 0x80;
+            if self.start >= from && (whole || self.start >= seam) {
+                break;
+            }
+            self.modes.read(byte);
+            self.bytes.pop_front();
+            self.start += 1;
+        }
+        // The room for a burst is given back after it.
+        if self.bytes.capacity() > 4 * self.bytes.len().max(MIB) {
+            self.bytes.shrink_to(2 * self.bytes.len());
+        }
+    }
+}
+
+/// The private modes of the terminal, such as bracketed paste and the alternate screen. A program
+/// sets them once, so a window that never got that part would send it the wrong input.
+#[derive(Default)]
+struct Modes {
+    set: BTreeMap<u16, bool>,
+    place: Place,
+}
+
+#[derive(Default)]
+enum Place {
+    #[default]
+    Text,
+    Escape,
+    Control(Vec<u8>),
+    /// A title, a status or another string of any length.
+    Words,
+    WordsEscape,
+}
+
+impl Modes {
+    fn between(&self) -> bool {
+        matches!(self.place, Place::Text)
+    }
+
+    fn read(&mut self, byte: u8) {
+        self.place = match (std::mem::take(&mut self.place), byte) {
+            (Place::Words, 0x1b) => Place::WordsEscape,
+            (Place::Words, 0x07 | 0x18 | 0x1a) | (Place::WordsEscape, b'\\') => Place::Text,
+            (Place::Words, _) => Place::Words,
+            (_, 0x1b) => Place::Escape,
+            (Place::Escape | Place::WordsEscape, b'[') => Place::Control(Vec::new()),
+            (Place::Escape | Place::WordsEscape, b']' | b'P' | b'X' | b'^' | b'_') => Place::Words,
+            (Place::Escape | Place::WordsEscape, b'c') => {
+                self.set.clear();
+                Place::Text
+            }
+            (Place::Escape, 0x20..=0x2f) => Place::Escape,
+            (Place::Control(parameters), b'h' | b'l') => {
+                self.switch(&parameters, byte == b'h');
+                Place::Text
+            }
+            (Place::Control(mut parameters), 0x20..=0x3f) if parameters.len() < 64 => {
+                parameters.push(byte);
+                Place::Control(parameters)
+            }
+            _ => Place::Text,
+        };
+    }
+
+    fn switch(&mut self, parameters: &[u8], on: bool) {
+        let numbers = std::str::from_utf8(parameters)
+            .ok()
+            .and_then(|parameters| parameters.strip_prefix('?'));
+        for number in numbers.into_iter().flat_map(|numbers| numbers.split(';')) {
+            if let Ok(number) = number.parse() {
+                self.set.insert(number, on);
+            }
+        }
+    }
+
+    /// What brings a terminal to these modes. It may have stopped in the middle of a sequence, which
+    /// the first character ends, or of colored text. What it shows stays.
+    fn restore(&self) -> Vec<u8> {
+        let mut bytes = b"\x18\x1b[m".to_vec();
+        for (number, on) in &self.set {
+            bytes.extend(format!("\x1b[?{number}{}", if *on { 'h' } else { 'l' }).bytes());
+        }
+        bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(length: usize) -> Vec<u8> {
+        (0..length).map(|at| b'a' + (at % 26) as u8).collect()
+    }
+
+    /// As a window does it: a question from where the last answer ended.
+    fn all(kept: &mut Kept, mut from: u64) -> (Vec<u8>, bool, u64) {
+        let (mut bytes, mut skipped) = (Vec::new(), false);
+        loop {
+            let packet = kept.take(from, Instant::now()).unwrap();
+            skipped |= packet.skipped;
+            if packet.next == from {
+                return (bytes, skipped, from);
+            }
+            bytes.extend(packet.bytes);
+            from = packet.next;
+        }
+    }
+
+    #[test]
+    fn a_lost_answer_is_given_again_and_a_new_window_gets_the_recent_output() {
+        let mut kept = Kept::new();
+        kept.add(b"one ");
+        let first = kept.take(0, Instant::now()).unwrap();
+        assert_eq!((first.bytes, first.next), (b"one ".to_vec(), 4));
+        kept.add(b"two ");
+        // The answer never arrived.
+        assert_eq!(kept.take(0, Instant::now()).unwrap().bytes, b"one two ");
+        let rest = kept.take(4, Instant::now()).unwrap();
+        assert_eq!((rest.bytes, rest.next), (b"two ".to_vec(), 8));
+        assert!(kept.take(8, Instant::now()).unwrap().bytes.is_empty());
+
+        let output = text(TAKEN * 3);
+        kept.add(&output);
+        let (bytes, skipped, end) = all(&mut kept, 8);
+        assert!(bytes == output && !skipped && end == 8 + output.len() as u64);
+        assert_eq!(kept.sent, end);
+        // A page that loads again knows no position. What an earlier one had is no loss.
+        let (again, skipped, next) = all(&mut kept, 0);
+        assert!(!skipped && next == end);
+        assert!(again.len() >= TAKEN && again.len() < TAKEN + 2 * PACKET);
+        // Behind what ends an unfinished sequence.
+        assert!(output.ends_with(&again[4..]));
+    }
+
+    #[test]
+    fn output_nobody_takes_is_whole_up_to_the_limit_and_loses_its_oldest_part_beyond_it() {
+        let mut kept = Kept::new();
+        let output = text(UNREAD);
+        output.chunks(1000).for_each(|part| kept.add(part));
+        let (bytes, skipped, _) = all(&mut kept, 0);
+        assert!(bytes == output && !skipped);
+
+        let mut kept = Kept::new();
+        kept.add(b"seen");
+        let from = kept.take(0, Instant::now()).unwrap().next;
+        for _ in 0..3 {
+            output.chunks(1000).for_each(|part| kept.add(part));
+            assert!(kept.bytes.len() <= UNREAD);
+        }
+        let (bytes, skipped, end) = all(&mut kept, from);
+        assert!(skipped && end == 4 + 3 * UNREAD as u64);
+        assert!(bytes.len() == UNREAD + 4 && output.ends_with(&bytes[UNREAD / 2..]));
+        // Told once, and the room is given back.
+        kept.add(b"next");
+        let packet = kept.take(end, Instant::now()).unwrap();
+        assert!(!packet.skipped && packet.bytes == b"next");
+        assert!(kept.bytes.capacity() <= 4 * TAKEN);
+    }
+
+    #[test]
+    fn output_begins_between_sequences_with_the_modes_that_were_set_before() {
+        // The cut falls into each of these, and always leaves the same text behind it.
+        for cut in [
+            "\x1b[38;5;1",
+            "\x1b]0;a long title",
+            "\x1b]0;title\x1b",
+            "\u{c232}",
+        ] {
+            let rest = match cut {
+                "\x1b[38;5;1" => "2m",
+                "\x1b]0;a long title" => " goes on\x07",
+                "\x1b]0;title\x1b" => "\\",
+                _ => "",
+            };
+            let mut kept = Kept::new();
+            kept.add(b"\x1b[?2004;1h\x1b[?25l\x1b[?1049h\x1b[4h");
+            kept.add(cut.as_bytes());
+            kept.add(rest.as_bytes());
+            let head = kept.end();
+            // As much as makes the last byte of `cut` the first one to be dropped.
+            let last = (rest.len() + 1).max(2);
+            kept.add(&text(UNREAD - last + 1));
+            assert_eq!(kept.start, head, "{cut:?}");
+            let packet = kept.take(0, Instant::now()).unwrap();
+            let modes = b"\x18\x1b[m\x1b[?1h\x1b[?25l\x1b[?1049h\x1b[?2004h";
+            assert!(packet.bytes.starts_with(modes), "{cut:?}");
+            assert!(packet.bytes[modes.len()..].starts_with(b"abc"), "{cut:?}");
+            assert_eq!(
+                packet.next,
+                head + (packet.bytes.len() - modes.len()) as u64
+            );
+        }
+        // A full reset clears them, and a string that never ends does not take everything with it.
+        let mut kept = Kept::new();
+        kept.add(b"\x1b[?2004h\x1bc\x1b]0;");
+        kept.add(&text(UNREAD));
+        assert!(kept.bytes.len() >= UNREAD - SEAM - 8);
+        let bytes = kept.take(0, Instant::now()).unwrap().bytes;
+        assert!(bytes.starts_with(b"\x18\x1b[m") && bytes[4].is_ascii_lowercase());
+    }
+
+    #[test]
+    fn a_wait_is_claimed_only_while_the_output_is_followed() {
+        use std::io::Write;
+
+        let (mut program, terminal) = UnixStream::pair().unwrap();
+        terminal.set_nonblocking(true).unwrap();
+        let output = Output::follow(terminal.as_raw_fd()).unwrap();
+        let until = |test: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !test() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        program
+            .write_all(b"\x1b]7501;state=blocked:app=codex:kind=question\x07")
+            .unwrap();
+        until(&|| output.waiting().is_some());
+        // Nothing is left to take, and yet it goes on.
+        let next = output.take(0, false).unwrap().next;
+        assert!(!output.take(next, false).unwrap().finished);
+        drop(program);
+        until(&|| output.waiting().is_none());
+        // Its last words are given before its end.
+        let last = output.take(0, false).unwrap();
+        assert!(!last.cut && !last.finished && !last.bytes.is_empty());
+        assert!(output.take(last.next, false).unwrap().finished);
+    }
+
+    #[test]
+    fn the_program_waits_only_for_a_window_that_keeps_asking() {
+        let mut kept = Kept::new();
+        let now = Instant::now();
+        let later = |milliseconds| now + Duration::from_millis(milliseconds);
+        kept.add(&text(AHEAD + 1));
+        assert_eq!(kept.wait(now), None);
+        let next = kept.take(0, now).unwrap().next;
+        assert_eq!(kept.wait(later(100)), Some(Duration::from_millis(400)));
+        assert_eq!(kept.wait(later(500)), None);
+        // It took some and asked for more.
+        kept.take(next, later(200)).unwrap();
+        assert_eq!(kept.wait(later(200)), None);
+        kept.add(&text(AHEAD));
+        assert!(kept.wait(later(600)).is_some());
+        kept.stopped = true;
+        assert_eq!(kept.wait(later(600)), None);
+    }
+}
