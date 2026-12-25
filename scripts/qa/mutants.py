@@ -4,7 +4,8 @@ at a time, in a copy of the sources, and expects a named test to fail.
   MOSSBAND_PLAYWRIGHT=... python3 scripts/qa/mutants.py <new empty folder> [check ...]
 
 A line is: check, file, old text, new text, name. In the texts \\n and \\t stand for a newline and a
-tab. The checks are activity and commons (node), attention (tests/e2e) and rust (cargo, offline).
+tab. The checks are activity and commons (node), attention, sessions, editor and terminal
+(tests/e2e) and rust (cargo, offline).
 """
 import os, pathlib, sys
 
@@ -21,8 +22,8 @@ rows = [row for row in rows if row[0] in checks]
 
 
 def test(check, folder):
-    if check == "attention":
-        return screens(folder, "attention")
+    if check in ("attention", "sessions", "editor", "terminal"):
+        return screens(folder, check)
     if check == "rust":
         return failures(["cargo", "test", "--offline", "--locked", "--manifest-path", str(folder / "src-tauri/Cargo.toml")],
                         r"^test (\S+) \.\.\. FAILED", env={**os.environ, "CARGO_TARGET_DIR": target})

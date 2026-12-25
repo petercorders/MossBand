@@ -47,3 +47,30 @@ rust	src-tauri/src/terminal.rs	session.attention.waiting().filter(|_| running)	s
 rust	src-tauri/src/terminal.rs	        session.attention.read(&packet[1..1 + length]);\n		출력을 읽지 않음
 attention	src/office.ts	this.time += Math.min(elapsed, 100) / 1000;	this.time += Math.min(elapsed, 100) * 0;	freeze-walk
 attention	src/office.ts	this.inView = entry.isIntersecting;	this.inView = entry.isIntersecting || this.canvas.clientWidth > 0;	ignore-intersection
+sessions	src/office.ts	viewport.scrollLeft += event.deltaY * unit;		휠이 숲을 옮기지 않음
+sessions	src/main.ts	renderSelection();\n  robotOpen.focus({ preventScroll: true });	renderSelection();\n  if (!element("terminal-panel").hidden) terminal.open(findSection(id)!.room, findSection(id)!.desk);\n  robotOpen.focus({ preventScroll: true });	보기만 해도 세션 패널이 바뀜
+sessions	src/terminal.ts	this.output.replaceChildren();\n    this.title.textContent	this.title.textContent	앞 방의 출력이 남음
+sessions	src/terminal.ts	if (this.selection === selection && selection.verified) this.show(session);	this.show(session);	늦은 시작이 보던 방을 덮음
+sessions	src/terminal.ts	if (this.selection !== selection) return;\n      selection.verified = true;	selection.verified = true;	늦은 연결이 보던 방을 덮음
+sessions	src/terminal.ts	if (session.reading || session.unavailable || session.drained) return;	if (session.reading || session.unavailable || session.drained || this.visibleSession() !== session) return;	보이지 않는 세션은 읽지 않음
+sessions	src/terminal.ts	previous?.id === opened.id ? previous : this.newSession(roomId, opened)	this.newSession(roomId, opened)	다시 들어오면 화면 기록을 잃음
+sessions	src/main.ts	selectDesk(room.id);\n    void update();	selectDesk(worktree.id);\n    void update();	새 자리가 아니라 원래 자리를 고름
+editor	src/main.ts	if (!isCurrent()) return;\n  editor ??= new WorktreeEditor((closedRoom) => {\n    if (terminal.hasRoom(closedRoom)) terminal.focusFiles();\n    else restoreDeskFocus();\n  });\n  if (isCurrent()) editor.open(room);	editor ??= new WorktreeEditor((closedRoom) => {\n    if (terminal.hasRoom(closedRoom)) terminal.focusFiles();\n    else restoreDeskFocus();\n  });\n  editor.open(room);	늦게 온 편집기가 옮긴 뒤에 열림
+editor	src/main.ts	if (isCurrent()) editor.open(room);	if (isCurrent()) editor.open(snapshot!.rooms[0]);	다른 워크트리의 편집기를 염
+editor	src/editor.ts	return choice === "discard";	return choice !== "save";	취소가 버리기가 됨
+editor	src/editor.ts	if (choice === "save") return this.save();	if (choice === "save") return true;	저장하고 계속이 저장하지 않음
+editor	src/editor.ts	if (this.dirty && !(await this.confirmLeave("편집기 닫기"))) return false;		묻지 않고 닫음
+# Dropping the call alone survives: closing a dialog already returns focus to the file button.
+editor	src/main.ts	if (terminal.hasRoom(closedRoom)) terminal.focusFiles();	if (terminal.hasRoom(closedRoom)) restoreDeskFocus();	닫은 뒤 포커스가 파일 버튼이 아닌 곳으로 감
+editor	src/editor.ts	this.buffer?.view.destroy();\n      this.buffer = undefined;\n      this.conflict	this.conflict	앞 방의 버퍼가 남음
+terminal	src/main.ts	renderSelection();\n  robotOpen.focus({ preventScroll: true });	renderSelection();\n  terminal.open(findSection(id)!.room, findSection(id)!.desk);\n  robotOpen.focus({ preventScroll: true });	고르기만 해도 세션 패널이 열림
+terminal	src/terminal.ts	if (opened) this.show(this.accept(selection.room.id, opened));	if (opened) this.show(this.accept(selection.room.id, opened)); else this.start();	패널을 열면 자동 시작
+terminal	src/terminal.ts	event.preventDefault();\n      this.close();	event.preventDefault();	Escape 가 패널을 닫지 않음
+terminal	src/terminal.ts	this.panel.hidden = true;\n    this.restoreFocus(selection.desk);	this.panel.hidden = true;	닫은 뒤 포커스를 돌려주지 않음
+terminal	src/terminal.ts	this.startButton.focus({ preventScroll: true });		시작 버튼에 포커스가 가지 않음
+terminal	src/terminal.ts	if (this.selection?.room.id === worktreeId) this.selection.error = errorText(error);		시작 실패를 알리지 않음
+terminal	src/terminal.ts	this.starts.delete(worktreeId);		실패 뒤 다시 시작할 수 없음
+terminal	src/terminal.ts	terminal.onData((data) => this.queue(session, new TextEncoder().encode(data)));		입력을 보내지 않음
+terminal	src/terminal.ts	session.terminal.focus();		시작 뒤 터미널에 포커스가 가지 않음
+# Dropping the output check alone survives: xterm keeps its Escape from reaching the panel.
+terminal	src/terminal.ts	 || this.output.contains(event.target as Node)) return;\n      event.preventDefault();\n      this.close();\n    });	) return;\n      event.preventDefault();\n      this.close();\n    }, true);	패널이 터미널의 Escape 를 먼저 가져감

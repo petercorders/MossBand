@@ -37,7 +37,13 @@ export async function open(options = {}) {
       ending: [], unreadable: false, holdEnding: null, agreed: null, checks: 0, closed: 0, saved: [], unsaved: [],
       // Like terminal.rs: an approval lists nothing and starts nothing until it is taken back.
       shuttingDown: false, holdApprove: null, destroyFails: false, attach: { id: 1, state: "running" },
+      // Sessions, files and worktrees per id, as terminal.rs and editor.rs keep them. `attach` answers
+      // for a worktree with no session here; scenarios that start their own set it to null.
+      sessions: {}, nextId: 1, starts: [], writes: [], startErrors: [], held: {}, release: {},
+      files: {}, versions: {}, saves: [], added: [], createErrors: [],
     };
+    // Holds the next answers of one command for one worktree until it is released.
+    window.gate = (name) => { fake.held[name] = new Promise((ok) => { fake.release[name] = () => { delete fake.held[name]; ok(); }; }); };
     window.hiddenNow = false;
     Object.defineProperty(document, "hidden", { get: () => window.hiddenNow });
     document.hasFocus = () => true;
@@ -68,10 +74,26 @@ export async function open(options = {}) {
         }
         if (cmd === "quit_cancel") { fake.shuttingDown = false; return null; }
         if (cmd === "editor_list") return { entries: [{ name: "readme.txt", directory: false }], limited: false };
-        if (cmd === "editor_read") return { text: "hello\n", version: "1" };
-        if (cmd === "editor_version") return "1";
-        if (cmd === "editor_save") { if (fake.holdSave) await fake.holdSave; fake.saved.push(args.text); return "1"; }
-        if (cmd === "office_snapshot") return { projectCount: 1, warnings: [], rooms: names.map((name, i) => ({ id: "w" + i, name, project: "숲", branch: "b" + i, path: "/x/" + i, state: fake.states[i] })) };
+        const version = () => fake.versions[args.worktreeId] ?? "1";
+        if (cmd === "editor_read") return { text: fake.files[args.worktreeId] ?? "hello\n", version: version() };
+        if (cmd === "editor_version") return version();
+        if (cmd === "editor_save") {
+          if (fake.holdSave) await fake.holdSave;
+          if (args.version !== version()) throw { code: "conflict", message: "디스크의 파일이 변경되었습니다." };
+          fake.saved.push(args.text);
+          fake.saves.push({ worktreeId: args.worktreeId, path: args.path });
+          fake.files[args.worktreeId] = args.text;
+          return fake.versions[args.worktreeId] = String(Number(version()) + 1);
+        }
+        const room = (name, i) => ({ id: "w" + i, name, project: "숲", branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
+        if (cmd === "office_snapshot") return { projectCount: 1, warnings: [], rooms: [...names.map(room), ...fake.added].map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
+        if (cmd === "worktree_create") {
+          if (fake.createErrors.length) throw fake.createErrors.shift();
+          const id = "w" + (names.length + fake.added.length);
+          const added = { id, name: args.name, project: "숲", branch: args.name, path: "/x/" + args.name, state: "idle" };
+          fake.added.push(added);
+          return added;
+        }
         if (cmd === "terminal_activity") {
           fake.calls++;
           if (fake.fail) throw "lost";
@@ -80,12 +102,51 @@ export async function open(options = {}) {
           return now;
         }
         fake.log.push(cmd);
-        if (cmd === "terminal_attach") return fake.attach;
+        const id = args.worktreeId;
+        const session = fake.sessions[id];
+        const opened = (one) => ({ id: one.id, state: one.state });
+        if (cmd === "terminal_attach") {
+          // The answer is what was true when the request arrived, however late it leaves.
+          const answer = session ? opened(session) : fake.attach;
+          await fake.held["attach " + id];
+          return answer;
+        }
         if (cmd === "terminal_start") {
           if (fake.shuttingDown) throw "앱을 종료하는 중입니다.";
-          return { id: 2, state: "running" };
+          if (fake.startErrors.length) throw fake.startErrors.shift();
+          let one = session;
+          // A running session is kept: only the exited one the caller names is replaced.
+          if (!session || (session.id === args.previousId && session.state === "exited")) {
+            one = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: ["SESSION " + id], input: "" };
+            fake.starts.push({ worktreeId: id, previousId: args.previousId, id: one.id });
+          }
+          const answer = opened(one);
+          await fake.held["start " + id];
+          return answer;
         }
-        if (cmd === "terminal_read") return new Uint8Array([0]).buffer;
+        // Like Terminals::get: a session is reached only by its own worktree and number.
+        const missing = session ? session.id !== args.id : fake.attach?.id !== args.id;
+        if (["terminal_read", "terminal_write", "terminal_resize"].includes(cmd) && missing) throw "이 워크트리에 해당 터미널이 열려 있지 않습니다.";
+        if (cmd === "terminal_read") {
+          const data = new TextEncoder().encode(session?.queue.shift() ?? "");
+          const packet = new Uint8Array(1 + data.length);
+          packet[0] = session?.state === "exited" && !data.length ? 1 : 0;
+          packet.set(data, 1);
+          return packet.buffer;
+        }
+        if (cmd === "terminal_write") {
+          fake.writes.push({ worktreeId: id, id: args.id, bytes: args.bytes });
+          if (session && args.bytes[0] !== 27) {
+            session.input += new TextDecoder().decode(Uint8Array.from(args.bytes));
+            if (session.input.includes("\r")) {
+              const line = session.input.trim();
+              session.input = "";
+              if (line === "exit") { session.state = "exited"; session.queue.push("\r\nBYE"); }
+              else session.queue.push("\r\nECHO " + line);
+            }
+          }
+          return args.bytes.length;
+        }
         return null;
       },
     };

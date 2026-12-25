@@ -1,9 +1,12 @@
 // Runs every scenario, or the ones named as arguments.
 import * as attention from "./attention.mjs";
+import * as editor from "./editor.mjs";
 import { close } from "./harness.mjs";
 import * as quit from "./quit.mjs";
+import * as sessions from "./sessions.mjs";
+import * as terminal from "./terminal.mjs";
 
-const all = { ...attention, ...quit };
+const all = { ...attention, ...editor, ...quit, ...sessions, ...terminal };
 const names = process.argv.slice(2);
 for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 let failed = 0;
