@@ -4,6 +4,7 @@ import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from "@cod
 import { Compartment, EditorState, type Text } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
+import { openModal } from "./modal";
 import type { Room } from "./model";
 import "./editor.css";
 
@@ -163,7 +164,7 @@ export class WorktreeEditor {
     this.room = room;
     this.info = "";
     this.get("editor-title").textContent = room.name;
-    this.dialog.showModal();
+    openModal(this.dialog);
     this.render();
     void this.browse("");
     this.checkTimer = window.setInterval(() => {
@@ -379,7 +380,7 @@ export class WorktreeEditor {
     if (!this.buffer) return;
     const text = this.copyDialog.querySelector("textarea")!;
     text.value = this.buffer.view.state.sliceDoc();
-    this.copyDialog.showModal();
+    openModal(this.copyDialog);
     text.select();
   }
 
@@ -410,7 +411,7 @@ export class WorktreeEditor {
         finish("cancel");
       }, { signal: pending.signal });
     });
-    this.confirm.showModal();
+    openModal(this.confirm);
     const choice = await answer;
     if (choice === "save") return this.save();
     return choice === "discard";

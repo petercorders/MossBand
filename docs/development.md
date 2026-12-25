@@ -43,7 +43,10 @@ MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
 ```sh
 patch -p1 < scripts/qa/background-window.patch && npx tauri build --bundles app
 python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
+python3 scripts/qa/dialog_tree.py <시험용 Mossband.app> "$(mktemp -d)"
 ```
+
+`dialog_tree.py`는 대화상자를 연 뒤 접근성 트리가 비는 횟수를 셉니다. 앱을 40번 새로 열며 약 1분 걸립니다. 하나라도 비면 실패합니다.
 
 성능 기준값은 실제 macOS 앱에서 잽니다. `scripts/qa/perf_build.sh <빈 폴더>`가 작업 트리를 복사해 뒤에 머무는 측정용 앱을 만들고, `python3 scripts/qa/perf_native.py <빌드 폴더> <빈 결과 폴더>`가 L0·L4·L12를 번갈아 3회씩(약 30분) 재서 회차별 JSON과 `table.txt`를 남깁니다. 별도 홈 폴더와 가짜 Codex(`scripts/qa/perf-codex`)만 쓰며, 값을 기록할 뿐 목표 통과를 판정하지 않습니다. CPU·메모리는 앱과 WebKit 프로세스 합계이고 WindowServer는 빠집니다. PTY의 막힘·손실·키 응답은 `python3 scripts/qa/pty_native.py <빌드 폴더> <빈 결과 폴더>`(약 2분, 가짜 Codex는 `scripts/qa/pty-codex`)로 재고, 숨김 10분은 `--hidden 600`을 더합니다. 이때 빌드는 `perf_build.sh <빈 폴더> 1`로 만듭니다. 지금까지의 값과 조건은 [mossband-performance-baseline.md](mossband-performance-baseline.md)에 있습니다.
 

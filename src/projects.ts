@@ -1,6 +1,7 @@
 // The registered projects: why one cannot be shown, and the ways to end that. Taking a project off
 // the list leaves everything on disk as it is.
 import { invoke } from "@tauri-apps/api/core";
+import { openModal } from "./modal";
 import { errorText, type Project } from "./model";
 
 interface Row {
@@ -67,7 +68,7 @@ export class ProjectList {
   open() {
     if (this.dialog.open) return;
     this.status.textContent = "";
-    this.dialog.showModal();
+    openModal(this.dialog);
     const broken = this.projects.find(({ problem }) => problem);
     (broken ? this.rows.get(broken.id)!.again : this.closeButton).focus();
     void this.update();
@@ -154,7 +155,7 @@ export class ProjectList {
     this.asked = id;
     this.status.textContent = this.error.textContent = "";
     this.renderQuestion();
-    this.confirm.showModal();
+    openModal(this.confirm, "alertdialog");
     this.stay.focus();
     void this.update();
   }

@@ -110,6 +110,76 @@ export async function accessNames() {
   await check("list without 3D");
 }
 
+// WebKit takes a dialog into its accessibility tree for sure only when the role comes some time after the
+// opening (src/modal.ts). Chromium cannot show the defect, so this watches the role of every dialog.
+export async function accessDialogRoles() {
+  const p = await start();
+  const { page } = p;
+  await page.evaluate(() => {
+    window.opened = [];
+    const show = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function () {
+      show.call(this);
+      const at = performance.now(), before = this.getAttribute("role");
+      new MutationObserver((_, watch) => {
+        watch.disconnect();
+        opened.push([this.getAttribute("aria-labelledby"), before, this.getAttribute("role"), performance.now() - at > 150]);
+      }).observe(this, { attributeFilter: ["role"] });
+    };
+  });
+  const next = async (label, role) => {
+    await p.ok(`${label} opened`, () => page.evaluate(() => opened.length > 0));
+    assert.deepEqual(await page.evaluate(() => opened.shift()), [label, null, role, true]);
+  };
+  await page.click("#add-desk");
+  await next("create-title", "dialog");
+  await page.keyboard.press("Escape");
+  for (let twice = 0; twice < 2; twice++) {
+    await page.click("#projects");
+    await next("projects-title", "dialog");
+    await page.click("#projects-list button:visible");
+    await next("unregister-title", "alertdialog");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+  }
+  // Closed and opened again at once: the time counts from the second opening.
+  await page.evaluate(() => {
+    const [open, dialog] = [document.querySelector("#projects"), document.querySelector("#projects-dialog")];
+    open.click();
+    setTimeout(() => { dialog.close(); open.click(); }, 120);
+  });
+  await next("projects-title", "dialog");
+  await next("projects-title", "dialog");
+  await page.keyboard.press("Escape");
+  await p.panel("w0", "이끼");
+  await page.click("#terminal-files");
+  await next("editor-title", "dialog");
+  await page.click(".editor-entry");
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("draft ");
+  await page.click("#editor-close");
+  await next("editor-prompt-title", "dialog");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { fake.versions.w0 = "2"; });
+  await page.click("#editor-check");
+  await page.click("#editor-copy");
+  await next("editor-copy-title", "dialog");
+  await page.keyboard.press("Escape");
+  await page.click("#editor-close");
+  await next("editor-prompt-title", "dialog");
+  await page.click("#editor-discard");
+  await page.evaluate(() => { fake.ending = [{ id: 1, state: "running", waiting: false }]; requestClose(); });
+  await next("quit-title", "alertdialog");
+  // The browser closed it while the agreement was on its way, and then also before a refusal arrived.
+  await page.evaluate(() => { fake.holdApprove = new Promise((ok) => { window.answer = ok; }); });
+  await page.click("#quit-agree");
+  await page.evaluate(() => document.querySelector("#quit-dialog").close());
+  await next("quit-title", "alertdialog");
+  await page.evaluate(() => { fake.ending.push({ id: 2, state: "running", waiting: false }); document.querySelector("#quit-dialog").close(); answer(); });
+  await next("quit-title", "alertdialog");
+  assert.equal(await page.evaluate(() => fake.closed), 0);
+}
+
 // The control in focus goes away by itself. Each line: what had the focus, what left, where it is now.
 export async function accessFocusForest() {
   const cases = [

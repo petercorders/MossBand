@@ -1,3 +1,5 @@
+import { openModal } from "./modal";
+
 // A Codex process that quitting would end.
 export interface EndingSession {
   id: number;
@@ -87,7 +89,7 @@ export class QuitGuard {
       // A second Escape closes a dialog whatever the page says, so it is opened again while sending.
       this.dialog.addEventListener("close", () => {
         if (this.dialog.open) return;
-        if (sending) this.dialog.showModal(); else finish(false);
+        if (sending) openModal(this.dialog, "alertdialog"); else finish(false);
       }, { signal });
       this.agree.addEventListener("click", async () => {
         const shown = this.shown;
@@ -97,11 +99,11 @@ export class QuitGuard {
         if (await this.approve(shown.map(({ id }) => id)).catch(() => false)) return finish(true);
         send(false);
         // The close event comes late, so a refusal may find the dialog gone before it was reopened.
-        if (!this.dialog.open) this.dialog.showModal();
+        if (!this.dialog.open) openModal(this.dialog, "alertdialog");
         this.stay.focus();
         await this.follow();
       }, { signal });
-      this.dialog.showModal();
+      openModal(this.dialog, "alertdialog");
       poll();
     });
   }

@@ -276,3 +276,12 @@ rust	src-tauri/src/terminal.rs	        self.output.stop();\n		읽는 스레드�
 output	src/terminal.ts	 && !this.sessions.has(worktreeId) && !this.starts.has(worktreeId)		늦게 찾은 옛 세션이 새 세션을 덮음
 output	src/terminal.ts	if (cols !== opened.cols || rows !== opened.rows) this.sendSize(session, cols, rows);		잃어버린 크기를 다시 보내지 않음
 output	src/terminal.ts	rows > 2 ? rows - 1 : rows + 1	rows - 1	두 줄 화면을 한 줄로 줄임
+access	src/modal.ts	const SETTLED = 200;	const SETTLED = 0;	역할을 여는 즉시 줌
+access	src/modal.ts	  dialog.removeAttribute("role");\n		역할이 바뀌지 않음
+access	src/modal.ts	window.setTimeout(() => dialog.setAttribute("role", role), SETTLED)	0	역할을 돌려주지 않음
+access	src/modal.ts	  clearTimeout(waiting.get(dialog));\n		다시 연 창에 앞 시계가 역할을 줌
+access	src/quit.ts	if (sending) openModal(this.dialog, "alertdialog");	if (sending) this.dialog.showModal();	옛 구조: 보내는 동안 닫힌 종료 창을 바로 엶
+access	src/quit.ts	if (!this.dialog.open) openModal(this.dialog, "alertdialog");	if (!this.dialog.open) this.dialog.showModal();	옛 구조: 거절 뒤 종료 창을 바로 엶
+access	src/quit.ts	      openModal(this.dialog, "alertdialog");\n      poll();	      this.dialog.showModal();\n      poll();	옛 구조: 종료 창을 바로 엶
+access	src/projects.ts	openModal(this.confirm, "alertdialog")	openModal(this.confirm)	해제 확인이 경고 창이 아님
+access	src/editor.ts	openModal(this.copyDialog)	this.copyDialog.showModal()	옛 구조: 복사 창을 바로 엶

@@ -13,6 +13,7 @@ import { errorText, isSeated, sectionName, states, type Desk, type Room, type Se
 import { workSlot } from "./commons";
 import { keepFocus } from "./focus";
 import { Lowered } from "./lowered";
+import { openModal } from "./modal";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
 import { parseReservations, reserveSeats } from "./seats";
@@ -740,7 +741,7 @@ function openCreate(room: Room) {
   element("create-base").textContent = `${room.name} · ${room.branch}의 현재 HEAD`;
   createName.value = "";
   createError.textContent = "";
-  createDialog.showModal();
+  openModal(createDialog);
   createName.focus();
 }
 

@@ -36,7 +36,8 @@ def launch():
     global running
     env = {"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin", "LANG": "ko_KR.UTF-8", "TMPDIR": os.environ["TMPDIR"]}
     with open(root / "app.log", "a") as log:
-        running = subprocess.Popen([app / "Contents/MacOS/agent-office"], env=env, stdout=log, stderr=log)
+        # The scenarios kill the app, and macOS would ask at the next start whether to reopen its windows.
+        running = subprocess.Popen([app / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES"], env=env, stdout=log, stderr=log)
     wait_for("이끼")
 
 
