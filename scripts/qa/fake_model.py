@@ -4,7 +4,8 @@ It listens on 127.0.0.1 only.
   python3 scripts/qa/fake_model.py <log file> [port]
 
 It prints its port (0, the default, picks a free one). GET /requests answers how many model
-requests it has had. The last user text picks the behaviour by the word in it: FAIL (error),
+requests it has had, and every request body goes to <log file>.bodies.
+The last user text picks the behaviour by the word in it: FAIL (error),
 SLOW (answers after 6 s), HANG (no answer), TOOL (runs a command), APPROVE and LONG (ask for an
 approval), ASK and LATER (ask a question, the second without stopping). Anything else is answered.
 """
@@ -61,10 +62,18 @@ class Model(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         global count
-        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("content-length", 0)))
         with lock:
             count += 1
             number = count
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            # Still a request: it has to show in the count.
+            log.write(f"{time.time():.2f} {self.path} UNREADABLE\n")
+            return self.send_json(400, {"error": {"message": "unreadable", "type": "invalid_request_error"}})
+        with lock, open(sys.argv[1] + ".bodies", "a") as bodies:
+            bodies.write(json.dumps({"number": number, "path": self.path, "body": body}) + "\n")
         items = body.get("input", [])
         users = [i for i, item in enumerate(items) if item.get("role") == "user"]
         text = json.dumps(items[users[-1]]["content"]) if users else ""

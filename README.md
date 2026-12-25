@@ -91,6 +91,8 @@ MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
 
 뒤의 두 명령은 옛 동작이나 고장 난 동작을 복사본에 되살리고, 시험이 실패하는지 확인합니다. `mutants.py`에 넣는 변경은 `scripts/qa/mutants.tsv`에 있습니다. Rust 시험도 돌리므로 의존성을 미리 받아 두어야 합니다.
 
+`python3 scripts/qa/model_requests.py`는 같은 조작에서 일반 터미널의 Codex와 Mossband의 Codex가 보낸 모델 요청 수를 가짜 모델로 셉니다. 설치된 Codex CLI를 임시 홈에서 실행합니다. 쓰는 법은 파일 첫머리에 있고, 잰 값은 `docs/mossband-model-requests.md`에 있습니다.
+
 실제 Codex CLI를 모델과 계정 없이 시험할 때는 `python3 scripts/qa/fake_model.py <로그 파일>`이 이 기기 안에서만 응답하는 가짜 모델을 엽니다. 쓰는 법은 파일 첫머리에 있습니다.
 
 종료 확인은 실제 macOS 앱에서도 시험합니다. 저장소를 다른 폴더에 복사해 `scripts/qa/background-window.patch`를 적용하고 빌드하면, 앞으로 나오지 않는 시험용 앱(`local.agentoffice.qa`)이 됩니다. 이 시험은 `orca computer`를 쓰고, 별도 홈 폴더와 가짜 Codex(`scripts/qa/codex`)로만 돕니다.
