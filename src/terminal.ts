@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { recordOutput } from "./perf";
 import { errorText, type Desk, type Room, type SessionState } from "./model";
 
 interface Opened {
@@ -326,6 +327,7 @@ export class WorktreeTerminal {
       } else if (bytes.length > 1) {
         // Wait for xterm's parser before pulling more output.
         await new Promise<void>((resolve) => session.terminal.write(bytes.subarray(1), resolve));
+        if (import.meta.env.VITE_MOSSBAND_PERF) recordOutput(session.roomId, bytes.subarray(1));
         nextRead = 0;
       }
     } catch (error) {

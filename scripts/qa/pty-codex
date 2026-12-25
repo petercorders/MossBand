@@ -1,0 +1,83 @@
+#!/usr/bin/python3
+"""A stand-in for the Codex CLI that measures its own writes. It never reaches a model or an account.
+
+The folder given to --cd picks what it does: load-flow-N writes 2 KB ten times a second until PERF_LOG/stop
+exists, load-ask-N waits for an approval and, once PERF_LOG/turn exists, for an answer, and load-pty-N writes
+nothing by itself. Each answers a key with "~" and writes 10 MB once PERF_LOG/go-<name> exists. A write that
+the terminal does not take blocks, and PERF_LOG/<name>.json tells for how long, with the length and the CRC-32
+of everything written."""
+import json, os, pathlib, sys, threading, time, tty, zlib
+
+name = pathlib.Path(sys.argv[sys.argv.index("--cd") + 1]).name
+logs = pathlib.Path(os.environ["PERF_LOG"])
+kind = name.split("-")[1]
+tty.setraw(0)
+lock = threading.Lock()
+state = {"bytes": 0, "crc": 0, "writes": 0, "longest_ms": 0.0, "over_1s": 0, "blocked_ms": 0.0, "bulk_s": None}
+writing = None
+
+
+def write(data):
+    global writing
+    with lock:
+        state["crc"] = zlib.crc32(data, state["crc"])
+        state["bytes"] += len(data)
+        writing = began = time.monotonic()
+        while data:
+            data = data[os.write(1, data):]
+        took = 1000 * (time.monotonic() - began)
+        writing = None
+        state["writes"] += 1
+        state["longest_ms"] = max(state["longest_ms"], took)
+        state["over_1s"] += took > 1000
+        state["blocked_ms"] += took if took > 5 else 0
+
+
+def keep_log():
+    while True:
+        since = writing
+        now = {**state, "writing_ms": 1000 * (time.monotonic() - since) if since else 0}
+        part = logs / f"{name}.part"
+        part.write_text(json.dumps(now))
+        part.rename(logs / f"{name}.json")
+        time.sleep(.2)
+
+
+def lines(size):
+    """Numbered lines without the byte that answers a key."""
+    text, number = bytearray(), 0
+    while len(text) < size:
+        number += 1
+        text += b"\x1b[3%dm%08d\x1b[0m %s\r\n" % (number % 8, number, b"0123456789abcdef" * 6)
+    return bytes(text[:size - 2]) + b"\r\n"
+
+
+def bulk():
+    go = logs / f"go-{name}"
+    while not go.exists():
+        time.sleep(.1)
+    data, began = lines(10_000_000), time.monotonic()
+    for start in range(0, len(data), 4096):
+        write(data[start:start + 4096])
+    state["bulk_s"] = time.monotonic() - began
+
+
+def flow():
+    data = lines(2048)
+    while not (logs / "stop").exists():
+        write(data)
+        time.sleep(.1)
+
+
+def ask():
+    write(b"\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\asked\r\n")
+    while not (logs / "turn").exists():
+        time.sleep(.1)
+    write(b"\x1b]7501;state=working:app=codex\x1b\\\x1b]7501;state=blocked:app=codex:kind=question\x1b\\asked again\r\n")
+
+
+write(b"\x1b[?2004hFAKE CODEX READY\r\n")
+for work in (keep_log, bulk, *({"flow": [flow], "ask": [ask]}.get(kind, []))):
+    threading.Thread(target=work, daemon=True).start()
+while keys := os.read(0, 1024):
+    write(b"~" * len(keys))

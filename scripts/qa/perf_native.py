@@ -114,14 +114,14 @@ def fixture(root, load):
     return sessions
 
 
-def launch(app, root):
+def launch(app, root, stand_in="perf-codex"):
     """Through LaunchServices, so that macOS makes the app responsible for its own WebKit processes.
     Started as a child of this script, they would be counted to the terminal instead."""
     tools, logs = root / "bin", root / "sessions"
     tools.mkdir()
     logs.mkdir()
     codex = tools / "codex"
-    codex.write_bytes((pathlib.Path(__file__).resolve().parent / "perf-codex").read_bytes())
+    codex.write_bytes((pathlib.Path(__file__).resolve().parent / stand_in).read_bytes())
     codex.chmod(0o755)
     binary = app / "Contents/MacOS/agent-office"
     env = {"HOME": str(root / "home"), "PATH": f"{tools}:/usr/bin:/bin", "LANG": "ko_KR.UTF-8",

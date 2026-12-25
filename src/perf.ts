@@ -51,6 +51,25 @@ export function summary() {
   };
 }
 
+// What each terminal was given: its length and CRC-32, to compare with what the stand-in wrote.
+const outputs = new Map<string, { bytes: number; crc: number }>();
+let crcs: Uint32Array | undefined;
+// The stand-in answers a key with this byte and never writes it otherwise.
+const echo = 0x7e;
+let echoed: (() => void) | undefined;
+
+export function recordOutput(roomId: string, bytes: Uint8Array) {
+  const seen = outputs.get(roomId) ?? { bytes: 0, crc: 0 };
+  crcs ??= Uint32Array.from({ length: 256 }, (_, value) => {
+    for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    return value;
+  });
+  let crc = ~seen.crc;
+  for (const byte of bytes) crc = crcs[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  outputs.set(roomId, { bytes: seen.bytes + bytes.length, crc: ~crc >>> 0 });
+  if (echoed && bytes.includes(echo)) echoed();
+}
+
 const pause = (milliseconds: number) => new Promise((ok) => setTimeout(ok, milliseconds));
 const click = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!.click();
 
@@ -75,6 +94,68 @@ async function startLoad() {
   return failed;
 }
 
+// Types one key at a time into the open terminal. A time ends with the frame after xterm has read the
+// answer. A key without one in five seconds counts as that long.
+async function type(count: number) {
+  const times: number[] = [];
+  for (let key = 0; key < count; key++) {
+    const input = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+    const began = performance.now();
+    await new Promise<void>((done) => {
+      const late = setTimeout(done, 5000);
+      echoed = () => { clearTimeout(late); requestAnimationFrame(() => done()); };
+      input.dispatchEvent(new InputEvent("input", { data: "k", inputType: "insertText" }));
+    });
+    echoed = undefined;
+    times.push(performance.now() - began);
+    await pause(15 + 20 * Math.random());
+  }
+  return spread(times);
+}
+
+// scripts/qa/pty_native.py asks for a step by writing control.json, and reads terminals.json.
+async function followPty(rooms: Room[], failedStarts: string[]) {
+  const find = (path: string) => Promise.any(rooms.map(async ({ id: worktreeId }) =>
+    ({ worktreeId, ...await invoke<{ text: string; version: string }>("editor_read", { worktreeId, path }) })));
+  if (!await find("control.json").catch(() => undefined)) return;
+  const branch = new Map(rooms.map((room) => [room.id, room.branch]));
+  // Another page has another one.
+  const boot = Math.random();
+  let done = -1;
+  let keys: object | undefined;
+  for (;;) {
+    try {
+      const control = JSON.parse((await find("control.json")).text) as { n: number; open?: string; keys?: number };
+      if (control.n !== done) {
+        done = control.n;
+        keys = undefined;
+        if (control.open) {
+          const id = rooms.find((room) => room.branch === control.open)!.id;
+          const picker = document.querySelector<HTMLSelectElement>("#room-select")!;
+          picker.value = id;
+          picker.dispatchEvent(new Event("change"));
+          await pause(300);
+          document.querySelector<HTMLElement>(`[data-desk="${id}"]`)!.click();
+          click("#robot-open");
+          for (let tries = 0; tries < 50 && !document.querySelector(".xterm-helper-textarea"); tries++) await pause(100);
+        }
+        if (control.keys) void type(control.keys).then((times) => { keys = times; });
+      }
+      const conditions = await invoke<Record<string, { waiting: { kind: string } | null }>>("terminal_activity");
+      const { worktreeId, version } = await find("terminals.json");
+      const text = JSON.stringify({
+        boot, at: Date.now(), done, keys, failedStarts, hidden: document.hidden, status: document.querySelector("#terminal-status")!.textContent,
+        terminals: Object.fromEntries([...outputs].map(([id, seen]) => [branch.get(id), seen])),
+        waits: Object.fromEntries(Object.entries(conditions).map(([id, one]) => [branch.get(id), one.waiting?.kind ?? null])),
+      }) + "\n";
+      await invoke("editor_save", { worktreeId, path: "terminals.json", version, text });
+    } catch (error) {
+      console.error(error);
+    }
+    await pause(300);
+  }
+}
+
 // The window cannot write files of its own, so the report goes into the fixture's perf.json.
 async function report(rooms: Room[], failedStarts: string[]) {
   for (const { id: worktreeId } of rooms) {
@@ -97,6 +178,7 @@ export async function run() {
   const still = document.querySelector<HTMLButtonElement>("#still")!;
   if (still.ariaPressed === "true") still.click();
   const failedStarts = await startLoad();
+  await followPty((await invoke<Snapshot>("office_snapshot", { fresh: false })).rooms, failedStarts);
   // Every run is measured from the same view: no bubble, the first worktree in sight.
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
   const picker = document.querySelector<HTMLSelectElement>("#room-select")!;
