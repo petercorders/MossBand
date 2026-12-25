@@ -1,22 +1,32 @@
 // Runs every scenario, or the ones named as arguments.
 import * as attention from "./attention.mjs";
+import * as create from "./create.mjs";
 import * as editor from "./editor.mjs";
-import { close } from "./harness.mjs";
+import * as hidden from "./hidden.mjs";
+import * as keyboard from "./keyboard.mjs";
+import * as layout from "./layout.mjs";
+import * as many from "./many.mjs";
+import { alone, close } from "./harness.mjs";
 import * as quit from "./quit.mjs";
 import * as sessions from "./sessions.mjs";
 import * as terminal from "./terminal.mjs";
+import * as walking from "./walking.mjs";
 
-const all = { ...attention, ...editor, ...quit, ...sessions, ...terminal };
+const all = { ...attention, ...create, ...editor, ...hidden, ...keyboard, ...layout, ...many, ...quit, ...sessions, ...terminal, ...walking };
 const names = process.argv.slice(2);
 for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 let failed = 0;
-await Promise.all((names.length ? names : Object.keys(all)).map(async (name) => {
-  try {
-    await all[name]();
-    console.log("ok  ", name);
-  } catch (error) {
-    failed++;
-    console.log("FAIL", name, error.stack);
+const left = [...(names.length ? names : Object.keys(all))];
+// A few at a time: each holds a 3D view, and some scenarios measure what happens within a second.
+await Promise.all(Array.from({ length: 6 }, async () => {
+  for (let name; (name = left.shift());) {
+    try {
+      await alone(all[name]);
+      console.log("ok  ", name);
+    } catch (error) {
+      failed++;
+      console.log("FAIL", name, error.stack);
+    }
   }
 }));
 await close();

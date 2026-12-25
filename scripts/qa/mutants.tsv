@@ -74,3 +74,54 @@ terminal	src/terminal.ts	terminal.onData((data) => this.queue(session, new TextE
 terminal	src/terminal.ts	session.terminal.focus();		시작 뒤 터미널에 포커스가 가지 않음
 # Dropping the output check alone survives: xterm keeps its Escape from reaching the panel.
 terminal	src/terminal.ts	 || this.output.contains(event.target as Node)) return;\n      event.preventDefault();\n      this.close();\n    });	) return;\n      event.preventDefault();\n      this.close();\n    }, true);	패널이 터미널의 Escape 를 먼저 가져감
+create	src/main.ts	createCancel.addEventListener("click", () => createDialog.close());		취소 버튼이 닫지 않음
+create	src/main.ts	createCancel.addEventListener("click", () => createDialog.close());	createCancel.addEventListener("click", () => { createDialog.close(); map.focus(); });	취소 뒤 포커스가 연 곳으로 안 감
+create	src/main.ts	createName.value = "";\n  createError.textContent = "";	createError.textContent = "";	앞에 적은 이름이 남음
+create	src/main.ts	createError.textContent = errorText(error);	createError.textContent = errorText(error); createName.value = "";	거절 뒤 입력을 지움
+create	src/main.ts	createError.textContent = errorText(error);		거절 사유를 알리지 않음
+create	src/main.ts	createError.textContent = errorText(error);	createDialog.close();	거절에 창을 닫음
+create	src/main.ts	if (createDialog.open) createName.focus();		거절 뒤 입력칸에 포커스가 안 감
+create	src/main.ts	createCancel.disabled = createName.disabled = createSubmit.disabled = true;		생성 중에 버튼이 살아 있음
+create	src/main.ts	terminal.close();\n    clearSelection();	clearSelection();	성공 뒤 앞 방의 패널이 남음
+create	src/main.ts	selectDesk(room.id);\n    void update();	void update();	새 자리를 고르지 않음
+keyboard	src/main.ts	if (restoreFocus && !(selectedFromList && attention.focus())) restoreDeskFocus(section?.desk);	if (restoreFocus && !(selectedFromList && attention.focus())) map.focus();	말풍선을 닫은 뒤 그 자리로 돌아가지 않음
+keyboard	src/main.ts	element("terminal-panel").contains(event.target as Node) && !document.querySelector("dialog[open]")) {\n    event.preventDefault();\n    clearSelection(true);	element("terminal-panel").contains(event.target as Node) && !document.querySelector("dialog[open]")) {\n    event.preventDefault();	Escape 가 말풍선을 닫지 않음
+keyboard	src/office.ts	button.tabIndex = outing ? 0 : -1;	button.tabIndex = -1;	앉은 주민에게 Tab 이 가지 않음
+keyboard	src/office.ts	button.toggleAttribute("data-log-seat", seated);		앉은 표시가 없음
+keyboard	src/terminal.ts	worktreeId, previousId: previous?.id ?? null,	worktreeId, previousId: null,	끝난 세션을 바꾸지 못함
+keyboard	src/terminal.ts	this.startButton.textContent = session || selection.error ? "Codex 다시 시작" : "Codex 시작";	this.startButton.textContent = "Codex 시작";	다시 시작이라고 말하지 않음
+keyboard	src/terminal.ts	this.report(session, error);\n      this.suspend(session);	this.suspend(session);	읽기 오류를 알리지 않음
+keyboard	src/activity.ts	state === "exited" || 	state === "exited" || state === "unknown" || 	상태를 모르는 주민도 앉힘
+hidden	src/main.ts	() => document.hidden,\n);	() => false,\n);	숨은 창에서도 활동을 물음
+hidden	src/main.ts	if (!document.hidden) refreshTimer = window.setTimeout	refreshTimer = window.setTimeout	숨은 창에서도 워크스페이스를 읽음
+hidden	src/main.ts	activity.refresh();\n    void update();	activity.refresh();	돌아와도 워크스페이스를 다시 읽지 않음
+hidden	src/office.ts	if (!this.size || !this.inView || document.hidden || this.lost) return;	if (!this.size || !this.inView || this.lost) return;	숨은 창에서도 그리고 움직임
+hidden	src/office.ts	if (document.hidden || !this.inView) this.stopFrames();	if (!this.inView) this.stopFrames();	숨은 창에서도 그리고 움직임
+hidden	src/office.ts	this.size && this.inView && !document.hidden && !this.lost	this.size && this.inView && !this.lost	숨은 창에서도 그리고 움직임
+hidden	src/main.ts	window.clearTimeout(refreshTimer);\n  if (!document.hidden) {	if (!document.hidden) {	숨을 때 예약한 읽기를 두고 감
+layout	src/style.css	@media (max-width: 840px) {	@media (max-width: 600px) {	좁은 창에서 패널이 아래로 가지 않음
+layout	src/style.css	grid-template-rows: 58px minmax(235px, 49fr) minmax(225px, 51fr);	grid-template-rows: 58px minmax(235px, 1fr) 130px;	좁은 창에서 터미널이 너무 낮음
+layout	src/terminal.ts	if (session?.host.parentElement === this.output) session.fit.fit();		창 크기를 바꿔도 터미널 크기가 그대로
+layout	src/office.ts	new ResizeObserver(() => this.invalidate()).observe(canvas);		창 크기를 바꿔도 숲을 다시 그리지 않음
+layout	src/style.css	@container (max-width: 550px) {\n  .tip { display: none; }	@container (max-width: 550px) {\n  .tip { display: block; }	중간 너비에서 도움말이 남음
+layout	src/main.ts	bubble.style.setProperty("--tail-x", `${x - left}px`);	bubble.style.setProperty("--tail-x", `${width / 2 + 12}px`);	꼬리가 주민을 가리키지 않음
+layout	src/main.ts	const tip = below ? bottom : y;	const tip = below ? y : y + 60;	말풍선이 주민을 덮음
+layout	src/style.css	body:has(#terminal-panel:not([hidden])) .notice { bottom: 51px; }	body:has(#terminal-panel:not([hidden])) .notice { bottom: 190px; }	알림이 자리 이름표를 덮음
+layout	src/main.ts	bubble.style.setProperty("--tail-y", `${centerY - top}px`);	bubble.style.setProperty("--tail-y", "12px");	옆에 놓인 말풍선의 꼬리가 빗나감
+# Far models and sites alone cost no draw calls, because the renderer skips what is outside the view.
+many	src/office.ts	if (Math.abs(position.x - this.offset) > halfWidth + 3) {	if (false as boolean) {	먼 주민까지 그림
+many	src/office.ts	parcel.model = buildResident(slot);	parcel.model = buildResident(slot); parcel.model.group.traverse((one) => { one.frustumCulled = false; });	먼 주민까지 그림
+many	src/office.ts	if (!placed.has(parcel)) parcel.button.hidden = true;		지나온 자리가 보이는 채로 남음
+many	src/main.ts	else if (section.slot) scene?.goTo(locationId, reveal);	else if (section.slot) scene?.keepInView("");	고른 먼 자리로 가지 않음
+many	src/main.ts	goToRoom(sections.findIndex(({ room }) => room.id === locationId) - 1);	goToRoom(sections.findIndex(({ room }) => room.id === locationId) - 2);	이전 버튼이 하나를 건너뜀
+many	src/office.ts	this.moved(this.closestSite());	this.moved();	휠로 옮겨도 고른 워크트리가 그대로
+many	src/office.ts	const residentButton = deskButton(id, () => this.select(id, residentButton));	const residentButton = deskButton(id, () => undefined);	주민을 눌러도 열리지 않음
+walking	src/main.ts	selectedResident = anchor;	selectedResident = undefined;	말풍선이 걷는 주민이 아니라 자리를 가리킴
+walking	src/office.ts	    }\n    this.moved();\n  }	    }\n  }	걷는 동안 말풍선이 따라가지 않음
+walking	src/office.ts	const residentButton = deskButton(id, () => this.select(id, residentButton));	const residentButton = deskButton(id, () => this.select(this.layoutParcels[0].section.room.id, residentButton));	누른 주민이 아닌 워크트리가 열림
+walking	src/terminal.ts	session.drained = true;	session.drained = true; this.sessions.delete(session.roomId);	종료하면 출력 기록을 버림
+walking	src/office.ts	button.style.transform = `translate3d(${x}px, ${y}px, 0) translateX(-50%)`;	button.style.transform = `translate3d(${x + 60}px, ${y}px, 0) translateX(-50%)`; button.style.pointerEvents = "none";	걷는 주민을 누를 수 없음
+walking	src/main.ts	: work.text);	: work.hint);	말풍선에 문장이 없음
+walking	src/activity.ts	done: "응답을 마치고 대기 중",	done: "새 활동 신호 없음",	답을 마친 주민의 문장이 다름
+create	src/main.ts	if (creating && event.key === "Escape") event.preventDefault();		생성 중 Escape 를 브라우저에 맡김
+create	src/main.ts	createDialog.focus();		꺼진 버튼과 함께 포커스가 창 밖으로 나감

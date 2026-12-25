@@ -4,8 +4,8 @@ at a time, in a copy of the sources, and expects a named test to fail.
   MOSSBAND_PLAYWRIGHT=... python3 scripts/qa/mutants.py <new empty folder> [check ...]
 
 A line is: check, file, old text, new text, name. In the texts \\n and \\t stand for a newline and a
-tab. The checks are activity and commons (node), attention, sessions, editor and terminal
-(tests/e2e) and rust (cargo, offline).
+tab. Lines that share a check and a name are one change made in several places. The checks are activity and commons (node), rust (cargo, offline) and each module of tests/e2e
+by its name.
 """
 import os, pathlib, sys
 
@@ -22,7 +22,7 @@ rows = [row for row in rows if row[0] in checks]
 
 
 def test(check, folder):
-    if check in ("attention", "sessions", "editor", "terminal"):
+    if (root / f"tests/e2e/{check}.mjs").exists():
         return screens(folder, check)
     if check == "rust":
         return failures(["cargo", "test", "--offline", "--locked", "--manifest-path", str(folder / "src-tauri/Cargo.toml")],
@@ -42,24 +42,27 @@ wrong = 0
 for check in checks:
     folder = out / check
     prepare(check, folder)
-    for number, row in enumerate([None, *(row for row in rows if row[0] == check)]):
-        name = row[4] if row else "unchanged"
-        before = None
+    changes = {"unchanged": []}
+    for row in rows:
+        if row[0] == check:
+            changes.setdefault(row[4], []).append(row[1:4])
+    for name, places in changes.items():
+        before = {}
         try:
-            if row:
-                path, old, new = row[1:4]
+            for path, old, new in places:
                 if old not in (folder / path).read_text():
                     old, new = (text.replace("\\n", "\n").replace("\\t", "\t") for text in (old, new))
-                before = replace(folder, path, old, new, name)
+                text = replace(folder, path, old, new, name)
+                before.setdefault(path, text)
             found = test(check, folder)
-            verdict = "ok      " if bool(found) == bool(row) else "SURVIVED" if row else "WRONG   "
+            verdict = "ok      " if bool(found) == bool(places) else "SURVIVED" if places else "WRONG   "
             detail = ", ".join(found) or "all passed"
         except Exception as error:  # a change that does not apply or compile is not a catch
             verdict, detail = "UNKNOWN ", str(error)[-600:]
         finally:
-            if before is not None:
-                (folder / row[1]).write_text(before)
+            for path, text in before.items():
+                (folder / path).write_text(text)
         wrong += verdict != "ok      "
         print(verdict, check, name, "->", detail, flush=True)
-print(f"{len(rows)} mutants, {wrong} not as expected")
+print(f"{len({(row[0], row[4]) for row in rows})} mutants, {wrong} not as expected")
 sys.exit(bool(wrong))

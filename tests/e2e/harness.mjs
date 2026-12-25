@@ -1,6 +1,7 @@
 // Drives the built window code with a fake backend in headless Chromium.
 //   npm run build && MOSSBAND_PLAYWRIGHT=<folder with node_modules/playwright-core> node tests/e2e/run.mjs
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
@@ -26,8 +27,26 @@ const browser = await chromium.launch({
 });
 const names = ["이끼", "물레", "여울", "고사리", "바위", "개울", "솔잎", "버섯", "안개", "도토리", "나루", "이슬"];
 
+// A browser keeps only so many 3D views alive and drops the oldest, so a scenario holds one page at
+// a time: opening the next one closes it, and so does ending the scenario.
+const running = new AsyncLocalStorage();
+export function alone(scenario) {
+  const own = {};
+  return running.run(own, async () => {
+    try {
+      await scenario();
+    } finally {
+      await own.context?.close();
+    }
+  });
+}
+
 export async function open(options = {}) {
-  const page = await (await browser.newContext({ viewport: { width: 1280, height: 840 }, ...options })).newPage();
+  const own = running.getStore();
+  await own?.context?.close();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 840 }, ...options });
+  if (own) own.context = context;
+  const page = await context.newPage();
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
   await page.addInitScript((names) => {
     const fake = window.fake = {
@@ -40,7 +59,8 @@ export async function open(options = {}) {
       // Sessions, files and worktrees per id, as terminal.rs and editor.rs keep them. `attach` answers
       // for a worktree with no session here; scenarios that start their own set it to null.
       sessions: {}, nextId: 1, starts: [], writes: [], startErrors: [], held: {}, release: {},
-      files: {}, versions: {}, saves: [], added: [], createErrors: [],
+      files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
+      readErrors: {}, resizes: [], warnings: [], snapshots: 0,
     };
     // Holds the next answers of one command for one worktree until it is released.
     window.gate = (name) => { fake.held[name] = new Promise((ok) => { fake.release[name] = () => { delete fake.held[name]; ok(); }; }); };
@@ -86,8 +106,11 @@ export async function open(options = {}) {
           return fake.versions[args.worktreeId] = String(Number(version()) + 1);
         }
         const room = (name, i) => ({ id: "w" + i, name, project: "숲", branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
-        if (cmd === "office_snapshot") return { projectCount: 1, warnings: [], rooms: [...names.map(room), ...fake.added].map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
+        if (cmd === "office_snapshot") await fake.held["snapshot"];
+        if (cmd === "office_snapshot") return { projectCount: 1, warnings: (fake.snapshots++, fake.warnings), rooms: [...names.map(room), ...fake.added].map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
         if (cmd === "worktree_create") {
+          fake.creates.push({ worktreeId: args.worktreeId, name: args.name });
+          await fake.held["create"];
           if (fake.createErrors.length) throw fake.createErrors.shift();
           const id = "w" + (names.length + fake.added.length);
           const added = { id, name: args.name, project: "숲", branch: args.name, path: "/x/" + args.name, state: "idle" };
@@ -127,7 +150,9 @@ export async function open(options = {}) {
         // Like Terminals::get: a session is reached only by its own worktree and number.
         const missing = session ? session.id !== args.id : fake.attach?.id !== args.id;
         if (["terminal_read", "terminal_write", "terminal_resize"].includes(cmd) && missing) throw "이 워크트리에 해당 터미널이 열려 있지 않습니다.";
+        if (cmd === "terminal_resize") fake.resizes.push({ worktreeId: id, cols: args.cols, rows: args.rows });
         if (cmd === "terminal_read") {
+          if (fake.readErrors[id]) throw fake.readErrors[id];
           const data = new TextEncoder().encode(session?.queue.shift() ?? "");
           const packet = new Uint8Array(1 + data.length);
           packet[0] = session?.state === "exited" && !data.length ? 1 : 0;
