@@ -182,6 +182,36 @@ export async function quitUnsaved() {
   await p.ok("closed", p.closed, 1);
 }
 
+// A browser closes a dialog on a repeated Escape whatever its cancel listener says.
+export async function quitEditorEscape() {
+  const p = await start();
+  const { page } = p;
+  await page.locator(".worksite[data-desk=w0]").click();
+  await page.click("#robot-open");
+  await page.click("#terminal-files");
+  await page.click(".editor-entry.file");
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("draft ");
+  // WebKit ends a Korean composition with an Escape that only its key code tells apart.
+  await page.locator(".cm-content").dispatchEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true });
+  await p.settle();
+  assert.equal(await page.locator("#editor-prompt-text").isVisible(), false, "Escape of a composition");
+  for (let press = 1; press <= 6; press++) {
+    await page.keyboard.press("Escape");
+    await p.settle();
+    assert.deepEqual(
+      [await page.locator("dialog.editor").isVisible(), await page.locator("#editor-prompt-text").isVisible()],
+      [true, press % 2 === 1], `Escape ${press}`);
+  }
+  assert.match(await page.locator(".cm-content").innerText(), /draft/);
+  // While a save is on its way there is nothing to ask, and the editor still has to stay.
+  await page.evaluate(() => { fake.holdSave = new Promise(() => {}); });
+  await page.click("#editor-save");
+  for (let press = 1; press <= 3; press++) await page.keyboard.press("Escape");
+  await p.settle();
+  assert.equal(await page.locator("dialog.editor").isVisible(), true, "Escape while saving");
+}
+
 // Holds the answer to the agreement, so that the user can act while it is on its way.
 async function agreeLate(p) {
   await p.page.evaluate(() => { fake.holdApprove = new Promise((ok) => { window.answer = () => { fake.holdApprove = null; ok(); }; }); });
@@ -200,7 +230,8 @@ async function startsSession(p) {
 
 // Once the agreement is on its way, staying would leave an app that had agreed to quit.
 export async function quitLateStay() {
-  for (const how of ["button", "escape", "escape twice"]) {
+  // Command-period and the like ask to close without a key the page sees.
+  for (const how of ["button", "escape", "escape twice", "cancel", "cancel twice", "closed"]) {
     const p = await start();
     await p.sessions([running(1)]);
     await p.quit();
@@ -212,14 +243,20 @@ export async function quitLateStay() {
       document.getElementById("quit-dialog").addEventListener("close", () => closes++);
     });
     if (how === "button") await p.page.click("#quit-stay", { force: true });
-    else await p.page.keyboard.press("Escape");
-    if (how === "escape twice") await p.page.keyboard.press("Escape");
+    // The disabled buttons drop the focus at a time of the browser's choosing. On the dialog, the
+    // Escape reaches its key listener; the cancels below take the other way.
+    if (how.startsWith("escape")) await p.page.locator("#quit-dialog").focus();
+    if (how !== "button") for (let i = how.endsWith("twice") ? 2 : 1; i; i--) {
+      if (how === "closed") await p.page.evaluate(() => document.getElementById("quit-dialog").close());
+      else if (how.startsWith("escape")) await p.page.keyboard.press("Escape");
+      else await p.page.evaluate(() => document.getElementById("quit-dialog").requestClose());
+    }
     await p.quit();
     await p.settle();
     assert.equal(await p.closed(), 0, how);
     // A browser closes a dialog on a second Escape; it comes back, so nothing can be edited meanwhile.
     assert.equal(await p.asked(), true, how);
-    if (how !== "escape twice") assert.equal(await p.page.evaluate(() => closes), 0, "the question never left");
+    if (how !== "cancel twice" && how !== "closed") assert.equal(await p.page.evaluate(() => closes), 0, `the question never left: ${how}`);
     await p.page.evaluate(() => answer());
     await p.ok(`closed after ${how}`, p.closed, 1);
     assert.equal(await p.asked(), false, how);

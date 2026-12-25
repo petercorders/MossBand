@@ -133,6 +133,11 @@ export class WorktreeEditor {
       void this.leave();
     });
     this.dialog.addEventListener("keydown", (event) => {
+      // Taken here: a browser closes a dialog on a repeated Escape even if its cancel is prevented.
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229 && !event.defaultPrevented) {
+        event.preventDefault();
+        void this.leave();
+      }
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
         event.preventDefault();
         if (!event.repeat && !this.transitioning) void this.save();
@@ -392,6 +397,12 @@ export class WorktreeEditor {
       }, { signal: pending.signal });
       this.confirm.addEventListener("cancel", (event) => {
         event.preventDefault();
+        finish("cancel");
+      }, { signal: pending.signal });
+      this.confirm.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
         finish("cancel");
       }, { signal: pending.signal });
     });

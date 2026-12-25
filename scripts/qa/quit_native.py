@@ -145,6 +145,16 @@ def live_session():
         call("click", "--element-index", element(tree, "button", "계속 두기"))
         wait_for(gone=("Mossband를 종료할까요?",))
         assert not exited(1) and sessions() == before, f"{name} ended the session after staying"
+    # A real Escape must not reach the terminal: the line typed below would start with it, and the
+    # stand-in would not take it for "ask".
+    dock_quit()
+    wait_for("Mossband를 종료할까요?")
+    call("press-key", "--key", "Escape")
+    wait_for(gone=("Mossband를 종료할까요?",))
+    tree = wait_for("Terminal input")
+    call("type-text", "--element-index", element(tree, "Terminal input"), "--text", "ask permission")
+    call("press-key", "--key", "Return")
+    wait_for("승인")
     dock_quit()
     wait_for("세션 1개가 모두 끝납니다")
     for pid in before:

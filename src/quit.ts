@@ -76,6 +76,13 @@ export class QuitGuard {
       // taken for a second one, so the button and Escape answer at once. The event may then arrive
       // when the dialog is open again.
       this.stay.addEventListener("click", () => finish(false), { signal });
+      // WebKit sends the keypress of an Escape to whatever has the focus once the dialog is closed,
+      // and the terminal would pass it to Codex and interrupt its turn. Preventing the key stops that.
+      this.dialog.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        if (!sending) finish(false);
+      }, { signal });
       this.dialog.addEventListener("cancel", (event) => { if (sending) event.preventDefault(); else finish(false); }, { signal });
       // A second Escape closes a dialog whatever the page says, so it is opened again while sending.
       this.dialog.addEventListener("close", () => {

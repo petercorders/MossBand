@@ -70,7 +70,7 @@ export async function open(options = {}) {
         if (cmd === "editor_list") return { entries: [{ name: "readme.txt", directory: false }], limited: false };
         if (cmd === "editor_read") return { text: "hello\n", version: "1" };
         if (cmd === "editor_version") return "1";
-        if (cmd === "editor_save") { fake.saved.push(args.text); return "1"; }
+        if (cmd === "editor_save") { if (fake.holdSave) await fake.holdSave; fake.saved.push(args.text); return "1"; }
         if (cmd === "office_snapshot") return { projectCount: 1, warnings: [], rooms: names.map((name, i) => ({ id: "w" + i, name, project: "숲", branch: "b" + i, path: "/x/" + i, state: fake.states[i] })) };
         if (cmd === "terminal_activity") {
           fake.calls++;
