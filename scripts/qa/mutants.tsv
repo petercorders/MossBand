@@ -27,6 +27,7 @@ commons	src/motion.ts	time / (2.6 + (index % 5) * 0.23) + index * 0.618	time / 2
 commons	src/commons.ts	return creekZ(x) - 2.05 + 0.08 * Math.sin(x * 0.8);	return creekZ(x) - 1.15 + 0.08 * Math.sin(x * 0.8);	trail overlaps creek
 attention	src/attention.ts	else if (active.isConnected) active.focus({ preventScroll: true });	else if (active.isConnected) return;	순서가 바뀔 때 포커스를 잃음
 attention	src/attention.ts	if (this.root.hidden) this.leave();	if (this.root.hidden) return;	목록이 사라질 때 포커스를 잃음
+attention	src/focus.ts	elsewhere(held);	void elsewhere;	목록이 사라질 때 포커스를 잃음
 attention	src/main.ts	!(selectedFromList && attention.focus())	true	Esc 가 목록으로 돌아가지 않음
 rust	src-tauri/src/activity.rs	        if self.past.contains(&turn) {\n            return;\n        }\n		지난 turn 되살아남
 rust	src-tauri/src/activity.rs	                self.tool = None;\n                self.past.insert(turn);\n	                self.tool = None;\n	중단 뒤 Stop 이 완료로
@@ -133,6 +134,7 @@ setup	src/setup.ts	this.again = true;\n      return;	return;	확인 중에 누�
 setup	src/setup.ts	if (this.running) {	if (false) {	확인이 겹쳐 돎
 setup	src/setup.ts	if (!document.hidden && !this.card.hidden)	if (false)	설치하고 돌아와도 다시 읽지 않음
 setup	src/setup.ts	else if (focused) elsewhere();		사라지는 카드와 함께 포커스가 사라짐
+setup	src/focus.ts	elsewhere(held);	void elsewhere;	사라지는 카드와 함께 포커스가 사라짐
 setup	src/main.ts	(button.offsetParent ? button : picker.disabled ? register : picker).focus	(register).focus	등록을 취소하면 포커스가 카드를 떠남
 setup	src/setup.ts	this.render();\n      }	}	확인 실패를 앞 결과로 둠
 setup	src/style.css	.setup-actions { position: sticky; bottom: -18px;	.setup-actions { position: static;	좁은 창에서 버튼이 화면 밖
@@ -154,6 +156,7 @@ projects	src/projects.ts	{ replacing: id }	{}	다시 등록이 옛 항목을 끝
 projects	src/main.ts	  if (terminal.projectId === id) terminal.close();		해제한 프로젝트의 패널이 남음
 projects	src/main.ts	  if (focused && (notice.hidden || noticeProjects.hidden)) focusProjects();		경고가 끝나며 포커스를 잃음
 projects	src/main.ts	  if (managing && projectsButton.hidden) register.focus({ preventScroll: true });		관리 버튼이 사라지며 포커스를 잃음
+projects	src/focus.ts	elsewhere(held);	void elsewhere;	관리 버튼이 사라지며 포커스를 잃음
 projects	src/main.ts	        if (queuedRefresh) continue;\n        snapshot = data;	        snapshot = data;	옛 응답이 해제한 프로젝트를 되살림
 projects	src/style.css	max-height: calc(100dvh - 48px); grid-template-rows: auto minmax(0, 1fr) auto;	max-height: none;	긴 목록이 닫기를 창 밖으로 밀어냄
 rust	src-tauri/src/main.rs	        match self.blocked(&mut terminals, project_id) {	        match Some(&mut terminals).and(None::<String>) {	실행 직전에 다시 세지 않음
