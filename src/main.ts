@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
+import { run } from "./perf";
 import {
   ActivityWatch, describeActivity, describeWait, isResting, longestFirst, waitedText, type Condition,
 } from "./activity";
@@ -658,3 +659,4 @@ document.addEventListener("visibilitychange", () => {
 
 renderMap();
 void update();
+if (import.meta.env.VITE_MOSSBAND_PERF) void run();

@@ -8,6 +8,7 @@ import {
 import { departmentColors, siteLength } from "./commons";
 import { Grove } from "./motion";
 import { describeWait } from "./activity";
+import { recordDraw, recordInterval } from "./perf";
 
 // The bridge, shelter and tree line of the first site reach past its own chunk.
 const halfSiteBounds = siteLength / 2 + 8;
@@ -457,7 +458,10 @@ export class OfficeScene {
       this.busy = near.some(active);
       if (animate && (this.busy || wasBusy || this.dirty)) this.followResident(this.size);
       this.lastDraw = now;
-      if (this.dirty || this.busy || wasBusy) this.draw(this.size);
+      if (this.dirty || this.busy || wasBusy) {
+        if (import.meta.env.VITE_MOSSBAND_PERF) recordInterval(elapsed);
+        this.draw(this.size);
+      }
       this.dirty = false;
     }
     if (animate) this.requestFrame();
@@ -480,7 +484,11 @@ export class OfficeScene {
       this.renderer.setPixelRatio(pixelRatio);
       this.renderer.setSize(width, height, false);
     }
+    const start = import.meta.env.VITE_MOSSBAND_PERF ? performance.now() : 0;
     this.renderer.render(this.scene, this.camera);
+    if (import.meta.env.VITE_MOSSBAND_PERF) {
+      recordDraw(this.renderer.info.render, this.residents.children.length, performance.now() - start);
+    }
   }
 }
 

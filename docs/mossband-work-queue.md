@@ -12,6 +12,7 @@ S1-05·06·07은 팀 없이 Claude 한 명이 했다. S1-01의 뒷부분과 S1-0
 | M-03 수정 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet 5.6 | `quit.ts`, `terminal.rs`, `main.rs`, `main.ts`, `build.rs`, `capabilities/office.json`, `tests/e2e`, `quit_mutants.py` | 없음 | 해당 줄 없음 | 1 | 없음 | 이 줄을 담은 커밋 |
 | M-03 마무리 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet | `quit.ts`, `editor.ts`, `tests/e2e`, `scripts/qa` | 없음 | 해당 줄 없음 | 1 | 없음 | 이 줄을 담은 커밋 |
 | S1-11 (M-20) | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet 5.6 | `main.ts`, `attention.ts`, `style.css`, `README.md`, `tests/e2e/layout.mjs` | S1-01 | E-10. E-05는 아래 참고 | 2 (첫 방식은 검증 불합격) | 없음 | 이 줄을 담은 커밋 |
+| S1-03 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet | `perf.ts`, `office.ts`, `main.ts`, `scripts/qa/perf_forest.mjs` | 없음 | E-11~E-13: [측정 기록](mossband-performance-baseline.md). 프레임·호출 수·가림 전환을 R2에서 기록, 목표 판정 없음 | 1 | 12명 5분의 네이티브 값은 S1-02 실행에서 | 이 줄을 담은 커밋 |
 | 그 밖의 스프린트 1 | 준비 | | | D13 | | 0 | 인계서 5절 | |
 
 ## 완료 근거: S1-05·06·07
