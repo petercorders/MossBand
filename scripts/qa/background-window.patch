@@ -1,0 +1,100 @@
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -18,6 +18,7 @@
+ sha2 = "0.11"
+ tauri-plugin-dialog = "2"
+ tempfile = "3"
++objc2 = "0.6"
+ 
+ [profile.release]
+ strip = true
+--- a/src-tauri/Cargo.lock
++++ b/src-tauri/Cargo.lock
+@@ -13,6 +13,7 @@
+ version = "0.1.0"
+ dependencies = [
+  "libc",
++ "objc2",
+  "portable-pty",
+  "rustix",
+  "serde",
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -2,7 +2,7 @@
+   "$schema": "https://schema.tauri.app/config/2",
+   "productName": "Mossband",
+   "version": "0.1.0",
+-  "identifier": "local.agentoffice.desktop",
++  "identifier": "local.agentoffice.qa",
+   "build": {
+     "beforeDevCommand": "npm run dev",
+     "devUrl": "http://127.0.0.1:1420",
+@@ -10,7 +10,7 @@
+     "frontendDist": "../dist"
+   },
+   "app": {
+-    "windows": [{ "label": "office", "create": false, "title": "Mossband", "width": 1280, "height": 840, "minWidth": 720, "minHeight": 560 }],
++    "windows": [{ "label": "office", "create": false, "title": "Mossband", "width": 1280, "height": 840, "minWidth": 720, "minHeight": 560, "focus": false, "visible": false }],
+     "security": {
+       "capabilities": ["office"],
+       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+--- a/src-tauri/src/main.rs
++++ b/src-tauri/src/main.rs
+@@ -256,7 +256,6 @@
+ fn request_quit(app: &tauri::AppHandle) {
+     if let Some(window) = app.get_webview_window("office") {
+         let _ = window.unminimize();
+-        let _ = window.set_focus();
+         let _ = window.close();
+     }
+ }
+@@ -269,6 +268,7 @@
+         return activity::run_hook();
+     }
+     tauri::Builder::default()
++        .activate_ignoring_other_apps(false)
+         .manage(Office::default())
+         .plugin(tauri_plugin_dialog::init())
+         .menu(|app| {
+@@ -301,8 +301,9 @@
+             }
+         })
+         .setup(|app| {
++            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+             let window = &app.config().app.windows[0];
+-            WebviewWindowBuilder::from_config(app, window)?
++            let qa = WebviewWindowBuilder::from_config(app, window)?
+                 .on_navigation(|url| {
+                     (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+                         || (cfg!(debug_assertions)
+@@ -310,6 +311,30 @@
+                 })
+                 .on_new_window(|_, _| NewWindowResponse::Deny)
+                 .build()?;
++            qa.with_webview(|view| unsafe {
++                let view = &*(view.inner() as *const objc2::runtime::AnyObject);
++                let _: () = objc2::msg_send![view, _setWindowOcclusionDetectionEnabled: false];
++                let window: *mut objc2::runtime::AnyObject = objc2::msg_send![view, window];
++                let nil: *const objc2::runtime::AnyObject = std::ptr::null();
++                let _: () = objc2::msg_send![window, orderBack: nil];
++            })?;
++            // A background app shows no menu bar, so a file asks for its last item: Quit, or Command-Q.
++            let handle = app.handle().clone();
++            let request = app.path().home_dir()?.join("press-quit");
++            std::thread::spawn(move || loop {
++                std::thread::sleep(std::time::Duration::from_millis(100));
++                if std::fs::remove_file(&request).is_ok() {
++                    let _ = handle.run_on_main_thread(|| unsafe {
++                        use objc2::{class, msg_send, runtime::AnyObject};
++                        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
++                        let bar: *mut AnyObject = msg_send![app, mainMenu];
++                        let item: *mut AnyObject = msg_send![bar, itemAtIndex: 0isize];
++                        let menu: *mut AnyObject = msg_send![item, submenu];
++                        let count: isize = msg_send![menu, numberOfItems];
++                        let _: () = msg_send![menu, performActionForItemAtIndex: count - 1];
++                    });
++                }
++            });
+             #[cfg(target_os = "macos")]
+             quit::guard_termination(app.handle());
+             Ok(())

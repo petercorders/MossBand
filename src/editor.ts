@@ -3,8 +3,7 @@ import { javascript } from "@codemirror/lang-javascript";
 import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, type Text } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
 import type { Room } from "./model";
 import "./editor.css";
 
@@ -124,8 +123,8 @@ export class WorktreeEditor {
   private listingRequest = 0;
   private transitioning = false;
   private saving = false;
+  private reported = false;
   private checkTimer?: number;
-  readonly ready: Promise<unknown>;
 
   constructor(private readonly restoreFocus: (room: Room) => void) {
     this.get("editor-close").addEventListener("click", () => void this.leave());
@@ -151,19 +150,6 @@ export class WorktreeEditor {
     this.copyDialog.addEventListener("close", () => {
       this.copyDialog.querySelector("textarea")!.value = "";
     });
-    this.ready = isTauri()
-      ? getCurrentWindow().onCloseRequested(async (event) => {
-        if (!this.room) return;
-        if (!(await this.leave())) event.preventDefault();
-      }).catch(() => {
-        // WebKit's unload prompt is the fallback if listener registration fails.
-        window.addEventListener("beforeunload", (event) => {
-          if (!this.dirty && !this.saving) return;
-          event.preventDefault();
-          event.returnValue = "";
-        });
-      })
-      : Promise.resolve();
   }
 
   open(room: Room) {
@@ -191,12 +177,21 @@ export class WorktreeEditor {
     return this.dialog.querySelector<T>(`#${id}`)!;
   }
 
+  get unsaved() {
+    return this.dirty || this.saving;
+  }
+
   private get dirty() {
     return !!this.buffer && !this.buffer.baseline.eq(this.buffer.view.state.doc);
   }
 
   private render() {
     const dirty = this.dirty;
+    if (this.reported !== this.unsaved) {
+      // Quit from the Dock never reaches this window unless the app knows there is something to lose.
+      this.reported = this.unsaved;
+      void invoke("quit_unsaved", { unsaved: this.reported }).catch(() => { this.reported = !this.reported; });
+    }
     const buffer = this.buffer;
     this.saveButton.disabled = !dirty || this.saving || this.transitioning || !!this.conflict;
     this.check.disabled = !buffer || this.checking || this.saving || this.transitioning;
@@ -404,6 +399,22 @@ export class WorktreeEditor {
     const choice = await answer;
     if (choice === "save") return this.save();
     return choice === "discard";
+  }
+
+  // Asks about unsaved changes before the next question. The buffer stays locked and open until
+  // then, so nothing is lost if the user decides to stay.
+  async beforeQuit(proceed: () => Promise<boolean>) {
+    if (!this.room) return proceed();
+    if (this.transitioning || this.saving) return false;
+    this.transitioning = true;
+    this.lockEditor();
+    try {
+      if (this.dirty && !(await this.confirmLeave("앱 종료"))) return false;
+      return await proceed();
+    } finally {
+      this.transitioning = false;
+      this.lockEditor();
+    }
   }
 
   private async leave() {

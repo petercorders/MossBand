@@ -459,7 +459,7 @@ kbd {
   #terminal-output { margin-bottom: 8px; }
 }
 
-#register, #add-desk, #create-dialog button {
+#register, #add-desk, #create-dialog button, #quit-dialog button {
   min-height: 34px;
   padding: 0 12px;
   border: 1px solid #cbd0c2;
@@ -468,12 +468,12 @@ kbd {
   color: #314d3c;
   font-weight: 650;
 }
-#register:hover:not(:disabled), #add-desk:hover:not(:disabled), #create-dialog button:hover:not(:disabled) { background: #e7ebde; }
+#register:hover:not(:disabled), #add-desk:hover:not(:disabled), #create-dialog button:hover:not(:disabled), #quit-dialog button:hover:not(:disabled) { background: #e7ebde; }
 #add-desk { flex: none; white-space: nowrap; }
 #add-desk:disabled { opacity: .55; }
 .notice { white-space: pre-line; max-height: 28%; overflow: auto; overflow-wrap: anywhere; }
 .terminal-screen { height: 100%; }
-#create-dialog {
+#create-dialog, #quit-dialog {
   width: min(420px, calc(100vw - 48px));
   padding: 23px;
   border: 1px solid #cbd0c2;
@@ -482,10 +482,10 @@ kbd {
   color: #233a2e;
   box-shadow: 0 22px 55px #14261b55;
 }
-#create-dialog::backdrop { background: #172b226b; }
-#create-form { display: grid; gap: 10px; }
-#create-form h2 { margin: 0; font-size: 21px; }
-#create-form p { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
+#create-dialog::backdrop, #quit-dialog::backdrop { background: #172b226b; }
+#create-form, #quit-dialog form { display: grid; gap: 10px; }
+#create-form h2, #quit-dialog h2 { margin: 0; font-size: 21px; }
+#create-form p, #quit-dialog p { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
 #create-form label { margin-top: 7px; font-size: 13px; font-weight: 650; }
 #create-form input {
   min-height: 36px;
@@ -497,6 +497,10 @@ kbd {
 }
 #create-error { color: #854431; }
 .create-actions { display: flex; justify-content: end; gap: 8px; }
+#quit-dialog p { white-space: pre-line; line-height: 1.5; }
+#quit-dialog #quit-agree { border-color: #a5614b; color: #854431; }
+#quit-dialog #quit-stay { border-color: var(--green); background: var(--green); color: #fffdf4; }
+#quit-dialog #quit-stay:hover { background: #35634d; }
 @media (max-height: 640px) {
   #waiting-list { padding-block: 4px; scrollbar-width: none; }
 }

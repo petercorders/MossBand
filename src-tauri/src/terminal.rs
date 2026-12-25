@@ -55,6 +55,14 @@ pub struct Condition {
     waiting: Option<Waiting>,
 }
 
+/// A session that quitting would end. One whose process could not be checked counts too.
+#[derive(Serialize)]
+pub struct Ending {
+    id: u32,
+    state: Status,
+    waiting: bool,
+}
+
 impl Session {
     fn opened(&mut self) -> Opened {
         let state = match self.pty.child.try_wait() {
@@ -159,6 +167,29 @@ impl Terminals {
                 (id.clone(), condition)
             })
             .collect()
+    }
+
+    pub fn ending(&mut self) -> Vec<Ending> {
+        if self.shutting_down {
+            return Vec::new();
+        }
+        self.sessions
+            .values_mut()
+            .filter_map(|session| {
+                let Opened { id, state } = session.opened();
+                let waiting =
+                    matches!(state, Status::Running) && session.attention.waiting().is_some();
+                (!matches!(state, Status::Exited)).then_some(Ending { id, state, waiting })
+            })
+            .collect()
+    }
+
+    /// Lets the app quit if the user agreed to end every session there is by now. Nothing can
+    /// start afterwards.
+    pub fn approve_quit(&mut self, agreed: &[u32]) -> bool {
+        let approved = self.ending().iter().all(|one| agreed.contains(&one.id));
+        self.shutting_down |= approved;
+        approved
     }
 
     pub fn read(&mut self, worktree_id: &str, id: u32) -> Result<Response, String> {
@@ -480,6 +511,103 @@ mod tests {
             assert!(Instant::now() < deadline, "{}", shown(terminals, room));
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[derive(Debug)]
+    struct Unreadable;
+
+    impl portable_pty::ChildKiller for Unreadable {
+        fn kill(&mut self) -> io::Result<()> {
+            Err(io::Error::other("unreadable"))
+        }
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(Unreadable)
+        }
+    }
+
+    impl Child for Unreadable {
+        fn try_wait(&mut self) -> io::Result<Option<portable_pty::ExitStatus>> {
+            Err(io::Error::other("unreadable"))
+        }
+        fn wait(&mut self) -> io::Result<portable_pty::ExitStatus> {
+            Err(io::Error::other("unreadable"))
+        }
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    #[test]
+    fn quitting_needs_agreement_to_end_every_live_session() {
+        use crate::workspace::tests::Fixture;
+
+        let f = Fixture::new(true);
+        let first = f.register();
+        let workspace = f.workspace();
+        let second = workspace.create(&first.id, "second").unwrap();
+        let third = workspace.create(&first.id, "third").unwrap();
+        let shell = |script: &'static str| {
+            move |_: &Path| {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args(["-c", script]);
+                Ok(command)
+            }
+        };
+        let idle = "while read -r line; do test \"$line\" = exit && exit; done";
+        let ask = "printf '\\033]7501;state=blocked:app=codex:kind=permission\\033\\\\asked'; read -r line";
+        let mut terminals = Terminals::default();
+        let start = |terminals: &mut Terminals, room: &str, script| {
+            let tree = workspace.resolve(room).unwrap();
+            terminals.start_with(tree, None, 80, 24, shell(script))
+        };
+        let ending = |terminals: &mut Terminals| {
+            let mut all: Vec<_> = terminals
+                .ending()
+                .iter()
+                .map(|one| serde_json::to_value(one).unwrap())
+                .collect();
+            all.sort_by_key(|one| one["id"].as_u64());
+            serde_json::Value::from(all)
+        };
+
+        let one = start(&mut terminals, &first.id, idle).unwrap().id;
+        let two = start(&mut terminals, &second.id, ask).unwrap().id;
+        wait_for_packet(&mut terminals, &second.id, two, Some("asked"));
+        assert_eq!(
+            ending(&mut terminals),
+            serde_json::json!([
+                { "id": one, "state": "running", "waiting": false },
+                { "id": two, "state": "running", "waiting": true },
+            ])
+        );
+
+        // The user saw one session, and another is there by the time they agree.
+        assert!(!terminals.approve_quit(&[]));
+        assert!(!terminals.approve_quit(&[one]));
+        assert!(matches!(terminals.status(&first.id), Status::Running));
+
+        // One that ended meanwhile asks for nothing.
+        terminals.write(&first.id, one, b"exit\r").unwrap();
+        wait_for_packet(&mut terminals, &first.id, one, None);
+        assert_eq!(
+            ending(&mut terminals),
+            serde_json::json!([{ "id": two, "state": "running", "waiting": true }])
+        );
+
+        // Its process may be alive, so it is neither forgotten nor said to wait.
+        let session = terminals.sessions.get_mut(&second.id).unwrap();
+        let mut child = std::mem::replace(&mut session.pty.child, Box::new(Unreadable));
+        assert_eq!(
+            ending(&mut terminals),
+            serde_json::json!([{ "id": two, "state": "unknown", "waiting": false }])
+        );
+        assert!(!terminals.approve_quit(&[one]));
+
+        assert!(terminals.approve_quit(&[one, two]));
+        assert_eq!(ending(&mut terminals), serde_json::json!([]));
+        assert!(start(&mut terminals, &third.id, idle).is_err());
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

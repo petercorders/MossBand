@@ -1,0 +1,13 @@
+#!/bin/sh
+# A stand-in for the Codex CLI. It never reaches a model or an account.
+# ask <kind>: start waiting for the user.  done: stop waiting.  exit: end.
+report() { printf '\033]7501;%s\033\\' "$1"; }
+printf 'FAKE CODEX READY\n'
+while IFS= read -r line; do
+  case $line in
+    exit) exit 0 ;;
+    ask*) report "state=blocked:app=codex:kind=${line#ask }"; echo asked ;;
+    done) report "state=working:app=codex"; echo released ;;
+    *) printf 'echo: %s\n' "$line" ;;
+  esac
+done

@@ -1,26 +1,32 @@
 mod activity;
 mod attention;
 mod editor;
+#[cfg(target_os = "macos")]
+mod quit;
 mod terminal;
 mod workspace;
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard,
+    },
 };
 use tauri::{
     ipc::Response,
     menu::{Menu, MenuItemBuilder, MenuItemKind},
     webview::NewWindowResponse,
-    Manager, RunEvent, State, WebviewWindowBuilder,
+    Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
-use terminal::{Condition, Opened, Terminals};
+use terminal::{Condition, Ending, Opened, Terminals};
 use workspace::Workspace;
 
 #[derive(Default)]
 struct Office {
     editor: editor::Editor,
+    unsaved: AtomicBool,
     terminal: Mutex<Terminals>,
 }
 
@@ -213,6 +219,48 @@ fn terminal_resize(
     office.terminal()?.resize(&worktree_id, id, cols, rows)
 }
 
+/// The sessions that quitting now would end.
+#[tauri::command]
+fn quit_check(office: State<Office>) -> Result<Vec<Ending>, String> {
+    Ok(office.terminal()?.ending())
+}
+
+/// Refused when a session is running that the user has not agreed to end.
+#[tauri::command]
+fn quit_approve(office: State<Office>, ids: Vec<u32>) -> Result<bool, String> {
+    Ok(office.terminal()?.approve_quit(&ids))
+}
+
+/// The editor tells whether it holds changes that are not on disk.
+#[tauri::command]
+fn quit_unsaved(office: State<Office>, unsaved: bool) {
+    office.unsaved.store(unsaved, Ordering::Relaxed);
+}
+
+/// Sessions that cannot be read may be running, so they count.
+fn has_sessions(app: &tauri::AppHandle) -> bool {
+    app.state::<Office>()
+        .terminal()
+        .map_or(true, |mut terminals| !terminals.ending().is_empty())
+}
+
+/// Whether quitting without closing the window would lose something. Once the window is gone,
+/// its questions have been answered.
+#[cfg(target_os = "macos")]
+fn must_ask(app: &tauri::AppHandle) -> bool {
+    app.get_webview_window("office").is_some()
+        && (app.state::<Office>().unsaved.load(Ordering::Relaxed) || has_sessions(app))
+}
+
+/// The window asks about unsaved files and live sessions, then closes itself.
+fn request_quit(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("office") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        let _ = window.close();
+    }
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -226,7 +274,7 @@ fn main() {
         .menu(|app| {
             let menu = Menu::default(app)?;
             if let Some(MenuItemKind::Submenu(application)) = menu.items()?.first() {
-                // Route the app menu's Quit through the same unsaved-file guard as window close.
+                // Route the app menu's Quit through the same questions as window close.
                 let quit = application.items()?.len() - 1;
                 application.remove_at(quit)?;
                 let quit_label = format!("Quit {}", app.package_info().name);
@@ -240,8 +288,15 @@ fn main() {
         })
         .on_menu_event(|app, event| {
             if event.id() == "office-quit" {
-                if let Some(window) = app.get_webview_window("office") {
-                    let _ = window.close();
+                request_quit(app);
+            }
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                // The page asks and then destroys the window. Until it listens, as after a
+                // reload, closing must not end a session unasked.
+                if has_sessions(window.app_handle()) {
+                    api.prevent_close();
                 }
             }
         })
@@ -255,6 +310,8 @@ fn main() {
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
+            #[cfg(target_os = "macos")]
+            quit::guard_termination(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -270,7 +327,10 @@ fn main() {
             terminal_read,
             terminal_activity,
             terminal_write,
-            terminal_resize
+            terminal_resize,
+            quit_check,
+            quit_unsaved,
+            quit_approve
         ])
         .build(tauri::generate_context!())
         .expect("initialize Mossband")

@@ -14,6 +14,9 @@ fn main() {
             "terminal_activity",
             "terminal_write",
             "terminal_resize",
+            "quit_check",
+            "quit_unsaved",
+            "quit_approve",
         ]),
     ))
     .expect("build Mossband permissions");

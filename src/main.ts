@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
 import {
   ActivityWatch, describeActivity, describeWait, isResting, longestFirst, waitedText, type Condition,
@@ -6,6 +7,7 @@ import {
 import { AttentionList } from "./attention";
 import { errorText, isSeated, sectionName, states, type Desk, type Room, type Section, type Snapshot } from "./model";
 import { workSlot } from "./commons";
+import { QuitGuard, type EndingSession } from "./quit";
 import { parseReservations, reserveSeats } from "./seats";
 import { WorktreeTerminal } from "./terminal";
 import "./style.css";
@@ -114,9 +116,29 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
     if (terminal.hasRoom(closedRoom)) terminal.focusFiles();
     else restoreDeskFocus();
   });
-  await editor.ready;
   if (isCurrent()) editor.open(room);
 }, openCreate, () => void update());
+
+const quit = new QuitGuard(
+  () => invoke<EndingSession[]>("quit_check"),
+  (ids) => invoke<boolean>("quit_approve", { ids }),
+);
+
+// The only listener: each one closes the window by itself unless it prevents that.
+if (isTauri()) {
+  getCurrentWindow().onCloseRequested(async (event) => {
+    const agreed = await (editor ? editor.beforeQuit(() => quit.confirm()) : quit.confirm());
+    if (!agreed) event.preventDefault();
+  }).catch(() => {
+    eventMessage = "종료 확인을 준비하지 못했습니다. 실행 중인 세션이 있으면 앱이 닫히지 않습니다.";
+    renderNotice();
+    window.addEventListener("beforeunload", (event) => {
+      if (!editor?.unsaved) return;
+      event.preventDefault();
+      event.returnValue = "";
+    });
+  });
+}
 
 const activity = new ActivityWatch(
   () => invoke<Record<string, Condition>>("terminal_activity"),

@@ -107,6 +107,16 @@
         </div>
       </form>
     </dialog>
+    <dialog id="quit-dialog" role="alertdialog" aria-labelledby="quit-title" aria-describedby="quit-text">
+      <form method="dialog">
+        <h2 id="quit-title">Mossband를 종료할까요?</h2>
+        <p id="quit-text" role="status"></p>
+        <div class="create-actions">
+          <button id="quit-agree" type="button">세션 끝내고 종료</button>
+          <button id="quit-stay" value="stay" autofocus>계속 두기</button>
+        </div>
+      </form>
+    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

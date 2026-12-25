@@ -1,0 +1,92 @@
+// A Codex process that quitting would end.
+export interface EndingSession {
+  id: number;
+  state: "running" | "unknown";
+  waiting: boolean;
+}
+
+// Undefined when the sessions could not be read.
+export function describeQuit(sessions: EndingSession[] | undefined) {
+  if (!sessions) return "세션 상태를 확인할 수 없습니다. 종료하면 실행 중인 세션이 모두 끝납니다.\n저장한 파일은 그대로 남습니다.";
+  if (!sessions.length) return "실행 중이던 세션이 모두 끝났습니다. 지금 종료해도 끊기는 세션이 없습니다.";
+  const unknown = sessions.filter(({ state }) => state === "unknown").length;
+  const waiting = sessions.filter((session) => session.state === "running" && session.waiting).length;
+  const running = sessions.length - unknown - waiting;
+  const parts = [
+    running && `주민 ${running}명의 세션이 실행 중입니다.`,
+    waiting && `주민 ${waiting}명이 답을 기다립니다.`,
+    unknown && `주민 ${unknown}명의 세션은 상태를 확인할 수 없습니다.`,
+  ].filter(Boolean);
+  return `${parts.join(" ")}\n종료하면 세션 ${sessions.length}개가 모두 끝납니다. 저장한 파일은 그대로 남습니다.`;
+}
+
+// Asks once before quitting ends a session, and follows the sessions while it asks.
+export class QuitGuard {
+  private readonly dialog = document.getElementById("quit-dialog") as HTMLDialogElement;
+  private readonly text = document.getElementById("quit-text")!;
+  private readonly agree = document.getElementById("quit-agree") as HTMLButtonElement;
+  private readonly stay = document.getElementById("quit-stay")!;
+  private asking = false;
+  private shown?: EndingSession[];
+
+  constructor(
+    private readonly list: () => Promise<EndingSession[]>,
+    // Refuses when a session is running that is not among these.
+    private readonly approve: (ids: number[]) => Promise<boolean>,
+    private readonly interval = 1000,
+  ) {}
+
+  async confirm() {
+    if (this.asking) return false;
+    this.asking = true;
+    try {
+      if (await this.approve([]).catch(() => false)) return true;
+      await this.follow();
+      return await this.ask();
+    } finally {
+      this.asking = false;
+    }
+  }
+
+  private ask() {
+    return new Promise<boolean>((resolve) => {
+      const done = new AbortController();
+      const { signal } = done;
+      let timer = 0;
+      const poll = () => {
+        timer = window.setTimeout(async () => {
+          await this.follow();
+          if (!signal.aborted) poll();
+        }, this.interval);
+      };
+      const finish = (agreed: boolean) => {
+        if (signal.aborted) return;
+        done.abort();
+        clearTimeout(timer);
+        resolve(agreed);
+        this.dialog.close();
+      };
+      // Closing means staying. The close event comes late, and a request to quit before it would be
+      // taken for a second one, so the button and Escape answer at once. The event may then arrive
+      // when the dialog is open again.
+      this.stay.addEventListener("click", () => finish(false), { signal });
+      this.dialog.addEventListener("cancel", () => finish(false), { signal });
+      this.dialog.addEventListener("close", () => { if (!this.dialog.open) finish(false); }, { signal });
+      this.agree.addEventListener("click", async () => {
+        const shown = this.shown;
+        // What could not be read was agreed to as a whole.
+        if (!shown || await this.approve(shown.map(({ id }) => id)).catch(() => false)) finish(true);
+        else await this.follow();
+      }, { signal });
+      this.dialog.showModal();
+      poll();
+    });
+  }
+
+  private async follow() {
+    this.shown = await this.list().catch(() => undefined);
+    const text = describeQuit(this.shown);
+    if (this.text.textContent !== text) this.text.textContent = text;
+    this.agree.textContent = this.shown?.length === 0 ? "종료" : "세션 끝내고 종료";
+  }
+}

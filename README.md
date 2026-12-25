@@ -80,4 +80,19 @@ cargo check --locked --manifest-path src-tauri/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
+화면 시험은 빌드한 화면을 가짜 백엔드와 함께 Chromium에서 돌립니다. `playwright-core`는 의존성에 넣지 않았으므로 설치된 폴더를 알려 줍니다. 브라우저를 직접 고르려면 `MOSSBAND_CHROMIUM`에 실행 파일을 지정합니다.
+
+```sh
+npm run build
+MOSSBAND_PLAYWRIGHT=<node_modules/playwright-core가 있는 폴더> node tests/e2e/run.mjs
+MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/quit_mutants.py "$(mktemp -d)"
+```
+
+종료 확인은 실제 macOS 앱에서도 시험합니다. 저장소를 다른 폴더에 복사해 `scripts/qa/background-window.patch`를 적용하고 빌드하면, 앞으로 나오지 않는 시험용 앱(`local.agentoffice.qa`)이 됩니다. 이 시험은 `orca computer`를 쓰고, 별도 홈 폴더와 가짜 Codex(`scripts/qa/codex`)로만 돕니다.
+
+```sh
+patch -p1 < scripts/qa/background-window.patch && npx tauri build --bundles app
+python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
+```
+
 Rust 테스트는 임시 Git 저장소와 가짜 Codex 실행 파일을 사용합니다. 등록 복원, 워크트리 생성 충돌·재시도, 경로 교체, PTY 입출력·크기 조절 및 동시 실행을 검증합니다.
