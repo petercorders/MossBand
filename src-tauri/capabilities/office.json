@@ -5,6 +5,7 @@
   "permissions": [
     "allow-office-snapshot",
     "allow-project-register",
+    "allow-readiness",
     "allow-worktree-create",
     "allow-editor-list",
     "allow-editor-read",

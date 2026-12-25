@@ -53,6 +53,27 @@
         </div>
         <div id="desk-list" class="desk-list" aria-label="숲 자리 목록" hidden></div>
         <div id="empty" class="empty" role="status" hidden></div>
+        <section id="setup" class="setup" aria-labelledby="setup-title" hidden>
+          <h3 id="setup-title">시작 전 준비</h3>
+          <p id="setup-summary" role="status"></p>
+          <ul>
+            <li id="setup-git">
+              <p><strong>Git</strong> <span class="setup-label"></span></p>
+              <p class="setup-text"></p>
+              <code hidden></code>
+            </li>
+            <li id="setup-codex">
+              <p><strong>Codex</strong> <span class="setup-label"></span></p>
+              <p class="setup-text"></p>
+              <code hidden></code>
+            </li>
+          </ul>
+          <p class="setup-note">로그인은 Mossband가 확인하지 않습니다. 필요하면 첫 세션에서 Codex가 직접 묻습니다.</p>
+          <div class="setup-actions">
+            <button id="setup-check" type="button">다시 확인</button>
+            <button id="setup-register" type="button">Git 프로젝트 등록</button>
+          </div>
+        </section>
         <div id="robot-bubble" class="robot-bubble" role="group" aria-labelledby="robot-title" hidden>
           <div class="robot-card">
             <h3 id="robot-title"></h3>

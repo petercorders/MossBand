@@ -346,6 +346,37 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   box-shadow: 0 4px 18px #132a2233;
   font-size: 14px;
 }
+.setup {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  width: min(440px, calc(100% - 32px));
+  height: fit-content;
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 18px 20px;
+  border: 1px solid #b6bfaf;
+  border-radius: 12px;
+  background: #fdfaf0;
+  box-shadow: 0 4px 18px #132a2233;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.setup[hidden] { display: none; }
+.setup h3, .setup p { margin: 0; }
+.setup h3 { font-size: 17px; }
+.setup ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.setup li { display: grid; gap: 3px; padding: 9px 11px; border: 1px solid #cbd0c2; border-radius: 8px; }
+.setup li[data-state]:not([data-state=ready]) { border-color: #a4662a; background: #fbf0dc; }
+.setup-label { margin-left: 4px; font-weight: 650; }
+.setup code { padding: 4px 7px; border-radius: 5px; background: #e7ebde; user-select: all; }
+.setup-note { color: #4d5f52; }
+/* The buttons stay in view while a short window scrolls what the card says above them. */
+.setup-actions { position: sticky; bottom: -18px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-bottom: -18px; padding: 6px 0 18px; background: #fdfaf0; }
+.setup-actions button[aria-disabled] { opacity: .55; }
 .floor-footer {
   padding: 10px 32px;
   border-top: 1px solid var(--line);
@@ -465,7 +496,7 @@ kbd {
   #terminal-output { margin-bottom: 8px; }
 }
 
-#register, #add-desk, #create-dialog button, #quit-dialog button {
+#register, #add-desk, #create-dialog button, #quit-dialog button, .setup button {
   min-height: 34px;
   padding: 0 12px;
   border: 1px solid #cbd0c2;
@@ -474,7 +505,7 @@ kbd {
   color: #314d3c;
   font-weight: 650;
 }
-#register:hover:not(:disabled), #add-desk:hover:not(:disabled), #create-dialog button:hover:not(:disabled), #quit-dialog button:hover:not(:disabled) { background: #e7ebde; }
+#register:hover:not(:disabled), #add-desk:hover:not(:disabled), #create-dialog button:hover:not(:disabled), #quit-dialog button:hover:not(:disabled), .setup button:hover:not(:disabled) { background: #e7ebde; }
 #add-desk { flex: none; white-space: nowrap; }
 #add-desk:disabled { opacity: .55; }
 .notice { white-space: pre-line; max-height: 28%; overflow: auto; overflow-wrap: anywhere; }

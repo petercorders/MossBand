@@ -1,6 +1,7 @@
 use crate::{
     activity::{Activity, Report},
     attention::{Attention, Waiting},
+    setup,
     workspace::Worktree,
 };
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -262,7 +263,17 @@ impl Terminals {
     }
 }
 
+/// What the first screen says about Codex, found the way a session would find it.
+pub fn codex_readiness() -> setup::Tool {
+    let paths = codex_paths();
+    setup::codex(find_codex(&paths), &paths)
+}
+
 fn codex_command(cwd: &Path) -> Result<CommandBuilder, String> {
+    command_from_paths(cwd, &codex_paths())
+}
+
+fn codex_paths() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut paths: Vec<_> = std::env::var_os("PATH")
         .iter()
@@ -277,7 +288,7 @@ fn codex_command(cwd: &Path) -> Result<CommandBuilder, String> {
         ]
     }));
     paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-    command_from_paths(cwd, &paths)
+    paths
 }
 
 fn command_from_paths(cwd: &Path, paths: &[PathBuf]) -> Result<CommandBuilder, String> {

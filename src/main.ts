@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
 import { run } from "./perf";
+import { SetupCard } from "./setup";
 import {
   ActivityWatch, describeActivity, describeWait, isResting, longestFirst, waitedText, type Condition,
 } from "./activity";
@@ -540,10 +541,10 @@ function renderSnapshot(data: Snapshot) {
   picker.disabled = sections.length === 0;
   const count = data.rooms.reduce((total, room) => total + Number(room.state === "running" || room.state === "unknown"), 0);
   element("counts").textContent = `프로젝트 ${data.projectCount}개 · 워크트리 ${data.rooms.length}개 · 연결 세션 ${count}개`;
-  empty.hidden = sections.length > 0;
-  empty.textContent = data.projectCount
-    ? "열 수 있는 Git 워크트리가 없습니다."
-    : "로컬 Git 폴더를 등록해 숲에 워크트리를 추가하세요.";
+  // A forest without a project shows what is needed to get one instead.
+  setup.show(data.projectCount === 0, () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
+  empty.hidden = sections.length > 0 || data.projectCount === 0;
+  empty.textContent = "열 수 있는 Git 워크트리가 없습니다.";
   renderMap();
   renderAttention();
   // Follow the worktree in view from the waiting row to its new seat.
@@ -659,18 +660,26 @@ createForm.addEventListener("submit", async (event) => {
   }
 });
 
-register.addEventListener("click", async () => {
-  register.disabled = true;
+async function registerProject(button: HTMLButtonElement) {
+  if (register.disabled) return;
+  register.disabled = button.disabled = true;
   eventMessage = "";
   try {
     if (await invoke<boolean>("project_register")) eventMessage = "Git 프로젝트를 등록했습니다.";
   } catch (error) {
     eventMessage = errorText(error);
   } finally {
-    register.disabled = false;
-    void update();
+    register.disabled = button.disabled = false;
+    await update();
+    // Disabling dropped the focus. Give it back, or move on when the card is gone.
+    if (document.activeElement === document.body) {
+      (button.offsetParent ? button : picker.disabled ? register : picker).focus({ preventScroll: true });
+    }
   }
-});
+}
+
+register.addEventListener("click", () => void registerProject(register));
+const setup = new SetupCard(() => void registerProject(element<HTMLButtonElement>("setup-register")));
 
 function goToRoom(index: number, reveal = false) {
   const section = sections[index];

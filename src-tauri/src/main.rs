@@ -3,6 +3,7 @@ mod attention;
 mod editor;
 #[cfg(target_os = "macos")]
 mod quit;
+mod setup;
 mod terminal;
 mod workspace;
 
@@ -126,6 +127,17 @@ async fn office_snapshot(app: tauri::AppHandle) -> Result<workspace::Snapshot, S
             snapshot.warnings.push("경로를 확인할 수 없는 워크트리에 Codex 세션이 남아 있습니다. 앱을 종료하면 세션도 정리됩니다.".into());
         }
         Ok(snapshot)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn readiness() -> Result<setup::Readiness, String> {
+    blocking(|| {
+        Ok(setup::Readiness {
+            git: setup::git(),
+            codex: terminal::codex_readiness(),
+        })
     })
     .await
 }
@@ -332,6 +344,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             office_snapshot,
             project_register,
+            readiness,
             worktree_create,
             editor_list,
             editor_read,

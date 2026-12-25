@@ -129,3 +129,16 @@ layout	src/main.ts	a.width > 0 && b.width > 0 && a.left < b.right	a.width < 0 &&
 layout	src/main.ts	() => clearSelection());	() => {});	the bubble stays when the waiting list opens
 layout	src/attention.ts	!root.contains(relatedTarget as Node)) this.setOpen(false);	!root.contains(relatedTarget as Node)) return;	the waiting list stays open after the focus leaves it
 layout	src/style.css	{ left: auto; right: 22px; }	{ left: 22px; }	the button does not move to the other corner
+setup	src/main.ts	setup.show(data.projectCount === 0,	setup.show(data.rooms.length >= 0,	프로젝트가 있어도 준비 카드가 남음
+setup	src/setup.ts	this.again = true;\n      return;	return;	확인 중에 누른 다시 확인을 버림
+setup	src/setup.ts	if (this.running) {	if (false) {	확인이 겹쳐 돎
+setup	src/setup.ts	if (!document.hidden && !this.card.hidden)	if (false)	설치하고 돌아와도 다시 읽지 않음
+setup	src/setup.ts	else if (focused) elsewhere();		사라지는 카드와 함께 포커스가 사라짐
+setup	src/main.ts	(button.offsetParent ? button : picker.disabled ? register : picker).focus	(register).focus	등록을 취소하면 포커스가 카드를 떠남
+setup	src/setup.ts	this.render();\n      }	}	확인 실패를 앞 결과로 둠
+setup	src/style.css	.setup-actions { position: sticky; bottom: -18px;	.setup-actions { position: static;	좁은 창에서 버튼이 화면 밖
+setup	src/setup.ts	!version.split(/\s+/).includes(checked)	!version.includes(checked)	비슷한 다른 버전을 확인한 것으로 봄
+rust	src-tauri/src/setup.rs	(true, Some(line)) => Tool::Ready(line),	(_, Some(line)) => Tool::Ready(line),	실패한 실행을 준비됨으로
+rust	src-tauri/src/setup.rs	Ok(path) => command.env("PATH", path),	Ok(_) => &mut command,	세션과 다른 PATH 로 확인
+rust	src-tauri/src/setup.rs	child.wait_timeout(timeout) else {	child.wait().map(Some).map_err(|e: std::io::Error| e) else {	응답 없는 프로그램을 끝없이 기다림
+setup	src/setup.ts	window.addEventListener("focus", back);		창으로 돌아온 것만으로는 다시 읽지 않음

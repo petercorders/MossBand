@@ -41,14 +41,15 @@ export function alone(scenario) {
   });
 }
 
-export async function open(options = {}) {
+// `first` opens a forest with no project yet, as on the first run.
+export async function open({ first, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript((names) => {
+  await page.addInitScript(([names, first]) => {
     const fake = window.fake = {
       calls: 0, fail: false, states: names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null),
       log: [], hold: null,
@@ -61,6 +62,9 @@ export async function open(options = {}) {
       sessions: {}, nextId: 1, starts: [], writes: [], startErrors: [], held: {}, release: {},
       files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
       readErrors: {}, resizes: [], warnings: [], snapshots: 0,
+      // The first run: how many projects there are, what Git and Codex answer, and the folder picker.
+      projects: first ? 0 : 1, checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
+      readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" } },
     };
     // Holds the next answers of one command for one worktree until it is released.
     window.gate = (name) => { fake.held[name] = new Promise((ok) => { fake.release[name] = () => { delete fake.held[name]; ok(); }; }); };
@@ -93,6 +97,20 @@ export async function open(options = {}) {
           return approved;
         }
         if (cmd === "quit_cancel") { fake.shuttingDown = false; return null; }
+        if (cmd === "readiness") {
+          fake.checks_ready++;
+          const answer = structuredClone(fake.readiness);
+          await fake.held["readiness"];
+          if (fake.readinessFails) throw "lost";
+          return answer;
+        }
+        if (cmd === "project_register") {
+          await fake.held["register"];
+          if (fake.pickCancels) return false;
+          fake.projects = 1;
+          fake.registered++;
+          return true;
+        }
         if (cmd === "editor_list") return { entries: [{ name: "readme.txt", directory: false }], limited: false };
         const version = () => fake.versions[args.worktreeId] ?? "1";
         if (cmd === "editor_read") return { text: fake.files[args.worktreeId] ?? "hello\n", version: version() };
@@ -107,7 +125,8 @@ export async function open(options = {}) {
         }
         const room = (name, i) => ({ id: "w" + i, name, project: "숲", branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
         if (cmd === "office_snapshot") await fake.held["snapshot"];
-        if (cmd === "office_snapshot") return { projectCount: 1, warnings: (fake.snapshots++, fake.warnings), rooms: [...names.map(room), ...fake.added].map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
+        if (cmd === "office_snapshot" && !fake.projects) return { projectCount: 0, warnings: (fake.snapshots++, []), rooms: [] };
+        if (cmd === "office_snapshot") return { projectCount: fake.projects, warnings: (fake.snapshots++, fake.warnings), rooms: [...names.map(room), ...fake.added].map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
         if (cmd === "worktree_create") {
           fake.creates.push({ worktreeId: args.worktreeId, name: args.name });
           await fake.held["create"];
@@ -175,9 +194,9 @@ export async function open(options = {}) {
         return null;
       },
     };
-  }, names);
+  }, [names, !!first]);
   await page.goto(url);
-  await page.waitForSelector(".resident:not([hidden])", { state: "attached" });
+  await page.waitForSelector(first ? "#setup:not([hidden])" : ".resident:not([hidden])", { state: "attached" });
   const p = {
     page,
     set: (i, r) => page.evaluate(([i, r]) => { fake.reports[i] = r; }, [i, r]),
