@@ -107,3 +107,30 @@ export async function layoutSeated() {
   await p.ok("own output", async () => (await page.locator("#terminal-output").textContent()).includes("PTY w0"));
   await p.ok("below", () => stacked(p, 720, 560));
 }
+
+// The waiting residents' button and list never share a place with the bubble.
+export async function layoutCallers() {
+  for (const [width, height] of [[720, 560], [840, 600]]) for (const panel of [false, true]) for (const desk of [0, 3]) {
+    const p = await open({ reducedMotion: "reduce", viewport: { width, height } });
+    const { page } = p;
+    const where = `${width} panel ${panel} desk ${desk}`;
+    const resident = page.locator(`.worksite[data-desk=w${desk}]`);
+    for (let i = 0; i < 6; i++) await p.wait(i, "permission", 60 - i);
+    await p.ok("count", async () => !!(await p.count()));
+    await resident.click();
+    if (panel) await page.click("#robot-open");
+    await p.ok(`${where} button`, () => page.evaluate(() => {
+      const [a, b] = ["#robot-bubble", "#attention-toggle"].map((one) => document.querySelector(one).getBoundingClientRect());
+      return a.width && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    }), false);
+    const listed = () => page.locator("#attention-list").isVisible();
+    const bubble = () => page.locator("#robot-bubble").isVisible();
+    await page.click("#attention-toggle");
+    assert.deepEqual([await listed(), await bubble(), await p.focus()], [true, false, "attention-toggle"], where);
+    // Tabbing on to a resident and choosing them shows their bubble, not the list.
+    await resident.focus();
+    await page.keyboard.press("Enter");
+    await p.ok(`${where} chosen`, async () => [await listed(), await bubble(), await p.focus()], [false, true, "robot-open"]);
+    await page.context().close();
+  }
+}

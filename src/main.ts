@@ -156,7 +156,9 @@ const activity = new ActivityWatch(
 
 const attention = new AttentionList(element("attention"), element<HTMLButtonElement>("attention-toggle"),
   element("attention-list"), element("attention-status"), findResident,
-  () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
+  () => (picker.disabled ? register : picker).focus({ preventScroll: true }),
+  // The list and the bubble would share the top of the forest.
+  () => clearSelection());
 
 function findResident(id: string) {
   if (!findSection(id)) return;
@@ -190,6 +192,23 @@ function clearSelection(restoreFocus = false) {
 }
 
 function renderSelection() {
+  placeBubble();
+  placeCallers();
+}
+
+// The button of the waiting residents moves to the other corner while the bubble needs its own.
+// It stays put while its list is open.
+function placeCallers() {
+  if (!element("attention-list").hidden) return;
+  const callers = element("attention");
+  callers.removeAttribute("data-end");
+  const a = element("attention-toggle").getBoundingClientRect();
+  const b = bubble.getBoundingClientRect();
+  callers.toggleAttribute("data-end",
+    a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+}
+
+function placeBubble() {
   const section = findSection(selectedId);
   const desk = section && findButton(section.room.id);
   const resident = selectedResident?.isConnected && !selectedResident.hidden ? selectedResident : undefined;
@@ -281,6 +300,7 @@ deskList.addEventListener("scroll", renderSelection);
 waitingList.addEventListener("scroll", renderSelection);
 new ResizeObserver(renderSelection).observe(stage);
 new ResizeObserver(renderSelection).observe(bubble);
+for (const id of ["attention-toggle", "attention-list"]) new ResizeObserver(placeCallers).observe(element(id));
 
 function setFallback(enabled: boolean) {
   const focused = bubble.contains(document.activeElement) || !!(document.activeElement as HTMLElement | null)?.dataset.desk;

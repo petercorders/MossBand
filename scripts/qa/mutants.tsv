@@ -125,3 +125,7 @@ walking	src/main.ts	: work.text);	: work.hint);	말풍선에 문장이 없음
 walking	src/activity.ts	done: "응답을 마치고 대기 중",	done: "새 활동 신호 없음",	답을 마친 주민의 문장이 다름
 create	src/main.ts	if (creating && event.key === "Escape") event.preventDefault();		생성 중 Escape 를 브라우저에 맡김
 create	src/main.ts	createDialog.focus();		꺼진 버튼과 함께 포커스가 창 밖으로 나감
+layout	src/main.ts	a.width > 0 && b.width > 0 && a.left < b.right	a.width < 0 && b.width > 0 && a.left < b.right	the button of the waiting residents stays under the bubble
+layout	src/main.ts	() => clearSelection());	() => {});	the bubble stays when the waiting list opens
+layout	src/attention.ts	!root.contains(relatedTarget as Node)) this.setOpen(false);	!root.contains(relatedTarget as Node)) return;	the waiting list stays open after the focus leaves it
+layout	src/style.css	{ left: auto; right: 22px; }	{ left: 22px; }	the button does not move to the other corner

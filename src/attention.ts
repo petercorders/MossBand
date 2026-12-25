@@ -27,8 +27,17 @@ export class AttentionList {
     private readonly status: HTMLElement,
     private readonly find: (id: string) => void,
     private readonly leave: () => void,
+    private readonly opened: () => void,
   ) {
-    toggle.addEventListener("click", () => this.setOpen(!!list.hidden));
+    // WebKit does not focus a clicked button, and Escape has to reach the list.
+    toggle.addEventListener("click", () => {
+      toggle.focus({ preventScroll: true });
+      this.setOpen(!!list.hidden);
+    });
+    // Tabbing on into the forest leaves the list behind.
+    root.addEventListener("focusout", ({ relatedTarget }) => {
+      if (relatedTarget && !root.contains(relatedTarget as Node)) this.setOpen(false);
+    });
     root.addEventListener("keydown", (event) => this.key(event));
   }
 
@@ -94,8 +103,10 @@ export class AttentionList {
     if (open === !this.list.hidden) return;
     this.list.hidden = !open;
     this.toggle.setAttribute("aria-expanded", String(open));
-    if (open) document.addEventListener("pointerdown", this.outside);
-    else document.removeEventListener("pointerdown", this.outside);
+    if (open) {
+      document.addEventListener("pointerdown", this.outside);
+      this.opened();
+    } else document.removeEventListener("pointerdown", this.outside);
   }
 
   private key(event: KeyboardEvent) {

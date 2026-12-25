@@ -214,6 +214,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 /* Takes no height of its own, so the forest does not jump when someone starts to wait. */
 .attention { position: relative; z-index: 4; flex: none; height: 0; }
 #attention-toggle, #attention-list { position: absolute; left: 32px; border: 1px solid #7a4a10; box-shadow: 0 2px 6px #48352155; }
+.attention[data-end] :is(#attention-toggle, #attention-list) { left: auto; right: 32px; }
 #attention-toggle {
   top: 8px;
   min-height: 30px;
@@ -418,6 +419,7 @@ kbd {
 @media (max-width: 940px) {
   .topbar, .office-toolbar, .floor-footer, .desk-list { padding-inline: 22px; }
   .notice, #attention-toggle, #attention-list { left: 22px; }
+  .attention[data-end] :is(#attention-toggle, #attention-list) { left: auto; right: 22px; }
 }
 @media (max-width: 1120px), (max-height: 790px) {
   #placards .desk-label { justify-content: center; min-width: 39px; padding-inline: 5px; font-size: 10px; gap: 3px; }
