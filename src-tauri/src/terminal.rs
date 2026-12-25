@@ -695,8 +695,10 @@ mod tests {
         assert!(output.chunks_exact(8).all(|line| line == b"0123456\n"));
         // When the window falls behind the program waits, and goes on as soon as some is taken.
         let mut waited = Duration::ZERO;
+        let deadline = Instant::now() + Duration::from_secs(5);
         for _ in 0..4 {
             while pty.output.behind() <= 512 * 1024 {
+                assert!(Instant::now() < deadline, "{}", pty.output.behind());
                 pty.output.take(from, false).unwrap();
                 thread::sleep(Duration::from_millis(2));
             }
@@ -706,6 +708,7 @@ mod tests {
             }
             let began = Instant::now();
             while pty.output.take(from, false).unwrap().bytes.is_empty() {
+                assert!(Instant::now() < deadline);
                 thread::sleep(Duration::from_millis(2));
             }
             waited += began.elapsed();
