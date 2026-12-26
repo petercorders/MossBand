@@ -8,7 +8,8 @@ export const benchSpot = { x: 2.15, z: 6.46, height: 0.49, length: 2.03 };
 export const logBench = { x: 0, z: 0.03, height: 0.53, length: 5.1 };
 export const treeBench = { x: 0, z: -6.01, height: 0.355, length: 2.24 };
 export const siteCenter = { x: 0, z: -3.33 };
-export const waysideFlowers = { x: 3.30, z: -0.91, stopX: 3.05, stopZ: -0.35 };
+// Residents stop at the corner of the patch, so that they do not hide the flowers they look at.
+export const waysideFlowers = { x: 3.30, z: -0.91, stopX: 2.95, stopZ: -0.30, lookX: 3.50, lookZ: -0.71 };
 
 type Point = readonly [x: number, z: number];
 // Distances from the middle of the worksite and from each row. The two columns mirror each other.
@@ -41,6 +42,8 @@ const seats = [
 const aisle = 4.1;
 const treeAisle = aisle + 0.24;
 export const treeWalkFront = treeBench.z + 0.47;
+// Feet stand here before a resident sits down on the log or in the shelter.
+const seatFront = 0.40;
 
 // Keep scenery clear of the bench and the two approaches from the trail.
 export function nearTreeWalk(x: number, z: number, radius: number, hasBench = true) {
@@ -117,6 +120,8 @@ export interface Step {
   x: number;
   z: number;
   trail?: boolean;
+  // How far down on the seat. The step before is right in front of it.
+  sit?: number;
 }
 
 export interface Place {
@@ -139,7 +144,7 @@ export function workPlace({ origin, lane, worker, target, index }: WorkSlot): Pl
 
 export function logPlace(site: number, bench: number): Place {
   const x = site * siteLength + logBench.x + (bench - (seats.length - 1) / 2) * 1.16;
-  return { key: `log/${site}/${bench}`, kind: "log", face: 0, approach: [onTrail(x), { x, z: logBench.z }] };
+  return { key: `log/${site}/${bench}`, kind: "log", face: 0, approach: [onTrail(x), { x, z: logBench.z + seatFront }, { x, z: logBench.z, sit: 1 }] };
 }
 
 export function treePlace(site: number, side: number): Place {
@@ -148,7 +153,7 @@ export function treePlace(site: number, side: number): Place {
   const x = origin + side * 0.59;
   return {
     key: `tree/${site}/${side}`, kind: "tree", face: 0,
-    approach: [onTrail(lane), { x: lane, z: treeWalkFront }, { x, z: treeWalkFront }, { x, z: treeBench.z }],
+    approach: [onTrail(lane), { x: lane, z: treeWalkFront }, { x, z: treeWalkFront }, { x, z: treeBench.z, sit: 1 }],
   };
 }
 
@@ -179,10 +184,12 @@ function bankPlace(steps: number, face: number): Place {
 function shelterPlace(side: number): Place {
   const x = benchSpot.x + side * 0.52;
   const end = 0.35;
-  const front = benchSpot.z + 0.74;
+  // Far enough out to pass whoever sits on the other half.
+  const front = benchSpot.z + 0.98;
   return {
     key: `shelter/${side}`, kind: "shelter", face: 0,
-    approach: [...southSteps, { x: end, z: southTrailZ(end) }, { x: end, z: front }, { x, z: front }, { x, z: benchSpot.z }],
+    approach: [...southSteps, { x: end, z: southTrailZ(end) }, { x: end, z: front }, { x, z: front },
+      { x, z: benchSpot.z + seatFront }, { x, z: benchSpot.z, sit: 1 }],
   };
 }
 
@@ -201,11 +208,11 @@ export function restPlaces(sites: Iterable<number>): Place[] {
     for (let bench = 0; bench < seats.length; bench++) places.push(logPlace(site, bench));
     for (const side of [-1, 1]) {
       places.push(treePlace(site, side));
-      const { x: flowerX, z: flowerZ, stopX, stopZ } = waysideFlowers;
+      const { stopX, stopZ, lookX, lookZ } = waysideFlowers;
       const x = site * siteLength + side * stopX;
       places.push({
         key: `side/${site}/${side}`, kind: "side", look: "flowers",
-        face: Math.atan2(side * (flowerX - stopX), flowerZ - stopZ),
+        face: Math.atan2(side * (lookX - stopX), lookZ - stopZ),
         approach: [onTrail(x), { x, z: stopZ }],
       });
     }

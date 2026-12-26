@@ -31,6 +31,8 @@ const canPaint = matte(0x40899b);
 const water = matte(0x9ed9df);
 const canHandle = new T.TorusGeometry(0.135, 0.028, 5, 9, Math.PI);
 const down = new T.Vector3(0, -1, 0);
+const thighLength = 0.288;
+const shinLength = 0.35;
 const fishingLine = new T.LineBasicMaterial({ color: 0xe1d6ba, transparent: true, opacity: 0.78, depthWrite: false });
 
 function axe(group: T.Group) {
@@ -206,7 +208,7 @@ export function buildResident(slot: WorkSlot) {
   }
   const legs = [-1, 1].map((side) => {
     const hip = joint(root, side * 0.126, 0.68, 0);
-    const shin = joint(hip, 0, -0.288, 0);
+    const shin = joint(hip, 0, -thighLength, 0);
     part(hip, "thigh", [[oval, trouser, [0.124, 0.229, 0.119], [0, -0.133, 0]]]);
     part(shin, "boot", [
       [oval, trouser, [0.109, 0.185, 0.102], [0, -0.127, 0]],
@@ -215,7 +217,6 @@ export function buildResident(slot: WorkSlot) {
     ]);
     return { hip, shin };
   });
-  const offset = slot.index * 2.08;
   const tool = joint(upper, 0, 0, 0);
   if (slot.kind === "chop") axe(tool);
   else if (slot.kind === "haul") armful(tool);
@@ -246,27 +247,42 @@ export function buildResident(slot: WorkSlot) {
       drops?.dispose();
     },
     pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false) {
-      const { x, y, z, face, action, stride: localStride, carrying, lift = 0, stoop = 0, seat, look } = position;
-      const walking = action === "walk";
-      const resting = action === "rest";
+      const { x, y, z, face, action, stride = 0, carrying, lift = 0, stoop = 0, seat,
+        sit = 0, crouch = 0, doze = 0, nod = 0, tilt = 0, gaze = 0, swing = 0 } = position;
       const working = action === "work";
       const underTree = seat === "tree";
-      const stride = walking ? Math.sin(time * 8.7 + offset) * 0.54 : localStride ?? 0;
+      // Weight goes forward over the feet halfway down to a seat.
+      const tip = Math.sin(sit * Math.PI) * 0.42;
+      const bent = crouch * 1.72;
+      const folded = crouch * 2.18;
       const phase = ((time - started) / 1.78 + slot.index * 0.27) % 1;
       let sway = 0;
 
-      contact.position.set(x, forestFloor + (resting ? 0 : y) + 0.035, z);
-      root.position.set(x, forestFloor + y + Math.abs(stride) * 0.088 - stoop * 0.094, z);
+      contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
+      // The hips sink and go back just as far as the bent legs reach, so both feet stay where they are.
+      const back = thighLength * Math.sin(bent) - shinLength * Math.sin(folded - bent);
+      const drop = thighLength * (1 - Math.cos(bent)) + shinLength * (1 - Math.cos(folded - bent));
+      root.position.set(x - Math.sin(face) * back, forestFloor + y + Math.abs(stride) * 0.088 - stoop * 0.094 - drop,
+        z - Math.cos(face) * back);
       root.rotation.y = face;
-      upper.rotation.set(underTree ? -0.13 : resting ? 0.11 : stoop * 0.35, 0, underTree ? 0.07 : 0);
-      head.rotation.set(underTree ? 0.13 : resting ? 0.18 : stoop * 0.18, underTree && !waving ? -0.19 : 0, 0);
-      if (!waving && look) {
-        upper.rotation.x = look === "flowers" ? 0.11 : 0.04;
-        head.rotation.x = look === "flowers" ? 0.29 : look === "creek" ? 0.14 : 0.025;
-      }
+      upper.rotation.set((underTree ? -0.13 : 0.11) * sit + tip + stoop * 0.35, 0, underTree ? 0.07 * sit : 0);
+      head.rotation.set((underTree ? 0.13 : 0.09) * sit - tip * 0.5 + stoop * 0.18, underTree && !waving ? -0.19 * sit : 0, 0);
+      const lookDown = waving ? 0 : tilt;
+      // Someone who sits bows with the head. Whoever looks around lifts it.
+      upper.rotation.x += lookDown * 0.11 + crouch * 0.31 + nod * (0.36 - sit * 0.24) - doze * 0.05;
+      head.rotation.x += lookDown * 0.29 - crouch * 0.12 + nod * 0.30 + doze * 0.34 - Math.abs(gaze) * sit * 0.14;
+      head.rotation.y += gaze * 0.95;
+      head.rotation.z = doze * -0.16;
       left.scale.y = right.scale.y = 1;
-      left.rotation.set(underTree ? -0.36 : resting ? -0.60 : stride, 0, -0.11);
-      right.rotation.set(underTree ? -0.22 : resting ? -0.65 : -stride, 0, 0.11);
+      left.rotation.set(T.MathUtils.lerp(stride, underTree ? -0.36 : -0.60, sit), 0, -0.11);
+      right.rotation.set(T.MathUtils.lerp(-stride, underTree ? -0.22 : -0.65, sit), 0, 0.11);
+      if (crouch) {
+        // One hand on the knee, the one that can be seen out to a flower.
+        const [out, knee] = Math.sin(face) < 0 ? [left, right] : [right, left];
+        knee.rotation.x = -0.75 * crouch;
+        out.rotation.x = -(1.30 + gaze * 0.2) * crouch;
+        out.scale.y = 1 + 0.30 * crouch;
+      }
       tool.visible = working && !waving && (slot.kind !== "haul" || !!carrying);
       tackle?.pose(tool.visible, time - started, steady);
       if (drops) drops.visible = false;
@@ -329,11 +345,11 @@ export function buildResident(slot: WorkSlot) {
       }
       legs.forEach(({ hip, shin }, index) => {
         const step = index ? stride : -stride;
-        hip.rotation.x = underTree ? -1.69 : resting ? -1.48 : step - stoop * 0.47;
-        shin.rotation.x = underTree ? 1.27 + index * 0.10 : resting ? 1.42 : Math.max(0, -step) * 0.70 + stoop * 0.74;
+        hip.rotation.x = T.MathUtils.lerp(step - stoop * 0.47, underTree ? -1.69 : -1.48, sit) - bent;
+        shin.rotation.x = T.MathUtils.lerp(Math.max(0, -step) * 0.70 + stoop * 0.74, underTree ? 1.27 + index * 0.10 : 1.42, sit) +
+          folded + swing * (index ? 0.38 : -0.38);
       });
-      feet.position.set(x + (resting ? Math.sin(face) * 0.38 : 0),
-        forestFloor + y + (resting ? 0.305 : 0.03), z + (resting ? Math.cos(face) * 0.38 : 0));
+      feet.position.set(x + Math.sin(face) * 0.38 * sit, forestFloor + y + 0.03 + 0.275 * sit, z + Math.cos(face) * 0.38 * sit);
       return sway;
     },
   };

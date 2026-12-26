@@ -101,6 +101,43 @@ export async function walkingRested() {
   assert.equal(await page.locator("#robot-task").isVisible(), true);
 }
 
+// Small movements on a seat come and go. In between, and always with reduced motion, nothing is drawn.
+export async function restingDrawsOnlyWhatMoves() {
+  const names = ["이끼", "물레", "여울", "고사리"];
+  for (const reducedMotion of ["no-preference", "reduce"]) {
+    const p = await open({ names, states: ["running", "unknown", "unknown", "unknown"], forestSeed: 7, reducedMotion });
+    const { page } = p;
+    await page.evaluate(() => {
+      window.draws = 0;
+      const real = WebGL2RenderingContext.prototype.clear;
+      WebGL2RenderingContext.prototype.clear = function (...args) { window.draws++; return real.apply(this, args); };
+    });
+    await p.set(0, "done");
+    await p.until(0, (seen) => seen.log);
+    const drawn = () => page.evaluate(() => window.draws);
+    if (reducedMotion === "reduce") {
+      await page.waitForTimeout(300);
+      const before = await drawn();
+      await page.waitForTimeout(2500);
+      assert.equal(await drawn(), before);
+      return;
+    }
+    // Sits down while it is drawn, then the last picture stays for a while.
+    let last = await drawn();
+    let quiet = 0;
+    for (const end = Date.now() + 20_000; quiet < 6;) {
+      assert(Date.now() < end, "the picture never rests");
+      await page.waitForTimeout(150);
+      const now = await drawn();
+      quiet = now === last && (await p.see(0)).log ? quiet + 1 : 0;
+      last = now;
+    }
+    // The rest goes on: they get up again without a call.
+    await p.until(0, (seen) => seen.out && !seen.log, 25_000);
+    assert((await drawn()) > last);
+  }
+}
+
 export async function fishingKeepsOldAndNewSeatsAfterRestart() {
   const key = "agent-office.resident-seats";
   const old = ["chop", "haul", "water"].map((kind, i) => ({ id: `w${i}`, project: "숲", kind, site: 2 * i, seat: 0 }));

@@ -1,6 +1,6 @@
 import {
   benchSpot, bridgeLift, bridgeX, logBench, logPlace, restPlaces, shelterYard,
-  siteLength, stillRestPlace, treeBench, walkZ, workPlace,
+  siteLength, stillRestPlace, treeBench, treeWalkFront, walkZ, workPlace,
   type Place, type Step, type WorkSlot,
 } from "./commons.ts";
 import type { SessionState } from "./model";
@@ -10,6 +10,10 @@ export type ResidentPosition = {
   stride?: number; carrying?: boolean; lift?: number; stoop?: number;
   seat?: "log" | "tree" | "shelter";
   look?: Place["look"] | "company";
+  // From 0 to 1: down on the seat, down on the heels, asleep, bowing to a neighbor, and looking down.
+  sit?: number; crouch?: number; doze?: number; nod?: number; tilt?: number;
+  // From -1 to 1: the head to either side, and the feet that dangle from a seat.
+  gaze?: number; swing?: number;
 };
 
 export interface Resident {
@@ -75,10 +79,43 @@ const outingPause = 3.5;
 const returnSpeeds = [2.2, 1.7, 1.25, 0.9];
 const settleSpeeds = [1.8, 1.4, 1];
 
+const turnSpeed = 8;
+const sitSeconds = 0.8;
+const crouchSeconds = 0.6;
+const greetSeconds = 2.5;
+const turnBackSeconds = 0.45;
+const dozeSeconds = 1.3;
+const fidgetSeconds = 2.8;
+// The ground one swing of the legs covers.
+const pace = 0.65;
+
+const loose = ["doze", "nod", "tilt", "gaze", "swing", "stride"] as const;
+
 // Where a resident is at a given time. The last frame holds until a new walk replaces it.
+// Two frames at one spot are a pause to turn or to get up from a crouch.
 interface Frame extends Step {
   at: number;
+  face: number;
+  crouch: number;
+  // The way walked since the last pause.
+  far: number;
   place?: Place;
+}
+
+// What a resident does between arriving somewhere and leaving again, with one small movement at most.
+interface Stay {
+  from: number;
+  until: number;
+  fidget?: number;
+}
+
+type Fading = { since: number } & Record<typeof loose[number], number>;
+
+interface Pose {
+  face: number;
+  crouch?: number;
+  far: number;
+  fading: Fading;
 }
 
 interface Walker extends Resident {
@@ -89,14 +126,26 @@ interface Walker extends Resident {
   recent: string[];
   strolls: number;
   encountered?: boolean;
-  encounter?: { peer: string; face: number; start: number; end: number };
+  encounter?: { peer: string; face: number; start: number; end: number; bow: number };
+  stay?: Stay;
+  // What the head and the legs were doing when the walk began. It fades while the resident sets off.
+  fading?: Fading;
+  // The body just before a new state, which can turn a caller to the front at once.
+  seen?: Pose;
 }
 
 const same = (a: Step, b: Step) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.z - b.z) < 1e-6;
+const fidgets = ({ fidget }: Stay, time: number) => fidget !== undefined && time >= fidget && time < fidget + fidgetSeconds;
 const isSeat = ({ kind }: Place) => kind === "log" || kind === "tree" || kind === "shelter";
 // Someone standing here is in the way of the shared trail or the bridge.
 const blocksWay = ({ kind }: Place) => kind === "trail" || kind === "bridge" || kind === "bank";
 const between = (low: number, high: number, random: number) => low + (high - low) * random;
+const turnOf = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+const headingOf = (from: Step, to: Step) => Math.atan2(to.x - from.x, to.z - from.z);
+// Down after the start, up again after the end.
+const envelope = (time: number, start: number, end: number, seconds: number) =>
+  smooth((time - start) / seconds) * (1 - smooth((time - end) / seconds));
+const once = (progress: number) => progress > 0 && progress < 1 ? Math.sin(progress * Math.PI) ** 2 : 0;
 
 // Paths form a tree, so removing every turn back leaves the direct way.
 export function withoutBacktracking(steps: Step[]) {
@@ -128,13 +177,33 @@ export function pathBetween(from: Place, to: Place): Step[] {
   return withoutBacktracking([...[...from.approach].reverse(), ...trail, ...to.approach]);
 }
 
-function walk(steps: Step[], start: number, speed: number, place: Place): Frame[] {
+// Residents turn on the spot before they set off another way, and face the front to sit down or get up.
+function walk(steps: Step[], start: number, speed: number, place: Place, { face, crouch = 0, far = 0 }: {
+  face: number; crouch?: number; far?: number;
+}): Frame[] {
+  const frames: Frame[] = [];
+  // Someone on the way back to work also gets up and turns faster.
+  const hurry = Math.max(1, speed / outingSpeed);
   let at = start;
-  const frames = steps.map((step, index): Frame => {
-    const before = steps[index - 1];
-    if (before) at += Math.hypot(step.x - before.x, step.z - before.z) / speed;
-    return { x: step.x, z: step.z, trail: step.trail, at };
-  });
+  for (const [index, { x, z, trail, sit = 0 }] of steps.entries()) {
+    const next = steps[index + 1];
+    const seating = !!next && sit !== (next.sit ?? 0);
+    const heading = !next ? place.face : seating ? 0 : headingOf({ x, z }, next);
+    const turn = Math.abs(turnOf(face, heading));
+    const pause = Math.max(turn > 0.3 ? turn / turnSpeed : 0, crouch * crouchSeconds) / hurry;
+    if (pause) {
+      frames.push({ x, z, trail, sit, at, face, crouch, far });
+      at += pause;
+      far = 0;
+    }
+    face = heading;
+    crouch = 0;
+    frames.push({ x, z, trail, sit, at, face, crouch, far });
+    if (!next) break;
+    const length = Math.hypot(next.x - x, next.z - z);
+    at += seating ? Math.abs((next.sit ?? 0) - sit) * sitSeconds / hurry : length / speed;
+    far = seating ? 0 : far + length;
+  }
   frames.at(-1)!.place = place;
   return frames;
 }
@@ -147,12 +216,28 @@ function legAt(frames: Frame[], time: number, from = 0) {
   return leg;
 }
 
-function pointAt(frames: Frame[], leg: number, time: number) {
+function pointAt(frames: Frame[], leg: number, time: number): Step {
   const from = frames[leg];
   const to = frames[leg + 1];
   if (!to) return from;
-  const fraction = Math.max(0, (time - from.at) / (to.at - from.at));
-  return { x: from.x + (to.x - from.x) * fraction, z: from.z + (to.z - from.z) * fraction };
+  const { sit = 0 } = from;
+  const lower = (to.sit ?? 0) - sit;
+  const even = Math.max(0, (time - from.at) / (to.at - from.at));
+  const fraction = lower ? smooth(even) : even;
+  return { x: from.x + (to.x - from.x) * fraction, z: from.z + (to.z - from.z) * fraction, sit: sit + lower * fraction };
+}
+
+// The legs swing with the ground they cover, and come together before every pause.
+function strideAt(frames: Frame[], leg: number, time: number) {
+  const from = frames[leg];
+  const to = frames[leg + 1];
+  if ((from.sit ?? 0) !== (to.sit ?? 0)) return { far: 0, stride: 0 };
+  const fraction = (time - from.at) / (to.at - from.at);
+  if (same(from, to)) return { far: 0, stride: Math.sin(fraction * Math.PI) * 0.08 * Math.abs(turnOf(from.face, to.face)) };
+  const far = from.far + (to.far - from.far) * fraction;
+  let last = leg + 1;
+  while (frames[last + 1]?.far > frames[last].far) last++;
+  return { far, stride: Math.sin(far / pace * Math.PI) * 0.54 * Math.min(1, far / 0.3, (frames[last].far - far) / 0.3) };
 }
 
 function meets(a: Frame[], b: Frame[], start: number) {
@@ -209,13 +294,18 @@ function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: n
   };
 }
 
+const seatHeight = (kind: "log" | "tree" | "shelter") =>
+  (kind === "tree" ? treeBench : kind === "log" ? logBench : benchSpot).height - 0.66;
+
 function atPlace({ kind, face, look }: Place, { x, z }: Step, waiting = false): ResidentPosition {
   const angle = waiting ? 0 : face;
   if (kind === "tree" || kind === "log" || kind === "shelter") {
-    const seat = kind === "tree" ? treeBench : kind === "log" ? logBench : benchSpot;
-    return { x, z, face: angle, y: seat.height - 0.66, action: "rest", seat: kind };
+    return { x, z, face: angle, y: seatHeight(kind), action: "rest", seat: kind, sit: 1 };
   }
-  return { x, z, face: angle, y: kind === "bridge" ? bridgeLift(z) : 0, action: "stand", look: waiting ? undefined : look };
+  return {
+    x, z, face: angle, y: kind === "bridge" ? bridgeLift(z) : 0, action: "stand", look: waiting ? undefined : look,
+    tilt: look === "flowers" ? 1 : look ? 0.45 : 0,
+  };
 }
 
 // Every resident's walk is settled here. A walk starts only if it stays clear of all walks
@@ -234,7 +324,11 @@ export class Grove {
 
   update(residents: Resident[], time: number, reduced: boolean) {
     const ids = new Set(residents.map(({ id }) => id));
-    for (const id of this.walkers.keys()) if (!ids.has(id)) this.walkers.delete(id);
+    for (const [id, walker] of this.walkers) {
+      if (ids.has(id)) continue;
+      this.partWays(walker, time);
+      this.walkers.delete(id);
+    }
     this.places = restPlaces(residents.map(({ slot }) => slot.site));
     const open = new Set(this.places.map(({ key }) => key));
     for (const { id, slot, state, resting, waiting = false } of residents) {
@@ -246,7 +340,9 @@ export class Grove {
       // A process that ends after its answer leaves the resident resting as before.
       if (resting !== walker.resting || (!resting && (state !== walker.state || waiting !== walker.waiting))) {
         this.leaveWork(walker, time);
-        walker.encounter = undefined;
+        walker.seen = this.poseAt(walker, time);
+        this.partWays(walker, time);
+        if (walker.stay) walker.stay.until = Math.min(walker.stay.until, time);
         walker.goal = resting ? "rest" : "work";
         walker.next = time;
       }
@@ -256,7 +352,9 @@ export class Grove {
       const last = walker.frames.at(-1)!;
       if (last.place!.kind !== "work" && !open.has(last.place!.key)) {
         // The bench went away with its worksite.
-        last.place = { ...last.place!, kind: "trail", look: undefined };
+        const approach = last.place!.approach.map((step) => ({ ...step, sit: 0 }));
+        last.place = { ...last.place!, kind: "trail", look: undefined, approach };
+        last.sit = 0;
         walker.next = Math.min(walker.next, Math.max(time, last.at));
       }
     }
@@ -277,12 +375,17 @@ export class Grove {
 
   // Residents outside the view keep still, but never where they would be in someone's way.
   advance(time: number, inView: (id: string) => boolean) {
+    // While someone cannot get back to work, nobody else sets off for pleasure and fills the way again.
+    let called = false;
     for (const walker of this.walkers.values()) {
       if (walker.goal) this.pursue(walker, time);
-      else if (walker.resting && time >= walker.next && time >= arrival(walker.frames) &&
-          (blocksWay(walker.frames.at(-1)!.place!) || inView(walker.id))) this.stroll(walker, time);
+      called ||= walker.goal === "work";
     }
-    if (time >= this.nextOuting) this.startOuting(time, inView);
+    for (const walker of this.walkers.values()) {
+      if (walker.goal || !walker.resting || time < walker.next || time < arrival(walker.frames)) continue;
+      if (blocksWay(walker.frames.at(-1)!.place!) || (!called && inView(walker.id))) this.stroll(walker, time);
+    }
+    if (!called && time >= this.nextOuting) this.startOuting(time, inView);
     if (time >= this.nextEncounter) this.pairNeighbors(time, inView);
   }
 
@@ -291,30 +394,58 @@ export class Grove {
     const paused: { at: Frame; walker: Walker }[] = [];
     for (const walker of this.walkers.values()) {
       const at = walker.frames.at(-1)!;
-      const kind = at.place!.kind;
-      if (!walker.resting || walker.waiting || walker.goal || walker.encountered || at.at > time ||
-          walker.next - time < 1.45 || !inView(walker.id) || (kind !== "side" && kind !== "bank" && kind !== "trail")) continue;
-      const neighbor = paused.findIndex(({ at: there }) => {
-        if (!at.place!.look && !there.place!.look) return false;
+      const { kind } = at.place!;
+      if (!walker.resting || walker.waiting || walker.goal || walker.encountered || at.at > time || time >= walker.next ||
+          (walker.stay && fidgets(walker.stay, time)) || !inView(walker.id) || kind === "work" || kind === "bridge") continue;
+      const neighbor = paused.findIndex(({ at: there, walker: peer }) => {
         const gap = Math.hypot(there.x - at.x, there.z - at.z);
-        return gap >= clearance && gap <= 2.9;
+        const seats = Number(isSeat(at.place!)) + Number(isSeat(there.place!));
+        // On a bench only a neighbor who has just come is greeted, not everyone who already sat there.
+        if (seats ? seats < 2 || !(walker.stay || peer.stay) : !at.place!.look && !there.place!.look) return false;
+        return gap >= clearance && gap <= (seats ? 1.3 : 2.9);
       });
       if (neighbor < 0) {
         paused.push({ at, walker });
         continue;
       }
       const [{ walker: peer, at: there }] = paused.splice(neighbor, 1);
-      const end = Math.min(walker.next, peer.next, time + 2.7);
-      const face = Math.atan2(there.x - at.x, there.z - at.z);
-      walker.encounter = { peer: peer.id, face, start: time, end };
-      peer.encounter = { peer: walker.id, face: face + Math.PI, start: time, end };
-      walker.encountered = peer.encountered = true;
+      const end = time + greetSeconds;
+      const face = headingOf(at, there);
+      // Whoever came last bows first, and the other one answers.
+      const first = at.at > there.at;
+      walker.encounter = { peer: peer.id, face, start: time, end, bow: time + (first ? 0.5 : 1.05) };
+      peer.encounter = { peer: walker.id, face: face + Math.PI, start: time, end, bow: time + (first ? 1.05 : 0.5) };
+      for (const one of [walker, peer]) {
+        one.encountered = true;
+        one.next = Math.max(one.next, end + turnBackSeconds + 0.4);
+        if (!one.stay) continue;
+        delete one.stay.fidget;
+        // Get up from the flowers for a greeting. A sleeper only lifts the head.
+        if (one.frames.at(-1)!.place!.look === "flowers") one.stay.until = Math.min(one.stay.until, time);
+      }
+    }
+  }
+
+  // Both turn back from where they are when one of them has to go.
+  private partWays(walker: Walker, time: number) {
+    const peer = walker.encounter && this.walkers.get(walker.encounter.peer);
+    for (const { encounter } of [walker, ...peer?.encounter?.peer === walker.id ? [peer] : []]) {
+      if (encounter) encounter.end = Math.min(encounter.end, time);
     }
   }
 
   moving(id: string, time: number) {
     const walker = this.walkers.get(id);
-    return !!walker && (walker.goal !== undefined || time < arrival(walker.frames) || time < (walker.encounter?.end ?? 0));
+    if (!walker) return false;
+    const { goal, frames, encounter, stay } = walker;
+    if (goal !== undefined || time < arrival(frames) || time < (encounter?.end ?? -Infinity) + turnBackSeconds) return true;
+    if (!stay) return false;
+    const { from, until } = stay;
+    const { kind, look } = frames.at(-1)!.place!;
+    const within = (start: number, seconds: number) => time >= start && time < start + seconds;
+    return fidgets(stay, time) || (!!look && within(from, turnBackSeconds)) ||
+      (look === "flowers" && (within(from, crouchSeconds) || within(until, crouchSeconds))) ||
+      (kind === "tree" && (within(from + 1.2, dozeSeconds) || within(until, dozeSeconds)));
   }
 
   workStarted(id: string) {
@@ -329,23 +460,57 @@ export class Grove {
     const to = frames[leg + 1];
     if (!to) {
       if (from.place!.kind !== "work") {
-        const position = atPlace(from.place!, from, walker.waiting);
-        const turn = walker.encounter;
-        if (!steady && turn && time < turn.end && this.walkers.get(turn.peer)?.encounter?.peer === id) {
-          const delta = turn.face - position.face;
-          const reach = smooth((time - turn.start) / 0.45) * smooth((turn.end - time) / 0.45);
-          position.face += Math.atan2(Math.sin(delta), Math.cos(delta)) * reach;
-          position.look = "company";
-        }
-        return position;
+        return this.enliven(walker, atPlace(from.place!, from, walker.waiting), time);
       }
       if (!walker.resting) return atWork(walker, time, steady);
       return { x: from.x, z: from.z, y: 0, face: walker.work.face, action: "stand" };
     }
     if (from.place) return atPlace(from.place, from, walker.waiting);
-    const { x, z } = pointAt(frames, leg, time);
-    const y = Math.abs(x - bridgeX) < 0.55 ? bridgeLift(z) : 0;
-    return { x, z, y, face: Math.atan2(to.x - from.x, to.z - from.z), action: "walk" };
+    const { x, z, sit = 0 } = pointAt(frames, leg, time);
+    const turning = same(from, to) ? smooth((time - from.at) / (to.at - from.at)) : 0;
+    const position: ResidentPosition = {
+      x, z, y: Math.abs(x - bridgeX) < 0.55 ? bridgeLift(z) : 0, face: from.face + turnOf(from.face, to.face) * turning,
+      action: "walk", stride: strideAt(frames, leg, time).stride,
+    };
+    if (from.crouch) position.crouch = from.crouch * (1 - turning);
+    if (sit) {
+      const seat = z < treeWalkFront ? "tree" : z < logBench.z + 1 ? "log" : "shelter";
+      Object.assign(position, { sit, seat, y: seatHeight(seat) * sit });
+    }
+    const { fading } = walker;
+    const left = fading ? 1 - smooth((time - fading.since) / turnBackSeconds) : 0;
+    if (left) for (const key of loose) if (fading![key]) position[key] = (position[key] ?? 0) + fading![key] * left;
+    return position;
+  }
+
+  // The small things a resident does while they stay somewhere.
+  private enliven({ frames, stay, encounter }: Walker, position: ResidentPosition, time: number) {
+    const { kind, look } = frames.at(-1)!.place!;
+    const seated = position.action === "rest";
+    const greeting = encounter ? envelope(time, encounter.start, encounter.end, turnBackSeconds) : 0;
+    if (stay) {
+      const { from, until } = stay;
+      if (position.tilt) position.tilt *= smooth((time - from) / turnBackSeconds);
+      if (look === "flowers") position.crouch = envelope(time, from, until, crouchSeconds);
+      if (kind === "tree") position.doze = envelope(time, from + 1.2, until, dozeSeconds) * (1 - greeting);
+      if (fidgets(stay, time)) {
+        const progress = (time - stay.fidget!) / fidgetSeconds;
+        position.gaze = Math.sin(progress * Math.PI * 2) * Math.sin(progress * Math.PI) * 0.6;
+        if (seated) position.swing = Math.sin(progress * Math.PI * 6) * Math.sin(progress * Math.PI);
+      }
+    }
+    if (!encounter) return position;
+    // On a bench only the head turns.
+    const turn = turnOf(position.face, encounter.face) * greeting;
+    if (seated) position.gaze = Math.max(-1, Math.min(1, turn));
+    else {
+      position.face += turn;
+      position.stride = Math.sin(greeting * Math.PI) * 0.2;
+      position.tilt! *= 1 - greeting;
+    }
+    position.nod = once((time - encounter.bow) / 0.8) * greeting;
+    if (time < encounter.end) position.look = "company";
+    return position;
   }
 
   private add(resident: Resident, time: number) {
@@ -357,21 +522,23 @@ export class Grove {
     const seat = logPlace(resident.slot.site, resident.slot.bench);
     this.walkers.set(resident.id, walker);
     // A visitor may be using the seat of a resident who already rests when they appear.
-    if (resident.resting && this.isClear(walker, [{ ...seat.approach.at(-1)!, at: time, place: seat }], time)) {
-      this.stop(walker, seat, time);
-    }
+    if (!resident.resting) return;
+    const { frames } = walker;
+    this.stop(walker, seat, time);
+    if (!this.isClear(walker, walker.frames, time)) walker.frames = frames;
   }
 
   private stop(walker: Walker, place: Place, time: number) {
-    walker.frames = [{ ...place.approach.at(-1)!, at: time, place }];
+    walker.frames = [{ ...place.approach.at(-1)!, at: time, face: place.face, crouch: 0, far: 0, place }];
+    walker.stay = undefined;
   }
 
   // A carrier may be halfway to the stack. Their own row is always free, so walk back along it first.
   private leaveWork(walker: Walker, time: number) {
     const last = walker.frames.at(-1)!;
     if (last.place !== walker.work || time < last.at) return;
-    const { x, z } = atWork(walker, time, false);
-    if (!same({ x, z }, last)) walker.frames = walk([{ x, z }, last], time, outingSpeed, walker.work);
+    const { x, z, face } = atWork(walker, time, false);
+    if (!same({ x, z }, last)) walker.frames = walk([{ x, z }, last], time, outingSpeed, walker.work, { face });
   }
 
   private isClear(walker: Walker, frames: Frame[], time: number) {
@@ -396,13 +563,29 @@ export class Grove {
     return withoutBacktracking([here, ...rest]);
   }
 
+  // A new walk begins with the body as it is seen now.
+  private poseAt({ id, frames, seen: before }: Walker, time: number): Pose {
+    if (before?.fading.since === time) return before;
+    const { doze = 0, nod = 0, tilt = 0, gaze = 0, swing = 0, stride = 0, ...seen } = this.position(id, time);
+    const leg = legAt(frames, time);
+    const { place } = frames[leg];
+    return {
+      face: place?.kind === "work" ? place.face : seen.face, crouch: seen.crouch,
+      far: frames[leg + 1] && !place ? strideAt(frames, leg, time).far : 0,
+      fading: { since: time, doze, nod, tilt, gaze, swing, stride },
+    };
+  }
+
   private go(walker: Walker, place: Place, time: number, speeds: number[]) {
     const steps = this.route(walker, place, time);
+    const pose = this.poseAt(walker, time);
     for (const speed of speeds) {
-      const frames = walk(steps, time, speed, place);
+      const frames = walk(steps, time, speed, place, pose);
       if (!this.isClear(walker, frames, time)) continue;
       walker.frames = frames;
-      walker.encounter = undefined;
+      this.partWays(walker, time);
+      walker.encounter = walker.stay = undefined;
+      walker.fading = { ...pose.fading, stride: pose.fading.stride - (frames[1] ? strideAt(frames, 0, time).stride : 0) };
       return true;
     }
     return false;
@@ -431,8 +614,13 @@ export class Grove {
 
   private arrive(walker: Walker, place: Place) {
     const seated = isSeat(place);
-    const [low, high] = seated ? [5, 14] : [1.5, 4];
-    walker.next = arrival(walker.frames) + between(low, high, this.random());
+    const flowers = place.look === "flowers";
+    const [low, high] = place.kind === "tree" ? [9, 17] : seated ? [5, 14] : flowers ? [4.5, 8] : [1.5, 4];
+    const from = arrival(walker.frames);
+    const until = from + between(low, high, this.random());
+    const spare = until - from - fidgetSeconds - 1;
+    walker.stay = { from, until, fidget: spare > 0 && place.kind !== "tree" ? from + 1 + spare * this.random() : undefined };
+    walker.next = until + (flowers ? crouchSeconds : place.kind === "tree" ? dozeSeconds : 0);
     walker.strolls = seated ? 0 : walker.strolls + 1;
     walker.recent = [place.key, ...walker.recent].slice(0, 3);
     walker.encountered = false;
@@ -468,8 +656,8 @@ export class Grove {
     const turn = ready.findIndex(({ slot }) => slot.seat > this.lastVisitor);
     const walker = ready[Math.max(0, turn)];
     if (!walker) return;
-    const out = walk(this.route(walker, shelterYard, time), time, outingSpeed, shelterYard);
-    const back = walk(pathBetween(shelterYard, walker.work), arrival(out) + outingPause, outingSpeed, walker.work);
+    const out = walk(this.route(walker, shelterYard, time), time, outingSpeed, shelterYard, this.poseAt(walker, time));
+    const back = walk(pathBetween(shelterYard, walker.work), arrival(out) + outingPause, outingSpeed, walker.work, shelterYard);
     const frames = [...out, ...back];
     if (!this.isClear(walker, frames, time)) return;
     walker.frames = frames;

@@ -450,7 +450,26 @@ nudge	src/nudge.css	accent-color: var(--green);	accent-color: auto;	체크 상�
 nudge	index.html	<div class="information-actions information-footer nudge-footer">	<div class="nudge-footer">	알림 닫기 버튼이 기본 스타일로 돌아감
 daylight	src/daylight.ts	const hour = date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;	const hour = 12;	지역 시각과 관계없이 낮을 그림
 daylight	src/main.ts	localStorage.setItem(daylightKey, String(day));	localStorage.setItem(daylightKey, "false");	다시 열 때 늘 낮 설정을 잊음
-commons	src/motion.ts	return gap >= clearance && gap <= 2.9;	return false;	가까이 멈춘 주민들이 마주 보지 않음
+commons	src/motion.ts	return gap >= clearance && gap <= (seats ? 1.3 : 2.9);	return false;	가까이 멈춘 주민들이 마주 보지 않음
+commons	src/motion.ts	const heading = !next ? place.face : seating ? 0 : headingOf({ x, z }, next);	const heading = !next ? place.face : headingOf({ x, z }, next);	옛 앉기: 등을 보이고 의자로 걸어 들어감
+commons	src/motion.ts	const pause = Math.max(turn > 0.3 ? turn / turnSpeed : 0, crouch * crouchSeconds) / hurry;	const pause = 0;	옛 걸음: 한 장 사이에 방향이 꺾임
+commons	src/motion.ts	const pause = Math.max(turn > 0.3 ? turn / turnSpeed : 0, crouch * crouchSeconds) / hurry;	const pause = Math.max(turn > 0.3 ? turn / turnSpeed : 0) / hurry;	쪼그린 채 걸음을 뗌
+commons	src/motion.ts	at += seating ? Math.abs((next.sit ?? 0) - sit) * sitSeconds / hurry : length / speed;	at += seating ? 0.01 : length / speed;	한 장 사이에 앉음
+commons	src/motion.ts	stride: Math.sin(far / pace * Math.PI) * 0.54	stride: Math.sin(time * 8.7) * 0.54	옛 걸음: 다리가 걸은 거리와 무관함
+commons	src/motion.ts	stride: pose.fading.stride - (frames[1] ? strideAt(frames, 0, time).stride : 0)	stride: 0	되돌아설 때 다리가 튐
+commons	src/motion.ts	      walker.fading = { ...pose.fading,	      if (false as boolean) walker.fading = { ...pose.fading,	부르면 고개와 졸음이 한 번에 사라짐
+commons	src/motion.ts	        walker.seen = this.poseAt(walker, time);\n		대기 신호에 몸이 한 번에 돌아감
+commons	src/motion.ts	if (look === "flowers") position.crouch = envelope(time, from, until, crouchSeconds);		꽃 앞에 서 있기만 함
+commons	src/motion.ts	bow: time + (first ? 1.05 : 0.5)	bow: time + (first ? 0.5 : 1.05)	둘이 한꺼번에 고개를 숙임
+commons	src/motion.ts	!(walker.stay || peer.stay)	false	앱을 열자마자 의자의 모두가 인사함
+commons	src/motion.ts	if (seated) position.gaze = Math.max(-1, Math.min(1, turn));\n    else {	{	앉은 채로 몸이 통째로 돌아감
+commons	src/motion.ts	    return fidgets(stay, time) ||	    return	움직이는 주민을 멈춘 것으로 알림
+commons	src/motion.ts	    if (!stay) return false;\n	    if (!stay) return false;\n    if (walker.resting) return true;\n	쉬는 동안 계속 그림
+walking	src/motion.ts	    if (!stay) return false;\n	    if (!stay) return false;\n    if (walker.resting) return true;\n	앉아 있는 동안 계속 그림
+commons	src/motion.ts	walker.encounter = undefined;\n      walker.next = time	walker.next = time	동작 줄이기에서도 쉬는 동작이 남음
+commons	src/motion.ts	(!called && inView(walker.id))	inView(walker.id)	일터로 갈 주민의 길을 새 산책이 막음
+commons	src/commons.ts	const front = benchSpot.z + 0.98;	const front = benchSpot.z + 0.74;	쉼터의 한 자리가 다른 자리의 길을 막음
+commons	src/motion.ts	        last.sit = 0;\n		사라진 의자에서 일어남
 commons	src/motion.ts	if (steady) return { pour: 0, flow: 0, sway: 0 };	if (false) return { pour: 0, flow: 0, sway: 0 };	동작 줄이기에서도 물방울과 꽃이 움직임
 wildlife	src/office.ts	focused && !this.reduced && !caller	focused && !this.reduced	대기 주민 옆에서도 나비가 날아다님
 wildlife	src/office.ts	focused && !this.reduced && !caller	focused && !caller	동작 줄이기에서도 작은 생물이 움직임
