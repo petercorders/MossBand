@@ -352,7 +352,7 @@ rust	src-tauri/src/single.rs	let before = answers(&lock);	let before = 0;	지난
 hidden	src/office.ts	elapsed >= frameInterval - early	elapsed >= frameInterval - 1	세 프레임마다 그림
 hidden	src/office.ts	elapsed >= frameInterval - early	elapsed >= frameInterval / 2 - early	프레임마다 그림
 hidden	src/main.ts	    scene?.hold(answer);\n		돌아온 첫 장면에 끝난 대기가 손을 듦
-hidden	src/office.ts	{ if (!document.hidden) this.invalidate(); }	this.invalidate()	보이기 전에 옛 상태를 그림
+hidden	src/office.ts	if (document.hidden) return;\n      this.wakeLight();	if (document.hidden && this.size) this.draw(this.size);\n      this.wakeLight();	보이기 전에 옛 상태를 그림
 hidden	src/office.ts	    window.setTimeout(release, patience);\n		답이 없으면 그리지 않음
 hidden	src/activity.ts	    if (this.asking) this.again = true;\n    else void this.poll();\n    return done;	    if (this.asking) this.again = true;\n    else void this.poll();\n    return Promise.resolve();	답을 기다리지 않고 그림
 activity	src/activity.ts	    const waiters = this.waiters.splice(0);	    const waiters = this.waiters;	앞 질문의 답으로 기다림을 끝냄

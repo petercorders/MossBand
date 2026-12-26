@@ -32,6 +32,7 @@ interface Parcel {
   residentLabel: HTMLElement;
   worksite?: SignBox;
   resident?: { x: number; bottom: number };
+  residentInView?: boolean;
   lift: number;
   model?: ReturnType<typeof buildResident>;
 }
@@ -357,6 +358,7 @@ export class OfficeScene {
   }
 
   private removeModel(parcel: Parcel) {
+    parcel.residentInView = false;
     if (!parcel.model) return;
     const { slot } = parcel.section;
     if (slot.kind === "water") this.squares.get(slot.site)?.sway(slot.index, 0);
@@ -754,6 +756,8 @@ export class OfficeScene {
       const bottom = (1 - feet.y) * height / 2;
       const targetWidth = Math.max(minTarget, (seated ? 0.88 : 1.02) * this.pixelsPerUnit);
       const targetHeight = Math.min(height, Math.max(minTarget, bottom - y));
+      // A visible sliver can still raise a hand, even when its full click target must be hidden.
+      parcel.residentInView = x >= -targetWidth / 2 && x <= width + targetWidth / 2 && bottom >= 0 && y <= height;
       if (x < targetWidth / 2 || x > width - targetWidth / 2 || y < 0 || y > height - 12) {
         this.hideResident(parcel);
         continue;
@@ -815,8 +819,8 @@ export class OfficeScene {
       const wasBusy = this.busy;
       this.busy = near.some(active);
       if (animateResidents && (this.busy || wasBusy || this.dirty)) this.followResident(this.size);
-      const caller = near.some(({ section: { desk }, residentButton, button }) =>
-        desk.waiting && !desk.lowered && (!residentButton.hidden || !button.hidden));
+      const caller = near.some(({ section: { desk }, residentInView, button }) =>
+        desk.waiting && !desk.lowered && (residentInView || !button.hidden));
       const wildlifeChanged = this.updateWildlife(now, this.size.halfWidth, focused && !this.reduced && !caller);
       this.lastDraw = now;
       if (this.dirty || this.busy || wasBusy || lightChanged || wildlifeChanged) {
