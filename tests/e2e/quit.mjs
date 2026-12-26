@@ -297,12 +297,16 @@ export async function quitCloseFails() {
   for (const sessions of [[running(1)], []]) {
     const p = await start();
     await p.sessions(sessions);
-    await p.page.evaluate(() => { fake.destroyFails = true; });
+    await p.page.evaluate(() => { fake.destroyFails = true; gate("destroy"); });
     await p.quit();
     if (sessions.length) {
       await p.ok("asked", p.asked);
       await p.page.click("#quit-agree");
     }
+    await p.ok("close pending", () => p.page.evaluate(() => fake.destroyRequests), 1);
+    await p.quit();
+    assert.equal(await p.page.evaluate(() => fake.destroyRequests), 1);
+    await p.page.evaluate(() => fake.release.destroy());
     await p.ok("told", async () => (await p.page.locator("#notice").innerText()).includes("창을 닫지 못했습니다"));
     await p.ok("taken back", () => p.page.evaluate(() => fake.shuttingDown), false);
     await startsSession(p);

@@ -144,7 +144,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           return open;
         }
         if (cmd === "nudge_lower") { fake.nudgeLowered.push(args); return null; }
-        if (cmd === "plugin:window|destroy") {
+        if (cmd === "quit_destroy") {
           fake.destroyRequests++;
           await fake.held["destroy"];
           if (fake.destroyFails) throw "destroy failed";

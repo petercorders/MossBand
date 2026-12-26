@@ -519,6 +519,35 @@ fn quit_cancel(office: State<Office>) -> Result<(), Fault> {
     Ok(())
 }
 
+#[tauri::command]
+async fn quit_destroy(window: tauri::WebviewWindow) -> Result<(), Fault> {
+    blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            window
+                .hide()
+                .map_err(|error| Fault::said(Code::System, error))?;
+            // Read visibility on the window thread, then give WebKit time to drain display-link
+            // callbacks before the window and its scrolling tree are destroyed.
+            if !matches!(window.is_visible(), Ok(false)) {
+                let _ = window.show();
+                return Err(Code::NoAnswer.into());
+            }
+            std::thread::sleep(Duration::from_millis(120));
+            if !matches!(window.is_visible(), Ok(false)) {
+                let _ = window.show();
+                return Err(Code::NoAnswer.into());
+            }
+        }
+        window.destroy().map_err(|error| {
+            #[cfg(target_os = "macos")]
+            let _ = window.show();
+            Fault::said(Code::System, error)
+        })
+    })
+    .await
+}
+
 /// The editor tells which project it holds changes of that are not on disk, if any.
 #[tauri::command]
 fn quit_unsaved(office: State<Office>, project_id: Option<String>) -> Result<(), Fault> {
@@ -787,6 +816,7 @@ fn main() {
             quit_unsaved,
             quit_approve,
             quit_cancel,
+            quit_destroy,
             language_set
         ])
         .build(tauri::generate_context!())

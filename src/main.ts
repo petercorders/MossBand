@@ -241,16 +241,23 @@ const quit = new QuitGuard(
 // The only listener: each one closes the window by itself unless it prevents that. This one always
 // does and closes it here, to take the agreement back if the window stays.
 if (isTauri()) {
+  let closing = false;
   getCurrentWindow().onCloseRequested(async (event) => {
     event.preventDefault();
-    if (!await (editor ? editor.beforeQuit(() => quit.confirm()) : quit.confirm())) return;
+    if (closing) return;
+    closing = true;
     try {
-      await getCurrentWindow().destroy();
-    } catch {
-      await editor?.cancelQuitDiscard();
-      await invoke("quit_cancel");
-      eventMessage = () => t.closeFailed;
-      renderNotice();
+      if (!await (editor ? editor.beforeQuit(() => quit.confirm()) : quit.confirm())) return;
+      try {
+        await invoke("quit_destroy");
+      } catch {
+        await editor?.cancelQuitDiscard();
+        await invoke("quit_cancel");
+        eventMessage = () => t.closeFailed;
+        renderNotice();
+      }
+    } finally {
+      closing = false;
     }
   }).catch(() => {
     eventMessage = () => t.closeUnguarded;

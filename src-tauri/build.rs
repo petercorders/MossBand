@@ -31,6 +31,7 @@ fn main() {
             "quit_unsaved",
             "quit_approve",
             "quit_cancel",
+            "quit_destroy",
             "language_set",
         ]),
     ))
