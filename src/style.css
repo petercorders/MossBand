@@ -468,6 +468,30 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .robot-bubble[data-side=left] .robot-tail { top: var(--tail-y); left: calc(100% - 7px); transform: translateY(-50%) rotate(-45deg); }
 .robot-bubble[data-side=right] .robot-tail { top: var(--tail-y); left: -7px; transform: translateY(-50%) rotate(135deg); }
 .robot-bubble[data-side=below] .robot-card { box-shadow: 0 4px 12px #48352136; }
+/* Keep both actions in reach when idle worktrees leave the card only a short strip. */
+:root #robot-bubble[data-short] .robot-card {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 3px;
+  padding: 4px 7px;
+}
+:root #robot-bubble[data-short] #robot-details {
+  display: grid;
+  min-height: 0;
+  overflow: auto;
+}
+:root #robot-bubble[data-short] .robot-card > .robot-actions {
+  grid-column: 1;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  justify-content: stretch;
+}
+#robot-bubble[data-short] :is(#robot-open, #robot-lower) {
+  flex: 1 1 auto;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+  padding-block: 2px;
+}
 .desk-list { flex: 1; min-height: 0; overflow: auto; padding: 42px 32px 16px; }
 .desk-list section { margin-bottom: 16px; padding: 0 15px 15px; border: 1px solid #b3c0b2; border-radius: 10px; background: #f9f8ed; }
 .desk-list .desk { margin-right: 10px; margin-bottom: 8px; }

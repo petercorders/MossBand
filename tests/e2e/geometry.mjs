@@ -28,6 +28,7 @@ export function forestGeometry() {
     if (scrolls && !hits(box, rect(scrolls))) return [];
     const id = node.id || node.dataset.desk || node.dataset.caller || node.className || node.textContent;
     if (!scrolls && !inside(box, screen)) buttonEdges.push(id);
+    if (bubble && node.closest(".robot-actions") && !inside(box, bubble)) buttonEdges.push(id);
     const scrollport = scrolls ? rect(scrolls) : screen;
     const left = scrollport.left + (scrolls?.clientLeft ?? 0);
     const top = scrollport.top + (scrolls?.clientTop ?? 0);
