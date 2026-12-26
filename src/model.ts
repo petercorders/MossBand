@@ -74,6 +74,15 @@ export interface Warning {
   fault: Fault;
 }
 
+// What src-tauri/src/workspace.rs says about a damaged project list.
+export interface Damage {
+  // Names this damage and this backup. Restoring is refused when either is another by then.
+  stamp: string;
+  backup: { saved: number; projects: { name: string; path: string }[] } | null;
+  // Later backups that cannot be used.
+  skipped: number;
+}
+
 // A sentence that stays on the screen is kept as this, and read again when the language changes.
 export type Said = () => string;
 

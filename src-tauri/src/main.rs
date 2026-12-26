@@ -380,6 +380,21 @@ async fn project_unregister(app: tauri::AppHandle, project_id: String) -> Result
     .await
 }
 
+/// What can be done about a project list that is damaged. Nothing when it is not.
+#[tauri::command]
+async fn projects_damage(app: tauri::AppHandle) -> Result<Option<workspace::Damage>, Fault> {
+    blocking(move || workspace(&app)?.damage()).await
+}
+
+/// Puts back the backup the window showed, and answers where the damaged list is kept.
+#[tauri::command]
+async fn projects_restore(
+    app: tauri::AppHandle,
+    stamp: String,
+) -> Result<std::path::PathBuf, Fault> {
+    blocking(move || workspace(&app)?.restore(&stamp)).await
+}
+
 #[tauri::command]
 async fn worktree_start(
     app: tauri::AppHandle,
@@ -796,6 +811,8 @@ fn main() {
             office_snapshot,
             project_register,
             project_unregister,
+            projects_damage,
+            projects_restore,
             readiness,
             worktree_create,
             worktree_start,

@@ -40,6 +40,7 @@
       <div id="notice" class="notice" hidden>
         <p id="notice-text"></p>
         <button id="notice-projects" type="button" data-t="checkProjects" hidden></button>
+        <button id="notice-restore" type="button" data-t="restoreOpen" hidden></button>
         <button id="notice-drafts" type="button" data-t="editorDrafts" hidden></button>
         <button id="notice-recovery" type="button" data-t="editorRecovery" hidden></button>
       </div>
@@ -248,6 +249,18 @@
       <div class="create-actions">
         <button id="unregister-agree" type="button" data-t="unregister"></button>
         <button id="unregister-stay" type="button" data-t="cancel"></button>
+      </div>
+    </dialog>
+    <dialog id="restore-dialog" class="projects-dialog" role="alertdialog" aria-labelledby="restore-title" aria-describedby="restore-text restore-saved">
+      <h2 id="restore-title" data-t="restoreTitle"></h2>
+      <p id="restore-text" data-t="restoreText"></p>
+      <p id="restore-saved"></p>
+      <p id="restore-skipped" hidden></p>
+      <ul id="restore-list" tabindex="0" data-t-label="restoreProjects"></ul>
+      <p id="restore-status" role="status"></p>
+      <div class="create-actions">
+        <button id="restore-agree" type="button" data-t="restore"></button>
+        <button id="restore-stay" type="button" data-t="cancel"></button>
       </div>
     </dialog>
     <dialog id="quit-dialog" role="alertdialog" aria-labelledby="quit-title" aria-describedby="quit-text">

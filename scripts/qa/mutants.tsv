@@ -342,7 +342,7 @@ language	src/projects.ts	      setText(this.text, this.question?.() ?? "");\n		�
 language	src/style.css	  .connection { gap: 8px; }		긴 상태 문구가 위쪽 막대를 넘침
 language	src/style.css	.robot-task[data-waiting] #robot-task-text { font-weight: 650; white-space: normal; }	.robot-task[data-waiting] #robot-task-text { font-weight: 650; }	기다리는 까닭이 잘림
 language	src/style.css	--bubble-width: 340px;	--bubble-width: 290px;	영어 말풍선이 좁음
-language	src/main.ts	isFault(error) && !["noAnswer", "projectsNewer"].includes(error.code) ?	isFault(error) ?	새로고침하라는 말이 두 번 나옴
+language	src/main.ts	isFault(error) && !["noAnswer", "projectsNewer", "projectsDamaged"].includes(error.code) ?	isFault(error) ?	새로고침하라는 말이 두 번 나옴
 rust	src-tauri/src/single.rs	FlockOperation::NonBlockingLockExclusive	FlockOperation::NonBlockingLockShared	앱이 여럿 첫 앱이 됨
 rust	src-tauri/src/single.rs	(Some(at), None) if at.elapsed() >= SETTLE => settled = Some(now),	(Some(at), None) if at.elapsed() >= SETTLE => settled = Some(before),	끝나는 앱의 답을 믿고 끝남
 rust	src-tauri/src/single.rs	(None, None) => ask(&data.join(PIPE), SHOW),	(None, None) => {}	첫 앱에 묻지 않음
@@ -487,12 +487,12 @@ daylight	src/office.ts	focused ? 15_000 : 30_000	15_000	다른 앱 뒤에서 빛
 records	src-tauri/src/record_file.rs	        Ok(record) if record.newer() => return Err(io::Error::other(Newer)),\n		더 새로운 형식의 기록을 덮어씀
 records	src-tauri/src/record_file.rs	        Err(_) if format > Some(FORMAT) => Err(io::Error::other(Newer)),\n		읽지 못하는 새 형식을 손상으로 봄
 records	src-tauri/src/record_file.rs	Ok(_) => back_up(data, path)?,	Ok(_) => {}	형식을 바꾸기 전에 백업하지 않음
-records	src-tauri/src/record_file.rs	=> preserve(data, path)?,	=> {}	손상된 기록을 보관하지 않음
+records	src-tauri/src/record_file.rs	            preserve(data, path)?;\n		손상된 기록을 보관하지 않음
 records	src-tauri/src/record_file.rs	.rev().skip(BACKUPS)	.rev().skip(usize::MAX)	백업이 끝없이 늘어남
 records	src-tauri/src/record_file.rs	numbers.iter().rev().skip(BACKUPS)	numbers.iter().skip(BACKUPS)	새 백업부터 지움
 records	src-tauri/src/record_file.rs	.max().unwrap_or(Some(FORMAT))	.max().unwrap_or(None)	빈 목록이 백업을 밀어냄
 records	src-tauri/src/record_file.rs	        entry.insert(FIELD.into(), FORMAT.into());\n	        let _ = entry;\n	형식 버전을 쓰지 않음
-records	src-tauri/src/record_file.rs	    let mut file = tempfile::NamedTempFile::new_in(data)?;\n	    if read::<T>(path).is_ok_and(|one| one.format.is_none()) {\n        back_up(data, path)?;\n    }\n    let mut file = tempfile::NamedTempFile::new_in(data)?;\n	저장에 실패해도 백업을 쌓음
+records	src-tauri/src/record_file.rs	    let file = written(data, record)?;\n	    if read::<T>(path).is_ok_and(|one| one.format.is_none()) {\n        back_up(data, path)?;\n    }\n    let file = written(data, record)?;\n	저장에 실패해도 백업을 쌓음
 records	src-tauri/src/record_file.rs	Ok(_) => back_up(data, path)?,	Ok(_) => {}	저장에 실패해도 백업을 쌓음
 records	src-tauri/src/record_file.rs	    file.persist(path)?;\n    File::open(data)	    fs::write(path, fs::read(file.path())?)?;\n    File::open(data)	기록을 제자리에서 고쳐 씀
 records	src-tauri/src/record_file.rs	libc::O_NOFOLLOW | libc::O_NONBLOCK	libc::O_NONBLOCK	링크가 가리키는 파일을 기록으로 읽음
@@ -501,7 +501,7 @@ records	src-tauri/src/conversation.rs	return Err(or_newer(LookupError::Unwritten
 records	src-tauri/src/nudge.rs	    record_file::store(path, &settings)\n	    fs::write(path, serde_json::to_vec(&settings)?)\n	알림 설정만 확인 없이 덮어씀
 resume	src/terminal.ts	offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure	t.faults.conversationUnsure	새 형식의 대화 기록을 불확실한 대화로 안내
 nudge	src/nudge.ts	isFault(error) && error.code === "notificationsNewer" ? errorText(error) : t.nudgeFailed	t.nudgeFailed	새 형식의 알림 설정에 다시 시도하라고 함
-editor	src/main.ts	["noAnswer", "projectsNewer"]	["noAnswer"]	새 형식의 목록에 새로고침하라고 함
+editor	src/main.ts	["noAnswer", "projectsNewer", "projectsDamaged"]	["noAnswer", "projectsDamaged"]	새 형식의 목록에 새로고침하라고 함
 locks	src-tauri/src/editor/recovery.rs	        let _ = fs::flock(&self.0, FlockOperation::Unlock);\n		옛 구조: 잠금을 닫기만 하고 풀지 않아 시작 중인 자식에게 남음
 layout	src/main.ts	${floorBar.offsetHeight + waiting.offsetHeight}px	57px	옛 구조: 안내의 자리가 고정되어 큰 글자에서 조작 단추를 덮음
 layout	src/main.ts	floorBar.offsetHeight + waiting.offsetHeight	floorBar.offsetHeight	안내가 시작 전 주민의 줄을 덮음
@@ -518,3 +518,36 @@ locks	src-tauri/src/editor/recovery.rs	        let _turn = turn();\n        let 
 resume	src/terminal.ts	offer === "ready" || offer === "interrupted"	offer === "ready"	옛 구조: 강제 종료 뒤 이어서 단추가 없음
 resume	src/terminal.ts	${t.resumeInterrupted} ${t.resumeReady}	${t.resumeReady}	마지막 대화가 아닐 수 있다는 말이 없음
 resume	src/terminal.ts	if (offer !== "checking") return;	if (offer === "interrupted") void this.launch(selection, room, true); if (offer !== "checking") return;	강제 종료 뒤 묻지 않고 이음
+records	src-tauri/src/record_file.rs	    let kept = preserve(data, path)?;	    let kept = path.to_owned();	되돌리면서 손상된 원본을 보관하지 않음
+records	src-tauri/src/record_file.rs	        Err(error) if error.kind() == io::ErrorKind::InvalidData => {}\n        _ => return Ok(None),	        Ok(record) if !record.newer() => return Ok(None),\n        _ => {}	더 새로운 형식의 목록에 되돌리기를 권함
+records	src-tauri/src/record_file.rs	.filter(|damage| damage.stamp == stamp)	.filter(|_| !stamp.is_empty())	보여 준 뒤에 바뀐 목록이나 백업으로 되돌림
+records	src-tauri/src/record_file.rs	    hash.update(Sha256::digest(&bytes));\n		그사이 다르게 손상된 파일을 같은 것으로 봄
+records	src-tauri/src/record_file.rs	            hash.update(Sha256::digest(bytes));\n	            let _ = bytes;\n	그사이 바뀐 백업을 같은 것으로 봄
+records	src-tauri/src/record_file.rs	            hash.update(number.to_le_bytes());\n            hash.update(Sha256::digest(bytes));\n	            let _ = bytes;\n	더 최근 백업이 생겨도 같은 것으로 봄
+records	src-tauri/src/record_file.rs	 || inode(path) != inode(kept) {	 || inode(kept).is_none() {	보관하는 사이 다른 프로그램이 바꿔 놓은 목록을 덮어씀
+records	src-tauri/src/record_file.rs	    if load(kept)?.as_deref() != Some(judged) || 	    let _ = judged; if 	보관하는 사이 제자리에서 고친 목록을 덮어씀
+records	src-tauri/src/record_file.rs	backups(data, path)?.into_iter().rev()	backups(data, path)?.into_iter()	가장 오래된 백업을 권함
+records	src-tauri/src/record_file.rs	record.newer() || record.content.is_empty()	record.newer()	빈 백업으로 목록을 비움
+records	src-tauri/src/record_file.rs	record.newer() || record.content.is_empty()	record.content.is_empty()	더 새로운 형식의 백업을 이 형식으로 씀
+records	src-tauri/src/record_file.rs	        damage.skipped += 1;\n	        break;\n	최신 백업이 손상되면 그다음을 찾지 않음
+records	src-tauri/src/record_file.rs	    file.persist(path)?;\n    // The list is back.	    fs::remove_file(path)?;\n    fs::write(path, fs::read(file.path())?)?;\n    // The list is back.	되돌리다 꺼지면 목록이 잘림
+records	src-tauri/src/record_file.rs	        return Err(io::Error::other("record is not a regular file"));	        return Err(invalid("record is not a regular file"));	읽지 못한 것을 손상으로 봄
+records	src-tauri/src/workspace.rs	                std::io::ErrorKind::InvalidData => Code::ProjectsDamaged,	                _ if true => Code::ProjectsDamaged,	잠깐 읽지 못한 목록을 손상됐다고 함
+records	src-tauri/src/workspace.rs	.ok_or(Code::ProjectsChanged.into())	.ok_or(Code::Storage.into())	바뀌어서 되돌리지 않은 까닭을 숨김
+restore	src/main.ts	  noticeRestore.hidden = !damage?.backup;	  noticeRestore.hidden = !damage;	쓸 백업이 없는데 되돌리기를 권함
+restore	src/main.ts	isFault(error) && error.code === "projectsDamaged" ? invoke	isFault(error) ? invoke	손상이 아닌데 백업을 찾음
+restore	src/main.ts	        problem = damage = undefined;\n        restore.show();	        problem = undefined;	목록이 돌아온 뒤에도 되돌리기를 권함
+restore	src/main.ts	        if (queuedRefresh) continue;\n        damage = 	        damage = 	옛 응답이 되돌린 뒤에 안내를 되살림
+restore	src/main.ts	    } while (queuedRefresh);	    } while (false);	옛 응답이 되돌린 뒤에 안내를 되살림
+restore	src/main.ts	  fresh = true;\n  eventMessage = () => t.restored(kept);	  eventMessage = () => t.restored(kept);	되돌린 뒤 Git에 다시 묻지 않음
+restore	src/main.ts	  eventMessage = () => t.restored(kept);	  void kept;	원본을 보관한 곳을 알리지 않음
+restore	src/main.ts	  if (offered && noticeRestore.hidden) focusProjects();\n		되돌리기 단추가 사라지며 포커스를 잃음
+restore	src/main.ts	  else if (!gridFallback) map.focus({ preventScroll: true });\n  else focusProjects();	  else focusProjects();	한 번 더 누른 Enter가 폴더 선택을 엶
+restore	src/main.ts	return () => skipped ? t.restoreUnusable(skipped) : t.restoreNone;	return () => skipped < 0 ? t.restoreUnusable(skipped) : t.restoreNone;	백업이 모두 손상된 것을 없다고 함
+restore	src/restore.ts	    this.latest = damage;	    this.latest = damage; if (this.dialog.open && !this.sending && damage) { this.shown = damage; this.render(); }	누르려는 순간 목록이 바뀜
+restore	src/restore.ts	      this.shown = this.latest;\n      this.news	      this.news	거절한 뒤 옛 목록을 계속 보여 줌
+restore	src/restore.ts	if (!this.dialog.open) this.closed();		되돌린 뒤 포커스가 숲에 가지 않음
+restore	src/restore.ts	    this.dialog.focus();\n		되돌리는 동안 Esc가 창을 닫음
+restore	src/restore.ts	    this.stay.focus();\n  }\n\n  private render	    this.agree.focus();\n  }\n\n  private render	Enter를 두 번 누르면 되돌림
+restore	src/restore.ts	    this.skipped.hidden = !skipped;	    this.skipped.hidden = true;	건너뛴 백업을 알리지 않음
+restore	src/style.css	#restore-dialog { width: min(560px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); }	#restore-dialog { width: min(560px, calc(100vw - 48px)); max-height: none; }	긴 백업 목록이 단추를 창 밖으로 밀어냄

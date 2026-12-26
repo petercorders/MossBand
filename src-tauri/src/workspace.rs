@@ -476,6 +476,27 @@ pub struct Snapshot {
     pub retained_missing_sessions: Vec<u32>,
 }
 
+/// A damaged project list as the window shows it, with the backup it could go back to.
+#[derive(Serialize)]
+pub struct Damage {
+    pub stamp: String,
+    pub backup: Option<Backup>,
+    pub skipped: usize,
+}
+
+#[derive(Serialize)]
+pub struct Backup {
+    /// In milliseconds since 1970.
+    pub saved: u64,
+    pub projects: Vec<BackedUp>,
+}
+
+#[derive(Serialize)]
+pub struct BackedUp {
+    pub name: String,
+    pub path: PathBuf,
+}
+
 pub struct Workspace {
     data: PathBuf,
     known: Known,
@@ -550,8 +571,45 @@ impl Workspace {
             if record_file::is_newer(&error) {
                 return Code::ProjectsNewer.into();
             }
-            Fault::said(Code::ProjectsUnreadable, error)
+            // Only what was read can be damaged. Anything else may be over in a moment.
+            let code = match error.kind() {
+                std::io::ErrorKind::InvalidData => Code::ProjectsDamaged,
+                _ => Code::ProjectsUnreadable,
+            };
+            Fault::said(code, error)
         })
+    }
+
+    pub fn damage(&self) -> Result<Option<Damage>, Fault> {
+        let damage = record_file::damage::<Project>(&self.registry())
+            .map_err(|error| Fault::said(Code::ProjectsUnreadable, error))?;
+        Ok(damage.map(|damage| Damage {
+            stamp: damage.stamp,
+            skipped: damage.skipped,
+            backup: damage.backup.map(|backup| Backup {
+                saved: backup
+                    .saved
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |age| age.as_millis() as u64),
+                projects: backup
+                    .entries
+                    .iter()
+                    .map(|project| BackedUp {
+                        name: project.name.clone(),
+                        path: project.path().to_owned(),
+                    })
+                    .collect(),
+            }),
+        }))
+    }
+
+    /// Puts the backup that `stamp` names in the place of the damaged list, and answers where that is
+    /// kept.
+    pub fn restore(&self, stamp: &str) -> Result<PathBuf, Fault> {
+        let _lock = self.lock("projects.lock")?;
+        record_file::restore::<Project>(&self.registry(), stamp)
+            .map_err(|error| Fault::said(Code::Storage, error))?
+            .ok_or(Code::ProjectsChanged.into())
     }
 
     /// Answers with the id the project has on the list.
@@ -1148,11 +1206,11 @@ pub mod tests {
         fs::write(&path, b"{").unwrap();
         assert_eq!(
             workspace.snapshot(false).err().unwrap().code,
-            Code::ProjectsUnreadable
+            Code::ProjectsDamaged
         );
         assert_eq!(
             workspace.confirmed_rooms(&wanted).unwrap_err().code,
-            Code::ProjectsUnreadable
+            Code::ProjectsDamaged
         );
 
         fs::write(path, healthy).unwrap();
@@ -1658,6 +1716,113 @@ pub mod tests {
         for kept in ["projects-damaged-", "projects-backup-"] {
             assert!(published::names(&fixture.data, kept).is_empty());
         }
+    }
+
+    /// Two projects in a list of the public version, which became the backup when it was changed.
+    fn backed_up(fixture: &Fixture) -> (Room, PathBuf) {
+        let first = fixture.register();
+        let second = beside(fixture);
+        let workspace = fixture.workspace();
+        workspace.register(&second).unwrap();
+        let registry = fixture.data.join("projects.json");
+        let list: Vec<published::Project> = published::read(&registry).unwrap();
+        published::store(&registry, &list).unwrap();
+        workspace.unregister(&first.project_id, false).unwrap();
+        assert_eq!(published::backups(&fixture.data, "projects").len(), 1);
+        (first, second)
+    }
+
+    #[test]
+    fn a_damaged_project_list_goes_back_to_its_backup() {
+        let fixture = Fixture::new(true);
+        let (first, second) = backed_up(&fixture);
+        let workspace = fixture.workspace();
+        let registry = fixture.data.join("projects.json");
+        assert!(workspace.damage().unwrap().is_none());
+        fs::write(&registry, b"[damaged").unwrap();
+        // One of the folders is gone by now.
+        fs::remove_dir_all(&second).unwrap();
+
+        let failed = workspace.snapshot(false).err().unwrap();
+        assert_eq!(failed.code, Code::ProjectsDamaged);
+        let shown = workspace.damage().unwrap().unwrap();
+        let backup = shown.backup.unwrap();
+        let projects: Vec<_> = backup.projects.iter().map(|one| &one.path).collect();
+        assert_eq!(projects, [&fixture.repo, &second]);
+        let file = fs::metadata(fixture.data.join("projects-backup-1.json")).unwrap();
+        let saved = file.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+        assert_eq!(u128::from(backup.saved), saved.as_millis());
+        // Looking changes nothing.
+        assert_eq!(fs::read(&registry).unwrap(), b"[damaged");
+        assert!(published::names(&fixture.data, "projects-damaged-").is_empty());
+
+        let kept = workspace.restore(&shown.stamp).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), b"[damaged");
+        assert!(kept.starts_with(&fixture.data));
+        // The same app shows them, the one that is gone with its reason.
+        let listed = workspace.snapshot(false).unwrap();
+        assert_eq!(listed.project_count, 2);
+        assert_eq!(listed.rooms.len(), 1);
+        assert_eq!(listed.rooms[0].id, first.id);
+        let problems = listed.projects.iter().map(|one| &one.problem);
+        let codes: Vec<_> = problems
+            .map(|one| one.as_ref().map(|one| one.code))
+            .collect();
+        assert_eq!(codes, [None, Some(Code::RepositoryMissing)]);
+        assert_eq!(published::backups(&fixture.data, "projects").len(), 1);
+        // A second answer to the same question finds nothing to restore.
+        let again = workspace.restore(&shown.stamp).unwrap_err();
+        assert_eq!(again, Code::ProjectsChanged.into());
+    }
+
+    #[test]
+    fn without_a_backup_a_damaged_project_list_stays() {
+        let fixture = Fixture::new(true);
+        fixture.register();
+        let registry = fixture.data.join("projects.json");
+        fs::write(&registry, b"[damaged").unwrap();
+        let shown = fixture.workspace().damage().unwrap().unwrap();
+        assert!(shown.backup.is_none());
+        let refused = fixture.workspace().restore(&shown.stamp).unwrap_err();
+        assert_eq!(refused, Code::ProjectsChanged.into());
+        assert_eq!(fs::read(&registry).unwrap(), b"[damaged");
+    }
+
+    #[test]
+    fn a_newer_or_unreadable_project_list_is_not_offered_a_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new(true);
+        backed_up(&fixture);
+        let workspace = fixture.workspace();
+        let registry = fixture.data.join("projects.json");
+        let healthy = fs::read(&registry).unwrap();
+        let mut entries: Vec<serde_json::Value> = published::read(&registry).unwrap();
+        entries[0]["format"] = 2.into();
+        let readable = serde_json::to_vec(&entries).unwrap();
+        for newer in [readable.as_slice(), br#"{"format": 2, "projects": {}}"#] {
+            fs::write(&registry, newer).unwrap();
+            assert!(workspace.damage().unwrap().is_none());
+            assert!(workspace.restore("").is_err());
+            assert_eq!(fs::read(&registry).unwrap(), newer);
+        }
+
+        // Also when it was damaged and shown before it could not be read any more.
+        fs::write(&registry, b"[damaged").unwrap();
+        let shown = workspace.damage().unwrap().unwrap().stamp;
+        let mode = |mode| fs::set_permissions(&registry, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let codes = [
+            workspace.snapshot(false).err().unwrap().code,
+            workspace.damage().err().unwrap().code,
+        ];
+        let refused = workspace.restore(&shown);
+        mode(0o600);
+        assert_eq!(codes, [Code::ProjectsUnreadable; 2]);
+        assert!(refused.is_err());
+        assert_eq!(fs::read(&registry).unwrap(), b"[damaged");
+        fs::write(&registry, healthy).unwrap();
+        assert_eq!(workspace.snapshot(false).unwrap().project_count, 1);
+        assert!(published::names(&fixture.data, "projects-damaged-").is_empty());
     }
 
     #[test]

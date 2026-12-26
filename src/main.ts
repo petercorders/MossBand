@@ -12,17 +12,18 @@ import { AttentionList } from "./attention";
 import { watchDisplay } from "./display";
 import { onLanguage } from "./language";
 import {
-  branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState,
+  branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState, type Damage,
   type RecoveryHistory, type Snapshot,
 } from "./model";
 import { workSlot } from "./commons";
-import { keepFocus } from "./focus";
+import { keepFocus, usable } from "./focus";
 import "./information";
 import { Lowered } from "./lowered";
 import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
 import { openModal } from "./modal";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
+import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
 import { parseReservations, reserveSeats } from "./seats";
 import type { SignBox } from "./signs";
@@ -50,6 +51,7 @@ const empty = element("empty");
 const register = element<HTMLButtonElement>("register");
 const projectsButton = element<HTMLButtonElement>("projects");
 const noticeProjects = element<HTMLButtonElement>("notice-projects");
+const noticeRestore = element<HTMLButtonElement>("notice-restore");
 const noticeDrafts = element<HTMLButtonElement>("notice-drafts");
 const noticeRecovery = element<HTMLButtonElement>("notice-recovery");
 const bubble = element("robot-bubble");
@@ -92,6 +94,7 @@ let sectionsById = new Map<string, Section>();
 let snapshot: Snapshot | undefined;
 let recovery: RecoveryHistory = { entries: [] };
 let draftWaiting = false;
+let damage: Damage | undefined;
 let reservations = parseReservations(readSeats());
 let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
@@ -617,11 +620,16 @@ function renderLegend() {
   }));
 }
 
+function damageWithoutBackup({ skipped }: Damage): Said {
+  return () => skipped ? t.restoreUnusable(skipped) : t.restoreNone;
+}
+
 // The same lines in another language are no news.
 function renderNotice(news = true) {
   const recoveryAlerts = recovery.entries.filter(({ changed, interrupted, remove }) => changed || interrupted || remove);
   const lines: Said[] = [
-    ...(problem ? [problem] : []), ...(eventMessage ? [eventMessage] : []),
+    ...(problem ? [problem] : []), ...(damage ? [damage.backup ? () => t.restoreOffered : damageWithoutBackup(damage)] : []),
+    ...(eventMessage ? [eventMessage] : []),
     ...(snapshot?.warnings ?? []).map((warning) => () => warningText(warning)),
     ...recoveryAlerts
       .map(({ original, path, interrupted, removed }) => () => !original ? t.editorRecoveryUnknown
@@ -638,10 +646,14 @@ function renderNotice(news = true) {
   const fresh = lines.filter((line) => !known.includes(`\n${line()}\n`));
   setText(text, lines.map((line) => line()).join("\n"));
   if (news && fresh.length) announcer.say(() => fresh.map((line) => line()).join(" "));
+  // Before they are hidden, which takes the focus at once.
   const focused = document.activeElement === noticeProjects;
+  const offered = document.activeElement === noticeRestore;
   noticeProjects.hidden = !snapshot?.projects.some(({ problem }) => problem);
+  noticeRestore.hidden = !damage?.backup;
   noticeDrafts.hidden = !draftWaiting;
   noticeRecovery.hidden = !recovery.entries.length || (workspaceState !== "failed" && !recoveryAlerts.length && !recovery.fault);
+  if (offered && noticeRestore.hidden) focusProjects();
   if (noticeDrafts.hidden && document.activeElement === noticeDrafts) focusProjects();
   if (noticeRecovery.hidden && document.activeElement === noticeRecovery) focusProjects();
   if (focused && (notice.hidden || noticeProjects.hidden)) focusProjects();
@@ -891,7 +903,8 @@ async function refreshWorkspace() {
         recovery = { entries: data.recoveries ?? [], fault: data.recoveryFault };
         draftWaiting = !!data.draftNotice;
         editor?.showRecoveries(recovery.entries, recovery.fault);
-        problem = undefined;
+        problem = damage = undefined;
+        restore.show();
         terminal.verify(data.rooms, new Set(data.projects.map(({ id }) => id)),
           data.retainedMissingSessions && new Set(data.retainedMissingSessions));
         editor?.verify(new Set(data.rooms.map((room) => room.id)));
@@ -900,16 +913,19 @@ async function refreshWorkspace() {
         renderSnapshot(data);
       } catch (error) {
         if (queuedRefresh) continue;
-        // "No answer" already says to refresh, and refreshing does not make this version newer.
-        problem = () => isFault(error) && !["noAnswer", "projectsNewer"].includes(error.code) ? `${errorText(error)} ${t.tryRefresh}` : errorText(error);
+        // "No answer" already says to refresh, and refreshing neither makes this version newer nor mends a file.
+        problem = () => isFault(error) && !["noAnswer", "projectsNewer", "projectsDamaged"].includes(error.code) ? `${errorText(error)} ${t.tryRefresh}` : errorText(error);
         workspaceState = "failed";
         renderConnection();
         if (!snapshot) renderWithoutSnapshot();
-        const [drafts, saved] = await Promise.allSettled([
+        const [drafts, saved, damaged] = await Promise.allSettled([
           invoke<{ entries: unknown[]; unreadable: boolean; discardIncomplete?: boolean }>("editor_draft", { action: { kind: "list" } }),
           invoke<RecoveryHistory>("editor_recovery"),
+          isFault(error) && error.code === "projectsDamaged" ? invoke<Damage | null>("projects_damage") : undefined,
         ]);
         if (queuedRefresh) continue;
+        damage = damaged.status === "fulfilled" && damaged.value || undefined;
+        restore.show(damage);
         draftWaiting = drafts.status === "rejected" || !!(drafts.value.entries.length || drafts.value.unreadable || drafts.value.discardIncomplete);
         recovery = saved.status === "fulfilled" ? saved.value : { ...recovery, fault: { code: "recoveryUnavailable" } };
         editor?.showRecoveries(recovery.entries, recovery.fault);
@@ -1044,6 +1060,27 @@ for (const button of [projectsButton, noticeProjects]) {
     projects.open();
   });
 }
+const restore = new RestoreQuestion(update, (kept) => {
+  // An answer about the damaged list may still be on its way, and the next one asks Git.
+  problem = damage = undefined;
+  restore.show();
+  fresh = true;
+  eventMessage = () => t.restored(kept);
+  renderNotice();
+}, () => {
+  // Closing gave the focus back already, unless the button that asked is gone.
+  const active = document.activeElement as HTMLElement;
+  if (active !== document.body && usable(active)) return;
+  if (noticeRestore.offsetParent) noticeRestore.focus({ preventScroll: true });
+  // Not a button: a key that is pressed once more must not do anything else.
+  else if (!gridFallback) map.focus({ preventScroll: true });
+  else focusProjects();
+});
+noticeRestore.addEventListener("click", () => {
+  // Where the focus returns to. WebKit does not focus a button that is clicked.
+  noticeRestore.focus({ preventScroll: true });
+  restore.open();
+});
 const setup = new SetupCard(() => void registerProject(element<HTMLButtonElement>("setup-register")));
 
 function goToRoom(index: number, reveal = false) {

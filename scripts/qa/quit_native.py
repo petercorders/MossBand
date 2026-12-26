@@ -1,6 +1,6 @@
 """Checks on a real macOS build that quitting never ends a session or drops an edit unasked, that a page
-that loads again finds its session, that taking a project off the list leaves its files alone, that
-another language, chosen in the menu bar, changes nothing but the words, and that a second start of the
+that loads again finds its session, that taking a project off the list leaves its files alone, that a
+damaged list goes back to its backup, that the list of waiting residents closes on Tab, that another language, chosen in the menu bar, changes nothing but the words, and that a second start of the
 app shows the window of the first one instead of its own.
 
   python3 scripts/qa/quit_native.py <Mossband.app built with background-window.patch> <new empty folder> [scenario ...]
@@ -21,16 +21,21 @@ shutil.copy(here / "codex", tools / "codex")
 for args in (["init", "-q", "-b", "main"], ["add", "."],
              ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", "commit", "-qm", "Fixture"]):
     subprocess.run(["git", "-C", str(repo), *args], check=True)
-git_dir = repo / ".git"
-seconds, nanos = subprocess.check_output(["stat", "-f", "%FB", str(git_dir)], text=True).strip().split(".")
-info = git_dir.stat()
+
+
+def entry(repo):
+    """A project as the versions before formats had numbers wrote it."""
+    git_dir = repo / ".git"
+    seconds, nanos = subprocess.check_output(["stat", "-f", "%FB", str(git_dir)], text=True).strip().split(".")
+    info = git_dir.stat()
+    return {"id": hashlib.sha256(str(git_dir).encode()).hexdigest(), "name": repo.name, "git_dir": str(git_dir),
+            "identity": {"device": info.st_dev, "inode": info.st_ino, "created": int(seconds) * 10**9 + int(nanos)},
+            "separate_primary": None}
+
+
 data = home / "Library/Application Support/local.agentoffice.qa"
 data.mkdir(parents=True)
-(data / "projects.json").write_text(json.dumps([{
-    "id": hashlib.sha256(str(git_dir).encode()).hexdigest(), "name": "이끼", "git_dir": str(git_dir),
-    "identity": {"device": info.st_dev, "inode": info.st_ino, "created": int(seconds) * 10**9 + int(nanos)},
-    "separate_primary": None,
-}]))
+(data / "projects.json").write_text(json.dumps([entry(repo)]))
 running = None
 FOLLOWS = ("    *Follow macOS", "    *macOS 언어 따르기")
 
@@ -96,6 +101,12 @@ def click(*words, last=False):
     except RuntimeError:
         if not last:
             raise
+
+
+def check_backup():
+    """The tool clicks no button whose name ends in an ellipsis: it may bring the app to the front."""
+    wait_for("백업 확인")
+    (home / "open-restore").touch()
 
 
 def dock_quit():
@@ -515,6 +526,93 @@ def on_disk():
             for path in [repo, *repo.rglob("*")]}
 
 
+def damaged_list():
+    """A list that broke while the app was closed, and again while it is open: it is told, nothing is
+    replaced unasked, and the backup comes back without another start."""
+    registry = data / "projects.json"
+    kept = lambda: sorted(path.read_bytes() for path in data.glob("projects-damaged-*/projects.json"))
+    second = root / "고사리"
+    shutil.copytree(repo, second)
+    both = json.dumps([entry(repo), entry(second)]).encode()
+    registry.write_bytes(both)
+    launch()
+    # The first change of a list without a format makes the backup.
+    click("button", "프로젝트 관리")
+    click("button", "고사리 등록 해제")
+    wait_for("Mossband 목록에서만 뺍니다")
+    click("button 등록 해제")
+    wait_for("고사리 등록을 해제했습니다")
+    dock_quit()
+    assert exited()
+    assert (data / "projects-backup-1.json").read_bytes() == both
+    shutil.rmtree(second)
+    registry.write_bytes(b"[damaged")
+
+    launch(first="백업 확인")
+    wait_for("projects.json이 손상되어", "백업한 목록으로 되돌릴 수 있습니다")
+    call("get-app-state", shot="damaged-notice")
+    check_backup()
+    wait_for("백업한 목록으로 되돌릴까요?", "프로젝트 2개", str(repo), str(second))
+    call("get-app-state", shot="damaged-question")
+    # Enter on what has the focus gives up.
+    call("press-key", "--key", "Return")
+    wait_for("백업 확인", gone=("백업한 목록으로 되돌릴까요?",))
+    assert registry.read_bytes() == b"[damaged" and not kept()
+    # The focus is back on the button, so the keyboard alone goes on.
+    call("press-key", "--key", "Return")
+    wait_for("백업한 목록으로 되돌릴까요?")
+    call("hotkey", "--key", "Shift+Tab")
+    call("press-key", "--key", "Return")
+    wait_for("손상된 원본을 보관한 곳", "이끼,", "저장소가 등록한 경로에 없습니다", gone=("백업 확인",))
+    call("get-app-state", shot="damaged-restored")
+    assert kept() == [b"[damaged"], kept()
+    restored = json.loads(registry.read_text())
+    assert [(one["name"], one["format"]) for one in restored] == [("이끼", 1), ("고사리", 1)], restored
+    assert (data / "projects-backup-1.json").read_bytes() == both
+    dock_quit()
+    assert exited()
+    launch(first="이끼,")
+    wait_for("저장소가 등록한 경로에 없습니다", gone=("백업 확인", "손상된 원본"))
+    call("get-app-state", shot="damaged-again")
+
+    # Not damage: it cannot be read for a moment.
+    healthy = registry.read_bytes()
+    registry.chmod(0)
+    wait_for("지금은 projects.json을 읽을 수 없습니다", gone=("백업 확인",))
+    registry.chmod(0o600)
+    wait_for(gone=("지금은 projects.json을 읽을 수 없습니다",))
+    # The question is open while somebody mends the file.
+    registry.write_bytes(b"")
+    check_backup()
+    wait_for("백업한 목록으로 되돌릴까요?")
+    registry.write_bytes(healthy)
+    click("button 되돌리기")
+    wait_for("그사이 projects.json이나 백업이 바뀌어")
+    assert registry.read_bytes() == healthy and kept() == [b"[damaged"]
+    click("button", "취소")
+    wait_for("이끼,", gone=("백업 확인",))
+    registry.write_text(json.dumps([entry(repo)]))
+
+
+def callers_close_on_tab():
+    """The list of waiting residents stays open on its own rows and closes when Tab leaves it."""
+    launch()
+    start_session()
+    tree = wait_for("터미널 입력")
+    call("type-text", "--element-index", element(tree, "터미널 입력"), "--text", "ask permission")
+    call("press-key", "--key", "Return")
+    click("button", "세션 패널 닫기")
+    click("button", "확인 필요 1")
+    wait_for("승인을 기다리는 중")
+    call("press-key", "--key", "Tab")
+    time.sleep(.5)
+    wait_for("승인을 기다리는 중")
+    call("get-app-state", shot="callers-open")
+    call("press-key", "--key", "Tab")
+    wait_for("확인 필요 1", gone=("승인을 기다리는 중",))
+    call("get-app-state", shot="callers-closed")
+
+
 def unregister():
     """Last: the project is off the list afterwards."""
     launch()
@@ -554,7 +652,7 @@ def unregister():
 failed = 0
 every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, language, second_start,
                                           starts_together, start_after_kill, start_while_quitting,
-                                          stuck_first, unregister)}
+                                          stuck_first, damaged_list, callers_close_on_tab, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
         scenario()

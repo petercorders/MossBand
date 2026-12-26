@@ -10,6 +10,8 @@ fn main() {
             "office_snapshot",
             "project_register",
             "project_unregister",
+            "projects_damage",
+            "projects_restore",
             "readiness",
             "worktree_create",
             "worktree_start",

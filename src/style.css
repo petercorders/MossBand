@@ -704,7 +704,7 @@ kbd {
   #terminal-output { margin-bottom: 8px; }
 }
 
-#register, #projects, #notice-projects, #add-desk, #create-dialog button, #quit-dialog button, .projects-dialog button, .setup button {
+#register, #projects, #notice-projects, #notice-restore, #add-desk, #create-dialog button, #quit-dialog button, .projects-dialog button, .setup button {
   min-height: 34px;
   padding: 0 12px;
   border: 1px solid #cbd0c2;
@@ -713,12 +713,12 @@ kbd {
   color: #314d3c;
   font-weight: 650;
 }
-#register:hover:not(:disabled), #projects:hover, #notice-projects:hover, .projects-dialog button:hover:not(:disabled), #add-desk:hover:not(:disabled), #create-dialog button:hover:not(:disabled), #quit-dialog button:hover:not(:disabled), .setup button:hover:not(:disabled) { background: #e7ebde; }
-#register, #projects, #notice-projects, #add-desk, .projects-dialog button { flex: none; white-space: nowrap; }
+#register:hover:not(:disabled), #projects:hover, #notice-projects:hover, #notice-restore:hover, .projects-dialog button:hover:not(:disabled), #add-desk:hover:not(:disabled), #create-dialog button:hover:not(:disabled), #quit-dialog button:hover:not(:disabled), .setup button:hover:not(:disabled) { background: #e7ebde; }
+#register, #projects, #notice-projects, #notice-restore, #add-desk, .projects-dialog button { flex: none; white-space: nowrap; }
 #add-desk:disabled { opacity: .55; }
 .notice { display: flex; align-items: center; gap: 12px; max-height: 28%; overflow: auto; }
 .notice p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
-#notice-projects { min-height: 28px; }
+#notice-projects, #notice-restore { min-height: 28px; }
 .terminal-screen { height: 100%; }
 #create-dialog, #quit-dialog, .projects-dialog {
   width: min(420px, calc(100vw - 48px));
@@ -749,10 +749,11 @@ kbd {
 #quit-dialog #quit-stay { border-color: var(--green); background: var(--green); color: #fffdf4; }
 #quit-dialog #quit-stay:hover { background: #35634d; }
 #projects-dialog { width: min(620px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); grid-template-rows: auto minmax(0, 1fr) auto; }
-#projects-list { display: grid; gap: 8px; margin: 0; padding: 4px; overflow-y: auto; list-style: none; }
-#projects-list li { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid #cbd0c2; border-radius: 8px; }
+:is(#projects-list, #restore-list) { display: grid; gap: 8px; margin: 0; padding: 4px; overflow-y: auto; list-style: none; }
+:is(#projects-list, #restore-list) li { padding: 9px 11px; border: 1px solid #cbd0c2; border-radius: 8px; }
+#projects-list li { display: flex; align-items: center; gap: 8px; }
 #projects-list li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 0.875rem; }
-#projects-list .project-path { color: var(--muted); font-size: 0.75rem; }
+:is(#projects-list, #restore-list) .project-path { color: var(--muted); font-size: 0.75rem; }
 #projects-list .project-problem { color: #854431; font-size: 0.75rem; }
 #projects-dialog #projects-status { flex: 1; min-width: 0; align-self: center; }
 #unregister-dialog p { white-space: pre-line; line-height: 1.5; }
@@ -760,6 +761,15 @@ kbd {
 #unregister-dialog #unregister-agree { border-color: #a5614b; color: #854431; }
 #unregister-dialog #unregister-stay { border-color: var(--green); background: var(--green); color: #fffdf4; }
 #unregister-dialog #unregister-stay:hover { background: #35634d; }
+#restore-dialog { width: min(560px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); }
+#restore-dialog[open] { display: flex; flex-direction: column; }
+#restore-dialog p { line-height: 1.5; }
+#restore-dialog #restore-saved { font-weight: 650; }
+/* The list gives way first, and the whole dialog scrolls when even that is not enough. */
+#restore-dialog > * { flex: none; }
+#restore-dialog #restore-list { flex: 0 1 auto; min-height: 84px; overflow-wrap: anywhere; font-size: 0.875rem; }
+#restore-status:empty { display: none; }
+#restore-dialog #restore-agree { border-color: var(--green); color: var(--green); }
 @media (max-height: 640px) {
   #waiting-list { padding-block: 4px; scrollbar-width: none; }
 }

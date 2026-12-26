@@ -11,6 +11,8 @@ pub enum Code {
     System,
     Storage,
     ProjectsUnreadable,
+    ProjectsDamaged,
+    ProjectsChanged,
     ProjectsNewer,
     NotificationsNewer,
     // Projects and worktrees.

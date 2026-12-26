@@ -12,6 +12,8 @@
     "allow-office-snapshot",
     "allow-project-register",
     "allow-project-unregister",
+    "allow-projects-damage",
+    "allow-projects-restore",
     "allow-readiness",
     "allow-worktree-create",
     "allow-worktree-start",

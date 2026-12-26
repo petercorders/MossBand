@@ -1,6 +1,6 @@
 // The forest changes by itself: worktrees leave, signs scroll away and buttons turn off. When that
 // takes the control in focus, the page would drop the focus and the next Tab start from the top.
-function usable(element: HTMLElement) {
+export function usable(element: HTMLElement) {
   return element.isConnected && element.getClientRects().length > 0 && !element.matches(":disabled");
 }
 

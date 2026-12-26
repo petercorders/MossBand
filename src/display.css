@@ -94,7 +94,7 @@
     --muted: #364b3e;
   }
   :focus-visible { outline-color: #075134; }
-  :is(#register, #projects, #large-text, #add-desk, #notice-projects, .icon-button, .room-picker, .setup button,
+  :is(#register, #projects, #large-text, #add-desk, #notice-projects, #notice-restore, .icon-button, .room-picker, .setup button,
       #create-form input, #search-query, #editor-filter, .projects-dialog button, #create-dialog button, #quit-dialog button) {
     border-color: #4d6053;
   }

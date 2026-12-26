@@ -44,7 +44,8 @@ export function alone(scenario) {
 // `first` opens a forest with no project yet, as on the first run. `sessions` were there before the page.
 // The window speaks Korean unless `locale` says otherwise, and `names` are what its worktrees are called.
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
-export async function open({ first, sessions, slow, states, seats, storageLost, names = korean, project = "숲", reduceTransparency = false,
+// `damage` is what `projects_damage` says about a list that was damaged before the start.
+export async function open({ first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false,
   forestTime, forestSeed, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
@@ -58,7 +59,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     }, forestSeed);
   }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost]) => {
+  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]) => {
     Object.defineProperty(navigator, "platform", { value: "MacIntel" });
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const fake = window.fake = {
@@ -91,6 +92,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         path: "readme.txt", text: "draft kept on disk", revision: "r1", base: "0", expired: false };
       fake.recoveries = [{ original: "/x/0/readme.txt", path: "/app/recovery/previous", changed: true }];
     }
+    fake.damages = 0;
+    fake.restores = [];
+    fake.restoreErrors = [];
+    window.damageList = (damage) => { fake.damage = damage; fake.lost = damage && { code: "projectsDamaged", detail: "EOF while parsing" }; };
+    if (damage) damageList(damage);
     // Holds the next answers of one command for one worktree until it is released.
     window.gate = (name) => { fake.held[name] = new Promise((ok) => { fake.release[name] = () => { delete fake.held[name]; ok(); }; }); };
     if (slow) gate("first");
@@ -203,6 +209,21 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (args.projectId === "p0") fake.projects = 0;
           else fake.more = fake.more.filter(({ id }) => id !== args.projectId);
           return null;
+        }
+        // Like workspace.rs: only what was shown is restored, and a list that can be read has no damage.
+        if (cmd === "projects_damage") {
+          fake.damages++;
+          const answer = structuredClone(fake.damage ?? null);
+          await fake.held["damage"];
+          return answer;
+        }
+        if (cmd === "projects_restore") {
+          fake.restores.push(args.stamp);
+          await fake.held["restore"];
+          if (fake.restoreErrors.length) throw fake.restoreErrors.shift();
+          if (!fake.damage?.backup || fake.damage.stamp !== args.stamp) throw { code: "projectsChanged" };
+          damageList(null);
+          return "/app/projects-damaged-x/projects.json";
         }
         if (cmd === "editor_list") return fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
         const version = (id = args.worktreeId) => fake.versions[id] ?? "1";
@@ -439,9 +460,9 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         return null;
       },
     };
-  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost]);
+  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]);
   await page.goto(url);
-  const ready = storageLost ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
+  const ready = storageLost || damage ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });
   await page.evaluate(() => { fake.found = true; });
