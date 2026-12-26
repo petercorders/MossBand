@@ -37,10 +37,14 @@ export DATA="$out/data"
 export VISIT=0
 for version in public this public this public this; do
   step $version visit
+  [ $version = this ] || cp "$DATA/projects.json" "$out/public.json"
   VISIT=$((VISIT + 1))
 done
 ls "$DATA"
 unset VISIT
+# The last list of this version is there twice, and its copies stay few.
+[ "$(ls "$DATA" | grep -c '^projects-saved-')" -le 3 ]
+cmp "$DATA/projects.json" "$(ls "$DATA"/projects-saved-*.json | tail -1)"
 
 # A small volume with the list of the public version on it.
 disk="$out/disk"
@@ -48,7 +52,7 @@ hdiutil create -quiet -size 4m -fs HFS+ -volname mossband-records "$disk.dmg"
 trap 'hdiutil detach -quiet -force "$disk" 2>/dev/null || true' EXIT
 hdiutil attach -quiet -nobrowse -mountpoint "$disk" "$disk.dmg"
 mkdir "$disk/data"
-cp "$DATA/projects-backup-1.json" "$disk/data/projects.json"
+cp "$out/public.json" "$disk/data/projects.json"
 : > "$disk/data/projects.lock"
 export DATA="$disk/data"
 dd if=/dev/zero of="$disk/filler" bs=1k 2>/dev/null || true

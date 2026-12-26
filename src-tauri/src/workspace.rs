@@ -612,6 +612,20 @@ impl Workspace {
             .ok_or(Code::ProjectsChanged.into())
     }
 
+    /// For a list that has no backup yet: an earlier version saved it, or the app was killed between
+    /// the list and its backup. It only reads the list.
+    pub fn back_up(&self) {
+        if let Ok(_lock) = self.lock("projects.lock") {
+            self.keep();
+        }
+    }
+
+    /// The list is saved by now, and that is what the caller reports. Without this backup the ones
+    /// before it are still there, and the next save or start of the app makes up for it.
+    fn keep(&self) {
+        let _ = record_file::keep::<Project>(&self.registry());
+    }
+
     /// Answers with the id the project has on the list.
     pub fn register(&self, selected: &Path) -> Result<String, Fault> {
         let (selected, _) = directory(selected)?;
@@ -697,7 +711,9 @@ impl Workspace {
 
     fn store(&self, projects: Vec<Project>) -> Result<(), Fault> {
         record_file::store(&self.registry(), &projects)
-            .map_err(|error| not_changed(Code::Storage, error))
+            .map_err(|error| not_changed(Code::Storage, error))?;
+        self.keep();
+        Ok(())
     }
 
     fn lock(&self, name: &str) -> Result<File, Fault> {
@@ -1713,12 +1729,117 @@ pub mod tests {
         let said = serde_json::to_value(&listed.warnings).unwrap();
         assert_eq!(said[0]["fault"]["code"], "projectsNewer");
         assert!(workspace.resolve(&room.id).is_ok());
+        workspace.back_up();
+        assert_eq!(saved(&fixture).len(), 1);
         for kept in ["projects-damaged-", "projects-backup-"] {
             assert!(published::names(&fixture.data, kept).is_empty());
         }
     }
 
-    /// Two projects in a list of the public version, which became the backup when it was changed.
+    /// The lists of projects kept for a restore by name, with what is in them.
+    fn saved(fixture: &Fixture) -> Vec<(String, Vec<u8>)> {
+        let mut names = published::names(&fixture.data, "projects-saved-");
+        names.sort();
+        let read = |name: String| (name.clone(), fs::read(fixture.data.join(name)).unwrap());
+        names.into_iter().map(read).collect()
+    }
+
+    /// Damages the list where it is, and answers with the names that come back.
+    fn damaged_and_restored(fixture: &Fixture) -> Vec<String> {
+        let workspace = fixture.workspace();
+        let registry = fixture.data.join("projects.json");
+        fs::write(&registry, b"[damaged").unwrap();
+        let shown = workspace.damage().unwrap().unwrap();
+        let kept = workspace.restore(&shown.stamp).unwrap();
+        assert_eq!(fs::read(kept).unwrap(), b"[damaged");
+        let shown = shown.backup.unwrap().projects.into_iter();
+        let names: Vec<_> = shown.map(|one| one.name).collect();
+        let listed = workspace.snapshot(true).unwrap().projects.into_iter();
+        assert_eq!(listed.map(|one| one.name).collect::<Vec<_>>(), names);
+        names
+    }
+
+    #[test]
+    fn a_damaged_list_goes_back_to_the_last_one_that_was_saved() {
+        let fixture = Fixture::new(true);
+        let workspace = fixture.workspace();
+        let first = label(&fixture.repo);
+        // The first project of a new user, in a list that never had another format.
+        let room = fixture.register();
+        assert_eq!(damaged_and_restored(&fixture), [first.as_str()]);
+        let second = beside(&fixture);
+        workspace.register(&second).unwrap();
+        assert_eq!(damaged_and_restored(&fixture), [first, label(&second)]);
+        workspace.unregister(&room.project_id, false).unwrap();
+        assert_eq!(damaged_and_restored(&fixture), [label(&second)]);
+        // Each list once: neither the restore nor another registration of the same project adds one.
+        workspace.register(&second).unwrap();
+        assert_eq!(saved(&fixture).len(), 3);
+        assert!(published::backups(&fixture.data, "projects").is_empty());
+    }
+
+    #[test]
+    fn a_list_without_a_backup_gets_one_when_the_app_starts() {
+        let fixture = Fixture::new(true);
+        let workspace = fixture.workspace();
+        // There may be no list at all.
+        workspace.back_up();
+        fixture.register();
+        let registry = fixture.data.join("projects.json");
+        // As the version before this one left it, a while ago.
+        fs::remove_file(fixture.data.join("projects-saved-1.json")).unwrap();
+        let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let file = fs::File::open(&registry).unwrap();
+        file.set_modified(time).unwrap();
+        let list = fs::read(&registry).unwrap();
+
+        for _ in 0..2 {
+            workspace.back_up();
+            assert_eq!(
+                saved(&fixture),
+                [("projects-saved-1.json".to_owned(), list.clone())]
+            );
+            assert_eq!(fs::read(&registry).unwrap(), list);
+            // From when the list was saved, and not from when it was copied.
+            let copy = fs::metadata(fixture.data.join("projects-saved-1.json")).unwrap();
+            assert_eq!(copy.modified().unwrap(), time);
+        }
+        fs::write(&registry, b"[damaged").unwrap();
+        let shown = workspace.damage().unwrap().unwrap().backup.unwrap();
+        assert_eq!(shown.saved, 1_700_000_000_000);
+        // Starting with a damaged list leaves everything to the user.
+        workspace.back_up();
+        assert_eq!(saved(&fixture).len(), 1);
+        assert_eq!(fs::read(&registry).unwrap(), b"[damaged");
+    }
+
+    #[test]
+    fn a_failed_backup_does_not_make_a_saved_list_a_failure() {
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let second = beside(&fixture);
+        let workspace = fixture.workspace();
+        // No number is left after this one.
+        let last = fixture
+            .data
+            .join(format!("projects-saved-{}.json", u64::MAX));
+        fs::write(&last, "[]").unwrap();
+        let before = saved(&fixture);
+        let id = workspace.register(&second).unwrap();
+        assert_eq!(workspace.snapshot(true).unwrap().project_count, 2);
+        workspace.unregister(&room.project_id, false).unwrap();
+        let listed = workspace.snapshot(true).unwrap().projects;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, id);
+        assert_eq!(saved(&fixture), before);
+        // The next start makes up for it.
+        fs::remove_file(last).unwrap();
+        workspace.back_up();
+        assert_eq!(damaged_and_restored(&fixture), [label(&second)]);
+    }
+
+    /// Two projects in a list of the public version, which became a backup when it was changed. The
+    /// version before this one made no other.
     fn backed_up(fixture: &Fixture) -> (Room, PathBuf) {
         let first = fixture.register();
         let second = beside(fixture);
@@ -1729,6 +1850,9 @@ pub mod tests {
         published::store(&registry, &list).unwrap();
         workspace.unregister(&first.project_id, false).unwrap();
         assert_eq!(published::backups(&fixture.data, "projects").len(), 1);
+        for (name, _) in saved(fixture) {
+            fs::remove_file(fixture.data.join(name)).unwrap();
+        }
         (first, second)
     }
 
@@ -1779,6 +1903,7 @@ pub mod tests {
     fn without_a_backup_a_damaged_project_list_stays() {
         let fixture = Fixture::new(true);
         fixture.register();
+        fs::remove_file(fixture.data.join("projects-saved-1.json")).unwrap();
         let registry = fixture.data.join("projects.json");
         fs::write(&registry, b"[damaged").unwrap();
         let shown = fixture.workspace().damage().unwrap().unwrap();

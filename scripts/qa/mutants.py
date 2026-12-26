@@ -23,7 +23,7 @@ rows = [row for row in rows if row[0] in checks]
 rust = {"rust": [], "nudge-rust": ["nudge::tests"],
         "locks": ["starts_a_process", "a_read_misses"],
         "crash": ["a_killed_app", "goes_on_only_in_the_folder"],
-        "records": ["record_file::", "public_version", "newer", "damaged", "change_of_format", "cannot_be_written", "unsaved_hook"]}
+        "records": ["record_file::", "public_version", "newer", "damaged", "change_of_format", "backup", "cannot_be_written", "unsaved_hook"]}
 
 
 def test(check, folder):

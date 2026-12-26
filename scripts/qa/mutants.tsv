@@ -523,17 +523,31 @@ records	src-tauri/src/record_file.rs	        Err(error) if error.kind() == io::E
 records	src-tauri/src/record_file.rs	.filter(|damage| damage.stamp == stamp)	.filter(|_| !stamp.is_empty())	보여 준 뒤에 바뀐 목록이나 백업으로 되돌림
 records	src-tauri/src/record_file.rs	    hash.update(Sha256::digest(&bytes));\n		그사이 다르게 손상된 파일을 같은 것으로 봄
 records	src-tauri/src/record_file.rs	            hash.update(Sha256::digest(bytes));\n	            let _ = bytes;\n	그사이 바뀐 백업을 같은 것으로 봄
-records	src-tauri/src/record_file.rs	            hash.update(number.to_le_bytes());\n            hash.update(Sha256::digest(bytes));\n	            let _ = bytes;\n	더 최근 백업이 생겨도 같은 것으로 봄
+records	src-tauri/src/record_file.rs	            hash.update(path.as_os_str().as_bytes());\n            hash.update(Sha256::digest(bytes));\n	            let _ = bytes;\n	더 최근 백업이 생겨도 같은 것으로 봄
 records	src-tauri/src/record_file.rs	 || inode(path) != inode(kept) {	 || inode(kept).is_none() {	보관하는 사이 다른 프로그램이 바꿔 놓은 목록을 덮어씀
 records	src-tauri/src/record_file.rs	    if load(kept)?.as_deref() != Some(judged) || 	    let _ = judged; if 	보관하는 사이 제자리에서 고친 목록을 덮어씀
-records	src-tauri/src/record_file.rs	backups(data, path)?.into_iter().rev()	backups(data, path)?.into_iter()	가장 오래된 백업을 권함
-records	src-tauri/src/record_file.rs	record.newer() || record.content.is_empty()	record.newer()	빈 백업으로 목록을 비움
-records	src-tauri/src/record_file.rs	record.newer() || record.content.is_empty()	record.content.is_empty()	더 새로운 형식의 백업을 이 형식으로 씀
+records	src-tauri/src/record_file.rs	latest_first(data, path)?	latest_first(data, path)?.into_iter().rev()	가장 오래된 백업을 권함
+records	src-tauri/src/record_file.rs	    let record = parse::<Vec<T>>(&bytes).ok()?;\n    if record.newer() || record.content.is_empty()	    let record = parse::<Vec<T>>(&bytes).ok()?;\n    if record.newer()	빈 백업으로 목록을 비움
+records	src-tauri/src/record_file.rs	    let record = parse::<Vec<T>>(&bytes).ok()?;\n    if record.newer() || record.content.is_empty()	    let record = parse::<Vec<T>>(&bytes).ok()?;\n    if record.content.is_empty()	더 새로운 형식의 백업을 이 형식으로 씀
 records	src-tauri/src/record_file.rs	        damage.skipped += 1;\n	        break;\n	최신 백업이 손상되면 그다음을 찾지 않음
 records	src-tauri/src/record_file.rs	    file.persist(path)?;\n    // The list is back.	    fs::remove_file(path)?;\n    fs::write(path, fs::read(file.path())?)?;\n    // The list is back.	되돌리다 꺼지면 목록이 잘림
 records	src-tauri/src/record_file.rs	        return Err(io::Error::other("record is not a regular file"));	        return Err(invalid("record is not a regular file"));	읽지 못한 것을 손상으로 봄
 records	src-tauri/src/workspace.rs	                std::io::ErrorKind::InvalidData => Code::ProjectsDamaged,	                _ if true => Code::ProjectsDamaged,	잠깐 읽지 못한 목록을 손상됐다고 함
 records	src-tauri/src/workspace.rs	.ok_or(Code::ProjectsChanged.into())	.ok_or(Code::Storage.into())	바뀌어서 되돌리지 않은 까닭을 숨김
+records	src-tauri/src/workspace.rs	        self.keep();\n        Ok(())	        Ok(())	저장한 목록의 사본을 남기지 않음
+records	src-tauri/src/workspace.rs	        self.keep();\n        Ok(())	        record_file::keep::<Project>(&self.registry()).map_err(|error| not_changed(Code::Storage, error))	사본을 남기지 못하면 저장에 실패했다고 함
+records	src-tauri/src/workspace.rs	        if let Ok(_lock) = self.lock("projects.lock") {\n            self.keep();	        if let Ok(_lock) = self.lock("projects.lock") {\n	앱을 켤 때 빠진 사본을 만들지 않음
+records	src-tauri/src/record_file.rs	    file.persist_noclobber(backup_path(data, path, SAVED, new)?)?;	    fs::hard_link(path, backup_path(data, path, SAVED, new)?)?;	사본이 목록과 같은 파일이라 함께 손상됨
+records	src-tauri/src/record_file.rs	const SAVED: &str = "saved";	const SAVED: &str = "backup";	평소 백업이 형식을 바꾸기 전 백업을 밀어냄
+records	src-tauri/src/record_file.rs	    if record.newer() || record.content.is_empty() {\n        return Ok(());	    if record.content.is_empty() {\n        return Ok(());	더 새로운 형식의 목록을 이 형식의 사본으로 남김
+records	src-tauri/src/record_file.rs	    if record.newer() || record.content.is_empty() {\n        return Ok(());	    if record.newer() {\n        return Ok(());	빈 목록이 사본을 밀어냄
+records	src-tauri/src/record_file.rs	    let record = read::<Vec<T>>(path)?;\n    if record.newer() || record.content.is_empty() {	    let record = Record { content: read_for_update::<Vec<T>>(path)?, format: None };\n    if record.newer() {	손상된 목록이 사본을 밀어냄
+records	src-tauri/src/record_file.rs	        if load(&last).ok().flatten() == Some(encoded(&record.content)?) {	        if load(&last).is_err() {	같은 목록의 사본을 또 만듦
+records	src-tauri/src/record_file.rs	    file.as_file().set_modified(saved)?;\n		목록을 저장한 때가 아니라 복사한 때를 보여 줌
+records	src-tauri/src/record_file.rs	                last.set_modified(saved)?;\n		다시 저장한 목록보다 그 사이의 백업을 권함
+records	src-tauri/src/record_file.rs	        let from = if time(&before) > time(&saved) {	        let from = if time(&saved).is_none() {	더 나중에 저장한 형식 변경 전 백업을 지나침
+records	src-tauri/src/record_file.rs	    let (mut saved, mut before) = (series(SAVED)?, series(BEFORE)?);\n	    let (mut saved, mut before) = (series(SAVED)?, series(BEFORE)?);\n    saved.sort();\n	시계를 되돌린 뒤 옛 사본을 권함
+records	src-tauri/src/record_file.rs	    let file = written(data, &record.content)?;	    forget(data, path, SAVED, &[numbers.clone(), vec![new]].concat())?; let file = written(data, &record.content)?;	사본을 다 쓰기 전에 옛 사본을 지움
 restore	src/main.ts	  noticeRestore.hidden = !damage?.backup;	  noticeRestore.hidden = !damage;	쓸 백업이 없는데 되돌리기를 권함
 restore	src/main.ts	isFault(error) && error.code === "projectsDamaged" ? invoke	isFault(error) ? invoke	손상이 아닌데 백업을 찾음
 restore	src/main.ts	        problem = damage = undefined;\n        restore.show();	        problem = undefined;	목록이 돌아온 뒤에도 되돌리기를 권함

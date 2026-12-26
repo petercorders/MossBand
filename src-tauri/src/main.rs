@@ -796,6 +796,10 @@ fn main() {
                 .build()?;
             #[cfg(target_os = "macos")]
             quit::guard_termination(app.handle());
+            if let Ok(workspace) = workspace(app.handle()) {
+                // Nothing waits for it, and a list without a backup is no reason not to start.
+                tauri::async_runtime::spawn_blocking(move || workspace.back_up());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

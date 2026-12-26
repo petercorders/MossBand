@@ -12,7 +12,10 @@ use std::{
     fmt,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -21,8 +24,12 @@ use tempfile::NamedTempFile;
 /// Goes up when a version that does not know the change would lose something by writing the record.
 const FORMAT: u64 = 1;
 const FIELD: &str = "format";
-/// How many records of an earlier format are kept, of each kind.
+/// How many backups are kept of each record and of each of the two series below.
 const BACKUPS: usize = 3;
+/// What a record was before its format changed, to go back to an earlier version with.
+const BEFORE: &str = "backup";
+/// The list of projects as it was last saved. Never counted together with the others.
+const SAVED: &str = "saved";
 const LIMIT: u64 = 16 * 1024 * 1024;
 
 pub struct Record<T> {
@@ -141,6 +148,13 @@ fn folder(path: &Path) -> io::Result<&Path> {
 
 /// The record in this format, on the disk and ready to take the place of another.
 fn written(data: &Path, record: &impl Serialize) -> io::Result<NamedTempFile> {
+    let mut file = NamedTempFile::new_in(data)?;
+    file.write_all(&encoded(record)?)?;
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+fn encoded(record: &impl Serialize) -> io::Result<Vec<u8>> {
     let mut value = serde_json::to_value(record)?;
     let entries = match &mut value {
         Value::Array(entries) => entries.as_mut_slice(),
@@ -149,10 +163,37 @@ fn written(data: &Path, record: &impl Serialize) -> io::Result<NamedTempFile> {
     for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
         entry.insert(FIELD.into(), FORMAT.into());
     }
-    let mut file = NamedTempFile::new_in(data)?;
-    file.write_all(&serde_json::to_vec_pretty(&value)?)?;
-    file.as_file().sync_all()?;
-    Ok(file)
+    Ok(serde_json::to_vec_pretty(&value)?)
+}
+
+/// Keeps a copy of the list as it is on the disk, to restore when that is damaged. It is no link,
+/// which would be damaged together with the list. A list that is damaged, empty or of a later version
+/// is not copied, and one that was copied last only passes its time on.
+pub fn keep<T: DeserializeOwned + Serialize>(path: &Path) -> io::Result<()> {
+    let record = read::<Vec<T>>(path)?;
+    if record.newer() || record.content.is_empty() {
+        return Ok(());
+    }
+    let saved = fs::metadata(path)?.modified()?;
+    let data = folder(path)?;
+    let mut numbers = backups(data, path, SAVED)?;
+    if let Some(&last) = numbers.last() {
+        let last = backup_path(data, path, SAVED, last)?;
+        if load(&last).ok().flatten() == Some(encoded(&record.content)?) {
+            let last = File::open(last)?;
+            if last.metadata()?.modified()? != saved {
+                last.set_modified(saved)?;
+            }
+            return Ok(());
+        }
+    }
+    let new = next(&numbers)?;
+    let file = written(data, &record.content)?;
+    file.as_file().set_modified(saved)?;
+    file.persist_noclobber(backup_path(data, path, SAVED, new)?)?;
+    numbers.push(new);
+    File::open(data)?.sync_all()?;
+    forget(data, path, SAVED, &numbers)
 }
 
 /// A list that is damaged, and the backup that can take its place.
@@ -190,10 +231,9 @@ pub fn damage<T: DeserializeOwned>(path: &Path) -> io::Result<Option<Damage<T>>>
         skipped: 0,
         bytes,
     };
-    for number in backups(data, path)?.into_iter().rev() {
-        let path = backup_path(data, path, number)?;
+    for path in latest_first(data, path)? {
         if let Some((bytes, backup)) = usable(&path) {
-            hash.update(number.to_le_bytes());
+            hash.update(path.as_os_str().as_bytes());
             hash.update(Sha256::digest(bytes));
             damage.backup = Some(backup);
             break;
@@ -206,6 +246,36 @@ pub fn damage<T: DeserializeOwned>(path: &Path) -> io::Result<Option<Damage<T>>>
         .map(|byte| format!("{byte:02x}"))
         .collect();
     Ok(Some(damage))
+}
+
+/// The backups of both series. Within one the number counts, whatever the clock said, and between
+/// them the time at which the list was saved.
+fn latest_first(data: &Path, path: &Path) -> io::Result<Vec<PathBuf>> {
+    let series = |kind| -> io::Result<Vec<_>> {
+        backups(data, path, kind)?
+            .into_iter()
+            .map(|number| {
+                let path = backup_path(data, path, kind, number)?;
+                let saved = fs::symlink_metadata(&path).and_then(|of| of.modified());
+                Ok((saved.unwrap_or(SystemTime::UNIX_EPOCH), path))
+            })
+            .collect()
+    };
+    let (mut saved, mut before) = (series(SAVED)?, series(BEFORE)?);
+    let mut all = Vec::new();
+    loop {
+        // Nothing is before any time.
+        let time = |series: &[(SystemTime, PathBuf)]| series.last().map(|(saved, _)| *saved);
+        let from = if time(&before) > time(&saved) {
+            &mut before
+        } else {
+            &mut saved
+        };
+        match from.pop() {
+            Some((_, path)) => all.push(path),
+            None => return Ok(all),
+        }
+    }
 }
 
 /// An empty list is no use, and one of a later version would lose something in this format.
@@ -259,20 +329,30 @@ fn replace(file: NamedTempFile, path: &Path, kept: &Path, judged: &[u8]) -> io::
 
 /// The new backup has the highest number, whatever the clock says.
 fn back_up(data: &Path, path: &Path) -> io::Result<()> {
-    let mut numbers = backups(data, path)?;
-    let new = numbers.last().map_or(1, |last| last + 1);
+    let mut numbers = backups(data, path, BEFORE)?;
+    let new = next(&numbers)?;
     numbers.push(new);
-    fs::hard_link(path, backup_path(data, path, new)?)?;
+    fs::hard_link(path, backup_path(data, path, BEFORE, new)?)?;
     File::open(data)?.sync_all()?;
+    forget(data, path, BEFORE, &numbers)
+}
+
+fn next(numbers: &[u64]) -> io::Result<u64> {
+    let last = numbers.last().copied().unwrap_or(0);
+    last.checked_add(1)
+        .ok_or_else(|| io::Error::other("no number is left for a backup"))
+}
+
+fn forget(data: &Path, path: &Path, kind: &str, numbers: &[u64]) -> io::Result<()> {
     for &old in numbers.iter().rev().skip(BACKUPS) {
-        let _ = fs::remove_file(backup_path(data, path, old)?);
+        let _ = fs::remove_file(backup_path(data, path, kind, old)?);
     }
     Ok(())
 }
 
 /// The numbers of the backups that are there, the oldest first.
-fn backups(data: &Path, path: &Path) -> io::Result<Vec<u64>> {
-    let prefix = format!("{}-backup-", stem(path)?);
+fn backups(data: &Path, path: &Path, kind: &str) -> io::Result<Vec<u64>> {
+    let prefix = format!("{}-{kind}-", stem(path)?);
     let mut numbers: Vec<u64> = fs::read_dir(data)?
         .filter_map(|entry| {
             let name = entry.ok()?.file_name();
@@ -284,8 +364,8 @@ fn backups(data: &Path, path: &Path) -> io::Result<Vec<u64>> {
     Ok(numbers)
 }
 
-fn backup_path(data: &Path, path: &Path, number: u64) -> io::Result<PathBuf> {
-    Ok(data.join(format!("{}-backup-{number}.json", stem(path)?)))
+fn backup_path(data: &Path, path: &Path, kind: &str, number: u64) -> io::Result<PathBuf> {
+    Ok(data.join(format!("{}-{kind}-{number}.json", stem(path)?)))
 }
 
 /// Keep the exact record under a private name before allowing a new file to replace it.
@@ -393,6 +473,16 @@ mod tests {
                     assert_eq!(failed, damage.backup.is_some());
                 }
                 store(&path, &list("new")).unwrap_err();
+                keep::<Value>(&path).unwrap_err();
+            }
+            // Saves one list after the other until it is killed.
+            "save" => {
+                let mut turn = 0;
+                loop {
+                    turn += 1;
+                    store(&path, &list(&turn.to_string())).unwrap();
+                    keep::<Value>(&path).unwrap();
+                }
             }
             // Damages the list and restores it until it is killed. `turn` names the last damage that
             // was on the disk before its restore began.
@@ -447,6 +537,144 @@ mod tests {
             assert_eq!(next[0]["name"], "next");
             assert!(published::backups(data, "projects").len() <= BACKUPS + 1);
         }
+    }
+
+    #[test]
+    fn a_killed_save_leaves_the_last_list_or_the_one_before_it_to_restore() {
+        for round in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path();
+            let path = path_of(data);
+            published::store(&path, &list("0")).unwrap();
+            let mut running = child("save", data).spawn().unwrap();
+            let begun = Instant::now();
+            while published::names(data, "projects-saved-").is_empty() {
+                if begun.elapsed() > Duration::from_secs(10) {
+                    running.kill().unwrap();
+                    panic!("nothing was kept");
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            thread::sleep(Duration::from_millis(round * 5));
+            running.kill().unwrap();
+            running.wait().unwrap();
+
+            let turn = |entry: &Value| entry["name"].as_str().unwrap().parse::<u64>().unwrap();
+            let now = turn(&read::<Vec<Value>>(&path).unwrap().content[0]);
+            assert!(published::names(data, "projects-saved-").len() <= BACKUPS + 1);
+            assert_eq!(published::backups(data, "projects").len(), 1);
+            fs::write(&path, "[{").unwrap();
+            let found = damage::<Value>(&path).unwrap().unwrap();
+            let backup = found.backup.unwrap().entries;
+            assert_eq!((found.skipped, backup.len()), (0, 1000));
+            assert!((now - 1..=now).contains(&turn(&backup[0])));
+        }
+    }
+
+    #[test]
+    fn saved_lists_are_few_and_push_out_no_backup_of_an_earlier_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = path_of(data);
+        let save = |name: &str| {
+            store(&path, &one(name)).unwrap();
+            keep::<Value>(&path).unwrap();
+        };
+        for turn in 0..3 {
+            published::store(&path, &one(&format!("before {turn}"))).unwrap();
+            save(&format!("after {turn}"));
+        }
+        let before = published::backups(data, "projects");
+        assert_eq!(before.len(), 3);
+        for turn in 0..12 {
+            save(&format!("turn {turn}"));
+            // The same list again is no other backup.
+            save(&format!("turn {turn}"));
+        }
+        assert_eq!(published::backups(data, "projects"), before);
+        let mut names = published::names(data, "projects-saved-");
+        names.sort();
+        assert_eq!(
+            names,
+            [13, 14, 15].map(|number| format!("projects-saved-{number}.json"))
+        );
+
+        // Nothing takes the place of a list that can be used.
+        let healthy = fs::read(&path).unwrap();
+        let kept = everything(data);
+        for useless in ["", "[{", "[]", r#"[{"name":"later","format":2}]"#] {
+            fs::write(&path, useless).unwrap();
+            let _ = keep::<Value>(&path);
+            fs::write(&path, &healthy).unwrap();
+            assert_eq!(everything(data), kept, "{useless}");
+        }
+        // One that is damaged itself is made again.
+        fs::write(data.join("projects-saved-15.json"), "[{").unwrap();
+        keep::<Value>(&path).unwrap();
+        fs::write(&path, "[{").unwrap();
+        let found = damage::<Value>(&path).unwrap().unwrap();
+        assert_eq!(found.backup.unwrap().entries[0]["name"], "turn 11");
+    }
+
+    #[test]
+    fn the_list_that_was_saved_last_is_restored_whichever_backup_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = path_of(data);
+        fs::write(&path, "[{").unwrap();
+        let backup = |name: &str, second: u64, content: &str| {
+            let path = data.join(name);
+            fs::write(&path, content).unwrap();
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(second);
+            File::open(path).unwrap().set_modified(time).unwrap();
+        };
+        let found = || {
+            let found = damage::<Value>(&path).unwrap().unwrap();
+            let name = found.backup.unwrap().entries[0]["name"].clone();
+            (name.as_str().unwrap().to_owned(), found.skipped)
+        };
+        backup("projects-saved-8.json", 10, r#"[{"name":"saved 8"}]"#);
+        backup("projects-backup-1.json", 20, r#"[{"name":"backup 1"}]"#);
+        assert_eq!(found(), ("backup 1".into(), 0));
+        // Within one series the number counts, also after the clock was set back.
+        backup("projects-saved-9.json", 30, r#"[{"name":"saved 9"}]"#);
+        backup("projects-saved-10.json", 25, r#"[{"name":"saved 10"}]"#);
+        assert_eq!(found(), ("saved 10".into(), 0));
+        // Only what is later than the list that is shown counts as skipped.
+        backup("projects-saved-10.json", 25, "[{");
+        backup("projects-saved-9.json", 24, "");
+        backup("projects-saved-8.json", 10, "");
+        assert_eq!(found(), ("backup 1".into(), 2));
+        backup("projects-backup-1.json", 5, r#"[{"name":"backup 1"}]"#);
+        assert_eq!(found(), ("backup 1".into(), 3));
+    }
+
+    #[test]
+    fn a_list_saved_again_later_is_later_than_the_backups_in_between() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = path_of(data);
+        let at = |second| {
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(second);
+            File::open(&path).unwrap().set_modified(time).unwrap();
+        };
+        store(&path, &one("this")).unwrap();
+        at(10);
+        keep::<Value>(&path).unwrap();
+        // The public version saves another, and nothing copies it before this one goes back.
+        published::store(&path, &one("public")).unwrap();
+        at(20);
+        store(&path, &one("this")).unwrap();
+        at(30);
+        keep::<Value>(&path).unwrap();
+        assert_eq!(published::names(data, "projects-saved-").len(), 1);
+        fs::write(&path, "[{").unwrap();
+        let found = damage::<Value>(&path).unwrap().unwrap();
+        assert_eq!(found.backup.unwrap().entries[0]["name"], "this");
+    }
+
+    fn one(name: &str) -> Vec<Value> {
+        vec![serde_json::json!({ "name": name })]
     }
 
     #[test]
@@ -519,7 +747,6 @@ mod tests {
         let data = dir.path();
         let path = data.join("projects.json");
         let backup = data.join("projects-backup-1.json");
-        let one = |name: &str| vec![serde_json::json!({ "name": name })];
         published::store(&backup, &one("old")).unwrap();
         fs::write(&path, "[{").unwrap();
         let shown = damage::<Value>(&path).unwrap().unwrap().stamp;
@@ -645,6 +872,19 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), before);
             assert_eq!(published::names(data, ""), ["projects.json"]);
         }
+        // Nor does a copy, and the ones that are there stay.
+        published::store(&path, &list("old")).unwrap();
+        for number in 1..=BACKUPS {
+            let name = format!("projects-saved-{number}.json");
+            published::store(&data.join(name), &one("saved")).unwrap();
+        }
+        let before = everything(data);
+        assert!(child("full", data).status().unwrap().success());
+        assert_eq!(everything(data), before);
+        for number in 1..=BACKUPS {
+            fs::remove_file(data.join(format!("projects-saved-{number}.json"))).unwrap();
+        }
+        fs::write(&path, "[{").unwrap();
         // Nor does a restore.
         published::store(&data.join("projects-backup-1.json"), &list("old")).unwrap();
         let before = everything(data);
@@ -689,7 +929,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
         let path = data.join("projects.json");
-        let one = |name: &str| vec![serde_json::json!({ "name": name })];
         // The list also becomes empty, which holds nothing to keep.
         for _ in 0..3 {
             store(&path, &Vec::<Value>::new()).unwrap();

@@ -527,24 +527,29 @@ def on_disk():
 
 
 def damaged_list():
-    """A list that broke while the app was closed, and again while it is open: it is told, nothing is
-    replaced unasked, and the backup comes back without another start."""
+    """A list that broke after a project was added, while the app was closed and again while it is open:
+    it is told, nothing is replaced unasked, and the last list comes back without another start."""
     registry = data / "projects.json"
     kept = lambda: sorted(path.read_bytes() for path in data.glob("projects-damaged-*/projects.json"))
     second = root / "고사리"
     shutil.copytree(repo, second)
-    both = json.dumps([entry(repo), entry(second)]).encode()
-    registry.write_bytes(both)
+    names = lambda path: [one["name"] for one in json.loads(path.read_text())]
+    before = registry.read_bytes()
     launch()
-    # The first change of a list without a format makes the backup.
-    click("button", "프로젝트 관리")
-    click("button", "고사리 등록 해제")
-    wait_for("Mossband 목록에서만 뺍니다")
-    click("button 등록 해제")
-    wait_for("고사리 등록을 해제했습니다")
+    # A list from before this version has its backup as soon as the app is there.
+    until = time.time() + 5
+    while not (data / "projects-saved-1.json").exists():
+        assert time.time() < until, "no backup after the start"
+        time.sleep(.1)
+    assert names(data / "projects-saved-1.json") == ["이끼"] and registry.read_bytes() == before
+    (home / "pick-folder").write_text(str(second))
+    click("button", "프로젝트 등록")
+    wait_for("이끼,", "고사리,")
+    (home / "pick-folder").unlink()
     dock_quit()
     assert exited()
-    assert (data / "projects-backup-1.json").read_bytes() == both
+    assert names(data / "projects-saved-2.json") == ["이끼", "고사리"]
+    assert (data / "projects-backup-1.json").read_bytes() == before
     shutil.rmtree(second)
     registry.write_bytes(b"[damaged")
 
@@ -568,7 +573,8 @@ def damaged_list():
     assert kept() == [b"[damaged"], kept()
     restored = json.loads(registry.read_text())
     assert [(one["name"], one["format"]) for one in restored] == [("이끼", 1), ("고사리", 1)], restored
-    assert (data / "projects-backup-1.json").read_bytes() == both
+    assert (data / "projects-backup-1.json").read_bytes() == before
+    assert sorted(path.name for path in data.glob("projects-saved-*")) == ["projects-saved-1.json", "projects-saved-2.json"]
     dock_quit()
     assert exited()
     launch(first="이끼,")

@@ -1,6 +1,18 @@
 --- a/src-tauri/src/main.rs
 +++ b/src-tauri/src/main.rs
-@@ -659,7 +659,9 @@ fn show_window(window: &tauri::WebviewWindow) {
+@@ -344,7 +344,10 @@
+         if let Ok(Some(words)) = window.state::<Office>().words.lock().as_deref() {
+             dialog = dialog.set_title(&words.pick_folder);
+         }
+-        let Some(folder) = dialog.blocking_pick_folder() else {
++        // Nobody is there to pick a folder, so a file names it.
++        let named = window.path().home_dir().ok().and_then(|home| std::fs::read_to_string(home.join("pick-folder")).ok());
++        let named = named.map(|path| tauri_plugin_dialog::FilePath::Path(path.into()));
++        let Some(folder) = named.or_else(|| dialog.blocking_pick_folder()) else {
+             return Ok(false);
+         };
+         let began = Instant::now();
+@@ -674,7 +677,9 @@
      let _ = window.app_handle().show();
      let _ = window.show();
      let _ = window.unminimize();
@@ -11,7 +23,7 @@
  }
  
  /// Whether this is the only app on its data folder. Otherwise the other one has come forward.
-@@ -712,6 +714,7 @@ fn main() {
+@@ -727,6 +732,7 @@
          return activity::run_hook();
      }
      let app = tauri::Builder::default()
@@ -19,7 +31,7 @@
          .manage(Office::default())
          .manage(Diagnostics::default())
          .plugin(tauri_plugin_dialog::init())
-@@ -753,10 +756,11 @@ fn main() {
+@@ -768,10 +774,11 @@
              }
          })
          .setup(|app| {
@@ -32,7 +44,7 @@
                  .on_navigation(|url| {
                      (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
                          || (cfg!(debug_assertions)
-@@ -779,6 +783,113 @@ fn main() {
+@@ -794,6 +801,113 @@
                      }
                  })
                  .build()?;
@@ -145,7 +157,7 @@
 +            });
              #[cfg(target_os = "macos")]
              quit::guard_termination(app.handle());
-             Ok(())
+             if let Ok(workspace) = workspace(app.handle()) {
 --- a/src-tauri/tauri.conf.json
 +++ b/src-tauri/tauri.conf.json
 @@ -2,7 +2,7 @@
