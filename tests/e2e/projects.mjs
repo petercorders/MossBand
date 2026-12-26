@@ -1,6 +1,29 @@
 // Ending the warning of a repository that was moved or deleted, and taking a project off the list.
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { forest, open } from "./harness.mjs";
+
+export async function projectsForgetEndedTerminal() {
+  const p = await forest();
+  const { page } = p;
+  await p.run(0);
+  await p.type("hello");
+  await page.keyboard.type("exit");
+  await page.keyboard.press("Enter");
+  await p.has("BYE");
+  await p.ok("session ended", () => page.locator("#terminal-start").isVisible());
+  await page.evaluate(() => { window.endedTerminal = document.querySelector("#terminal-output .xterm"); });
+  await page.click("#projects");
+  await page.click("[aria-label='숲 등록 해제']");
+  await page.click("#unregister-agree");
+  await p.ok("the project has left", () => page.locator("#setup").isVisible());
+  // A backend that already released the old PTY.
+  await page.evaluate(() => { delete fake.sessions.w0; });
+  assert.equal(await page.evaluate(() => endedTerminal.parentElement === null), true);
+  await page.click("#register");
+  await p.ok("the worktree is available again", () => page.locator("#room-select option[value=w0]").count(), 1);
+  await p.run(0);
+  assert.deepEqual(await page.evaluate(() => fake.starts.map(({ previousId }) => previousId)), [null, null]);
+}
 
 const gone = "저장소가 등록한 경로에 없습니다.";
 const busy = { code: "sessionsRunning", value: "1" };

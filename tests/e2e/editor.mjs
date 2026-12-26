@@ -105,13 +105,26 @@ export async function editorSaveTarget() {
 export async function editorLateWriteRecovery() {
   const p = await start();
   const { page } = p;
+  const original = "/checkout/readme.txt";
+  const recovery = "/app/editor-recovery/save-1-0/previous";
+  const before = await page.evaluate(() => fake.snapshots);
+  await page.evaluate(([original, path]) => { fake.recoveries = [{ original, path, changed: true }]; }, [original, recovery]);
+  await page.click("#refresh");
+  await p.ok("snapshot returns the existing recovery", () => page.evaluate((before) => fake.snapshots > before, before));
+  await p.ok("snapshot was applied", () => page.locator("#refresh").getAttribute("aria-busy"), "false");
+  await page.evaluate(() => gate("snapshot"));
   await p.show(1);
   await p.edit(1);
+  assert.equal(await page.locator("#editor-recovery-note").isVisible(), true);
+  await page.evaluate(() => {
+    fake.recoveries = [];
+    fake.release.snapshot();
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await p.ok("old recovery cleared", () => page.locator("#editor-recovery").isVisible(), false);
   await p.append("saved in Mossband");
   await page.click("#editor-save");
   await p.ok("save written", async () => (await p.saves()).length, 1);
-  const original = "/checkout/readme.txt";
-  const recovery = "/app/editor-recovery/save-1-0/previous";
   await page.evaluate(([original, path]) => { fake.recoveries = [{ original, path, changed: false }]; }, [original, recovery]);
   await p.ok("recovery available", () => page.locator("#editor-recovery").isVisible());
   assert.equal(await page.locator("#editor-recovery-note").isVisible(), false);

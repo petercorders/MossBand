@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     io,
-    os::{fd::RawFd, unix::fs::PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
     time::{Duration, SystemTime},
@@ -66,7 +66,9 @@ pub struct Opened {
 
 /// What the window may know about a session: fixed names and a number of seconds.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Condition {
+    session_id: u32,
     /// Absent where no signal can arrive.
     report: Option<Report>,
     waiting: Option<Waiting>,
@@ -82,13 +84,12 @@ pub struct Ending {
 
 impl Session {
     fn opened(&mut self) -> Opened {
-        let (state, failed) = match self.pty.child.try_wait() {
+        let (state, failed) = match self.pty.poll_child() {
             Ok(Some(status)) => (Status::Exited, !status.success()),
             Ok(None) => (Status::Running, false),
             Err(_) => (Status::Unknown, false),
         };
-        let master = self.pty.master.as_ref().unwrap();
-        let size = master.get_size().unwrap_or_default();
+        let size = self.pty.size();
         Opened {
             id: self.id,
             state,
@@ -112,7 +113,15 @@ impl Session {
 }
 
 impl Terminals {
-    pub fn status(&mut self, worktree_id: &str) -> Status {
+    pub fn check_room(&mut self, room: &mut crate::workspace::Room) {
+        if let Some(session) = self.sessions.get_mut(&room.id) {
+            room.session_id = Some(session.id);
+            room.state = session.opened().state;
+        }
+    }
+
+    #[cfg(test)]
+    fn status(&mut self, worktree_id: &str) -> Status {
         self.sessions
             .get_mut(worktree_id)
             .map_or(Status::Idle, |session| session.opened().state)
@@ -132,6 +141,17 @@ impl Terminals {
             .filter(|session| session.tree.project_id() == project_id)
             .filter_map(|session| (!matches!(session.opened().state, Status::Exited)).then_some(()))
             .count()
+    }
+
+    /// Called after unregistering under the same lock that ruled out live sessions.
+    pub fn forget_project(&mut self, project_id: &str) {
+        self.sessions.retain(|_, session| {
+            if session.tree.project_id() != project_id {
+                return true;
+            }
+            session.follow(Duration::ZERO);
+            false
+        });
     }
 
     pub fn attach(&mut self, tree: &Worktree) -> Result<Option<Opened>, Fault> {
@@ -218,7 +238,10 @@ impl Terminals {
         tree.verify()?;
         if let Some(session) = self.sessions.get_mut(&tree.id) {
             let opened = session.opened();
-            if previous_id != Some(opened.id) || !matches!(opened.state, Status::Exited) {
+            if previous_id != Some(opened.id)
+                || !matches!(opened.state, Status::Exited)
+                || !session.pty.output.acknowledged_end()
+            {
                 return Ok(opened);
             }
             session.follow(Duration::ZERO);
@@ -287,6 +310,7 @@ impl Terminals {
                 // Codex cannot take back its last status when it is killed.
                 let running = matches!(session.opened().state, Status::Running);
                 let condition = Condition {
+                    session_id: session.id,
                     report: session.activity.as_ref().and_then(Activity::report),
                     waiting: session.pty.output.waiting().filter(|_| running),
                 };
@@ -346,18 +370,17 @@ impl Terminals {
         hidden: bool,
     ) -> Result<Vec<u8>, Fault> {
         let session = self.get(worktree_id, id)?;
-        let taken = session
-            .pty
-            .output
-            .take(from, hidden)
-            .map_err(terminal_error)?;
-        let ended = taken.finished
-            && session
-                .pty
-                .child
-                .try_wait()
-                .map_err(terminal_error)?
-                .is_some();
+        let taken = session.pty.output.take(from, hidden)?;
+        let exited = session.pty.poll_child();
+        let ended = taken.finished && exited.map_err(terminal_error)?.is_some();
+        if let Some(error) = taken.failure {
+            let code = if ended {
+                Code::OutputUnreadable
+            } else {
+                Code::Terminal
+            };
+            return Err(Fault::said(code, error));
+        }
         let failed = ended && session.opened().failed;
         let mut packet = Vec::with_capacity(9 + taken.bytes.len());
         packet.push(
@@ -388,13 +411,7 @@ impl Terminals {
         cols: u16,
         rows: u16,
     ) -> Result<(), Fault> {
-        self.get(worktree_id, id)?
-            .pty
-            .master
-            .as_ref()
-            .unwrap()
-            .resize(grid(cols, rows)?)
-            .map_err(terminal_error)
+        self.get(worktree_id, id)?.pty.resize(grid(cols, rows)?)
     }
 
     pub fn shutdown(&mut self) {
@@ -495,7 +512,7 @@ struct Pty {
     output: Output,
     master: Option<Box<dyn MasterPty + Send>>,
     child: Box<dyn Child + Send + Sync>,
-    fd: RawFd,
+    size: PtySize,
 }
 
 impl Pty {
@@ -543,13 +560,46 @@ impl Pty {
             output,
             master: Some(pair.master),
             child,
-            fd,
+            size,
         })
     }
 
+    fn size(&self) -> PtySize {
+        self.master
+            .as_ref()
+            .and_then(|master| master.get_size().ok())
+            .unwrap_or(self.size)
+    }
+
+    fn poll_child(&mut self) -> io::Result<Option<portable_pty::ExitStatus>> {
+        let status = self.child.try_wait()?;
+        if status.is_some() {
+            self.size = self.size();
+            if let Some(master) = self.master.take() {
+                self.output.drain(master);
+            }
+        }
+        Ok(status)
+    }
+
+    fn resize(&mut self, size: PtySize) -> Result<(), Fault> {
+        // The screen may still be displaying the final output when the master starts draining.
+        let Some(master) = &self.master else {
+            return Ok(());
+        };
+        master.resize(size).map_err(terminal_error)?;
+        self.size = size;
+        Ok(())
+    }
+
     fn write(&self, bytes: &[u8]) -> io::Result<usize> {
+        let fd = self
+            .master
+            .as_ref()
+            .and_then(|master| master.as_raw_fd())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
         // SAFETY: master owns fd and bytes is readable for its full length.
-        let length = unsafe { libc::write(self.fd, bytes.as_ptr().cast(), bytes.len()) };
+        let length = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
         if length >= 0 {
             return Ok(length as usize);
         }
@@ -847,6 +897,53 @@ mod tests {
     }
 
     #[test]
+    fn system_quit_blocks_a_first_start_that_already_resolved_its_worktree() {
+        use crate::{workspace::tests::Fixture, Office};
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let tree = fixture.workspace().resolve(&room.id).unwrap();
+        let office = Office::default();
+
+        assert!(!office.must_ask(true));
+        let late = office
+            .terminal()
+            .unwrap()
+            .start_with(tree, None, 80, 24, |_| {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args(["-c", "read -r line"]);
+                Ok(command)
+            });
+        assert_eq!(late.err().map(|error| error.code), Some(Code::Quitting));
+    }
+
+    #[test]
+    fn exit_alone_cleans_up_even_when_called_twice() {
+        use crate::{workspace::tests::Fixture, Office};
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let tree = fixture.workspace().resolve(&room.id).unwrap();
+        let office = Office::default();
+        office
+            .terminal()
+            .unwrap()
+            .start_with(tree, None, 80, 24, |_| {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args(["-c", "read -r line"]);
+                Ok(command)
+            })
+            .unwrap();
+
+        assert!(office.must_ask(true));
+        office.finish_exit(&tauri::RunEvent::Exit);
+        office.finish_exit(&tauri::RunEvent::Exit);
+        let mut terminals = office.terminal().unwrap();
+        assert!(matches!(terminals.status(&room.id), Status::Idle));
+        assert!(terminals.shutting_down);
+    }
+
+    #[test]
     fn quitting_needs_agreement_to_end_every_live_session() {
         use crate::workspace::tests::Fixture;
 
@@ -1001,6 +1098,325 @@ mod tests {
             .unwrap()
             .start(&workspace, tree, None, false, 0, 0);
         assert_eq!(late.err().unwrap().code, Code::ProjectUnregistered);
+    }
+
+    #[test]
+    fn restart_keeps_the_ended_pty_until_the_window_acknowledges_its_last_output() {
+        use crate::workspace::tests::Fixture;
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let mut terminals = Terminals::default();
+        let launch = |_: &Path| {
+            let mut command = CommandBuilder::new("/bin/sh");
+            command.args(["-c", "printf farewell"]);
+            Ok(command)
+        };
+        let start = |terminals: &mut Terminals, previous_id| {
+            terminals
+                .start_with(
+                    workspace.resolve(&room.id).unwrap(),
+                    previous_id,
+                    80,
+                    24,
+                    launch,
+                )
+                .unwrap()
+                .id
+        };
+        let old = start(&mut terminals, None);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !matches!(terminals.status(&room.id), Status::Exited) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(start(&mut terminals, Some(old)), old, "output never read");
+        let last = loop {
+            let packet = terminals.packet(&room.id, old, 0, false).unwrap();
+            if packet[9..].ends_with(b"farewell") {
+                break u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            start(&mut terminals, Some(old)),
+            old,
+            "output sent but unacknowledged"
+        );
+        loop {
+            let packet = terminals.packet(&room.id, old, last, false).unwrap();
+            if packet[0] & 1 != 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(start(&mut terminals, Some(old)), old);
+    }
+
+    #[test]
+    fn a_quiet_descendant_does_not_hold_a_restart() {
+        restart_with_descendant(false);
+    }
+
+    #[test]
+    fn a_continuously_writing_descendant_does_not_hold_a_restart() {
+        restart_with_descendant(true);
+    }
+
+    fn restart_with_descendant(flood: bool) {
+        use crate::workspace::tests::Fixture;
+        use std::fs;
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let tree = fixture.workspace().resolve(&room.id).unwrap();
+        let path = &room.path;
+        let mut terminals = Terminals::default();
+        let old = terminals
+            .start_with(tree.clone(), None, 80, 24, |_| {
+                let mut command = CommandBuilder::new("/usr/bin/python3");
+                // On macOS the controlling session leader's exit can hang up the slave even
+                // while a descendant holds it. Exercise the case where the slave stays usable.
+                command.set_controlling_tty(false);
+                command.args([
+                    "-c",
+                    r#"import os, pathlib, sys, time
+
+def mark(name, value=""):
+    pathlib.Path(name).write_text(value)
+
+until = time.monotonic() + 8
+def wait(name):
+    while not pathlib.Path(name).exists():
+        if time.monotonic() >= until:
+            os._exit(70)
+        time.sleep(.001)
+
+if os.fork() != 0:
+    wait("descendant-ready")
+    os.write(1, b"codex-final\n")
+    os._exit(0)
+
+os.setsid()
+mark("descendant-ready")
+wait("descendant-go")
+os.set_blocking(1, False)
+try:
+    os.write(1, b"descendant-final\n")
+except OSError as error:
+    mark("descendant-error", str(error))
+    raise
+if sys.argv[1] == "flood":
+    while time.monotonic() < until and not pathlib.Path("descendant-late").exists():
+        try:
+            os.write(1, b"old-stream\n" * 32)
+        except BlockingIOError:
+            pass
+        except OSError:
+            break
+        time.sleep(.001)
+wait("descendant-late")
+try:
+    os.write(1, b"old-late\n")
+except OSError as error:
+    mark("descendant-alive", str(error.errno))
+else:
+    mark("descendant-alive", "open")
+wait("descendant-restarted")
+mark("descendant-survived-restart")
+"#,
+                    if flood { "flood" } else { "quiet" },
+                ]);
+                Ok(command)
+            })
+            .unwrap()
+            .id;
+        let reader = terminals.sessions[&room.id].pty.output.watch();
+        let restart = |terminals: &mut Terminals| {
+            terminals
+                .start_with(tree.clone(), Some(old), 80, 24, |_| {
+                    let mut command = CommandBuilder::new("/bin/sh");
+                    command.args(["-c", "printf new-session"]);
+                    Ok(command)
+                })
+                .unwrap()
+                .id
+        };
+        let limit = Instant::now() + Duration::from_secs(4);
+        while !matches!(terminals.status(&room.id), Status::Exited) {
+            assert!(Instant::now() < limit, "Codex is still running");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let began = Instant::now();
+        fs::write(path.join("descendant-go"), b"").unwrap();
+        terminals
+            .resize(&room.id, old, 100, 30)
+            .expect("resizing the screen must not report a lost session while it drains");
+        let limit = began + Duration::from_secs(2);
+        let mut from = 0;
+        let mut output = Vec::new();
+        loop {
+            let packet = terminals.packet(&room.id, old, from, false).unwrap();
+            from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            output.extend_from_slice(&packet[9..]);
+            if output
+                .windows(b"descendant-final".len())
+                .any(|part| part == b"descendant-final")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < limit,
+                "the descendant's output never arrived: {:?}, {:?}",
+                String::from_utf8_lossy(&output),
+                fs::read_to_string(path.join("descendant-error"))
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            restart(&mut terminals),
+            old,
+            "last packet is not acknowledged"
+        );
+        loop {
+            let packet = terminals.packet(&room.id, old, from, false).unwrap();
+            from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            output.extend_from_slice(&packet[9..]);
+            if packet[0] & 1 != 0 {
+                break;
+            }
+            assert!(Instant::now() < limit, "the descendant kept the PTY open");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("codex-final") && output.contains("descendant-final"));
+        assert_eq!(output.contains("old-stream"), flood);
+        let limit = Instant::now() + Duration::from_millis(300);
+        while reader.strong_count() > 1 {
+            assert!(Instant::now() < limit, "the old reader is still running");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // The old PTY is closed while the final screen is still available for a new attach.
+        fs::write(path.join("descendant-late"), b"").unwrap();
+        let limit = Instant::now() + Duration::from_secs(1);
+        let outcome = loop {
+            if let Ok(value) = fs::read_to_string(path.join("descendant-alive")) {
+                if !value.is_empty() {
+                    break value;
+                }
+            }
+            assert!(
+                Instant::now() < limit,
+                "the descendant did not survive the cutoff"
+            );
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_ne!(outcome, "open", "the old PTY still has a master descriptor");
+        let next = restart(&mut terminals);
+        assert_ne!(next, old);
+        assert_eq!(reader.strong_count(), 0);
+        fs::write(path.join("descendant-restarted"), b"").unwrap();
+        let limit = Instant::now() + Duration::from_secs(1);
+        while !path.join("descendant-survived-restart").exists() {
+            assert!(Instant::now() < limit, "restart ended the old descendant");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            terminals.packet(&room.id, old, 0, false).unwrap_err().code,
+            Code::SessionGone
+        );
+        assert_eq!(
+            wait_for_packet(&mut terminals, &room.id, next, None),
+            "new-session"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn unregister_releases_ended_sessions_of_that_project() {
+        use crate::{workspace::tests::Fixture, Office};
+        use std::mem::{size_of, size_of_val, MaybeUninit};
+
+        fn resources() -> (usize, i32) {
+            let pid = std::process::id() as libc::pid_t;
+            let mut fds = [MaybeUninit::<libc::proc_fdinfo>::uninit(); 4096];
+            let mut task = MaybeUninit::<libc::proc_taskinfo>::uninit();
+            // SAFETY: each buffer is writable and large enough for the size passed to libproc.
+            unsafe {
+                let bytes = libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDLISTFDS,
+                    0,
+                    fds.as_mut_ptr().cast(),
+                    size_of_val(&fds) as i32,
+                );
+                assert!(bytes >= 0 && (bytes as usize) < size_of_val(&fds));
+                let size = size_of::<libc::proc_taskinfo>();
+                assert_eq!(
+                    libc::proc_pidinfo(
+                        pid,
+                        libc::PROC_PIDTASKINFO,
+                        0,
+                        task.as_mut_ptr().cast(),
+                        size as i32
+                    ),
+                    size as i32
+                );
+                (
+                    bytes as usize / size_of::<libc::proc_fdinfo>(),
+                    task.assume_init().pti_threadnum,
+                )
+            }
+        }
+
+        let f = Fixture::new(true);
+        let room = f.register();
+        let workspace = f.workspace();
+        let next = workspace.create(&room.id, "second").unwrap();
+        let last = workspace.create(&room.id, "third").unwrap();
+        let office = Office::default();
+        let other = Fixture::new(true);
+        let other_project = workspace.register(&other.repo).unwrap();
+        let other_room = workspace
+            .snapshot(true)
+            .unwrap()
+            .rooms
+            .into_iter()
+            .find(|room| room.project_id == other_project)
+            .unwrap()
+            .id;
+        let start_ended = |id: &str| {
+            let tree = workspace.resolve(id).unwrap();
+            let mut terminals = office.terminal().unwrap();
+            let opened = terminals
+                .start_with(tree, None, 80, 24, |_| {
+                    let mut command = CommandBuilder::new("/bin/sh");
+                    command.args(["-c", "printf done"]);
+                    Ok(command)
+                })
+                .unwrap();
+            wait_for_packet(&mut terminals, id, opened.id, None);
+            terminals.sessions[id].pty.output.watch()
+        };
+        let other_reader = start_ended(&other_room);
+        let base = resources();
+        let readers = [&room.id, &next.id, &last.id].map(|id| start_ended(id));
+        let ended = resources();
+        office
+            .unregister(&workspace, &room.project_id, false)
+            .unwrap();
+        // The socket thread releases its descriptor after its receive timeout.
+        thread::sleep(Duration::from_millis(800));
+        eprintln!("Mossband test process (FDs, threads): base {base:?}, ended {ended:?}, unregistered {:?}", resources());
+        assert!(readers.iter().all(|reader| reader.strong_count() == 0));
+        assert!(other_reader.strong_count() > 0);
+        let terminals = office.terminal().unwrap();
+        assert_eq!(terminals.sessions.len(), 1);
+        assert!(terminals.sessions.contains_key(&other_room));
     }
 
     #[test]
@@ -1170,6 +1586,10 @@ done
             .start_with(resolve(&room.id), Some(one.id), 80, 24, launch)
             .unwrap();
         assert_ne!(restarted.id, one.id);
+        let mut snapshot_room = resolve(&room.id).room();
+        terminals.check_room(&mut snapshot_room);
+        assert_eq!(snapshot_room.session_id, Some(restarted.id));
+        assert_eq!(terminals.activity()[&room.id].session_id, restarted.id);
         deliver(&first, event("UserPromptSubmit", "3", "", ""));
         assert_eq!(shown(&mut terminals, &room.id), "none");
         assert!(waiting(&mut terminals, &room.id).is_null());

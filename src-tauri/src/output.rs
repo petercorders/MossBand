@@ -5,10 +5,14 @@
 //! takes the output from there by position, so an answer that got lost is asked for again and a
 //! window that starts over gets the recent output once more. Nothing is written to disk.
 
-use crate::attention::{Attention, Waiting};
+use crate::{
+    attention::{Attention, Waiting},
+    fault::Code,
+};
+use portable_pty::MasterPty;
 use std::{
     collections::VecDeque,
-    io,
+    io::{self, Read, Write},
     os::{
         fd::{AsRawFd, RawFd},
         unix::net::UnixStream,
@@ -29,6 +33,9 @@ const TAKEN: usize = 2 * MIB;
 const AHEAD: usize = MIB / 2;
 /// A window that has not asked for this long is not waited for.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// Allow late output after the child exits, but a descendant must not keep the session open.
+const DRAIN_QUIET: Duration = Duration::from_millis(120);
+const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 const PACKET: usize = MIB / 4;
 /// How much the thread reads at once.
 const CHUNK: usize = 64 * 1024;
@@ -38,8 +45,6 @@ const SEAM: usize = 64 * 1024;
 pub struct Output {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    /// Closing this end wakes the thread and ends it.
-    stop: Option<UnixStream>,
 }
 
 /// What a window gets for one question.
@@ -53,6 +58,8 @@ pub struct Packet {
     pub cut: bool,
     /// The program can write nothing more, and this window has everything.
     pub finished: bool,
+    /// Why the reader stopped, given after the bytes it managed to read.
+    pub failure: Option<String>,
 }
 
 struct Shared {
@@ -63,6 +70,13 @@ struct Shared {
 enum End {
     Closed,
     Failed(String),
+}
+
+struct Drain {
+    quiet_until: Instant,
+    limit: Instant,
+    /// The reader owns the master until it stops reading.
+    _master: Box<dyn MasterPty + Send>,
 }
 
 /// Positions count the bytes since the PTY was opened.
@@ -78,44 +92,81 @@ struct Kept {
     modes: Modes,
     attention: Attention,
     end: Option<End>,
+    drain: Option<Drain>,
+    /// Writing wakes an idle reader. Closing it asks the reader to stop.
+    wake: Option<UnixStream>,
     stopped: bool,
 }
 
 impl Output {
     /// `fd` must not block, and stay open until this is stopped or dropped.
     pub fn follow(fd: RawFd) -> io::Result<Self> {
-        let (stop, stopped) = UnixStream::pair()?;
+        let (wake, mut control) = UnixStream::pair()?;
+        wake.set_nonblocking(true)?;
         let shared = Arc::new(Shared {
-            kept: Mutex::new(Kept::new()),
+            kept: Mutex::new(Kept {
+                wake: Some(wake),
+                ..Kept::new()
+            }),
             asked: Condvar::new(),
         });
         let reader = shared.clone();
         let thread = thread::Builder::new()
             .name("pty output".into())
-            .spawn(move || reader.read_all(fd, &stopped))?;
+            .spawn(move || reader.read_all(fd, &mut control))?;
         Ok(Self {
             shared,
             thread: Some(thread),
-            stop: Some(stop),
         })
+    }
+
+    /// The child exited. Finish reading within a bounded time, then close its PTY.
+    pub fn drain(&self, master: Box<dyn MasterPty + Send>) {
+        let mut kept = self.shared.kept();
+        if kept.end.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        kept.drain = Some(Drain {
+            quiet_until: now + DRAIN_QUIET,
+            limit: now + DRAIN_LIMIT,
+            _master: master,
+        });
+        if let Some(mut wake) = kept.wake.as_ref() {
+            // A signal is needed only once, when ownership of the master moves here.
+            loop {
+                match wake.write(&[0]) {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    _ => break,
+                }
+            }
+        }
+        drop(kept);
+        self.shared.asked.notify_all();
     }
 
     /// The output from a position on, or from the oldest there is. The program never waits for a
     /// window out of sight, which macOS lets run only now and then.
-    pub fn take(&self, from: u64, hidden: bool) -> Result<Packet, String> {
+    pub fn take(&self, from: u64, hidden: bool) -> Result<Packet, Code> {
         let mut kept = self.shared.kept();
-        let packet = kept.take(from, Instant::now());
+        let packet = kept.take(from, Instant::now())?;
         if hidden {
             kept.asked = None;
         }
         drop(kept);
         self.shared.asked.notify_all();
-        packet
+        Ok(packet)
     }
 
     /// Everything before this has been given to a window.
     pub fn sent(&self) -> u64 {
         self.shared.kept().sent
+    }
+
+    /// An answer from the window confirmed the last byte the reader could get.
+    pub fn acknowledged_end(&self) -> bool {
+        let kept = self.shared.kept();
+        kept.end.is_some() && kept.taken == kept.end()
     }
 
     /// Whether the session got as far as taking requests, and since when it has worked on one.
@@ -150,9 +201,12 @@ impl Output {
 
     /// Returns when nothing uses the file descriptor any more.
     pub fn stop(&mut self) {
-        self.shared.kept().stopped = true;
+        {
+            let mut kept = self.shared.kept();
+            kept.stopped = true;
+            kept.wake.take();
+        }
         self.shared.asked.notify_all();
-        self.stop.take();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -173,12 +227,28 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn read_all(&self, fd: RawFd, stopped: &UnixStream) {
+    fn read_all(&self, fd: RawFd, control: &mut UnixStream) {
         let mut buffer = vec![0; CHUNK];
         let end = loop {
-            match readable(fd, stopped.as_raw_fd()) {
-                Ok(true) => {}
-                Ok(false) => return,
+            let wait = {
+                let kept = self.kept();
+                if kept.stopped {
+                    break End::Closed;
+                }
+                kept.drain.as_ref().map(|drain| {
+                    drain
+                        .quiet_until
+                        .min(drain.limit)
+                        .saturating_duration_since(Instant::now())
+                })
+            };
+            if wait.is_some_and(|remaining| remaining.is_zero()) {
+                break End::Closed;
+            }
+            match readable(fd, control, wait) {
+                Ok(Ready::Output) => {}
+                Ok(Ready::Wake) => continue,
+                Ok(Ready::Stop) => break End::Closed,
                 Err(error) => break End::Failed(error.to_string()),
             }
             // SAFETY: the owner keeps fd open until this thread has ended, and buffer is writable
@@ -197,6 +267,9 @@ impl Shared {
             }
             let mut kept = self.kept();
             kept.add(&buffer[..length as usize]);
+            if let Some(drain) = &mut kept.drain {
+                drain.quiet_until = Instant::now() + DRAIN_QUIET;
+            }
             while let Some(time) = kept.wait(Instant::now()) {
                 kept = self
                     .asked
@@ -205,27 +278,50 @@ impl Shared {
                     .0;
             }
         };
-        self.kept().end = Some(end);
+        let mut kept = self.kept();
+        drop(kept.drain.take());
+        kept.wake.take();
+        kept.end = Some(end);
     }
 }
 
-/// Sleeps until there is output, or an end of it. False when the reader has to stop.
-fn readable(fd: RawFd, stopped: RawFd) -> io::Result<bool> {
-    let mut wanted = [fd, stopped].map(|fd| libc::pollfd {
+enum Ready {
+    Output,
+    Wake,
+    Stop,
+}
+
+fn readable(fd: RawFd, control: &mut UnixStream, wait: Option<Duration>) -> io::Result<Ready> {
+    let mut wanted = [fd, control.as_raw_fd()].map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
     });
-    loop {
-        // SAFETY: wanted holds as many entries as its length says.
-        if unsafe { libc::poll(wanted.as_mut_ptr(), wanted.len() as libc::nfds_t, -1) } >= 0 {
-            return Ok(wanted[1].revents == 0);
-        }
+    // The only finite wait is shorter than DRAIN_LIMIT.
+    let timeout = wait.map_or(-1, |duration| duration.as_millis().max(1) as i32);
+    // SAFETY: wanted holds as many entries as its length says.
+    let ready = unsafe { libc::poll(wanted.as_mut_ptr(), wanted.len() as libc::nfds_t, timeout) };
+    if ready < 0 {
         let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
+        return if error.kind() == io::ErrorKind::Interrupted {
+            Ok(Ready::Wake)
+        } else {
+            Err(error)
+        };
     }
+    if wanted[1].revents != 0 {
+        return match control.read(&mut [0]) {
+            Ok(0) => Ok(Ready::Stop),
+            Ok(_) => Ok(Ready::Wake),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(Ready::Wake),
+            Err(error) => Err(error),
+        };
+    }
+    Ok(if ready == 0 {
+        Ready::Wake
+    } else {
+        Ready::Output
+    })
 }
 
 impl Kept {
@@ -239,6 +335,8 @@ impl Kept {
             modes: Modes::default(),
             attention: Attention::new(),
             end: None,
+            drain: None,
+            wake: None,
             stopped: false,
         }
     }
@@ -262,16 +360,19 @@ impl Kept {
     /// How long the reader has to wait for the window, if at all.
     fn wait(&self, now: Instant) -> Option<Duration> {
         let since = now.saturating_duration_since(self.asked?);
-        let behind = self.end() - self.taken > AHEAD as u64;
+        let behind = self.drain.is_none() && self.end() - self.taken > AHEAD as u64;
         (behind && !self.stopped)
             .then(|| PATIENCE.checked_sub(since))
             .flatten()
             .filter(|time| !time.is_zero())
     }
 
-    fn take(&mut self, from: u64, now: Instant) -> Result<Packet, String> {
+    fn take(&mut self, from: u64, now: Instant) -> Result<Packet, Code> {
+        if from > self.sent {
+            return Err(Code::OutputPosition);
+        }
         self.asked = Some(now);
-        self.taken = self.taken.max(from.min(self.end()));
+        self.taken = self.taken.max(from);
         self.trim();
         let begin = from.clamp(self.start, self.end());
         let mut bytes = if from < begin {
@@ -285,15 +386,17 @@ impl Kept {
         let next = begin + length as u64;
         let skipped = begin > self.sent.max(from);
         self.sent = self.sent.max(next);
-        if let (0, Some(End::Failed(error))) = (length, &self.end) {
-            return Err(error.clone());
-        }
+        let failure = match (length, &self.end) {
+            (0, Some(End::Failed(error))) => Some(error.clone()),
+            _ => None,
+        };
         Ok(Packet {
             next,
             bytes,
             skipped,
             cut: from < begin,
             finished: length == 0 && self.end.is_some(),
+            failure,
         })
     }
 
@@ -422,6 +525,22 @@ mod tests {
             bytes.extend(packet.bytes);
             from = packet.next;
         }
+    }
+
+    #[test]
+    fn reading_cannot_acknowledge_output_that_was_never_sent() {
+        let mut kept = Kept::new();
+        kept.add(b"seen");
+        let first = kept.take(0, Instant::now()).unwrap();
+        kept.add(b"unseen");
+
+        assert!(kept.take(first.next + 1, Instant::now()).is_err());
+        assert_eq!((kept.sent, kept.taken), (first.next, 0));
+        assert_eq!(kept.take(0, Instant::now()).unwrap().bytes, b"seenunseen");
+        assert_eq!(
+            kept.take(first.next, Instant::now()).unwrap().bytes,
+            b"unseen"
+        );
     }
 
     #[test]

@@ -131,6 +131,7 @@ const ko = {
 
   // A session.
   terminalInput: "터미널 입력",
+  terminalOutput: "터미널 출력",
   terminalTooMuch: "읽어 줄 출력이 너무 많습니다. 줄을 직접 옮겨 가며 읽어 주세요.",
   toForest: "숲으로",
   newWorktree: "새 워크트리",
@@ -146,12 +147,13 @@ const ko = {
   codexStarting: "Codex 시작 중…",
   codexRunning: "Codex 프로세스 실행 중 · 패널을 닫아도 세션은 유지됩니다.",
   codexExited: "Codex 프로세스가 종료되었습니다.",
+  codexDraining: "Codex 프로세스가 종료되었습니다. 마지막 출력을 읽는 중입니다.",
   codexUnknown: "Codex 프로세스 상태를 확인할 수 없습니다.",
   codexReady: "이 워크트리에서 Codex를 시작할 수 있습니다.",
   resumeReady: "이전 대화를 이어가면 Codex가 긴 대화를 다시 읽어 사용량이 들 수 있습니다.",
   resumeFailed: "이전 대화를 열지 못했습니다. Codex가 알린 이유는 아래에 있습니다. 새로 시작할 수 있습니다.",
   outputSkipped: "밀린 출력이 너무 많아 오래된 일부를 건너뛰었습니다.",
-  worktreeGoneSession: "워크트리 경로 또는 Git 정보가 변경되었습니다. 열린 파일의 편집 내용은 파일 편집기에서 계속 볼 수 있습니다.",
+  worktreeGoneSession: "워크트리 경로 또는 Git 정보가 변경되었습니다. 워크트리를 복구한 뒤 다시 확인해 주세요.",
 
   // A new worktree.
   createBase: (name: string, branch: string, commit: string) => `${name} · ${branch} · 커밋 ${commit}에서 시작`,
@@ -310,6 +312,8 @@ const ko = {
     conversationUnsure: "이전 대화가 이 워크트리의 것인지 확인할 수 없어 이어가지 않습니다. 새로 시작할 수 있습니다.",
     conversationInUse: "이전 대화를 다른 곳의 Codex가 쓰고 있습니다. 그쪽을 끝낸 뒤 이어가거나 새로 시작해 주세요.",
     inputTooLarge: "입력이 너무 큽니다. 나누어 입력해 주세요.",
+    outputPosition: "터미널에서 아직 보낸 적 없는 출력 위치입니다.",
+    outputUnreadable: "터미널 출력이 끊겼습니다.",
     terminal: "터미널에 오류가 생겼습니다.",
     unsavedFile: "저장하지 않은 파일이 있어 등록을 해제할 수 없습니다. 파일 편집기에서 저장하거나 변경을 버려 주세요.",
     fileBlocked: "이 경로 또는 파일은 편집기에서 접근할 수 없습니다.",
@@ -485,6 +489,7 @@ const en: Sentences = {
   codexBroken: "Codex is installed but does not run. If checking again does not help, reinstall it in Terminal.",
 
   terminalInput: "Terminal input",
+  terminalOutput: "Terminal output",
   terminalTooMuch: "Too much output to read aloud. Move through the lines to read it.",
   toForest: "Forest",
   newWorktree: "New worktree",
@@ -500,12 +505,13 @@ const en: Sentences = {
   codexStarting: "Starting Codex…",
   codexRunning: "Codex process running · The session goes on when you close this panel.",
   codexExited: "Codex has ended.",
+  codexDraining: "Codex has ended. Reading the last output.",
   codexUnknown: "Cannot tell whether Codex is running.",
   codexReady: "You can start Codex in this worktree.",
   resumeReady: "Resuming may use more of your Codex plan, because Codex reads a long conversation again.",
   resumeFailed: "The last conversation could not be opened. What Codex said is below. You can start a new one.",
   outputSkipped: "Too much output piled up, so some older output was skipped.",
-  worktreeGoneSession: "The worktree's path or Git data has changed. Your open file is still in the file editor.",
+  worktreeGoneSession: "The worktree’s path or Git data has changed. Restore the worktree and check it again.",
 
   createBase: (name, branch, commit) => `From commit ${commit} on ${branch} in ${name}`,
   createBaseChecking: (name) => `Checking the starting commit in ${name}…`,
@@ -659,6 +665,8 @@ const en: Sentences = {
     conversationUnsure: "Mossband cannot tell whether the last conversation belongs to this worktree, so it does not resume it. You can start a new one.",
     conversationInUse: "Another Codex is using the last conversation. End it there and resume, or start a new one.",
     inputTooLarge: "That is too much input at once. Enter it in parts.",
+    outputPosition: "That output position is beyond what the terminal sent.",
+    outputUnreadable: "The terminal output was interrupted.",
     terminal: "The terminal had an error.",
     unsavedFile: "This project has an unsaved file, so it cannot be removed. Save or discard it in the file editor.",
     fileBlocked: "The editor cannot open this path or file.",

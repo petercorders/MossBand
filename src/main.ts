@@ -214,7 +214,10 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
     editor.showRecoveries(snapshot?.recoveries ?? []);
     editor.open(room);
   }
-}, openCreate, () => void update());
+}, openCreate, (recheck = false) => {
+  fresh ||= recheck;
+  void update();
+});
 watchDisplay(element<HTMLButtonElement>("large-text"), () => terminal.displayChanged());
 
 const quit = new QuitGuard(
@@ -755,7 +758,7 @@ function renderSnapshot(data: Snapshot) {
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
   if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
   const wasSeated = !!findSection(locationId)?.slot;
-  activity.watch(data.rooms.filter(({ state }) => state === "running").map(({ id }) => id));
+  activity.watch(data.rooms.filter(({ state }) => state === "running"));
   reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
   writeSeats();
   const placed = reservations.flatMap((seat) => {
@@ -825,12 +828,10 @@ async function refreshWorkspace() {
       try {
         const data = await invoke<Snapshot>("office_snapshot", asked);
         if (queuedRefresh) continue;
-        if (!snapshot) terminal.resume(data.rooms.filter(({ state }) => state === "running" || state === "unknown").map(({ id }) => id));
         snapshot = data;
         problem = undefined;
-        const worktreeIds = new Set(data.rooms.map((room) => room.id));
-        terminal.verify(worktreeIds);
-        editor?.verify(worktreeIds);
+        terminal.verify(data.rooms, new Set(data.projects.map(({ id }) => id)));
+        editor?.verify(new Set(data.rooms.map((room) => room.id)));
         workspaceState = data.warnings.length ? "partly" : "ready";
         renderConnection();
         renderSnapshot(data);
@@ -959,9 +960,7 @@ async function registerProject(button: HTMLButtonElement) {
 
 register.addEventListener("click", () => void registerProject(register));
 let projectsOpener = projectsButton;
-const projects = new ProjectList(update, (id) => {
-  if (terminal.projectId === id) terminal.close();
-}, () => {
+const projects = new ProjectList(update, (id) => terminal.forgetProject(id), () => {
   if (projectsOpener.offsetParent && snapshot?.projects.length) projectsOpener.focus({ preventScroll: true });
   else focusProjects();
 }, (text) => {

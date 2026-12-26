@@ -398,6 +398,7 @@ impl Worktree {
             branch: self.branch.clone(),
             path: self.path.clone(),
             state: crate::terminal::Status::Idle,
+            session_id: None,
         }
     }
 }
@@ -413,6 +414,7 @@ pub struct Room {
     pub branch: Option<String>,
     pub path: PathBuf,
     pub state: crate::terminal::Status,
+    pub session_id: Option<u32>,
 }
 
 /// A project on Mossband's list, whether or not its repository can still be read.

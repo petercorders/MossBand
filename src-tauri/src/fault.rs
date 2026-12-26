@@ -51,6 +51,8 @@ pub enum Code {
     ConversationUnsure,
     ConversationInUse,
     InputTooLarge,
+    OutputPosition,
+    OutputUnreadable,
     Terminal,
     // Files.
     UnsavedFile,

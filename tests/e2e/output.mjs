@@ -1,6 +1,6 @@
 // A page that starts over finds its sessions as they are: the kept output first, then what is new.
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { forest, open } from "./harness.mjs";
 
 // A session that ran before this page was there. An earlier page was given `had`.
 async function found({ had = "", more = "", ...session }) {
@@ -50,9 +50,14 @@ export async function outputFoundAgain() {
 
 export async function outputEndedBefore() {
   const p = await found({ had: "LAST WORDS\x1b[6n", state: "exited" });
+  const restart = p.page.locator("#terminal-start");
+  await p.ok("checking finished", async () => !(await p.status()).includes("확인 중"));
+  assert.equal(await restart.isVisible(), false, "the last read is still held");
   await p.release();
   await p.ok("its output", async () => (await p.text()).includes("LAST WORDS"));
   await p.ok("its end", async () => (await p.status()).includes("종료되었습니다"));
+  await p.ok("restart is now available", () => restart.isVisible());
+  assert((await p.text()).includes("LAST WORDS"));
   assert.equal(await p.sent(), "");
 }
 
@@ -76,6 +81,74 @@ export async function outputSkipped() {
 }
 
 const bytes = (text) => [...new TextEncoder().encode(text)];
+
+async function worktreeAvailable(p, available) {
+  await p.page.evaluate((available) => { fake.problem = available ? null : { code: "repositoryMissing" }; }, available);
+  await p.page.click("#refresh");
+  await p.ok("the snapshot changed", () => p.page.locator("#room-select option[value=w0]").count(), Number(available));
+}
+
+export async function outputWorktreeReturns() {
+  const p = await forest();
+  await p.run(0);
+  await worktreeAvailable(p, false);
+  await p.page.evaluate(() => {
+    fake.sessions.w0.queue.push("\r\nBACK");
+    fake.problem = null;
+    fake.fresh = [];
+  });
+  await p.page.click("#terminal-check");
+  await p.has("BACK");
+  assert(await p.page.evaluate(() => fake.fresh.includes(true)), "the panel requested a fresh snapshot");
+  const displayed = await p.page.locator("#terminal-output .xterm-rows").innerText();
+  assert.equal(displayed.split("SESSION w0").length, 2);
+  await p.page.locator(".xterm-helper-textarea").focus();
+  await p.type("after returning");
+}
+
+export async function outputWorktreeReturnsBetweenSnapshots() {
+  const p = await forest();
+  await p.run(0);
+  const { page } = p;
+  await page.evaluate(() => { fake.readErrors.w0 = { code: "worktreeChanged" }; });
+  await p.ok("the terminal lost its path", () => page.locator("#terminal-check").isVisible());
+  await page.evaluate(() => {
+    delete fake.readErrors.w0;
+    fake.sessions.w0.queue.push("\r\nBACK BETWEEN SNAPSHOTS");
+  });
+  await page.click("#refresh");
+  await p.has("BACK BETWEEN SNAPSHOTS");
+}
+
+export async function outputAttachWhileMissing() {
+  const p = await forest();
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.sessions.w0 = { id: 20, state: "running", queue: ["LATE"], input: "" };
+    gate("attach w0");
+  });
+  await p.show(0);
+  await p.ok("attach issued", () => page.evaluate(() => fake.log.includes("terminal_attach")));
+  await worktreeAvailable(p, false);
+  await page.evaluate(() => fake.release["attach w0"]());
+  await page.waitForTimeout(250);
+  assert.equal(await page.locator("#terminal-files").isVisible(), false);
+  assert.equal(await page.locator("#terminal-output .xterm").count(), 0);
+  assert.equal(await page.evaluate(() => fake.reads.some(({ worktreeId }) => worktreeId === "w0")), false);
+  await worktreeAvailable(p, true);
+  await p.has("LATE");
+}
+
+export async function outputBackgroundAttachWhileMissing() {
+  const p = await open({ slow: true, sessions: { w0: { id: 20, state: "running", queue: ["BACKGROUND"], input: "" } } });
+  const read = () => p.page.evaluate(() => fake.reads.some(({ worktreeId }) => worktreeId === "w0"));
+  await worktreeAvailable(p, false);
+  await p.page.evaluate(() => fake.release.first());
+  await p.page.waitForTimeout(250);
+  assert.equal(await read(), false);
+  await worktreeAvailable(p, true);
+  await p.ok("the restored background reader", read);
+}
 
 // The page loads again while sessions run. Each has a reader again before any panel is opened.
 export async function outputTakenUp() {

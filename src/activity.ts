@@ -1,4 +1,4 @@
-import type { SessionState, WaitKind } from "./model.ts";
+import type { Room, SessionState, WaitKind } from "./model.ts";
 import { t } from "./text.ts";
 
 // The app receives only one of these names for a PTY's Codex session, never the request, a command
@@ -33,6 +33,7 @@ export interface Waiting {
 }
 
 export interface Condition {
+  sessionId: number;
   report: Report | null;
   waiting: Waiting | null;
 }
@@ -72,6 +73,7 @@ function confirmed(waiting: Waiting | null | undefined): Waiting | undefined {
 }
 
 interface Watched {
+  sessionId: number;
   activity: Activity;
   answered: boolean;
   waiting?: Waiting;
@@ -99,11 +101,21 @@ export class ActivityWatch {
     this.interval = interval;
   }
 
-  // A session that is left out is forgotten, so its successor in the same worktree starts unknown.
-  watch(ids: string[]) {
+  // A new PTY at the same worktree starts with no activity, too.
+  watch(rooms: Pick<Room, "id" | "sessionId">[]) {
     const known = this.watched;
-    this.watched = new Map(ids.map((id) => [id, known.get(id) ?? { activity: "checking", answered: false, latest: 0 }]));
-    if (ids.some((id) => !known.has(id))) this.refresh();
+    this.watched = new Map();
+    let added = false;
+    for (const { id, sessionId } of rooms) {
+      if (sessionId === null) continue;
+      const previous = known.get(id);
+      if (previous?.sessionId === sessionId) this.watched.set(id, previous);
+      else {
+        this.watched.set(id, { sessionId, activity: "checking", answered: false, latest: 0 });
+        added = true;
+      }
+    }
+    if (added) this.refresh();
   }
 
   activity(id: string): Activity {
@@ -143,8 +155,19 @@ export class ActivityWatch {
       for (const [id, entry] of asked) {
         // The session may have ended, or another one may have taken its place, since the question.
         if (this.watched.get(id) !== entry) continue;
-        const activity = conditions ? conditions[id]?.report ?? null : "failed";
-        const told = confirmed(conditions?.[id]?.waiting);
+        const condition = conditions?.[id];
+        if (condition && condition.sessionId !== entry.sessionId) {
+          // Activities and snapshots are read separately. A newer PTY may be heard first.
+          if (condition.sessionId > entry.sessionId) {
+            changed ||= entry.activity !== "checking" || !!entry.waiting;
+            entry.activity = "checking";
+            entry.answered = false;
+            entry.waiting = undefined;
+          }
+          continue;
+        }
+        const activity = conditions ? condition?.report ?? null : "failed";
+        const told = confirmed(condition?.waiting);
         const waiting = told && told.number >= entry.latest ? told : undefined;
         entry.latest = waiting?.number ?? entry.latest;
         // The time someone has been waiting goes on without any other change.
