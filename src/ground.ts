@@ -1,0 +1,251 @@
+import {
+  benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, siteLength, treeBench, waysideFlowers, type WorkSlot,
+} from "./commons.ts";
+import type { WorkKind } from "./seats";
+
+// Where the user's own resident can set foot, and the way from one place to another. The residents of
+// the sessions follow the fixed ways of commons.ts instead.
+export interface Spot { x: number; z: number }
+
+// How far the middle of the body stays from anything solid.
+const girth = 0.3;
+const cell = 0.2;
+// The forest is walked as far as every window can show it, whatever its shape.
+const margin = 9.7;
+const treeLine = -4.6;
+// Behind a worksite the trees stand further back, to leave the way to the bench under the tree.
+const clearedTreeLine = -5.75;
+const south = 7;
+// In front of the shelter, where its bench is entered.
+const yard = 8;
+// Beyond the creek there is only the path that leads past the shelter.
+const farBank = { west: -7, east: 7.4 };
+const pine = { x: -9.3, z: -2.6, radius: 1.1 };
+
+// What stands on a worksite and who works there, from its middle to the side, and its front and rear.
+const workAreas: Record<Exclude<WorkKind, "fish">, { side: number; front: number; rear: number }> = {
+  chop: { side: 3.15, front: -1.35, rear: -4.9 },
+  haul: { side: 3.6, front: -1.75, rear: -5.35 },
+  water: { side: 2.7, front: -1.75, rear: -5.35 },
+  gather: { side: 2.8, front: -1.4, rear: -5 },
+  cook: { side: 2.95, front: -1.95, rear: -4.6 },
+};
+
+export type Landmark = WorkKind | "bridge" | "shelter" | "bank" | "trail";
+
+const distance = (a: Spot, b: Spot) => Math.hypot(a.x - b.x, a.z - b.z);
+const within = (x: number, z: number, side: number, front: number, rear: number) =>
+  Math.abs(x) < side + girth && z < front + girth && z > rear - girth;
+
+export class Ground {
+  readonly west = -margin;
+  readonly east: number;
+  private readonly sites = new Map<number, { kind: WorkKind; workers: Spot[] }>();
+
+  constructor(slots: readonly WorkSlot[] = []) {
+    for (const { site, kind, origin, worker } of slots) {
+      if (!this.sites.has(site)) this.sites.set(site, { kind, workers: [] });
+      this.sites.get(site)!.workers.push({ x: origin + worker.x, z: worker.z });
+    }
+    this.east = Math.max(0, ...this.sites.keys()) * siteLength + margin;
+  }
+
+  private channel(x: number) {
+    const site = Math.round(x / siteLength);
+    return this.sites.get(site)?.kind === "fish" ? fishingCreekZ(x, site * siteLength) : creekZ(x);
+  }
+
+  // Water, its stony edge and the posts of the bridge, measured from the middle of the creek.
+  private bank(x: number) {
+    return Math.max(creekWidth(x) + girth, Math.abs(x - bridgeX) < 1.2 ? 1.45 : 0);
+  }
+
+  private beyondCreek({ x, z }: Spot) {
+    return z > this.channel(x);
+  }
+
+  free({ x, z }: Spot) {
+    if (x < this.west || x > this.east) return false;
+    const site = Math.round(x / siteLength);
+    const used = this.sites.get(site);
+    const local = x - site * siteLength;
+    const creek = this.channel(x);
+    if (Math.abs(z - creek) < this.bank(x)) return Math.abs(x - bridgeX) < 0.47;
+    if (z > creek) {
+      if (x < farBank.west || x > farBank.east) return false;
+      if (within(x - benchSpot.x, z, 1.1, benchSpot.z + 0.34, 4.9)) return false;
+      return z < (Math.abs(x - benchSpot.x) < 3 ? yard : south);
+    }
+    if (z < (used ? clearedTreeLine : treeLine) || distance({ x, z }, pine) < pine.radius) return false;
+    if ((used || site === 0) && within(local, z, logBench.length / 2, logBench.z + 0.27, logBench.z - 0.53)) return false;
+    if (!used) return true;
+    if (Math.abs(Math.abs(local) - waysideFlowers.x) < 0.6 && Math.abs(z - waysideFlowers.z) < 0.4) return false;
+    if (within(local, z, treeBench.length / 2, treeBench.z + 0.18, clearedTreeLine)) return false;
+    if (used.kind === "fish") return used.workers.every((worker) => distance(worker, { x, z }) > 0.75);
+    const { side, front, rear } = workAreas[used.kind];
+    return !within(local, z, side, front, rear);
+  }
+
+  // Whether the straight line between two places is free.
+  open(from: Spot, to: Spot) {
+    const steps = Math.ceil(distance(from, to) / 0.1);
+    for (let step = 1; step <= steps; step++) {
+      const share = step / steps;
+      if (!this.free({ x: from.x + (to.x - from.x) * share, z: from.z + (to.z - from.z) * share })) return false;
+    }
+    return true;
+  }
+
+  // The closest place to stand, if need be with more conditions.
+  nearest(spot: Spot, suits: (spot: Spot) => boolean = () => true): Spot {
+    const at = { x: Math.min(this.east, Math.max(this.west, spot.x)), z: spot.z };
+    if (this.free(at) && suits(at)) return at;
+    let best: Spot | undefined;
+    let least = Infinity;
+    // Rings around the place. A ring further out than the best one so far has nothing closer.
+    for (let ring = 1; ring * cell < Math.min(40, least + cell); ring++) {
+      const count = Math.max(8, ring * 6);
+      for (let index = 0; index < count; index++) {
+        const angle = index / count * Math.PI * 2;
+        const next = { x: at.x + Math.sin(angle) * ring * cell, z: at.z + Math.cos(angle) * ring * cell };
+        if (ring * cell >= least || !this.free(next) || !suits(next)) continue;
+        best = next;
+        least = ring * cell;
+      }
+    }
+    return best ?? spot;
+  }
+
+  // The way on foot, without its beginning. Where the goal cannot be reached it ends as close to it as
+  // possible. `crowded` makes a detour around whoever stands in the way worthwhile.
+  way(from: Spot, to: Spot, crowded: (spot: Spot) => boolean = () => false): Spot[] {
+    const ends = [from.x, to.x, ...this.beyondCreek(from) === this.beyondCreek(to) ? [] : [bridgeX]];
+    const low = Math.max(this.west, Math.min(...ends) - 6);
+    const high = Math.min(this.east, Math.max(...ends) + 6);
+    const columns = Math.floor((high - low) / cell) + 1;
+    const rows = Math.floor((yard - clearedTreeLine) / cell) + 1;
+    const spotAt = (index: number): Spot => ({ x: low + index % columns * cell, z: clearedTreeLine + Math.floor(index / columns) * cell });
+    const known = new Int8Array(columns * rows);
+    const passable = (index: number) => (known[index] ||= this.free(spotAt(index)) ? 1 : -1) > 0;
+    const cost = new Float32Array(columns * rows).fill(Infinity);
+    const before = new Int32Array(columns * rows).fill(-1);
+    const done = new Uint8Array(columns * rows);
+    const queue = new Queue();
+
+    const column = Math.round((from.x - low) / cell);
+    const row = Math.round((from.z - clearedTreeLine) / cell);
+    for (let reach = 0; reach < 4 && !queue.size; reach++) {
+      for (let down = -reach; down <= reach; down++) {
+        for (let across = -reach; across <= reach; across++) {
+          const [x, z] = [column + across, row + down];
+          const index = z * columns + x;
+          if (x < 0 || x >= columns || z < 0 || z >= rows || !passable(index)) continue;
+          cost[index] = distance(from, spotAt(index));
+          queue.push(index, cost[index] + distance(spotAt(index), to));
+        }
+      }
+    }
+    let best = -1;
+    let left = Infinity;
+    while (queue.size) {
+      const index = queue.pop();
+      if (done[index]) continue;
+      done[index] = 1;
+      const here = spotAt(index);
+      const rest = distance(here, to);
+      if (rest < left) {
+        left = rest;
+        best = index;
+      }
+      if (rest < cell) break;
+      const x = index % columns;
+      for (let down = -1; down <= 1; down++) {
+        for (let across = -1; across <= 1; across++) {
+          const next = index + down * columns + across;
+          if ((!down && !across) || x + across < 0 || x + across >= columns || next < 0 || next >= known.length ||
+              done[next] || !passable(next)) continue;
+          const there = spotAt(next);
+          const total = cost[index] + Math.hypot(down, across) * cell * (crowded(there) ? 12 : 1);
+          if (total >= cost[next]) continue;
+          cost[next] = total;
+          before[next] = index;
+          queue.push(next, total + distance(there, to));
+        }
+      }
+    }
+    if (best < 0) return [];
+    const cells: Spot[] = [];
+    for (let index = best; index >= 0; index = before[index]) cells.unshift(spotAt(index));
+    if (this.free(to) && this.open(cells.at(-1)!, to)) cells.push(to);
+    return this.straighten(from, cells, crowded);
+  }
+
+  private straighten(from: Spot, cells: Spot[], crowded: (spot: Spot) => boolean) {
+    const path: Spot[] = [];
+    let here = from;
+    for (let index = 0; index < cells.length;) {
+      let next = index;
+      // Someone to walk around keeps the bend that the search made for them.
+      while (next + 1 < cells.length && !crowded(cells[next]) && this.open(here, cells[next + 1]) &&
+          !this.passes(here, cells[next + 1], crowded)) next++;
+      here = cells[next];
+      path.push(here);
+      index = next + 1;
+    }
+    return path;
+  }
+
+  private passes(from: Spot, to: Spot, crowded: (spot: Spot) => boolean) {
+    const steps = Math.ceil(distance(from, to) / cell);
+    for (let step = 1; step < steps; step++) {
+      const share = step / steps;
+      if (crowded({ x: from.x + (to.x - from.x) * share, z: from.z + (to.z - from.z) * share })) return true;
+    }
+    return false;
+  }
+
+  // What someone who cannot see the forest is told about a place.
+  landmark({ x, z }: Spot): Landmark {
+    const creek = this.channel(x);
+    if (Math.abs(z - creek) < this.bank(x)) return "bridge";
+    if (z > creek) return distance({ x, z }, { x: benchSpot.x, z: benchSpot.z + 0.6 }) < 2 ? "shelter" : "bank";
+    const site = Math.round(x / siteLength);
+    return Math.abs(x - site * siteLength) < 4.2 ? this.sites.get(site)?.kind ?? "trail" : "trail";
+  }
+}
+
+class Queue {
+  private readonly heap: [value: number, order: number][] = [];
+
+  get size() {
+    return this.heap.length;
+  }
+
+  push(value: number, order: number) {
+    const { heap } = this;
+    let at = heap.push([value, order]) - 1;
+    while (at) {
+      const parent = (at - 1) >> 1;
+      if (heap[parent][1] <= heap[at][1]) break;
+      [heap[parent], heap[at]] = [heap[at], heap[parent]];
+      at = parent;
+    }
+  }
+
+  pop() {
+    const { heap } = this;
+    const [[first]] = heap;
+    const last = heap.pop()!;
+    if (heap.length) {
+      heap[0] = last;
+      for (let at = 0; ;) {
+        let least = at;
+        for (const child of [2 * at + 1, 2 * at + 2]) if (child < heap.length && heap[child][1] < heap[least][1]) least = child;
+        if (least === at) break;
+        [heap[least], heap[at]] = [heap[at], heap[least]];
+        at = least;
+      }
+    }
+    return first;
+  }
+}

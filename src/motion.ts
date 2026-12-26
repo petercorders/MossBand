@@ -542,6 +542,24 @@ export class Grove {
       (kind === "tree" && (within(from + 1.2, dozeSeconds) || within(until, dozeSeconds)));
   }
 
+  // Who is near the user's own resident and where they are about to be. Nothing here knows of that
+  // resident: no way is planned around them, so they can never keep anybody from getting to work.
+  around(x: number, reach: number, time: number, seconds: number, step: number) {
+    const near: { id: string; x: number; z: number; ahead: { x: number; z: number }[] }[] = [];
+    for (const { id, frames } of this.walkers.values()) {
+      const leg = legAt(frames, time);
+      const { x: here, z } = pointAt(frames, leg, time);
+      if (Math.abs(here - x) > reach) continue;
+      const ahead: { x: number; z: number }[] = [];
+      for (let at = time + step; time < arrival(frames) && at <= time + seconds; at += step) {
+        const spot = pointAt(frames, legAt(frames, at, leg), at);
+        ahead.push({ x: spot.x, z: spot.z });
+      }
+      near.push({ id, x: here, z, ahead });
+    }
+    return near;
+  }
+
   workStarted(id: string) {
     return arrival(this.walkers.get(id)!.frames);
   }

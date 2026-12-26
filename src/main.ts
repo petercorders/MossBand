@@ -29,6 +29,7 @@ import { WorktreeSearch } from "./search";
 import { describeReservations, parseReservations, reserveSeats } from "./seats";
 import type { SignBox } from "./signs";
 import { WorktreeTerminal } from "./terminal";
+import { forestListens, watchWalkKeys } from "./walk-keys";
 import { language, t } from "./text";
 import "./style.css";
 import "./display.css";
@@ -108,6 +109,7 @@ let selectedFromList = false;
 // The order while the panel's worktree was last in it, for leaving its session after it is gone.
 let sessionOrder: string[] = [];
 let shown = "";
+let lastStop = "";
 let picking = "";
 let refreshTask: Promise<void> | undefined;
 let queuedRefresh = false;
@@ -526,10 +528,12 @@ robotOpen.addEventListener("click", () => {
   const section = findSection(selectedId);
   if (section) terminal.open(section.room, section.desk);
 });
-// Held down, it would take down the next question too.
-robotLower.addEventListener("keydown", (event) => {
-  if (event.repeat) event.preventDefault();
-});
+// Held down, it would take down the next question too, or go on into the session of whoever was talked to.
+for (const button of [robotOpen, robotLower]) {
+  button.addEventListener("keydown", (event) => {
+    if (event.repeat) event.preventDefault();
+  });
+}
 robotLower.addEventListener("click", () => {
   const id = selectedId;
   const waiting = id && activity.waiting(id);
@@ -546,8 +550,21 @@ document.addEventListener("keydown", (event) => {
   }
 });
 stage.addEventListener("click", (event) => {
-  if (event.target === element("floor")) clearSelection(bubble.contains(document.activeElement));
+  if (event.target !== element("floor")) return;
+  clearSelection(bubble.contains(document.activeElement));
+  scene?.walkTo(event.clientX, event.clientY);
 });
+watchWalkKeys((direction, key) => {
+  // Whoever walks on ends the talk.
+  if (direction && selectedId) clearSelection();
+  scene?.steer(direction, key);
+}, () => {
+  const met = scene?.greet();
+  if (met) selectDesk(met.id, met.button);
+  return !!met;
+});
+// The sign of the user's resident offers Enter only where Enter is heard.
+for (const type of ["focusin", "focusout"]) document.addEventListener(type, () => queueMicrotask(renderSelection));
 deskList.addEventListener("scroll", renderSelection);
 waitingList.addEventListener("scroll", renderSelection);
 new ResizeObserver(renderSelection).observe(stage);
@@ -594,7 +611,15 @@ try {
         renderNavigation();
       }
       renderSelection();
-    }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0, daylightButton.ariaPressed === "true");
+    }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0, daylightButton.ariaPressed === "true",
+    forestListens, ({ beside, place }) => {
+      const name = findSection(beside)?.room.name;
+      const text = () => name ? t.stoppedBeside(name) : t.stoppedAt(t.places[place]);
+      // Small steps at one place are no news.
+      if (text() === lastStop) return;
+      lastStop = text();
+      announcer.say(text, "stop");
+    });
 } catch (error) {
   console.warn("WebGL unavailable", error);
   setFallback(true);

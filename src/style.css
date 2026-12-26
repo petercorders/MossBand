@@ -306,6 +306,27 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   white-space: nowrap;
 }
 #placards [data-sign-hidden] { visibility: hidden; }
+/* Round and pale, unlike the nameplates of the residents. It names nobody who can be chosen. */
+#self-sign {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 1999;
+  width: max-content;
+  max-width: min(230px, 60vw);
+  padding: 2px 8px;
+  border: 1px solid #5c7a3f;
+  border-radius: 12px;
+  background: #fffdf4;
+  color: #2f4a26;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#self-sign[data-talk] { border-width: 2px; background: #eef5dc; z-index: 2001; }
 #sign-preview {
   position: absolute;
   inset: 0 auto auto 0;
@@ -642,6 +663,8 @@ kbd {
   .legend { gap: 5px 7px; }
 }
 @container (max-width: 760px) {
+  /* The legend would need more rows, and the forest would get shorter. */
+  .tip-walk { display: none; }
   .floor-footer { grid-template-columns: 1fr auto auto; }
 }
 @container (max-width: 550px) {

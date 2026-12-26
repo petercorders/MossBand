@@ -67,6 +67,10 @@ When Mossband is in the background, its Dock badge counts residents waiting for 
 
 **Needs you** counts everyone who is waiting. Open it for their names, reasons and waiting times, longest first, then pick one to go straight to that resident. In a narrow window with a session open, the list has its own space beside the forest.
 
+### Walk through the forest yourself
+
+You live in the forest too: look for the straw hat, the backpack, and the word **You**. Click the ground or use the arrow keys to walk, and the view follows. Next to a resident, press <kbd>↵</kbd> to open their speech bubble. You never take a place at a worksite, and you step aside for anyone on their way to work.
+
 ## Work alongside the forest
 
 ### Open or resume Codex

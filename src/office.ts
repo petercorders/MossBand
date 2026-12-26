@@ -3,10 +3,11 @@ import { states, type SeatedSection, type Section } from "./model";
 import { buildResident, colorResidentLight } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWorkArea,
-  colorCreek, decorateCreek, lightLantern, signPosition, trailPebbles,
+  colorCreek, decorateCreek, forestFloor, lightLantern, signPosition, trailPebbles,
 } from "./forest";
 import { ForestLight } from "./forest-light";
-import { departmentColors, siteLength } from "./commons";
+import { departmentColors, siteLength, walkZ } from "./commons";
+import { Ground, type Landmark, type Spot } from "./ground";
 import { Grove, residentReach } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
@@ -14,6 +15,9 @@ import { recordDraw, recordInterval } from "./perf";
 import { compactNames, fitSigns, namePreviewBox, type SignBox } from "./signs";
 import { buildWildlife } from "./wildlife";
 import { buildForestLanterns } from "./forest-lanterns";
+import { buildSelf } from "./self";
+import type { KeyChange } from "./walk-keys";
+import { aheadStep, talkReach, Wanderer } from "./wanderer";
 
 // The bridge, shelter and tree line of the first site reach past its own chunk.
 const halfSiteBounds = siteLength / 2 + 8;
@@ -24,6 +28,15 @@ const frameInterval = 1000 / 30;
 const early = 4;
 // How long the first picture after a return waits to hear who still needs the user.
 const patience = 300;
+// The user's own resident comes into the forest along the trail, beside whatever is in the middle.
+const home = { x: -9.6, z: walkZ(-9.6) };
+// How long a stop lasts before it is one.
+const stopTime = 450;
+// Nobody walks faster than this many steps of the forest in the time that is looked ahead.
+const crowdReach = 7;
+const lookAhead = 2.5;
+// The shortest time between two steps without movement while a key is held.
+const hopTime = 150;
 
 interface Parcel {
   section: SeatedSection;
@@ -47,10 +60,16 @@ interface Square {
   flowers: boolean;
 }
 
+export interface Stop {
+  beside?: string;
+  place: Landmark;
+}
+
 interface ViewSize {
   width: number;
   height: number;
   halfWidth: number;
+  halfHeight: number;
   minTarget: number;
 }
 
@@ -80,6 +99,17 @@ export class OfficeScene {
   private readonly residents = new T.Group();
   private readonly lanterns = buildForestLanterns();
   private readonly wildlife = buildWildlife(this.lanterns.firefly);
+  private readonly self = new Wanderer(home);
+  private readonly selfModel = buildSelf();
+  private readonly selfSign = document.createElement("span");
+  private selfAnchor?: { x: number; bottom: number };
+  // The view goes with the user's resident until the user moves the map themselves.
+  private following = false;
+  private sink = 0;
+  private panning = false;
+  private panned = false;
+  private lastHop = 0;
+  private stopTimer = 0;
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly point = new T.Vector3();
   private placed = new Set<Parcel>();
@@ -92,6 +122,7 @@ export class OfficeScene {
   private namesKey = "";
   private shortNames = new Map<string, string>();
   private signsDirty = true;
+  private signOffer?: Parcel;
   private signFocus?: Element | null;
   private signSelection?: string;
   private signResident?: HTMLButtonElement;
@@ -141,6 +172,9 @@ export class OfficeScene {
     private readonly moved: (site?: number) => void,
     private readonly attentionHeight: () => number,
     private alwaysDay: boolean,
+    // Whether the arrow keys and Enter reach the user's resident now, and where they came to a stop.
+    private readonly listening: () => boolean,
+    private readonly stopped: (stop: Stop) => void,
   ) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
     this.renderer.shadowMap.enabled = true;
@@ -163,13 +197,17 @@ export class OfficeScene {
     Object.assign(this.sun.shadow.camera, { left: -17, right: 17, top: 13, bottom: -13, far: 44 });
     this.sun.shadow.normalBias = 0.025;
     this.sun.shadow.bias = -0.0003;
-    this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents, this.wildlife.group, this.lanterns.group);
+    this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents, this.wildlife.group, this.lanterns.group,
+      this.selfModel.group);
     this.preview.id = "sign-preview";
     this.preview.hidden = true;
     this.preview.ariaHidden = "true";
-    overlay.append(this.preview);
+    this.selfSign.id = "self-sign";
+    this.selfSign.hidden = true;
+    this.selfSign.ariaHidden = "true";
+    overlay.append(this.preview, this.selfSign);
     this.meadow.group.rotation.y = this.residents.rotation.y = this.wildlife.group.rotation.y = this.heading;
-    this.lanterns.group.rotation.y = this.heading;
+    this.lanterns.group.rotation.y = this.selfModel.group.rotation.y = this.heading;
     new ResizeObserver(() => this.invalidate()).observe(canvas);
     const updateSignFocus = () => queueMicrotask(() => this.moved());
     overlay.addEventListener("focusin", () => { this.previewPointer = false; updateSignFocus(); });
@@ -199,10 +237,13 @@ export class OfficeScene {
       }
       this.requestedOffset = left / this.pixelsPerUnit;
       this.focus = undefined;
+      this.following = false;
       this.invalidate();
       this.moved(this.closestSite());
     });
     viewport.addEventListener("wheel", (event) => {
+      // Before the first pixel, so that the view does not pull against the hand.
+      if (!event.ctrlKey && this.travel) this.following = false;
       if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || this.travel === 0) return;
       event.preventDefault();
       const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
@@ -284,6 +325,8 @@ export class OfficeScene {
     }
     this.grove.update(sections.map(({ room: { id }, slot, desk: { state, resting, waiting } }) => ({ id, slot, state, resting, waiting: !!waiting })),
       this.time, this.reduced);
+    this.self.settle(new Ground(sections.map(({ slot }) => slot)));
+    if (this.reduced) this.self.dodge(this.crowd());
     this.layoutParcels = sections.map(({ room }) => this.parcels.get(room.id)!);
     if (previous.some((parcel, index) => this.layoutParcels[index] !== parcel)) {
       for (const parcel of this.layoutParcels) this.overlay.append(parcel.button, parcel.residentButton);
@@ -298,12 +341,14 @@ export class OfficeScene {
     const parcel = this.parcels.get(id);
     if (!parcel) return;
     this.keepInView(id);
+    this.sink = 0;
     this.requestedOffset = reveal ? this.offset : parcel.section.slot.origin;
     this.invalidate();
   }
 
   // A chosen resident may be walking, so the view follows them instead of their worksite.
   keepInView(id: string, resident = false) {
+    this.following = false;
     this.focus = this.parcels.has(id) ? { id, resident } : undefined;
   }
 
@@ -312,6 +357,7 @@ export class OfficeScene {
     this.keepInView(id, true);
     const x = this.focusX;
     if (x === undefined) return undefined;
+    this.sink = 0;
     this.requestedOffset = x;
     this.invalidate();
     return this.parcels.get(id)!.residentButton;
@@ -349,6 +395,141 @@ export class OfficeScene {
 
   button(id: string) {
     return this.parcels.get(id)?.button;
+  }
+
+  // Where the arrow keys that are down point: x to the right and z towards the user.
+  steer(direction: Spot | undefined, key: KeyChange) {
+    if (!direction) {
+      const { led } = this.self;
+      this.self.steer(undefined);
+      if (led && !this.self.led) this.announceStop();
+      return;
+    }
+    if (key === "press") this.follow();
+    if (!this.reduced) {
+      this.self.steer(direction);
+      this.requestFrame();
+      return;
+    }
+    const now = performance.now();
+    if (key === "release" || (key === "repeat" && now - this.lastHop < hopTime)) return;
+    this.lastHop = now;
+    this.self.hop(direction, this.crowd());
+    this.arriveAtOnce();
+  }
+
+  // The place on the ground that is seen at this point of the picture.
+  walkTo(clientX: number, clientY: number) {
+    if (!this.size || this.lost) return;
+    const box = this.canvas.getBoundingClientRect();
+    const eye = new T.Vector3((clientX - box.left) / box.width * 2 - 1, 1 - (clientY - box.top) / box.height * 2, -1).unproject(this.camera);
+    const look = this.camera.getWorldDirection(this.point);
+    eye.addScaledVector(look, (forestFloor - eye.y) / look.y);
+    const { x, z } = this.selfModel.group.worldToLocal(eye);
+    // Whoever is far away comes in from the side of the view, and nobody waits for them.
+    const away = this.self.x - this.offset;
+    const edge = this.size.halfWidth + 1;
+    if (Math.abs(away) > edge) {
+      const side = this.offset + Math.sign(away) * edge;
+      this.self.enter({ x: side, z: walkZ(side) });
+    }
+    this.follow();
+    if (!this.reduced) {
+      this.self.goTo({ x, z }, this.crowd());
+      this.requestFrame();
+      return;
+    }
+    this.self.jump({ x, z }, this.crowd());
+    this.arriveAtOnce();
+  }
+
+  // The resident beside the user's own, who turns to them.
+  greet() {
+    const parcel = this.companion();
+    if (!parcel) return undefined;
+    const { id } = parcel.section.room;
+    this.self.stop();
+    this.self.turnTo(this.grove.position(id, this.time, this.reduced));
+    this.invalidate();
+    return { id, button: parcel.residentButton };
+  }
+
+  private follow() {
+    this.focus = undefined;
+    if (!this.following) this.requestedOffset = this.offset;
+    this.following = true;
+    window.clearTimeout(this.stopTimer);
+  }
+
+  private crowd() {
+    return this.grove.around(this.self.x, crowdReach, this.time, lookAhead, aheadStep);
+  }
+
+  private companion() {
+    if (this.lost) return undefined;
+    const { x, z, face } = this.self;
+    let closest: Parcel | undefined;
+    let least = Infinity;
+    for (const parcel of this.motionParcels) {
+      const at = this.grove.position(parcel.section.room.id, this.time, this.reduced);
+      const gap = Math.hypot(at.x - x, at.z - z);
+      if (gap > talkReach) continue;
+      // Of two who are about as close, the one ahead.
+      const order = gap - 0.4 * Math.cos(Math.atan2(at.x - x, at.z - z) - face);
+      if (order < least) {
+        closest = parcel;
+        least = order;
+      }
+    }
+    return closest;
+  }
+
+  private arriveAtOnce() {
+    this.panTo(1);
+    this.invalidate();
+    this.sinkTo(1);
+    this.invalidate();
+    this.announceStop();
+  }
+
+  private announceStop() {
+    window.clearTimeout(this.stopTimer);
+    this.stopTimer = window.setTimeout(() => {
+      if (this.self.led) return;
+      if (this.panned) this.moved(this.closestSite());
+      this.panned = false;
+      this.stopped({ beside: this.companion()?.section.room.id, place: this.self.ground.landmark(this.self) });
+    }, stopTime);
+  }
+
+  // Goes a share of the way to where the user's resident is well inside the view. A click is seen
+  // already, so the view stays with its goal while they come.
+  private panTo(share: number) {
+    if (!this.size) return false;
+    const { halfWidth } = this.size;
+    const { goal, x } = this.self;
+    const zone = halfWidth * (goal ? 0.62 : 0.36);
+    const wanted = T.MathUtils.clamp(T.MathUtils.clamp(this.offset, (goal?.x ?? x) - zone, (goal?.x ?? x) + zone), 0, this.travel);
+    // From far away only the last part of the way is shown.
+    const start = T.MathUtils.clamp(this.offset, wanted - 2 * halfWidth, wanted + 2 * halfWidth);
+    const next = Math.abs(wanted - start) < 0.01 ? wanted : start + (wanted - start) * share;
+    this.requestedOffset = next;
+    if (next === this.offset) return false;
+    this.panned = true;
+    return true;
+  }
+
+  // A short window does not show the whole depth of the forest, so the view goes down with them too.
+  private sinkTo(share: number) {
+    if (!this.size) return false;
+    const { x, z } = this.self;
+    this.point.set(x, forestFloor, z);
+    this.selfModel.group.localToWorld(this.point).applyMatrix4(this.camera.matrixWorldInverse);
+    const wanted = Math.max(0, this.sink + 1.1 - this.size.halfHeight - this.point.y);
+    const next = Math.abs(wanted - this.sink) < 0.01 ? wanted : this.sink + (wanted - this.sink) * share;
+    if (next === this.sink) return false;
+    this.sink = next;
+    return true;
   }
 
   private get focusX() {
@@ -399,7 +580,10 @@ export class OfficeScene {
     const reduced = this.reduceMotion.matches || this.still;
     if (reduced === this.reduced) return;
     this.reduced = reduced;
-    if (reduced) this.grove.settle(this.time);
+    if (reduced) {
+      this.grove.settle(this.time);
+      this.self.dodge(this.crowd());
+    }
     this.wakeLight();
     this.invalidate();
   }
@@ -521,7 +705,7 @@ export class OfficeScene {
     const halfWidth = halfHeight * aspect;
     const croppedHeight = halfHeight * height / framingHeight;
     const reach = Math.max(0, halfWidth - 2.1);
-    const { focusX } = this;
+    const focusX = this.following && !this.self.moving && !this.panning ? this.self.x : this.focusX;
     const preferred = focusX === undefined ? this.requestedOffset
       : T.MathUtils.clamp(this.requestedOffset, focusX - reach, focusX + reach);
     this.offset = T.MathUtils.clamp(preferred, 0, this.travel);
@@ -538,7 +722,7 @@ export class OfficeScene {
     this.camera.position.copy(initialCamera).add(shift);
     // Short windows keep both rows of a worksite and the bank in view.
     this.camera.position.addScaledVector(
-      this.point.setFromMatrixColumn(this.camera.matrixWorld, 1), Math.max(0, 6.75 - halfHeight) * 0.9,
+      this.point.setFromMatrixColumn(this.camera.matrixWorld, 1), Math.max(0, 6.75 - halfHeight) * 0.9 - this.sink,
     );
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
@@ -563,7 +747,7 @@ export class OfficeScene {
       this.squares.delete(index);
     }
 
-    const size = { width, height, halfWidth, minTarget };
+    const size = { width, height, halfWidth, halfHeight: croppedHeight, minTarget };
     const candidates = this.layoutParcels.filter(({ section: { slot: { origin } } }) =>
       Math.abs(origin - this.offset) <= halfWidth + 3 + residentReach);
     const stillNear = new Set(candidates);
@@ -593,6 +777,7 @@ export class OfficeScene {
       }
     }
     this.size = size;
+    this.positionSelf(size);
     this.positionResidents(size);
     return size;
   }
@@ -680,14 +865,17 @@ export class OfficeScene {
     if (!this.size || this.lost) return 0;
     const focus = document.activeElement;
     const old = this.signObstacle;
-    if (!this.signsDirty && focus === this.signFocus && selected === this.signSelection && resident === this.signResident &&
+    // Somebody may come near or leave while the user's resident stands.
+    const offer = this.listening() && !this.self.led ? this.companion() : undefined;
+    if (!this.signsDirty && offer === this.signOffer && focus === this.signFocus && selected === this.signSelection && resident === this.signResident &&
         bubble?.left === old?.left && bubble?.top === old?.top && bubble?.right === old?.right && bubble?.bottom === old?.bottom) return this.hiddenSigns;
     this.signsDirty = false;
+    this.signOffer = offer;
     this.signFocus = focus;
     this.signSelection = selected;
     this.signResident = resident;
     this.signObstacle = bubble;
-    const candidates = [];
+    const candidates: { parcel: Parcel; node: HTMLElement; box: SignBox; priority: number; lift: number; canLift: boolean; shown: boolean }[] = [];
     for (const parcel of this.placed) {
       const { worksite: box, button, residentButton, section: { room: { id }, desk: { waiting } }, lift } = parcel;
       if (!box) continue;
@@ -720,7 +908,10 @@ export class OfficeScene {
     const reserved = bubble ? [bubble] : [];
     if (focused && focused !== target) reserved.push(currentBox(focused));
     const preview = this.previewName(target?.parcel, target && currentBox(target), reserved);
-    const fit = fitSigns(candidates, this.size, bubble, preview);
+    // Last, so that the sign of the user's own resident takes nobody's place unless they can talk.
+    const self = this.measureSelfSign();
+    const fit = fitSigns<Omit<typeof candidates[number], "parcel">>(self ? [...candidates, self] : candidates, this.size, bubble, preview);
+    this.selfSign.toggleAttribute("data-sign-hidden", !self || !fit.has(self));
     let hidden = 0;
     for (const sign of candidates) {
       const lift = fit.get(sign);
@@ -729,6 +920,39 @@ export class OfficeScene {
       else if (sign.canLift && lift !== sign.parcel.lift) this.liftSign(sign.parcel, lift);
     }
     return this.hiddenSigns = hidden;
+  }
+
+  private measureSelfSign() {
+    const { selfAnchor: anchor, selfSign: node } = this;
+    if (!anchor) return undefined;
+    const name = this.signOffer?.section.room.name;
+    const text = name ? t.talkTo(this.shortNames.get(name) ?? name) : t.self;
+    if (node.textContent !== text) node.textContent = text;
+    node.toggleAttribute("data-talk", !!name);
+    const half = node.offsetWidth / 2;
+    const { x, bottom } = anchor;
+    return {
+      node, box: { left: x - half, top: bottom, right: x + half, bottom: bottom + node.offsetHeight },
+      priority: name ? 4 : -1, lift: 0, canLift: false, shown: !node.hasAttribute("data-sign-hidden"),
+    };
+  }
+
+  private positionSelf({ width, height, halfWidth }: ViewSize) {
+    const { selfModel: model, self, selfSign } = this;
+    model.group.visible = Math.abs(self.x - this.offset) < halfWidth + 2;
+    model.mark.visible = !!self.goal && !this.reduced;
+    if (self.goal) model.mark.position.set(self.goal.x, forestFloor + 0.03, self.goal.z);
+    if (model.group.visible) model.pose(self.position());
+    model.group.updateMatrixWorld();
+    const feet = model.feet.getWorldPosition(this.point).project(this.camera);
+    const x = (feet.x + 1) * width / 2;
+    const bottom = (1 - feet.y) * height / 2 + 8;
+    selfSign.hidden = x < 0 || x > width || bottom < 0 || bottom > height;
+    const old = this.selfAnchor;
+    this.selfAnchor = selfSign.hidden ? undefined : { x, bottom };
+    if (!this.selfAnchor) return;
+    selfSign.style.transform = `translate3d(${x}px, ${bottom}px, 0) translateX(-50%)`;
+    if (!old || Math.abs(old.x - x) >= 0.5 || Math.abs(old.bottom - bottom) >= 0.5) this.signsDirty = true;
   }
 
   // Only residents near the view have a model. Walkers come and go without a new layout.
@@ -830,7 +1054,8 @@ export class OfficeScene {
     const active = ({ section: { room: { id }, desk: { state, resting } } }: Parcel) =>
       (state === "running" && !resting) || this.grove.moving(id, this.time);
     const animateResidents = near.some((parcel) => parcel.section.desk.resting || active(parcel));
-    const animate = animateResidents || this.wildlife.active || this.wildlifeDue;
+    const strolls = () => focused && !this.reduced && (this.self.moving || (this.following && this.panning));
+    const animate = animateResidents || strolls() || this.wildlife.active || this.wildlifeDue;
     if (this.dirty || animate || this.lightPending) {
       const lightChanged = this.updateLight(now);
       if (animateResidents) {
@@ -842,6 +1067,8 @@ export class OfficeScene {
       const wasBusy = this.busy;
       this.busy = near.some(active);
       if (animateResidents && (this.busy || wasBusy || this.dirty)) this.followResident(this.size);
+      // Also while nobody asks for anything: whoever comes by needs room.
+      if ((animateResidents || strolls()) && this.stroll(Math.min(elapsed, 100) / 1000)) this.busy = true;
       const caller = near.some(({ section: { desk }, residentInView, button }) =>
         desk.waiting && !desk.lowered && (residentInView || !button.hidden));
       const wildlifeChanged = this.updateWildlife(now, this.size.halfWidth, focused && !this.reduced && !caller);
@@ -852,9 +1079,26 @@ export class OfficeScene {
       }
       this.dirty = false;
     }
-    if (animateResidents || this.wildlife.active || this.wildlifeDue) this.requestFrame();
+    if (animateResidents || strolls() || this.wildlife.active || this.wildlifeDue) this.requestFrame();
     else this.lastDraw = undefined;
   };
+
+  private stroll(seconds: number) {
+    const led = this.self.led;
+    const walked = this.self.advance(seconds, this.crowd());
+    if (led && !this.self.led) this.announceStop();
+    const share = 1 - Math.exp(-seconds * 5);
+    // Both, so no shortcut.
+    this.panning = this.following && [this.panTo(share), this.sinkTo(share)].some(Boolean);
+    if (this.panning) {
+      this.size = this.layout() ?? this.size!;
+      this.renderer.shadowMap.needsUpdate = true;
+    } else if (walked) {
+      this.positionSelf(this.size!);
+      this.moved();
+    }
+    return walked || this.panning;
+  }
 
   private followResident(size: ViewSize) {
     const x = this.focus?.resident ? this.focusX : undefined;

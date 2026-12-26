@@ -7,7 +7,7 @@ import {
   type Reach, type ResidentPosition,
 } from "./motion";
 
-const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
+export const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 fabric.emissive.setHex(0xffffff);
 fabric.emissiveIntensity = 0;
 fabric.onBeforeCompile = (shader) => {
@@ -19,11 +19,11 @@ fabric.onBeforeCompile = (shader) => {
 export function colorResidentLight(lamp: number) {
   fabric.emissiveIntensity = lamp * 0.24;
 }
-const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
+export const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
 const trouser = 0x363e49;
 const shoes = 0x56392d;
-const hair = 0x4d342b;
-const linen = 0xf3dca5;
+export const hair = 0x4d342b;
+export const linen = 0xf3dca5;
 const shadow = new T.MeshBasicMaterial({ color: 0x233a36, transparent: true, opacity: 0.21, depthWrite: false });
 const shadowShape = new T.CircleGeometry(1, 14).rotateX(-Math.PI / 2);
 const handleWood = matte(0xb27449);
@@ -98,7 +98,7 @@ function chopLift(phase: number) {
 }
 
 type XYZ = [number, number, number];
-type Piece = [T.BufferGeometry, number, XYZ, XYZ, number?];
+export type Piece = [T.BufferGeometry, number, XYZ, XYZ, number?];
 const meshes = new Map<string, T.BufferGeometry>();
 const rodSpine = [
   [-0.16, 0, 0.037], [0.22, 0, 0.035], [0.77, 0.027, 0.025],
@@ -112,7 +112,7 @@ const rodSegments: Piece[] = rodSpine.slice(1).map(([y, z, radius], index) => {
     [1, length, 1], [0, (startY + y) / 2, (startZ + z) / 2], Math.atan2(z - startZ, y - startY)];
 });
 
-function part(parent: T.Object3D, key: string, pieces: Piece[]) {
+export function part(parent: T.Object3D, key: string, pieces: Piece[]) {
   let geometry = meshes.get(key);
   if (!geometry) {
     const parts = pieces.map(([shape, color, [sx, sy, sz], [x, y, z], tilt = 0]) => {
@@ -134,7 +134,7 @@ function part(parent: T.Object3D, key: string, pieces: Piece[]) {
   return mesh;
 }
 
-function joint(parent: T.Group, x: number, y: number, z: number) {
+export function joint(parent: T.Group, x: number, y: number, z: number) {
   const group = new T.Group();
   group.position.set(x, y, z);
   parent.add(group);
@@ -191,15 +191,34 @@ function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, slot: WorkS
   };
 }
 
+export function buildContact(group: T.Group) {
+  const contact = new T.Mesh(shadowShape, shadow);
+  contact.scale.set(0.53, 1, 0.35);
+  contact.position.y = forestFloor + 0.042;
+  group.add(contact);
+  return contact;
+}
+
+export function buildLegs(root: T.Group) {
+  return [-1, 1].map((side) => {
+    const hip = joint(root, side * 0.126, 0.68, 0);
+    const shin = joint(hip, 0, -thighLength, 0);
+    part(hip, "thigh", [[oval, trouser, [0.124, 0.229, 0.119], [0, -0.133, 0]]]);
+    part(shin, "boot", [
+      [oval, trouser, [0.109, 0.185, 0.102], [0, -0.127, 0]],
+      [box, shoes, [0.221, 0.155, 0.303], [0, -0.301, 0.057]],
+      [box, hair, [0.225, 0.054, 0.312], [0, -0.348, 0.06]],
+    ]);
+    return { hip, shin };
+  });
+}
+
 export function buildResident(slot: WorkSlot) {
   const { shade } = slot;
   const coat = departmentColors[shade];
   const skin = skinColors[shade];
   const group = new T.Group();
-  const contact = new T.Mesh(shadowShape, shadow);
-  contact.scale.set(0.53, 1, 0.35);
-  contact.position.y = forestFloor + 0.042;
-  group.add(contact);
+  const contact = buildContact(group);
   const root = joint(group, 0, forestFloor, 0);
   const upper = joint(root, 0, hips, 0);
   part(upper, `coat${shade}`, [
@@ -234,17 +253,7 @@ export function buildResident(slot: WorkSlot) {
       [oval, skin, [0.099, 0.108, 0.099], [0, -0.365, 0.02]],
     ]);
   }
-  const legs = [-1, 1].map((side) => {
-    const hip = joint(root, side * 0.126, 0.68, 0);
-    const shin = joint(hip, 0, -thighLength, 0);
-    part(hip, "thigh", [[oval, trouser, [0.124, 0.229, 0.119], [0, -0.133, 0]]]);
-    part(shin, "boot", [
-      [oval, trouser, [0.109, 0.185, 0.102], [0, -0.127, 0]],
-      [box, shoes, [0.221, 0.155, 0.303], [0, -0.301, 0.057]],
-      [box, hair, [0.225, 0.054, 0.312], [0, -0.348, 0.06]],
-    ]);
-    return { hip, shin };
-  });
+  const legs = buildLegs(root);
   // What stays level or rests in the pot does not lean with the body.
   const tool = joint(slot.kind === "gather" || slot.kind === "cook" ? root : upper, 0, 0, 0);
   if (slot.kind === "chop") axe(tool);

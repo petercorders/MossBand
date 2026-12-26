@@ -125,7 +125,7 @@ many	src/office.ts	parcel.model = buildResident(slot);	parcel.model = buildResid
 many	src/office.ts	if (placed.has(parcel)) continue;\n      parcel.button.hidden = true;	if (placed.has(parcel)) continue;	지나온 자리가 보이는 채로 남음
 many	src/main.ts	else if (section.slot) scene?.goTo(locationId, reveal);	else if (section.slot) scene?.keepInView("");	고른 먼 자리로 가지 않음
 many	src/main.ts	goToRoom(sections.findIndex(({ room }) => room.id === locationId) - 1);	goToRoom(sections.findIndex(({ room }) => room.id === locationId) - 2);	이전 버튼이 하나를 건너뜀
-many	src/office.ts	this.moved(this.closestSite());	this.moved();	휠로 옮겨도 고른 워크트리가 그대로
+many	src/office.ts	      this.invalidate();\n      this.moved(this.closestSite());	      this.invalidate();\n      this.moved();	휠로 옮겨도 고른 워크트리가 그대로
 many	src/office.ts	const residentButton = deskButton(id, () => this.select(id, residentButton));	const residentButton = deskButton(id, () => undefined);	주민을 눌러도 열리지 않음
 walking	src/main.ts	selectedResident = anchor;	selectedResident = undefined;	말풍선이 걷는 주민이 아니라 자리를 가리킴
 walking	src/office.ts	    }\n    this.moved();\n  }	    }\n  }	걷는 동안 말풍선이 따라가지 않음
@@ -638,3 +638,36 @@ resident	src/resident.ts	          sway = shake;\n          upper.rotation.set(l
 resident	src/resident.ts	.applyQuaternion(turned.copy(upper.quaternion).conjugate())		몸을 숙이면 손이 도구에서 떨어짐
 resident	src/resident.ts	tool.position.set(end.x, end.y, potDistance + end.z);	tool.position.set(end.x, end.y, 1 + end.z);	국자 끝이 냄비 밖을 저음
 resident	src/resident.ts	      tool.visible = working && !waving && 	      tool.visible = working && 	손을 흔들면서도 바구니와 국자를 들고 있음
+ground	src/ground.ts	return Math.abs(x - bridgeX) < 0.47;	return true;	내 주민이 물 위를 걸음
+ground	src/ground.ts	return Math.abs(x - bridgeX) < 0.47;	return false;	다리를 건널 수 없음
+ground	src/ground.ts	return !within(local, z, side, front, rear);	return true;	일터를 뚫고 걸음
+ground	src/ground.ts	used.workers.every((worker) => distance(worker, { x, z }) > 0.75)	true	낚시하는 주민을 뚫고 걸음
+ground	src/ground.ts	if ((used || site === 0) && within(local, z, logBench	if (false && within(local, z, logBench	통나무 의자를 뚫고 걸음
+ground	src/ground.ts	(crowded(there) ? 12 : 1)	1	서 있는 주민을 돌아가지 않음
+ground	src/ground.ts	if (rest < left) {	if (false) {	닿지 못하는 곳을 클릭하면 걷지 않음
+wanderer	src/wanderer.ts	return gap < room && gap < distance(one, this) - 1e-6;	return false;	다른 주민을 뚫고 걸음
+wanderer	src/wanderer.ts	    this.makeRoom(crowd);\n    if (!this.moving)	    if (!this.moving)	일하러 가는 주민에게 비켜 주지 않음
+wanderer	src/wanderer.ts	if (this.blocked > patience) this.stop();	if (false) this.stop();	막힌 길 앞에서 끝없이 기다림
+wanderer	src/wanderer.ts	if (this.findBridge(z, pace, crowd)) continue;		다리 옆에서 키로 다리에 오르지 못함
+wanderer	src/wanderer.ts	(this.ground.free(ahead) ? around : bends)	bends	키로 걸으면 서 있는 주민을 돌아가지 못함
+wanderer	src/wanderer.ts	this.linger = Math.max(0, tap - this.pressed);	this.linger = 0;	짧게 누른 방향키가 아무것도 하지 않음
+wanderer	src/wanderer.ts	    if (this.speed < 0.05 && !this.led) this.speed = 0;	    if (this.speed < 0.05 && !this.led) this.speed = 0.01;	서 있어도 계속 그림
+stroll	src/walk-keys.ts	!map.hidden && !document.querySelector("dialog[open]") &&	!map.hidden &&	대화상자 뒤에서 말을 걸 수 있음
+stroll	src/walk-keys.ts	if (!inForest(target) && !(target.matches("#placards .desk, #robot-bubble button") && inForest(map))) return;		아무 곳에서나 방향키가 주민을 움직임
+stroll	src/walk-keys.ts	(target === document.body && !!panel.hidden)	target === document.body	세션 옆에서 초점이 없을 때 방향키가 주민을 움직임
+stroll	src/walk-keys.ts	event.metaKey || event.ctrlKey || event.altKey || event.shiftKey	event.metaKey	조합 키와 함께 누른 방향키가 주민을 움직임
+stroll	src/walk-keys.ts	  map.addEventListener("blur", release);		초점이 떠난 뒤에도 계속 걸음
+stroll	src/main.ts	  if (direction && selectedId) clearSelection();		걸어가도 말풍선이 남음
+stroll	src/main.ts	for (const button of [robotOpen, robotLower]) {	for (const button of [robotLower]) {	길게 누른 Enter가 세션까지 엶
+stroll	src/main.ts	  if (met) selectDesk(met.id, met.button);		Enter로 말풍선을 열지 못함
+stroll	src/main.ts	  scene?.walkTo(event.clientX, event.clientY);		땅을 클릭해도 걷지 않음
+stroll	src/main.ts	      if (text() === lastStop) return;		같은 곳의 작은 걸음마다 다시 읽음
+stroll	src/office.ts	if (led && !this.self.led) this.announceStop();\n      return;	return;	방향키로 멈춘 곳을 알리지 않음
+stroll	src/office.ts	      this.focus = undefined;\n      this.following = false;\n      this.invalidate();	      this.focus = undefined;\n      this.invalidate();	손으로 넘긴 지도가 주민에게 되돌아감
+stroll	src/office.ts	      if (!event.ctrlKey && this.travel) this.following = false;\n		손으로 넘긴 지도가 주민에게 되돌아감
+stroll	src/office.ts	if (key === "press") this.follow();	this.follow();	누르고 있던 키가 손으로 넘긴 지도를 되돌림
+stroll	src/office.ts	this.panning = this.following && 	this.panning = false && 	화면이 주민을 따라가지 않음
+stroll	src/office.ts	    if (!this.reduced) {\n      this.self.goTo({ x, z }, this.crowd());	    if (true) {\n      this.self.goTo({ x, z }, this.crowd());	움직임을 줄이면 클릭한 곳으로 가지 못함
+stroll	src/office.ts	const home = { x: -9.6, z: walkZ(-9.6) };	const home = { x: 0, z: walkZ(0) };	첫 화면에서 준비 카드와 겹침
+stroll	src/office.ts	key === "release" || (key === "repeat"	(key === "repeat"	움직임을 줄였을 때 방향키 하나를 떼면 한 걸음 더 감
+stroll	src/office.ts	offer === this.signOffer && 		서 있는 동안 다가오거나 떠난 주민에게 말 걸기 표시가 맞지 않음

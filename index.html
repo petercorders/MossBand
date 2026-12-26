@@ -49,8 +49,9 @@
         <ul id="attention-list" data-t-label="needYouList" hidden></ul>
       </div>
       <div id="announcements" class="visually-hidden" role="log" data-t-label="news"></div>
+      <p id="walk-help" data-t="walkHelp" hidden></p>
       <div id="stage" class="stage">
-        <div id="map" class="village-map" tabindex="0" role="region" data-t-label="map">
+        <div id="map" class="village-map" tabindex="0" role="region" data-t-label="map" aria-describedby="walk-help">
           <div id="map-track">
             <div class="map-view">
               <canvas id="floor" aria-hidden="true"></canvas>
@@ -110,7 +111,7 @@
           <span id="map-position" aria-live="polite">0 / 0</span>
           <button id="next" class="icon-button" type="button" data-t-label="next">›</button>
         </nav>
-        <p class="tip"><kbd>Tab</kbd> <span data-t="tipMove"></span> <kbd>↵</kbd> <span data-t="tipSelect"></span> <kbd>⌘2</kbd> <span data-t="tipSession"></span></p>
+        <p class="tip"><span class="tip-walk"><kbd>←↑↓→</kbd> <span data-t="tipWalk"></span></span> <kbd>Tab</kbd> <span data-t="tipMove"></span> <kbd>↵</kbd> <span data-t="tipSelect"></span> <kbd>⌘2</kbd> <span data-t="tipSession"></span></p>
       </footer>
     </main>
     <aside id="terminal-panel" aria-labelledby="terminal-title" hidden>
