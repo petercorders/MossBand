@@ -396,7 +396,7 @@ function placeBubble(): SignBox | undefined {
   };
   const cardSpace = Math.max(0, bottomEdge - 2 * edge);
   setSize("--bubble-space", cardSpace);
-  bubble.toggleAttribute("data-short", cardSpace < 96);
+  bubble.toggleAttribute("data-short", cardSpace < 120);
   setSize("--bubble-limit", limit);
   const scrolls = robotDetails.clientHeight > 0 && robotDetails.scrollHeight > robotDetails.clientHeight;
   if (scrolls) robotDetails.tabIndex = 0;
