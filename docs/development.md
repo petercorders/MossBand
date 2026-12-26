@@ -50,7 +50,7 @@ python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
 python3 scripts/qa/dialog_tree.py <시험용 Mossband.app> "$(mktemp -d)"
 ```
 
-앱은 데이터 폴더마다 하나만 실행됩니다(`src-tauri/src/single.rs`). `npm run tauri dev`는 설치한 앱과 같은 데이터 폴더를 쓰므로, 앱이 실행 중이면 그 창을 앞으로 가져오고 끝납니다. 시험용 앱은 식별자가 달라 서로 막지 않습니다. 시험용 앱은 앞으로 나오지 않으므로 `quit_native.py`는 창이 다시 보이는지까지만 봅니다.
+앱은 데이터 폴더마다 하나만 실행됩니다(`src-tauri/src/single.rs`). `npm run tauri dev`는 설치한 앱과 같은 데이터 폴더를 쓰므로, 앱이 실행 중이면 그 창을 앞으로 가져오고 끝납니다. 시험용 앱은 식별자가 달라 서로 막지 않습니다. 먼저 연 앱이 답하지 않으면 다음 실행은 창 없이 macOS의 알림만 띄우고 끝납니다(`src-tauri/src/stuck.rs`). 시험용 앱은 앞으로 나오지 않으므로 `quit_native.py`는 창이 다시 보이는지까지만 봅니다.
 
 `dialog_tree.py`는 대화상자를 연 뒤 접근성 트리가 비는 횟수를 셉니다. 앱을 40번 새로 열며 약 1분 걸립니다. 하나라도 비면 실패합니다. `quit_native.py`의 `language`는 실제 메뉴에서 언어를 바꿉니다. 그 선택은 시험용 앱의 WebKit 저장소에 남으므로, 두 스크립트를 동시에 돌리지 않습니다.
 

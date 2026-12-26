@@ -8,6 +8,7 @@ mod output;
 mod quit;
 mod setup;
 mod single;
+mod stuck;
 mod terminal;
 mod workspace;
 
@@ -333,6 +334,10 @@ fn quit_unsaved(office: State<Office>, project_id: Option<String>) -> Result<(),
 #[tauri::command]
 fn language_set(app: tauri::AppHandle, choice: String, words: menu::Words) -> Result<(), Fault> {
     let menu = menu::build(&app, &choice, &words).and_then(|menu| app.set_menu(menu));
+    // For a later start that finds this app stuck. Without them it speaks English.
+    if let Ok(data) = app.path().app_data_dir() {
+        let _ = stuck::keep(&data, &words.stuck);
+    }
     if let Ok(mut known) = app.state::<Office>().words.lock() {
         *known = Some(words);
     }
@@ -411,6 +416,9 @@ fn is_first(app: &tauri::AppHandle) -> bool {
         Ok(single::Start::Shown) => false,
         Ok(single::Start::Stuck) => {
             eprintln!("Mossband is already running and does not answer.");
+            if let Ok(data) = app.path().app_data_dir() {
+                stuck::show(&stuck::kept(&data));
+            }
             false
         }
         // A disk without locks must not keep the only app from starting.

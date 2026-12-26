@@ -103,8 +103,11 @@ test("Rust and the window have the same names for faults, activities, states and
     .map((name) => name.trim()).map((name) => name[0].toLowerCase() + name.slice(1));
   assert(variants.length > 40);
   assert.deepEqual(variants.toSorted(), Object.keys(sentences.ko.faults).toSorted());
-  const words = read("src-tauri/src/menu.rs").match(/pub struct Words \{([\s\S]*?)\n\}/)[1].match(/\w+(?=: String)/g).map(camel);
+  const words = read("src-tauri/src/menu.rs").match(/pub struct Words \{([\s\S]*?)\n\}/)[1].match(/\w+(?=: (?:String|Notice))/g).map(camel);
   assert.deepEqual(words.toSorted(), Object.keys(sentences.ko.menu).toSorted());
+  // The one sentence Rust has itself, for an app that stopped before the page could send any.
+  const own = read("src-tauri/src/stuck.rs").match(/fn default\(\) -> Self \{([\s\S]*?)\n {4}\}/)[1];
+  assert.deepEqual([...own.matchAll(/(\w+): "([^"]*)"\.into/g)].map(([, name, text]) => [name, text]), Object.entries(sentences.en.menu.stuck));
   const names = (file, type) => read(`src-tauri/src/${file}.rs`).match(new RegExp(`pub enum ${type} \\{([\\s\\S]*?)\\n\\}`))[1].match(/^ {4}[A-Z]\w*/gm).map((name) => name.trim().toLowerCase());
   // "none" and "using" are no sentences of their own, and the page alone knows "checking" and "failed".
   assert.deepEqual([...names("activity", "Report"), ...names("activity", "Step")].filter((name) => !["none", "using"].includes(name)).toSorted(),

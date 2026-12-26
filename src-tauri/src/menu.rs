@@ -1,6 +1,7 @@
 //! The menu bar in the language of the window. The page chooses the language and sends the words, so
 //! every sentence stays in src/text.ts. Until it does, the menu of the window library is there.
 
+use crate::stuck::Notice;
 use serde::Deserialize;
 use tauri::{
     menu::{
@@ -43,6 +44,8 @@ pub struct Words {
     help: String,
     /// The title of the window that asks for a folder.
     pub pick_folder: String,
+    /// What a later start says when this app does not answer it.
+    pub stuck: Notice,
 }
 
 /// The same items as the menu of the window library, and the languages.

@@ -467,6 +467,49 @@ def start_while_quitting():
                 second.wait()
 
 
+def alert(process, *words, press=False):
+    """What macOS shows for a process without a window, or nothing. The words are looked for in it."""
+    tool = ["orca", "computer", "--app", "com.apple.UserNotificationCenter", "--json", "--no-screenshot"]
+    done = subprocess.run([*tool[:2], "get-app-state", *tool[2:]], capture_output=True, text=True)
+    tree = done.stdout if done.returncode else json.loads(done.stdout)["result"]["snapshot"]["treeText"]
+    if process.poll() is not None or not all(word in tree for word in words):
+        return None
+    if press:
+        # The tool looks for the window afterwards and reports that it is gone.
+        subprocess.run([*tool[:2], "click", "--element-index", element(tree, "button"), *tool[2:]], capture_output=True)
+    return tree
+
+
+def stuck_first():
+    """A first app that does not answer: the second one says why and ends, and starts nothing."""
+    launch()
+    before = start_session()
+    for language, *words in ((None, "Mossband가 응답하지 않습니다", "button 확인"), (3, "Mossband is not responding", "button OK")):
+        if language:
+            choose_language(language)
+            menu("    *English")
+        running.send_signal(signal.SIGSTOP)
+        second = spawn()
+        try:
+            end = time.time() + 25
+            while not alert(second, *words):
+                assert second.poll() is None, "it ended without a word"
+                assert time.time() < end, "nothing was shown"
+                time.sleep(.5)
+            assert sessions() == before, "the second app started or ended a session"
+            alert(second, *words, press=True)
+            assert second.wait(8) == 0, second.returncode
+        finally:
+            running.send_signal(signal.SIGCONT)
+            second.kill()
+            second.wait()
+        assert running.poll() is None and sessions() == before
+        # It answers again, so the next start shows its window as ever.
+        start_again()
+    choose_language(0)
+    menu(any_of=FOLLOWS)
+
+
 def on_disk():
     return {str(path): (path.lstat().st_mtime_ns, path.lstat().st_ino, path.is_file() and path.read_bytes())
             for path in [repo, *repo.rglob("*")]}
@@ -510,7 +553,8 @@ def unregister():
 
 failed = 0
 every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, language, second_start,
-                                          starts_together, start_after_kill, start_while_quitting, unregister)}
+                                          starts_together, start_after_kill, start_while_quitting,
+                                          stuck_first, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
         scenario()

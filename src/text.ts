@@ -295,6 +295,12 @@ const ko = {
     zoom: "확대/축소",
     help: "도움말",
     pickFolder: "로컬 Git 작업 폴더 선택",
+    // Shown by macOS for a second start, when the first Mossband does not answer it.
+    stuck: {
+      title: "Mossband가 응답하지 않습니다",
+      text: "이미 열려 있는 Mossband가 답하지 않아 새로 열지 않았습니다. 잠시 뒤 다시 열어 보세요. 계속 같으면 Mossband를 강제 종료한 뒤 여세요. 강제 종료하면 실행 중인 세션이 끝나고 저장하지 않은 수정은 사라집니다.",
+      button: "확인",
+    },
   },
 };
 
@@ -573,6 +579,11 @@ const en: Sentences = {
     zoom: "Zoom",
     help: "Help",
     pickFolder: "Choose a local Git folder",
+    stuck: {
+      title: "Mossband is not responding",
+      text: "Mossband is already open but does not answer, so it was not opened again. Wait a moment and try again. If it stays like this, force quit Mossband first. That ends its sessions and drops unsaved edits.",
+      button: "OK",
+    },
   },
 };
 
