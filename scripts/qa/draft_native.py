@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import plistlib
 import random
+import re
 import shutil
 import signal
 import statistics
@@ -320,13 +321,17 @@ def measure(app, out):
                 "p95Ms": {key: statistics.quantiles(samples, n=20)[18] for key, samples in times.items()}}
 
 
-def computer(action, app, *args, screenshot=None):
+def computer(action, app, *args, screenshot=None, allow_unavailable=False):
     flags = [] if screenshot else ["--no-screenshot"]
     if action in {"list-windows", "wait"}:
         flags = []
     done = subprocess.run(["orca", "computer", action, "--app", app, *args, *flags, "--json"],
                           text=True, capture_output=True)
     response = json.loads(done.stdout)
+    if allow_unavailable and (response.get("error") or {}).get("code") in {
+        "action_not_supported", "background_unavailable", "element_not_found", "element_not_enabled",
+    }:
+        return None
     assert response.get("ok"), (action, response.get("error"))
     result = response["result"]
     if screenshot:
@@ -335,7 +340,7 @@ def computer(action, app, *args, screenshot=None):
 
 
 def finder(app, out, volume):
-    with Lab(app, out / "finder", checkout=volume / "m17-finder-checkout") as lab:
+    with Lab(app, out / "finder", checkout=volume / f"m17-{out.name}-checkout") as lab:
         lab.launch()
         lab.edit()
         lab.type("a replacement from the test app\n")
@@ -349,29 +354,29 @@ def finder(app, out, volume):
         before = next(lab.repo.glob(".agent-office-recovery-*"))
         assert lab.file.read_text() == "Original\na replacement from the test app\n"
         assert (before / "previous").read_text() == "Original\n"
-        subprocess.run(["/usr/bin/open", "-a", "Finder", lab.repo], check=True)
         finder_app = "com.apple.finder"
-        computer("wait", finder_app, "--window-title", lab.repo.name)
-        windows = computer("list-windows", finder_app)["windows"]
-        index, window = next((n, window) for n, window in enumerate(windows) if window.get("title") == lab.repo.name)
-        window_id = window.get("id") or window.get("windowId")
-        select = ["--window-id", str(window_id)] if window_id else ["--window-index", str(window.get("index", index))]
+
+        def window_for(name):
+            computer("wait", finder_app, "--window-title", name)
+            windows = computer("list-windows", finder_app)["windows"]
+            index, window = next((n, window) for n, window in enumerate(windows) if window.get("title") == name)
+            window_id = window.get("id") or window.get("windowId")
+            return ["--window-id", str(window_id)] if window_id else ["--window-index", str(window.get("index", index))]
+
+        subprocess.run(["/usr/bin/open", "-a", "Finder", lab.repo], check=True)
+        select = window_for(lab.repo.name)
         visible = computer("get-app-state", finder_app, *select, screenshot=out / "finder-before.png")
-        show_hidden = before.name not in visible["snapshot"]["treeText"]
-        if show_hidden:
-            computer("hotkey", finder_app, *select, "--key", "CmdOrCtrl+Shift+.")
-        try:
-            computer("wait", finder_app, *select, "--text", before.name)
-            computer("hotkey", finder_app, *select, "--key", "CmdOrCtrl+Shift+G")
-            computer("paste-text", finder_app, *select, "--text", str(before))
-            computer("press-key", finder_app, *select, "--key", "Return")
-            computer("wait", finder_app, "--window-title", before.name)
-            result = computer("get-app-state", finder_app, *select, screenshot=out / "finder-after.png")
-            assert "previous" in result["snapshot"]["treeText"]
-        finally:
-            if show_hidden:
-                computer("hotkey", finder_app, *select, "--key", "CmdOrCtrl+Shift+.")
+        row = re.search(r"^\s*(\d+) [^\n]*Value: " + re.escape(before.name) + r", Secondary Actions: [^\n]*\bopen\b",
+                        visible["snapshot"]["treeText"], re.M)
+        # Finder can open a hidden folder by its location even when the parent does not show it.
+        opened = row and computer("perform-secondary-action", finder_app, *select,
+                                  "--element-index", row[1], "--action", "open", allow_unavailable=True)
+        if not opened:
+            subprocess.run(["/usr/bin/open", "-a", "Finder", before], check=True)
+        result = computer("get-app-state", finder_app, *window_for(before.name), screenshot=out / "finder-after.png")
+        assert "previous" in result["snapshot"]["treeText"]
         print(json.dumps({"finderParent": str(lab.repo), "finderRecovery": str(before),
+                          "navigation": "Finder item" if opened else "Finder location",
                           "images": [str(path) for path in sorted(out.glob("*.png"))]}), flush=True)
 
 
