@@ -474,7 +474,7 @@ function focusForest() {
   const resident = !gridFallback && section.slot ? scene?.find(id) : undefined;
   if (resident?.hasAttribute("data-outing") || resident?.hasAttribute("data-log-seat")) button = resident;
   else if (resident) goToRoom(index);
-  (button && !button.hidden ? button : map).focus({ preventScroll: true });
+  (button && !button.hidden && !button.hasAttribute("data-sign-hidden") ? button : map).focus({ preventScroll: true });
 }
 
 // ⌘2 goes to the session of the desk in focus, else the open one. It never starts Codex.
@@ -862,7 +862,8 @@ async function refreshWorkspace() {
         draftWaiting = !!data.draftNotice;
         editor?.showRecoveries(recovery.entries, recovery.fault);
         problem = undefined;
-        terminal.verify(data.rooms, new Set(data.projects.map(({ id }) => id)));
+        terminal.verify(data.rooms, new Set(data.projects.map(({ id }) => id)),
+          data.retainedMissingSessions && new Set(data.retainedMissingSessions));
         editor?.verify(new Set(data.rooms.map((room) => room.id)));
         workspaceState = data.warnings.length ? "partly" : "ready";
         renderConnection();

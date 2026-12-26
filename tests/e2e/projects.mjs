@@ -25,6 +25,40 @@ export async function projectsForgetEndedTerminal() {
   assert.deepEqual(await page.evaluate(() => fake.starts.map(({ previousId }) => previousId)), [null, null]);
 }
 
+export async function projectsEventuallyReleaseMissingEndedTerminal() {
+  const p = await forest();
+  const { page } = p;
+  await p.run(0);
+  await p.type("history to keep");
+  await page.keyboard.type("exit");
+  await page.keyboard.press("Enter");
+  await p.has("BYE");
+  await p.ok("session ended", () => page.locator("#terminal-start").isVisible());
+  await page.evaluate(() => {
+    window.endedTerminal = document.querySelector("#terminal-output .xterm");
+    fake.retainedMissingSessions = [fake.sessions.w0.id];
+    fake.missingRooms = ["w0"];
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await p.ok("room missing", () => page.locator("#room-select option[value=w0]").count(), 0);
+  assert.equal(await page.evaluate(() => endedTerminal.parentElement !== null), true);
+  await page.evaluate(() => {
+    fake.missingRooms = [];
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await p.ok("room returned", () => page.locator("#room-select option[value=w0]").count(), 1);
+  await p.has("history to keep");
+  assert.equal(await page.evaluate(() => endedTerminal === document.querySelector("#terminal-output .xterm")), true);
+  await page.evaluate(() => {
+    fake.missingRooms = ["w0"];
+    fake.retainedMissingSessions = [];
+    delete fake.sessions.w0;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await p.ok("the removed worktree left the list", () => page.locator("#room-select option[value=w0]").count(), 0);
+  assert.equal(await page.evaluate(() => endedTerminal.parentElement === null), true);
+}
+
 const gone = "저장소가 등록한 경로에 없습니다.";
 const busy = { code: "sessionsRunning", value: "1" };
 const lost = { id: "p1", name: "옛집", path: "/old/옛집", problem: { code: "repositoryMissing" }, blocked: null };

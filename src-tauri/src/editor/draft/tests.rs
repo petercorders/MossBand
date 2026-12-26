@@ -24,6 +24,26 @@ fn a_failed_discard_after_destroy_is_listed_on_the_next_launch() {
 }
 
 #[test]
+fn a_saved_draft_with_failed_cleanup_is_visible_and_can_be_removed() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "now saved").unwrap();
+    let folder = lab.data.join(FOLDER);
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o500)).unwrap();
+    let result = lab
+        .drafts
+        .saved(&lab.data, stamp(&opened, 2), &opened.disk.version, "saved");
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    assert!(lab.drafts.waiting(&lab.data));
+    let offer = lab.drafts.list(&lab.data, true).unwrap().entries.remove(0);
+    lab.drafts
+        .discard(&lab.data, &offer.id, &offer.revision)
+        .unwrap();
+    assert!(!lab.drafts.waiting(&lab.data));
+}
+
+#[test]
 fn an_old_discard_stamp_cannot_be_scheduled_for_close() {
     let lab = Lab::new();
     let opened = lab.open();

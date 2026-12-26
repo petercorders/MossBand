@@ -205,7 +205,7 @@ export class WorktreeTerminal {
     }
   }
 
-  verify(rooms: Room[], projects: ReadonlySet<string>) {
+  verify(rooms: Room[], projects: ReadonlySet<string>, retainedMissing?: ReadonlySet<number>) {
     for (const id of this.projects) {
       if (!projects.has(id)) this.forgetProject(id);
     }
@@ -216,7 +216,9 @@ export class WorktreeTerminal {
       if (this.worktrees.get(room.id) !== room) this.retry.delete(room);
     }
     for (const session of this.sessions.values()) {
-      if (previous.has(session.roomId) && !this.worktrees.has(session.roomId)) this.suspend(session);
+      if (this.worktrees.has(session.roomId)) continue;
+      if (retainedMissing && !retainedMissing.has(session.id)) this.release(session);
+      else if (previous.has(session.roomId)) this.suspend(session);
     }
     const selection = this.selection;
     if (selection && previous.has(selection.room.id) && !this.worktrees.has(selection.room.id)) {

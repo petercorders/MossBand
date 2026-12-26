@@ -232,7 +232,9 @@ export async function editorQuitDoesNotLoseAnUnconfirmedSaveWithoutADraft() {
   await p.append("latest unconfirmed text");
   await page.evaluate(() => requestClose());
   await page.click("#editor-prompt-save");
-  await p.ok("latest text remains editable", () => page.locator("#editor-save").isEnabled());
+  await p.ok("save result was handled", () => page.evaluate(() =>
+    fake.destroyRequests > 0 || fake.saves.length > 0 && !document.querySelector("#editor-save").disabled));
+  assert.equal(await page.locator("#editor-save").isEnabled(), true);
   assert.equal(await page.evaluate(() => fake.closed), 0);
   assert.match(await p.content(), /latest unconfirmed text/);
   await page.locator(".cm-content").press("Meta+z");
@@ -252,8 +254,10 @@ export async function editorQuitKeepsWindowWhenDraftDiscardCannotBeScheduled() {
   await p.ok("draft written", () => page.evaluate(() => !!fake.drafts["w1/readme.txt"]));
   await page.evaluate(() => { fake.draftCloseFails = true; requestClose(); });
   await page.click("#editor-discard");
-  await p.ok("shows failed discard", async () => /초안 삭제를 예약할 수 없/.test(await page.locator("#editor-status").innerText()));
+  await p.ok("discard request settled", () => page.evaluate(() =>
+    fake.draftCloseAttempts > 0 && (fake.destroyRequests > 0 || !fake.shuttingDown)));
   assert.deepEqual(await page.evaluate(() => [fake.destroyRequests, fake.shuttingDown]), [0, false]);
+  assert.match(await page.locator("#editor-status").innerText(), /초안 삭제를 예약할 수 없/);
   assert.match(await p.content(), /draft before Dock quit/);
   await page.evaluate(() => requestClose());
   await page.click("#editor-prompt-keep");
@@ -264,7 +268,8 @@ export async function editorQuitKeepsWindowWhenDraftDiscardCannotBeScheduled() {
 export async function editorRecoveryWithoutProjects() {
   const p = await open({ first: true, storageLost: true });
   const { page } = p;
-  await page.locator("#notice-drafts").click({ timeout: 6000 });
+  assert.equal(await page.locator("#notice-drafts").isVisible(), true);
+  await page.click("#notice-drafts");
   await page.locator(".editor-draft-list button:visible").click();
   assert.equal(await page.locator(`${review} textarea`).nth(1).inputValue(), "draft kept on disk");
   assert.equal(await page.locator("#editor-draft-resume").isDisabled(), true);

@@ -224,11 +224,16 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             unreadable: !!fake.draftCorrupt,
           };
           if (action.kind === "discardOnClose") {
+            fake.draftCloseAttempts = (fake.draftCloseAttempts ?? 0) + 1;
             if (fake.draftCloseFails) throw { code: "draftUnavailable" };
             fake.draftClosing = action.stamp;
             return null;
           }
           if (action.kind === "cancelClose") { fake.draftClosing = undefined; return null; }
+          if (action.kind === "closeEditor") {
+            if (fake.draftActive?.ticket === action.ticket) fake.draftActive = null;
+            return null;
+          }
           if (action.kind === "write") {
             fake.draftWrites.push(action.text);
             await fake.held["draftWrite"];
@@ -277,10 +282,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           // `p0` holds the usual worktrees and `more` lists projects without any.
           const listed = [...(fake.projects ? [{ id: "p0", name: project, path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
           return { projects: structuredClone(listed), projectCount: listed.length,
+            retainedMissingSessions: fake.retainedMissingSessions,
             recoveries: structuredClone(fake.recoveries),
             draftNotice: !!fake.draftCorrupt || Object.values(fake.drafts).some((record) => record.revision !== fake.draftActive?.claimed),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
-            rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one, i) => {
+            rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added].filter((one) => !fake.missingRooms?.includes(one.id))).map((one, i) => {
               const state = fake.sessions[one.id]?.state ?? one.state;
               return { ...one, state, sessionId: state === "idle" ? null : sessionId(one.id, i) };
             }) };

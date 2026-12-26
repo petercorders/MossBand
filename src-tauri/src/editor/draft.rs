@@ -179,6 +179,9 @@ pub enum Action {
         stamp: Stamp,
     },
     CancelClose,
+    CloseEditor {
+        ticket: u64,
+    },
     Review {
         id: String,
         revision: String,
@@ -227,6 +230,7 @@ struct Active {
     root: (u64, u64),
     /// The exact draft this buffer has already written or taken up.
     claimed: Option<String>,
+    show_claimed: bool,
 }
 
 #[derive(Default)]
@@ -256,6 +260,17 @@ impl Drafts {
             }
             Action::CancelClose => {
                 self.cancel_close(data)?;
+                Ok(Answer::Done(()))
+            }
+            Action::CloseEditor { ticket } => {
+                let mut state = self.state()?;
+                if state
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.ticket == ticket)
+                {
+                    state.active = None;
+                }
                 Ok(Answer::Done(()))
             }
             Action::Review { id, revision } => {
@@ -371,6 +386,7 @@ impl Drafts {
         )?;
         store.publish(&id, &bytes, File::write_all)?;
         active.claimed = Some(record.checksum);
+        active.show_claimed = false;
         store.sync()
     }
 
@@ -410,10 +426,13 @@ impl Drafts {
         };
         active.version = new.into();
         active.sequence = active.sequence.max(stamp.sequence);
-        if durable {
-            active.clear(data)?;
+        if !durable {
+            active.show_claimed = true;
+            return Ok(());
         }
-        Ok(())
+        let result = active.clear(data);
+        active.show_claimed = result.is_err();
+        result
     }
 
     pub fn discard_buffer(&self, data: &Path, stamp: Stamp) -> Result<(), Fault> {
@@ -482,7 +501,7 @@ impl Drafts {
             let active = state
                 .active
                 .as_ref()
-                .filter(|active| active.claimed.is_some())
+                .filter(|active| active.claimed.is_some() && !active.show_claimed)
                 .map(|active| active.target.id());
             let Some(store) = Store::open(data, false, None)? else {
                 return Ok(false);
@@ -505,10 +524,9 @@ impl Drafts {
             match store.read(&id) {
                 Ok(Some(record)) => {
                     if !hide_open
-                        || !state
-                            .active
-                            .as_ref()
-                            .is_some_and(|active| active.owns(&id, &record.checksum))
+                        || !state.active.as_ref().is_some_and(|active| {
+                            !active.show_claimed && active.owns(&id, &record.checksum)
+                        })
                     {
                         offers.entries.push(record.offer(id));
                     }
@@ -532,7 +550,7 @@ impl Drafts {
         if state
             .active
             .as_ref()
-            .is_some_and(|active| active.owns(id, revision))
+            .is_some_and(|active| !active.show_claimed && active.owns(id, revision))
         {
             return Err(Code::DraftChanged.into());
         }
@@ -625,6 +643,7 @@ impl State {
             target,
             root,
             claimed,
+            show_claimed: false,
         });
         self.ticket
     }

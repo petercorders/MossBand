@@ -465,6 +465,7 @@ pub struct Snapshot {
     pub recoveries: Vec<crate::editor::Recovery>,
     pub recovery_fault: Option<Fault>,
     pub draft_notice: bool,
+    pub retained_missing_sessions: Vec<u32>,
 }
 
 pub struct Workspace {
@@ -762,9 +763,25 @@ impl Workspace {
         }
         let _lock = self.lock("worktrees.lock")?;
         let base = self.resolve(worktree_id)?;
-        let parent = self.data.join("worktrees").join(&base.project.id);
-        fs::create_dir_all(&parent).map_err(storage_error)?;
-        let (parent, _) = directory(&parent)?;
+        let data = self.data.canonicalize().map_err(storage_error)?;
+        let mut parent = data;
+        for name in ["worktrees", &base.project.id] {
+            parent.push(name);
+            match fs::create_dir(&parent) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(storage_error(error)),
+            }
+            if !fs::symlink_metadata(&parent)
+                .map_err(storage_error)?
+                .is_dir()
+            {
+                return Err(Code::WorktreeNotCreated.into());
+            }
+        }
+        if parent.canonicalize().map_err(storage_error)? != parent {
+            return Err(Code::WorktreeNotCreated.into());
+        }
         let path = parent.join(name);
         if !matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         {

@@ -80,9 +80,9 @@ export type Said = () => string;
 export interface Recovery {
   original: string | null;
   path: string | null;
+  removedPath?: string | null;
   remove?: string | null;
   removed?: boolean;
-  removedPath?: string | null;
   changed: boolean;
   interrupted: boolean;
   unreadable?: boolean;
@@ -101,6 +101,7 @@ export interface Snapshot {
   recoveries?: Recovery[];
   recoveryFault?: Fault | null;
   draftNotice?: boolean;
+  retainedMissingSessions?: number[];
 }
 
 export function sectionName({ room }: Section) {

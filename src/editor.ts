@@ -24,6 +24,7 @@ type DraftAction = { kind: "list" }
   | { kind: "write"; stamp: Stamp; version: string; text: string }
   | { kind: "discardBuffer" | "discardOnClose"; stamp: Stamp }
   | { kind: "cancelClose" }
+  | { kind: "closeEditor"; ticket: number }
   | ({ kind: "review" | "discard" } & Pick<DraftOffer, "id" | "revision">)
   | ({ kind: "resume"; version: string; discard?: Stamp } & Pick<DraftOffer, "id" | "revision">);
 
@@ -934,7 +935,12 @@ export class WorktreeEditor {
       this.listingRequest++;
       this.listingNow = false;
       this.clearDraftTimer();
-      this.buffer?.view.destroy();
+      if (this.buffer) {
+        const { ticket, view } = this.buffer;
+        view.destroy();
+        await draft({ kind: "closeEditor", ticket }).catch(() => {});
+        this.draftsChanged();
+      }
       this.buffer = undefined;
       this.conflict = undefined;
       this.info = undefined;

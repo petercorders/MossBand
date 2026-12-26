@@ -269,7 +269,9 @@ async fn office_snapshot(
         for project in &mut snapshot.projects {
             project.blocked = office.blocked(&mut terminals, &project.id);
         }
-        if terminals.has_unavailable_session(&snapshot.rooms) {
+        let (retained, unavailable) = terminals.missing_sessions(&snapshot.rooms, Instant::now());
+        snapshot.retained_missing_sessions = retained;
+        if unavailable {
             snapshot
                 .warnings
                 .push(workspace::Warning::from(Code::SessionOutOfReach));
