@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { open } from "./harness.mjs";
 
-const names = { w0: "이끼", w3: "고사리", w6: "솔잎", w9: "도토리" };
+const names = { w0: "이끼", w1: "물레", w5: "개울", w9: "도토리" };
 
 async function start() {
   const p = await open();
@@ -69,9 +69,10 @@ export async function walkingCarrier() {
   const { page } = p;
   await page.evaluate(() => {
     fake.attach = null;
-    for (const [i, id] of ["w0", "w3", "w6", "w9"].entries()) fake.sessions[id] = { id: 20 + i, state: "running", queue: ["PTY " + id], input: "" };
+    for (const [i, id] of ["w1", "w5", "w9"].entries()) fake.sessions[id] = { id: 20 + i, state: "running", queue: ["PTY " + id], input: "" };
   });
-  const ids = ["w3", "w6", "w9"];
+  const ids = ["w1", "w5", "w9"];
+  await page.selectOption("#room-select", "w1");
   const from = await Promise.all(ids.map(p.x));
   let carrier;
   await p.ok("someone carries", async () => {
@@ -98,4 +99,67 @@ export async function walkingRested() {
   await p.ok("hit", () => p.hit("w0"));
   await p.ok("sentence", () => page.locator("#robot-task-text").textContent(), "응답을 마치고 대기 중");
   assert.equal(await page.locator("#robot-task").isVisible(), true);
+}
+
+export async function fishingKeepsOldAndNewSeatsAfterRestart() {
+  const key = "agent-office.resident-seats";
+  const old = ["chop", "haul", "water"].map((kind, i) => ({ id: `w${i}`, project: "숲", kind, site: 2 * i, seat: 0 }));
+  const names = ["이끼", "물레", "여울", "고사리"];
+  const first = await open({ names, reducedMotion: "reduce" });
+  await first.page.addInitScript(([key, old]) => {
+    localStorage.removeItem(key);
+    sessionStorage.setItem(key, JSON.stringify(old));
+  }, [key, old]);
+  await first.page.reload();
+  const saved = () => first.page.evaluate((key) => JSON.parse(localStorage.getItem(key)), key);
+  await first.ok("old reservation and a fishing spot", saved,
+    [old[0], { id: "w3", project: "숲", kind: "fish", site: 1, seat: 0 }, old[1], old[2]]);
+  const seats = await saved();
+  const storageState = await first.page.context().storageState();
+
+  // A new browser context has local storage but no old session storage or running PTYs.
+  const { page, ok, see, wait } = await open({ names, storageState, states: names.map(() => "idle"), reducedMotion: "reduce" });
+  assert.equal(await page.locator(".resident").count(), 0);
+  for (const id of ["w3", "w2", "w1", "w0"]) {
+    await page.evaluate((id) => { fake.states[Number(id.slice(1))] = "running"; }, id);
+    await page.click("#refresh");
+    await page.waitForSelector(`.resident[data-desk=${id}]`, { state: "attached" });
+  }
+  assert.deepEqual(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), key), seats);
+  await page.selectOption("#room-select", "w3");
+  await ok("fishing resident in view", async () => (await see(3)).hidden, false);
+  const position = await see(3);
+  await wait(3, "permission");
+  await ok("fishing resident asks for attention", async () => !!(await see(3)).mark);
+  const waiting = await see(3);
+  assert(Math.abs(waiting.x - position.x) < 1);
+  assert.equal(waiting.log, false);
+  await page.setViewportSize({ width: 640, height: 540 });
+  await page.locator(".worksite[data-desk=w3]").click();
+  await page.click("#robot-open");
+  await ok("raised hand stays visible above the terminal", async () => (await see(3)).hidden, false);
+  await page.locator("#robot-lower").click();
+  await ok("hand lowered", async () => (await see(3)).mark, undefined);
+  await wait(3, null);
+  await ok("back at work", async () => (await see(3)).out, false);
+  assert.equal((await see(3)).out, false);
+}
+
+export async function fishingKeepsSeatsWhenPersistentStorageCannotWrite() {
+  const { page, ok } = await open({ names: ["이끼", "물레", "여울", "고사리"], states: ["running", "running", "running", "idle"] });
+  const key = "agent-office.resident-seats";
+  await page.addInitScript((key) => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      if (this === localStorage && name === key) throw new DOMException("storage full", "QuotaExceededError");
+      return write.call(this, name, value);
+    };
+  }, key);
+  await page.reload();
+  await page.evaluate(() => { fake.states[3] = "running"; });
+  await page.click("#refresh");
+  const counts = () => page.evaluate((key) => [localStorage, sessionStorage].map((storage) => JSON.parse(storage.getItem(key) ?? "[]").length), key);
+  await ok("session storage has the extra fishing seat", counts, [3, 4]);
+  await page.reload();
+  await ok("the reopened page uses the newer reservation", counts, [3, 4]);
 }

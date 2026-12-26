@@ -1,6 +1,7 @@
 import * as T from "three";
 import {
-  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, logBench, siteCenter, southTrailZ, trailZ, type WorkSlot,
+  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots,
+  logBench, siteCenter, southTrailZ, trailZ, type WorkSlot,
 } from "./commons";
 
 export const box = new T.BoxGeometry();
@@ -191,7 +192,7 @@ function shelter(parent: T.Group) {
 }
 
 export function signPosition(slot: WorkSlot): XYZ {
-  return [slot.x, 1.55, slot.z];
+  return [slot.x, slot.kind === "fish" ? 1.90 : 1.55, slot.z];
 }
 
 export function buildCommons(parent: T.Group) {
@@ -249,6 +250,14 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
   const [{ kind, origin, site }] = slots;
   const { x, z } = siteCenter;
   const y = forestFloor;
+  if (kind === "fish") {
+    for (const { worker, index } of slots) {
+      piece(parent, clearingShape, bank, [0.63, 1, 0.32], [worker.x, y + 0.011, worker.z - 0.05], false);
+      piece(parent, stone, rocks[index % rocks.length], [0.24, 0.13, 0.19],
+        [worker.x - 0.56, y + 0.08, worker.z + 0.25]).rotation.y = index;
+    }
+    return;
+  }
   piece(parent, clearingShape, workGround, [3.62, 1, 2.02], [x, y + 0.012, z], false);
   if (kind === "chop") woodStore(parent, x, z, 3);
   else if (kind === "haul") {
@@ -406,17 +415,18 @@ function ribbon(
   return geometry;
 }
 
-export function buildForestPaths(parent: T.Group, origin: number, start: number, end: number) {
+export function buildForestPaths(parent: T.Group, origin: number, start: number, end: number, fishing: boolean) {
   // Width and centerline are sampled in world coordinates on both sides of each chunk seam.
   const across = (material: T.Material, center: (x: number) => number, width: (x: number) => number, rise: number) =>
     ribbon(parent, material, Math.ceil((end - start) / 0.16), (fraction, side) => {
       const x = T.MathUtils.lerp(start, end, fraction);
       return [x - origin, forestFloor + rise, center(x) + side * width(x)];
     });
+  const channel = fishing ? (x: number) => fishingCreekZ(x, origin) : creekZ;
   const paths = [
-    across(bank, creekZ, (x) => creekWidth(x) + 0.22 + 0.07 * Math.sin(x * 3.1), 0.008),
-    across(creekEdge, creekZ, creekWidth, 0.015),
-    across(creek, creekZ, (x) => creekWidth(x) * 0.77, 0.020),
+    across(bank, channel, (x) => creekWidth(x) + 0.22 + 0.07 * Math.sin(x * 3.1), 0.008),
+    across(creekEdge, channel, creekWidth, 0.015),
+    across(creek, channel, (x) => creekWidth(x) * 0.77, 0.020),
     across(trail, trailZ, (x) => 0.59 + 0.057 * Math.sin(x * 2.6), 0.017),
   ];
   if (origin === 0) {
@@ -440,11 +450,11 @@ export function buildForestPaths(parent: T.Group, origin: number, start: number,
   return paths;
 }
 
-export function decorateCreek(parent: T.Group, origin: number, start: number, end: number) {
+export function decorateCreek(parent: T.Group, origin: number, start: number, end: number, fishing: boolean) {
   for (let index = Math.ceil(start / 0.31); index * 0.31 < end; index++) {
     const worldX = index * 0.31;
     const x = worldX - origin;
-    const center = creekZ(worldX);
+    const center = fishing ? fishingCreekZ(worldX, origin) : creekZ(worldX);
     const width = creekWidth(worldX);
     const sample = random(index * 2) - 0.5;
     const tone = Math.abs(index % 3);
@@ -454,6 +464,7 @@ export function decorateCreek(parent: T.Group, origin: number, start: number, en
     glint.rotation.y = -0.18 * Math.cos(worldX * 0.27);
     if (Math.abs(worldX - bridgeX) < 1.15) continue;
     const side = index % 2 ? 1 : -1;
+    if (fishing && side < 0 && fishingSpots.some((spot) => Math.abs(spot - x) < 0.67)) continue;
     const size = 0.13 + random(index + 7) * 0.28;
     const z = center + side * (width + sample * 0.31);
     piece(parent, stone, rocks[tone], [size, size * 0.50, size * 0.81],

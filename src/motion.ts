@@ -24,6 +24,28 @@ export function waveSwing(time: number, index: number) {
   return phase < 0.6 ? Math.sin(phase / 0.6 * Math.PI * 6) : 0;
 }
 
+const fishingCycle = 12;
+const smooth = (value: number) => {
+  const t = Math.min(1, Math.max(0, value));
+  return t * t * (3 - 2 * t);
+};
+
+// Raise the tip, follow the cast and let the float settle. After a long wait, lift the
+// catch to hand height and lower the rod again before the next cast.
+export function fishingPose(elapsed: number, index: number, steady: boolean) {
+  const time = steady ? 5 : (Math.max(0, elapsed) + index * 2.13) % fishingCycle;
+  const windup = smooth(time / 0.76) * (1 - smooth((time - 0.76) / 0.52));
+  const cast = smooth((time - 0.76) / 0.5) * (1 - smooth((time - 1.26) / 0.7));
+  const lift = smooth((time - 8.8) / 1.32) * (1 - smooth((time - 10.55) / 1.45));
+  const reach = smooth((time - 0.76) / 0.72) * (1 - smooth((time - 8.8) / 1.32));
+  const arc = 4 * reach * (1 - reach) * (time < 3 ? 0.42 : 0.11);
+  return {
+    pitch: 0.94 - windup * 0.67 + cast * 0.39 - lift * 0.54,
+    grip: 0.18 + windup * 0.15 + lift * 0.17,
+    reach, rise: arc + lift * 0.89, catch: time >= 9.4 && time < 11.4,
+  };
+}
+
 // Closest that two residents may come, including while one passes in front of a log seat.
 export const clearance = 0.95;
 const sampleSeconds = 0.1;

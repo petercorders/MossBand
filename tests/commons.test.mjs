@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, logBench, logPlace, restPlaces, siteLength, trailZ, walkZ,
+  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, restPlaces, siteLength, trailZ, walkZ,
   workPlace, workSlot,
 } from "../src/commons.ts";
-import { clearance, Grove, pathBetween, waveSwing } from "../src/motion.ts";
+import { clearance, fishingPose, Grove, pathBetween, waveSwing } from "../src/motion.ts";
 import { seatsPerSite, workKinds } from "../src/seats.ts";
 
 const slotAt = (index, kind = "chop") =>
@@ -80,8 +80,8 @@ function assertApart(positions) {
   }
 }
 
-test("four seats of every kind share one site without touching each other or the log bench", () => {
-  for (const kind of workKinds) {
+test("four seats of the inland kinds share one site without touching each other or the log bench", () => {
+  for (const kind of workKinds.filter((kind) => kind !== "fish")) {
     const slots = Array.from({ length: seatsPerSite }, (_, seat) => workSlot({ kind, site: 3, seat }));
     assert.equal(new Set(slots.map(({ shade }) => shade)).size, seatsPerSite);
     assert.equal(new Set(slots.map(({ bench }) => bench)).size, seatsPerSite);
@@ -96,6 +96,46 @@ test("four seats of every kind share one site without touching each other or the
       }
     });
   }
+});
+
+test("fishing sites leave the bridge and trail clear, with dry feet and floats in the creek", () => {
+  for (let site = 1; site <= 100; site++) {
+    const origin = site * siteLength;
+    for (const seam of [origin - siteLength / 2, origin + siteLength / 2]) {
+      assert.equal(fishingCreekZ(seam, origin), creekZ(seam));
+    }
+    const slots = Array.from({ length: seatsPerSite }, (_, seat) => workSlot({ kind: "fish", site, seat }));
+    for (const [seat, { worker, target, lane }] of slots.entries()) {
+      const x = origin + worker.x;
+      assert(x > bridgeX + 1.3);
+      assert(worker.z + 0.25 < fishingCreekZ(x, origin) - creekWidth(x));
+      assert(worker.z - 0.3 > trailZ(x) + 0.65);
+      assert(Math.abs(target.z - fishingCreekZ(origin + target.x, origin)) < creekWidth(origin + target.x) * 0.77);
+      assert.equal(lane, worker.x);
+      for (let dx = -clearance; dx <= clearance; dx += 0.05) {
+        assert(Math.hypot(dx, worker.z - walkZ(x + dx)) >= clearance);
+      }
+      for (const other of slots.slice(seat + 1)) assert(apart(worker, other.worker) > 1.6);
+    }
+  }
+});
+
+test("fishing casts, waits and lifts in place, with a steady pose and a raised hand taking priority", () => {
+  const windup = fishingPose(0.76, 0, false);
+  const cast = fishingPose(1.26, 0, false);
+  const wait = fishingPose(5, 0, false);
+  const lift = fishingPose(10.3, 0, false);
+  assert(windup.pitch < wait.pitch && cast.pitch > wait.pitch);
+  assert.equal(wait.reach, 1);
+  assert.equal(wait.rise, 0);
+  assert(lift.catch && lift.rise > 0.8 && lift.reach < 0.2);
+  assert.deepEqual(fishingPose(12, 0, false), fishingPose(0, 0, false));
+  assert.deepEqual(fishingPose(99, 123, true), wait);
+  const world = forest([...Array(4).fill("unknown"), ...Array(4).fill("running")], { kind: (i) => i >= 4 ? "fish" : "chop" });
+  const start = world.all().slice(4);
+  world.run(16, (positions) => assert.deepEqual(positions.slice(4), start));
+  world.set(4, "waiting");
+  assert.deepEqual(world.at(4), { ...start[0], face: 0, action: "wave" });
 });
 
 test("the path stays on dry ground from one chunk to the next", () => {

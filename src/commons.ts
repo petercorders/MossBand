@@ -14,7 +14,9 @@ export const workSites = {
   chop: { worker: [2.86, 0], target: [1.93, 0.42] },
   haul: { worker: [3.02, 0], target: [0.98, 0] },
   water: { worker: [2.36, 0], target: [1.05, 0] },
-} as const satisfies Record<WorkKind, { worker: Point; target: Point }>;
+} as const satisfies Record<Exclude<WorkKind, "fish">, { worker: Point; target: Point }>;
+
+export const fishingSpots = [-3.24, -1.08, 1.08, 3.24];
 
 // The row beside the trail fills first. Bench places keep the two columns from crossing.
 const seats = [
@@ -27,10 +29,17 @@ const aisle = 4.1;
 
 export function workSlot({ kind, site, seat }: Seat) {
   const { side, z, bench } = seats[seat];
+  const origin = site * siteLength;
+  const common = { kind, site, seat, bench, origin, index: site * seats.length + seat, shade: (site + seat) % departmentColors.length };
+  if (kind === "fish") {
+    const x = fishingSpots[seat];
+    const worker = { x, z: walkZ(origin + x) + 1.15 };
+    const targetX = x + 0.54;
+    return { ...common, x, z: worker.z, lane: x, worker, target: { x: targetX, z: fishingCreekZ(origin + targetX, origin) - 0.26 } };
+  }
   const { worker, target } = workSites[kind];
   return {
-    kind, site, seat, bench, z, x: side * 2.28, lane: side * aisle,
-    index: site * seats.length + seat, origin: site * siteLength, shade: (site + seat) % departmentColors.length,
+    ...common, z, x: side * 2.28, lane: side * aisle,
     worker: { x: side * worker[0], z: z + worker[1] },
     target: { x: side * target[0], z: z + target[1] },
   };
@@ -62,6 +71,13 @@ export function southTrailZ(x: number) {
 // Residents walk along the trail, but swing out around the feet of anyone on a log bench.
 export function walkZ(x: number) {
   return Math.max(trailZ(x), logBench.z + 1);
+}
+
+// The channel bends away from the trail to leave a dry shelf, tapering at both chunk seams.
+export function fishingCreekZ(x: number, origin: number) {
+  const blend = Math.min(1, Math.max(0, (siteLength / 2 - Math.abs(x - origin)) / 1.42));
+  const room = Math.max(0, walkZ(x) + 1.65 + creekWidth(x) - creekZ(x));
+  return creekZ(x) + room * blend * blend * (3 - 2 * blend);
 }
 
 export interface Step {

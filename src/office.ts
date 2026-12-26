@@ -265,6 +265,7 @@ export class OfficeScene {
 
   private removeModel(parcel: Parcel) {
     parcel.model?.group.removeFromParent();
+    parcel.model?.dispose();
     parcel.model = undefined;
   }
 
@@ -326,7 +327,8 @@ export class OfficeScene {
     const { clientWidth: width, clientHeight: height } = this.canvas;
     if (width === 0 || height === 0) return undefined;
     const aspect = width / height;
-    const minHalfHeight = T.MathUtils.lerp(3.3, 6.75, T.MathUtils.smoothstep(height, 135, 285));
+    const hasFishing = this.layoutParcels.some(({ section: { slot } }) => slot.kind === "fish");
+    const minHalfHeight = T.MathUtils.lerp(hasFishing ? 5 : 3.3, 6.75, T.MathUtils.smoothstep(height, 135, 285));
     const halfHeight = Math.max(minHalfHeight, 10.4 / aspect);
     const halfWidth = halfHeight * aspect;
     const reach = Math.max(0, halfWidth - 2.1);
@@ -345,7 +347,7 @@ export class OfficeScene {
     Object.assign(this.camera, { left: -halfWidth, right: halfWidth, top: halfHeight, bottom: -halfHeight });
     const shift = this.right.clone().multiplyScalar(this.offset);
     this.camera.position.copy(initialCamera).add(shift);
-    // Short windows keep both rows of a worksite and the log bench in view.
+    // Short windows keep both rows of a worksite and the bank in view.
     this.camera.position.addScaledVector(
       this.point.setFromMatrixColumn(this.camera.matrixWorld, 1), Math.max(0, 6.75 - halfHeight) * 0.9,
     );
@@ -394,12 +396,13 @@ export class OfficeScene {
     const end = distance + siteLength / 2;
     const group = new T.Group();
     const scenery = new T.Group();
-    const paths = buildForestPaths(group, distance, start, end);
+    const fishing = parcels[0]?.section.slot.kind === "fish";
+    const paths = buildForestPaths(group, distance, start, end, fishing);
     if (index === 0) buildCommons(scenery);
     if (index === 0 || parcels.length) buildLogBench(scenery);
     if (parcels.length) buildWorkArea(scenery, parcels.map(({ section }) => section.slot));
     buildForestEdge(scenery, distance, start, end);
-    decorateCreek(scenery, distance, start, end);
+    decorateCreek(scenery, distance, start, end, fishing);
     trailPebbles(scenery, distance, start, end);
     group.add(batchStatic(scenery));
     group.position.copy(this.right).multiplyScalar(distance);

@@ -37,7 +37,7 @@
 
 ### One resident per session
 
-Start Codex in a worktree and a resident moves in, with a sign that carries the worktree's name. Up to four share a worksite, where they chop wood, carry it or water the flowers. When a site is full, the next one opens nearby.
+Start Codex in a worktree and a resident moves in, with a sign that carries the worktree's name. Up to four share a worksite, where they chop wood, carry it, water the flowers, or fish along the creek. When a site is full, the next one opens nearby. A worktree keeps its place and activity when you reopen the app.
 
 The chores are just for charm. The signs, marks and speech bubbles show what the session is really doing.
 
