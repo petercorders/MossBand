@@ -150,6 +150,10 @@ export async function layoutCallers() {
     const bubble = () => page.locator("#robot-bubble").isVisible();
     await page.click("#attention-toggle");
     assert.deepEqual([await listed(), await bubble(), await p.focus()], [true, false, "attention-toggle"], where);
+    // The list closes when the focus leaves it for another control.
+    await page.keyboard.press("Shift+Tab");
+    assert.deepEqual([await listed(), await page.evaluate(() => document.activeElement.closest(".attention"))], [false, null], where);
+    await page.click("#attention-toggle");
     // Tabbing on to a resident and choosing them shows their bubble, not the list.
     await resident.focus();
     await page.keyboard.press("Enter");

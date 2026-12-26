@@ -21,6 +21,13 @@ export class AttentionList {
   private readonly outside = (event: Event) => {
     if (!this.root.contains(event.target as Node)) this.setOpen(false);
   };
+  // Tabbing out closes the list. A nameplate keeps its position until it has been activated: in a
+  // narrow window closing the list changes the forest's width. On leaving the list nothing has the
+  // focus yet, so this looks at where it arrives.
+  private readonly arrived = ({ target }: FocusEvent) => {
+    if (target instanceof Element && target.matches(":focus-visible") &&
+        !this.root.contains(target) && !target.closest("#placards")) this.setOpen(false);
+  };
 
   constructor(
     private readonly root: HTMLElement,
@@ -34,12 +41,6 @@ export class AttentionList {
     toggle.addEventListener("click", () => {
       toggle.focus({ preventScroll: true });
       this.setOpen(!!list.hidden);
-    });
-    // Tabbing out closes the list. A nameplate keeps its position until it has been activated:
-    // in a narrow window closing the list changes the forest's width.
-    root.addEventListener("focusout", ({ relatedTarget }) => {
-      if (relatedTarget instanceof Element && relatedTarget.matches(":focus-visible") &&
-          !root.contains(relatedTarget) && !relatedTarget.closest("#placards")) this.setOpen(false);
     });
     root.addEventListener("keydown", (event) => this.key(event));
   }
@@ -107,8 +108,12 @@ export class AttentionList {
     this.toggle.setAttribute("aria-expanded", String(open));
     if (open) {
       document.addEventListener("click", this.outside);
+      document.addEventListener("focusin", this.arrived);
       this.opened();
-    } else document.removeEventListener("click", this.outside);
+    } else {
+      document.removeEventListener("click", this.outside);
+      document.removeEventListener("focusin", this.arrived);
+    }
   }
 
   private key(event: KeyboardEvent) {
