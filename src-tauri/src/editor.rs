@@ -55,9 +55,11 @@ pub struct Listing {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Document {
     text: String,
     pub version: String,
+    line_separator: Option<&'static str>,
 }
 
 fn sensitive_name(name: &str) -> bool {
@@ -234,6 +236,16 @@ fn validate_text(text: &str) -> Result<(), Fault> {
     Ok(())
 }
 
+fn line_separator(text: &str) -> Option<&'static str> {
+    if text.contains("\r\n") {
+        (!text.split("\r\n").any(|line| line.contains(['\r', '\n']))).then_some("\r\n")
+    } else if text.contains('\r') {
+        (!text.contains('\n')).then_some("\r")
+    } else {
+        Some("\n")
+    }
+}
+
 fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
@@ -312,6 +324,7 @@ fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Fault
     }
     let content_version = content_version(&metadata, &text);
     let document = Document {
+        line_separator: line_separator(&text),
         text,
         version: version(&metadata, &content_version),
     };
@@ -375,6 +388,9 @@ fn save_inner(
     }
     if original.document.text == text {
         return Ok(original.document.version);
+    }
+    if original.document.line_separator.is_none() || line_separator(text).is_none() {
+        return Err(Code::MixedLineEndings.into());
     }
 
     let original_fingerprint = fingerprint(&original)?;
@@ -590,6 +606,27 @@ mod tests {
     }
 
     #[test]
+    fn refuses_to_save_text_with_mixed_line_endings() {
+        let fixture = Fixture::new();
+        for original in ["first\r\nsecond\nthird\r\n", "first\rsecond\nthird\r"] {
+            fixture.put("file.txt", original);
+            let document = read(Root::fixture(&fixture.0), "file.txt").unwrap();
+            assert_eq!(document.text, original);
+            assert_eq!(document.line_separator, None);
+            assert_eq!(
+                save(&fixture.0, "file.txt", &document.version, "draft\n")
+                    .unwrap_err()
+                    .code,
+                Code::MixedLineEndings
+            );
+            assert_eq!(
+                fs::read_to_string(fixture.0.join("file.txt")).unwrap(),
+                original
+            );
+        }
+    }
+
+    #[test]
     fn opens_and_saves_text_preserving_mode_and_disk_bytes() {
         let fixture = Fixture::new();
         fs::create_dir(fixture.0.join("src")).unwrap();
@@ -598,6 +635,7 @@ mod tests {
         fs::set_permissions(fixture.0.join(path), fs::Permissions::from_mode(0o755)).unwrap();
         let first = read(Root::fixture(&fixture.0), path).unwrap();
         assert_eq!(first.text, "export const value = 1;\r\n");
+        assert_eq!(first.line_separator, Some("\r\n"));
         let saved = "export const value = '한글';\r\n";
         let version = save(&fixture.0, path, &first.version, saved).unwrap();
         assert_eq!(fs::read(fixture.0.join(path)).unwrap(), saved.as_bytes());

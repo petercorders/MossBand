@@ -115,6 +115,8 @@ Type a branch name and confirm the starting branch and commit. If the starting p
 
 Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you. Recovery history keeps replaced versions privately in the app data folder and flags further writes to them. The file and the app data need to be on the same volume to save.
 
+Files with mixed line endings open read-only.
+
 </td>
 <td width="50%">
   <img src="docs/assets/readme/en/editor.webp" alt="The file editor with a list of files on the left and TypeScript code with an unsaved change on the right" width="100%" />

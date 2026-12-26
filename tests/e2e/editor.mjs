@@ -121,3 +121,35 @@ export async function editorLateWriteRecovery() {
   await page.click("#editor-recovery");
   assert.equal(await page.locator(".editor-prompt[open] textarea").inputValue(), `별도로 변경된 버전 · ${original}\n${recovery}`);
 }
+
+export async function editorMixedLineEndings() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await page.evaluate(() => { fake.files.w1 = "first\r\nsecond\rthird\n"; });
+  await page.click("#terminal-files");
+  await page.click(".editor-entry.file");
+  await p.ok("line breaks visible", () => page.locator(".cm-line").allTextContents(), ["first", "second", "third", ""]);
+  assert.match(await page.locator("#editor-status").textContent(), /줄 끝/);
+  await p.append("cannot edit");
+  assert(!(await p.content()).includes("cannot edit"));
+  assert.equal(await page.locator("#editor-save").isDisabled(), true);
+  assert.deepEqual(await p.saves(), []);
+}
+
+export async function editorPasteKeepsLineEndings() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await page.evaluate(() => { fake.files.w1 = "existing\r\n"; });
+  await page.click("#terminal-files");
+  await page.click(".editor-entry.file");
+  const content = page.locator(".cm-content");
+  await content.evaluate((node) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "first\nsecond\rthird\r\n");
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await page.click("#editor-save");
+  await p.ok("pasted text written", () => page.evaluate(() => fake.files.w1), "first\r\nsecond\r\nthird\r\nexisting\r\n");
+}

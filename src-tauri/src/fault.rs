@@ -57,6 +57,7 @@ pub enum Code {
     FileMissing,
     FileTooLarge,
     NotText,
+    MixedLineEndings,
     Disk,
     RecoveryUnavailable,
     RecoveryVolume,

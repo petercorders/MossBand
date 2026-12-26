@@ -12,12 +12,13 @@ import "./editor.css";
 
 interface Entry { name: string; directory: boolean }
 interface Listing { entries: Entry[]; limited: boolean }
-interface DiskDocument { text: string; version: string }
+interface DiskDocument { text: string; version: string; lineSeparator: string | null }
 interface Buffer {
   path: string;
   version: string;
   baseline: Text;
   view: EditorView;
+  editable: boolean;
 }
 
 const editorMarkup = `
@@ -82,13 +83,6 @@ const codeWords = () => [
   EditorView.contentAttributes.of({ "aria-label": t.editorCode }),
   EditorState.phrases.of({ "Control character": t.codeControl, "Selection deleted": t.codeDeleted }),
 ];
-
-function lineSeparator(text: string) {
-  // CodeMirror uses the configured separator when serializing the buffer.
-  if (text.includes("\r\n") && !text.replaceAll("\r\n", "").match(/[\r\n]/)) return "\r\n";
-  if (text.includes("\r") && !text.includes("\n")) return "\r";
-  return "\n";
-}
 
 export class WorktreeEditor {
   private readonly dialog = dialog("editor", "editor-title", editorMarkup);
@@ -245,7 +239,7 @@ export class WorktreeEditor {
   }
 
   private get dirty() {
-    return !!this.buffer && !this.buffer.baseline.eq(this.buffer.view.state.doc);
+    return !!this.buffer?.editable && !this.buffer.baseline.eq(this.buffer.view.state.doc);
   }
 
   private render() {
@@ -268,7 +262,10 @@ export class WorktreeEditor {
     const path = this.get("editor-path");
     path.textContent = buffer ? (dirty ? t.editorDirty(buffer.path) : buffer.path) : t.editor;
     path.title = buffer?.path ?? "";
-    this.status.textContent = this.saving ? t.editorSaving : this.info?.() ?? (dirty ? t.editorUnsaved : "");
+    const info = this.info?.();
+    this.status.textContent = this.saving ? t.editorSaving : buffer?.editable === false
+      ? [t.faults.mixedLineEndings, info].filter(Boolean).join(" ")
+      : info ?? (dirty ? t.editorUnsaved : "");
   }
 
   private async browse(path: string) {
@@ -349,13 +346,20 @@ export class WorktreeEditor {
       this.render();
       const disk = await invoke<DiskDocument>("editor_read", { worktreeId: room.id, path });
       this.buffer?.view.destroy();
+      const separator = disk.lineSeparator;
+      const editable = separator !== null;
       const isTypeScript = /\.[cm]?tsx?$/i.test(path);
       const language = isTypeScript || /\.[cm]?jsx?$/i.test(path)
         ? javascript({ typescript: isTypeScript, jsx: /x$/i.test(path) }) : [];
       const view = new EditorView({
         parent: this.content,
         state: EditorState.create({ doc: disk.text, extensions: [
-          EditorState.lineSeparator.of(lineSeparator(disk.text)), this.readOnly.of(EditorState.readOnly.of(false)),
+          // CodeMirror recognizes LF, CRLF and CR when there is no explicit separator.
+          separator === null ? [] : [
+            EditorState.lineSeparator.of(separator),
+            EditorView.clipboardInputFilter.of((text) => text.replace(/\r\n?|\n/g, separator)),
+          ],
+          this.readOnly.of(EditorState.readOnly.of(!editable)),
           lineNumbers(), highlightActiveLine(), highlightSpecialChars(), drawSelection(), bracketMatching(),
           history(), keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(defaultHighlightStyle), language,
           EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off" }), this.wording.of(codeWords()),
@@ -366,7 +370,7 @@ export class WorktreeEditor {
           }),
         ] }),
       });
-      this.buffer = { path, version: disk.version, baseline: view.state.doc, view };
+      this.buffer = { path, version: disk.version, baseline: view.state.doc, view, editable };
       this.info = undefined;
       this.conflict = undefined;
       this.renderList();
@@ -515,7 +519,11 @@ export class WorktreeEditor {
   }
 
   private lockEditor() {
-    this.buffer?.view.dispatch({ effects: this.readOnly.reconfigure(EditorState.readOnly.of(this.saving || this.transitioning)) });
+    if (this.buffer) {
+      this.buffer.view.dispatch({ effects: this.readOnly.reconfigure(EditorState.readOnly.of(
+        !this.buffer.editable || this.saving || this.transitioning,
+      )) });
+    }
     this.render();
   }
 }

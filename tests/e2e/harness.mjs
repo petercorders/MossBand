@@ -151,7 +151,11 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
         }
         if (cmd === "editor_list") return { entries: [{ name: "readme.txt", directory: false }], limited: false };
         const version = () => fake.versions[args.worktreeId] ?? "1";
-        if (cmd === "editor_read") return { text: fake.files[args.worktreeId] ?? "hello\n", version: version() };
+        if (cmd === "editor_read") {
+          const text = fake.files[args.worktreeId] ?? "hello\n";
+          const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
+          return { text, version: version(), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
+        }
         if (cmd === "editor_version") return version();
         if (cmd === "editor_save") {
           if (fake.holdSave) await fake.holdSave;
