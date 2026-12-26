@@ -7,7 +7,7 @@ import {
 } from "./forest";
 import { ForestLight } from "./forest-light";
 import { departmentColors, siteLength } from "./commons";
-import { Grove, residentReach, waveSwing } from "./motion";
+import { Grove, residentReach } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
@@ -34,7 +34,6 @@ interface Parcel {
   resident?: { x: number; bottom: number };
   lift: number;
   model?: ReturnType<typeof buildResident>;
-  wave?: { number: number; since?: number; lowered: boolean };
 }
 
 interface Square {
@@ -255,10 +254,6 @@ export class OfficeScene {
         this.removeModel(parcel);
       }
       parcel.section = section;
-      const { waitNumber, lowered } = section.desk;
-      if (waitNumber !== undefined && (parcel.wave?.number !== waitNumber || parcel.wave.lowered !== !!lowered)) {
-        parcel.wave = { number: waitNumber, lowered: !!lowered };
-      }
       const color = `#${departmentColors[section.slot.shade].toString(16).padStart(6, "0")}`;
       parcel.button.style.setProperty("--department-color", color);
       parcel.residentButton.style.setProperty("--department-color", color);
@@ -734,16 +729,7 @@ export class OfficeScene {
         this.residents.add(parcel.model.group);
       }
       const { model } = parcel;
-      const attending = !!waiting && !lowered;
-      let raised: number | undefined;
-      if (attending) {
-        raised = 0;
-        if (!steady && position.action !== "walk" && parcel.wave && state === "running") {
-          parcel.wave.since ??= this.time;
-          raised = waveSwing(this.time - parcel.wave.since, slot.index);
-        }
-      }
-      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", raised);
+      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
       if (slot.kind === "water") this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave";
       const seated = resting && position.action === "rest";
@@ -816,9 +802,8 @@ export class OfficeScene {
     const focused = document.hasFocus();
     const near = this.reduced || !focused ? []
       : this.motionParcels.filter((parcel) => this.isNear(parcel, reach));
-    const active = ({ section: { room: { id }, desk: { state, resting, waiting, lowered } }, wave }: Parcel) =>
-      this.grove.moving(id, this.time) || (state === "running" && !resting &&
-        (!waiting || (!lowered && (wave?.since === undefined || this.time - wave.since < 5))));
+    const active = ({ section: { room: { id }, desk: { state, resting } } }: Parcel) =>
+      (state === "running" && !resting) || this.grove.moving(id, this.time);
     const animateResidents = near.some((parcel) => parcel.section.desk.resting || active(parcel));
     const animate = animateResidents || this.wildlife.active || this.wildlifeDue;
     const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;

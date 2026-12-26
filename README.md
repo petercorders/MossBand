@@ -51,7 +51,7 @@ The chores are just for charm. The signs, marks and speech bubbles show what the
 
 ### A raised hand when you are needed
 
-When Codex stops for an approval or a question, its resident turns to you and waves for five seconds, then keeps their hand raised. Answer in the session and they go back to work.
+When Codex stops for an approval or a question, its resident turns to you and waves. Answer in the session and they go back to work.
 
 Not now? Lower the hand for ten minutes from the speech bubble. Mossband never answers for you.
 

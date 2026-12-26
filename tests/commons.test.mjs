@@ -648,10 +648,10 @@ test("a wait in the middle of a haul or a shelter visit starts and ends without 
   assert(world.run(30, (positions) => positions[visitor].action === "wave" ? "stop" : undefined));
 });
 
-test("residents who wait together wave at different moments and hold their hands still after five seconds", () => {
+test("residents who wait together wave at different moments, and each one keeps waving", () => {
   let together = 0, samples = 0;
   const swung = Array(12).fill(0);
-  for (let time = 0; time < 5; time += 0.05) {
+  for (let time = 0; time < 60; time += 0.05) {
     const swings = swung.map((_, index) => waveSwing(time, index));
     swings.forEach((swing, index) => {
       assert(Math.abs(swing) <= 1);
@@ -664,7 +664,6 @@ test("residents who wait together wave at different moments and hold their hands
   }
   assert(swung.every((count) => count > samples * 0.2));
   assert(together < samples * 0.02, `${together}`);
-  for (let time = 5; time < 15; time += 0.1) assert(swung.every((_, index) => waveSwing(time, index) === 0));
 });
 
 test("reduced motion keeps whoever needs the user at their own site, turned to the front", () => {

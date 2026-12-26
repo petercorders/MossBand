@@ -21,7 +21,6 @@ export interface Desk {
   // The process ended, or it runs on after its answer was finished.
   resting: boolean;
   waiting?: WaitKind;
-  waitNumber?: number;
   // The user took the raised hand down for a while. The wait goes on.
   lowered?: boolean;
 }
