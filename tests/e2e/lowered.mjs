@@ -186,8 +186,8 @@ export async function stoppedMovement() {
   const still = page.locator("#still");
   const moves = async () => { const a = await p.stage(); await page.waitForTimeout(700); return !a.equals(await p.stage()); };
   await p.wait(0, "permission", 5);
-  await p.wait(6, "question", 5);
-  await p.ok("raised", p.mark(6), "답변 필요");
+  await p.wait(4, "question", 5);
+  await p.ok("raised", p.mark(4), "답변 필요");
   await page.mouse.move(0, 0);
   assert.equal(await moves(), true);
   await still.click();
@@ -195,7 +195,7 @@ export async function stoppedMovement() {
   assert.equal(await still.getAttribute("aria-pressed"), "true");
   await page.waitForTimeout(300);
   assert.equal(await moves(), false);
-  assert.deepEqual([await p.mark(0)(), await p.mark(6)()], ["승인 필요", "답변 필요"]);
+  assert.deepEqual([await p.mark(0)(), await p.mark(4)()], ["승인 필요", "답변 필요"]);
   // New states are still shown, and nobody walks to a seat.
   await p.set(3, "done");
   await p.until(3, (seen) => seen.log && !seen.out);
