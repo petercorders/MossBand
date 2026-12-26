@@ -99,6 +99,13 @@ class Forest:
     def read(self):
         return self.do("window.mossbandWindow()")[1]
 
+    def wait_for_page(self):
+        end = time.monotonic() + 20
+        while not (self.home / "page-ready").exists():
+            leave_alone()
+            assert time.monotonic() < end, "the forest webview did not finish loading"
+            time.sleep(.05)
+
 
 def launch(home):
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "ko_KR.UTF-8", "TMPDIR": os.environ["TMPDIR"]}
@@ -252,7 +259,8 @@ def measure(count):
     pid = None
     try:
         pid = launch(forest.home)
-        time.sleep(3)
+        # Wry can queue a script sent during navigation without carrying its callback.
+        forest.wait_for_page()
         forest.do("front")
         for _ in range(round(options.warmup)):
             leave_alone()

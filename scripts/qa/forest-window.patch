@@ -95,7 +95,19 @@
      Ok(office.terminal()?.activity())
  }
 
-@@ -478,6 +524,7 @@
+@@ -483,6 +529,11 @@
+                 .on_new_window(|_, _| NewWindowResponse::Deny)
+                 // A page that loads again has no question open, no close under way and no file open.
+                 .on_page_load(|window, payload| {
++                    if payload.event() == PageLoadEvent::Finished {
++                        if let Some(home) = std::env::var_os("HOME") {
++                            let _ = std::fs::write(std::path::Path::new(&home).join("page-ready"), b"");
++                        }
++                    }
+                     if payload.event() == PageLoadEvent::Started {
+                         let office = window.state::<Office>();
+                         if let Ok(mut terminal) = office.terminal() {
+@@ -496,6 +547,7 @@
                  .build()?;
              #[cfg(target_os = "macos")]
              quit::guard_termination(app.handle());
