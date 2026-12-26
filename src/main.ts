@@ -784,7 +784,7 @@ async function refreshWorkspace() {
         if (queuedRefresh) continue;
         snapshot = data;
         problem = undefined;
-        terminal.verify(data.rooms);
+        terminal.verify(data.rooms, new Set(data.projects.map(({ id }) => id)));
         editor?.verify(new Set(data.rooms.map((room) => room.id)));
         workspaceState = data.warnings.length ? "partly" : "ready";
         renderConnection();
@@ -891,9 +891,7 @@ async function registerProject(button: HTMLButtonElement) {
 
 register.addEventListener("click", () => void registerProject(register));
 let projectsOpener = projectsButton;
-const projects = new ProjectList(update, (id) => {
-  if (terminal.projectId === id) terminal.close();
-}, () => {
+const projects = new ProjectList(update, (id) => terminal.forgetProject(id), () => {
   if (projectsOpener.offsetParent && snapshot?.projects.length) projectsOpener.focus({ preventScroll: true });
   else focusProjects();
 }, (text) => {

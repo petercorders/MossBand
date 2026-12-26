@@ -144,6 +144,17 @@ impl Terminals {
             .count()
     }
 
+    /// Called after unregistering under the same lock that ruled out live sessions.
+    pub fn forget_project(&mut self, project_id: &str) {
+        self.sessions.retain(|_, session| {
+            if session.tree.project_id() != project_id {
+                return true;
+            }
+            session.follow(Duration::ZERO);
+            false
+        });
+    }
+
     pub fn attach(&mut self, tree: &Worktree) -> Result<Option<Opened>, Fault> {
         tree.verify()?;
         Ok(self.sessions.get_mut(&tree.id).map(Session::opened))
@@ -1122,6 +1133,90 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert_ne!(start(&mut terminals, Some(old)), old);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn unregister_releases_ended_sessions_of_that_project() {
+        use crate::{workspace::tests::Fixture, Office};
+        use std::mem::{size_of, size_of_val, MaybeUninit};
+
+        fn resources() -> (usize, i32) {
+            let pid = std::process::id() as libc::pid_t;
+            let mut fds = [MaybeUninit::<libc::proc_fdinfo>::uninit(); 4096];
+            let mut task = MaybeUninit::<libc::proc_taskinfo>::uninit();
+            // SAFETY: each buffer is writable and large enough for the size passed to libproc.
+            unsafe {
+                let bytes = libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDLISTFDS,
+                    0,
+                    fds.as_mut_ptr().cast(),
+                    size_of_val(&fds) as i32,
+                );
+                assert!(bytes >= 0 && (bytes as usize) < size_of_val(&fds));
+                let size = size_of::<libc::proc_taskinfo>();
+                assert_eq!(
+                    libc::proc_pidinfo(
+                        pid,
+                        libc::PROC_PIDTASKINFO,
+                        0,
+                        task.as_mut_ptr().cast(),
+                        size as i32
+                    ),
+                    size as i32
+                );
+                (
+                    bytes as usize / size_of::<libc::proc_fdinfo>(),
+                    task.assume_init().pti_threadnum,
+                )
+            }
+        }
+
+        let f = Fixture::new(true);
+        let room = f.register();
+        let workspace = f.workspace();
+        let next = workspace.create(&room.id, "second").unwrap();
+        let last = workspace.create(&room.id, "third").unwrap();
+        let office = Office::default();
+        let other = Fixture::new(true);
+        let other_project = workspace.register(&other.repo).unwrap();
+        let other_room = workspace
+            .snapshot(true)
+            .unwrap()
+            .rooms
+            .into_iter()
+            .find(|room| room.project_id == other_project)
+            .unwrap()
+            .id;
+        let start_ended = |id: &str| {
+            let tree = workspace.resolve(id).unwrap();
+            let mut terminals = office.terminal().unwrap();
+            let opened = terminals
+                .start_with(tree, None, 80, 24, |_| {
+                    let mut command = CommandBuilder::new("/bin/sh");
+                    command.args(["-c", "printf done"]);
+                    Ok(command)
+                })
+                .unwrap();
+            wait_for_packet(&mut terminals, id, opened.id, None);
+            terminals.sessions[id].pty.output.watch()
+        };
+        let other_reader = start_ended(&other_room);
+        let base = resources();
+        let readers = [&room.id, &next.id, &last.id].map(|id| start_ended(id));
+        let ended = resources();
+        office
+            .unregister(&workspace, &room.project_id, false)
+            .unwrap();
+        // The socket thread releases its descriptor after its receive timeout.
+        thread::sleep(Duration::from_millis(800));
+        eprintln!("Mossband test process (FDs, threads): base {base:?}, ended {ended:?}, unregistered {:?}", resources());
+        assert!(readers.iter().all(|reader| reader.strong_count() == 0));
+        assert!(other_reader.strong_count() > 0);
+        let terminals = office.terminal().unwrap();
+        assert_eq!(terminals.sessions.len(), 1);
+        assert!(terminals.sessions.contains_key(&other_room));
     }
 
     #[test]

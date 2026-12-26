@@ -25,6 +25,7 @@ type Offer = "none" | "ready" | "unsure";
 
 interface Session extends Opened {
   roomId: string;
+  projectId: string;
   terminal: Terminal;
   fit: FitAddon;
   host: HTMLDivElement;
@@ -77,6 +78,7 @@ export class WorktreeTerminal {
   // A room from an uninterrupted run of snapshots in which the worktree is present.
   private worktrees = new Map<string, Room>();
   private readonly retry = new Set<Room>();
+  private projects: ReadonlySet<string> = new Set();
   private selection?: Selection;
   // Counts the questions about an earlier conversation. Only the last one is answered.
   private asked = 0;
@@ -158,10 +160,6 @@ export class WorktreeTerminal {
     return session?.roomId === roomId && session.state === "exited" && !session.error;
   }
 
-  get projectId() {
-    return this.selection?.room.projectId;
-  }
-
   focus() {
     if (!this.selection) return;
     this.closeButton.focus({ preventScroll: true });
@@ -194,13 +192,17 @@ export class WorktreeTerminal {
       const opened = await invoke<Opened | null>("terminal_attach", { worktreeId });
       // The panel may have attached while this background request was waiting.
       if (opened && this.worktrees.get(worktreeId) === room && this.sessions.get(worktreeId) === previous
-          && (!previous || previous.unavailable) && !this.starts.has(worktreeId)) this.accept(worktreeId, opened);
+          && (!previous || previous.unavailable) && !this.starts.has(worktreeId)) this.accept(room, opened);
     } catch (error) {
       this.retryAfterSnapshot(room, error);
     }
   }
 
-  verify(rooms: Room[]) {
+  verify(rooms: Room[], projects: ReadonlySet<string>) {
+    for (const id of this.projects) {
+      if (!projects.has(id)) this.forgetProject(id);
+    }
+    this.projects = projects;
     const previous = this.worktrees;
     this.worktrees = new Map(rooms.map((room) => [room.id, previous.get(room.id) ?? room]));
     for (const room of this.retry) {
@@ -226,6 +228,16 @@ export class WorktreeTerminal {
       } else if (this.sessions.has(room.id) || this.starts.has(room.id) || room.state === "running" || room.state === "unknown") {
         void this.follow(version ?? room);
       }
+    }
+  }
+
+  forgetProject(id: string) {
+    if (this.selection?.room.projectId === id) this.close();
+    for (const [worktreeId, room] of this.worktrees) {
+      if (room.projectId === id) this.worktrees.delete(worktreeId);
+    }
+    for (const session of this.sessions.values()) {
+      if (session.projectId === id) this.release(session);
     }
   }
 
@@ -323,7 +335,7 @@ export class WorktreeTerminal {
       const opened = await invoke<Opened | null>("terminal_attach", { worktreeId });
       if (!current()) return;
       selection.verified = true;
-      if (opened) this.show(this.accept(worktreeId, opened));
+      if (opened) this.show(this.accept(room, opened));
       if (!opened || opened.state === "exited") await this.ask(selection);
     } catch (error) {
       if (current()) {
@@ -343,15 +355,16 @@ export class WorktreeTerminal {
   private start(resume: boolean) {
     const selection = this.selection;
     if (!selection || !this.startable(selection) || (resume && selection.offer !== "ready")) return;
+    const room = this.worktrees.get(selection.room.id);
+    if (!room) return;
     this.closeButton.focus({ preventScroll: true });
-    const task = this.launch(selection, resume);
+    const task = this.launch(selection, room, resume);
     this.starts.set(selection.room.id, task);
     this.render();
   }
 
-  private async launch(selection: Selection, resume: boolean) {
+  private async launch(selection: Selection, room: Room, resume: boolean) {
     const worktreeId = selection.room.id;
-    const room = this.worktrees.get(worktreeId);
     const previous = this.sessions.get(worktreeId);
     selection.error = undefined;
     try {
@@ -360,7 +373,7 @@ export class WorktreeTerminal {
         cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
       });
       if (this.worktrees.get(worktreeId) !== room) return;
-      const session = this.accept(worktreeId, opened);
+      const session = this.accept(room, opened);
       if (this.selection === selection && selection.verified) this.show(session);
     } catch (error) {
       if (this.selection?.room.id === worktreeId && this.worktrees.get(worktreeId) === room) {
@@ -377,9 +390,9 @@ export class WorktreeTerminal {
     }
   }
 
-  private accept(roomId: string, opened: Opened) {
-    const previous = this.sessions.get(roomId);
-    const session = previous?.id === opened.id ? previous : this.newSession(roomId, opened);
+  private accept(room: Room, opened: Opened) {
+    const previous = this.sessions.get(room.id);
+    const session = previous?.id === opened.id ? previous : this.newSession(room, opened);
     if (!session.drained) session.state = opened.state;
     session.unavailable = false;
     // The last change may not have arrived.
@@ -391,12 +404,10 @@ export class WorktreeTerminal {
     return session;
   }
 
-  private newSession(roomId: string, opened: Opened): Session {
+  private newSession(room: Room, opened: Opened): Session {
+    const roomId = room.id;
     const previous = this.sessions.get(roomId);
-    if (previous) {
-      this.suspend(previous);
-      previous.terminal.dispose();
-    }
+    if (previous) this.release(previous);
     const terminal = new Terminal({
       cols: opened.cols,
       rows: opened.rows,
@@ -413,7 +424,7 @@ export class WorktreeTerminal {
     host.className = "terminal-screen";
     terminal.loadAddon(fit);
     const session: Session = {
-      ...opened, roomId, terminal, fit, host, reading: false, position: 0, skipped: false, incomplete: false, drained: false, unavailable: false,
+      ...opened, roomId, projectId: room.projectId, terminal, fit, host, reading: false, position: 0, skipped: false, incomplete: false, drained: false, unavailable: false,
       pending: [], pendingBytes: 0, writing: false,
     };
     this.sessions.set(roomId, session);
@@ -554,6 +565,12 @@ export class WorktreeTerminal {
     clearTimeout(session.timer);
     session.pending.length = 0;
     session.pendingBytes = 0;
+  }
+
+  private release(session: Session) {
+    this.sessions.delete(session.roomId);
+    this.suspend(session);
+    session.terminal.dispose();
   }
 
   private report(session: Session, error: unknown) {

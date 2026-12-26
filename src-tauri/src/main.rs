@@ -146,7 +146,11 @@ impl Office {
         let mut terminals = self.terminal()?;
         match self.blocked(&mut terminals, project_id) {
             Some(reason) => Err(reason),
-            None => workspace.unregister(project_id, broken_only),
+            None => {
+                workspace.unregister(project_id, broken_only)?;
+                terminals.forget_project(project_id);
+                Ok(())
+            }
         }
     }
 }
