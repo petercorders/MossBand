@@ -279,6 +279,25 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
+fn entry_matches(parent: &File, name: &str, metadata: &Metadata) -> bool {
+    fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|live| {
+        identity(metadata) == (live.st_dev as u64, live.st_ino)
+            && live.st_nlink == 1
+            && live.st_size as u64 == metadata.len()
+            && (
+                live.st_ctime,
+                live.st_ctime_nsec,
+                live.st_mtime,
+                live.st_mtime_nsec,
+            ) == (
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+            )
+    })
+}
+
 fn content_version(metadata: &Metadata, text: &str) -> String {
     format!(
         "{}:{}:{}:{}:{}:{}:{}:{:02x?}",
@@ -557,17 +576,23 @@ fn save_inner(
 ) -> Result<SaveCommit, Fault> {
     validate_text(text)?;
     let (parent, name) = file_target(root, path)?;
+    let parent_identity = identity(&parent.metadata()?);
+    let current_parent = || {
+        file_target(root, path)
+            .and_then(|(directory, _)| Ok(directory.metadata()?))
+            .is_ok_and(|metadata| identity(&metadata) == parent_identity)
+    };
     let original = snapshot(&parent, name, OFlags::RDWR)?;
     if original.document.version != expected {
         return Err(Code::FileChanged.into());
     }
     if original.document.text == text {
-        return Ok(SaveCommit::confirm(
-            original.document.version,
-            &original.file,
-            &parent,
-            None,
-        ));
+        let saved = SaveCommit::confirm(original.document.version, &original.file, &parent, None);
+        return if current_parent() && entry_matches(&parent, name, &original.metadata) {
+            Ok(saved)
+        } else {
+            Err(Code::FileChanged.into())
+        };
     }
     if original.document.line_separator.is_none() || line_separator(text).is_none() {
         return Err(Code::MixedLineEndings.into());
@@ -609,10 +634,9 @@ fn save_inner(
             }
         }),
     })?;
-    let parent_identity = identity(&parent.metadata()?);
-    let (current_parent, _) = file_target(root, path)?;
-    if identity(&current_parent.metadata()?) != parent_identity
-        || snapshot(&current_parent, name, OFlags::RDONLY)?
+    let (validated_parent, _) = file_target(root, path)?;
+    if identity(&validated_parent.metadata()?) != parent_identity
+        || snapshot(&validated_parent, name, OFlags::RDONLY)?
             .document
             .version
             != expected
@@ -631,15 +655,15 @@ fn save_inner(
         identity(&file.metadata) == id
             && fingerprint(file).is_ok_and(|value| value == replacement_fingerprint)
     };
-    let parent_is_current = file_target(root, path)
-        .and_then(|(directory, _)| Ok(directory.metadata()?))
-        .is_ok_and(|metadata| identity(&metadata) == parent_identity);
+    let parent_is_current = current_parent();
     let still_installed = || {
-        file_target(root, path)
-            .and_then(|(directory, _)| Ok(directory.metadata()?))
-            .is_ok_and(|metadata| identity(&metadata) == parent_identity)
+        current_parent()
             && snapshot(&parent, name, OFlags::RDONLY).is_ok_and(|file| is_replacement(&file))
     };
+    // The installed snapshot was already checked byte for byte before the flush.
+    // Recheck its directory entry and change times without reading the file a second time.
+    let still_verified =
+        |metadata: &Metadata| current_parent() && entry_matches(&parent, name, metadata);
 
     if let Some(mut stage) = local {
         let installed = snapshot(&parent, name, OFlags::RDONLY);
@@ -702,7 +726,7 @@ fn save_inner(
                         if saved.durable && backup.flush_copy() {
                             stage.discard().map_err(|_| backup.recovery())?;
                         }
-                        if !still_installed() {
+                        if !still_verified(&installed.metadata) {
                             return Err(backup.recovery());
                         }
                         return Ok(saved);
@@ -753,7 +777,7 @@ fn save_inner(
                 &parent,
                 Some(&backup.dir),
             );
-            return if still_installed() {
+            return if still_verified(&installed.metadata) {
                 Ok(saved)
             } else {
                 Err(backup.recovery())
@@ -851,22 +875,34 @@ mod tests {
 
     #[test]
     fn reports_an_external_replacement_before_returning_the_saved_version() {
-        let checkout = Fixture::new();
-        let data = Fixture::new();
-        checkout.put("file.txt", "original");
-        checkout.put("new.txt", "external");
-        let root = Root::fixture(&checkout.0);
-        let version = read(root, "file.txt").unwrap().version;
-        let (from, to) = (checkout.0.join("new.txt"), checkout.0.join("file.txt"));
-        AFTER_COMMIT_SYNC.set(Some(Box::new(move || fs::rename(from, to).unwrap())));
-        let fault = Editor::default()
-            .save(&data.0, root, "file.txt", &version, "draft")
-            .unwrap_err();
-        assert_eq!(fault.code, Code::SaveOverlapped);
-        assert_eq!(
-            fs::read_to_string(checkout.0.join("file.txt")).unwrap(),
-            "external"
-        );
+        for (exchange, requested, code) in [
+            (false, "draft", Code::SaveOverlapped),
+            (true, "draft", Code::SaveOverlapped),
+            (true, "original", Code::FileChanged),
+        ] {
+            let checkout = Fixture::new();
+            let data = Fixture::new();
+            checkout.put("file.txt", "original");
+            checkout.put("new.txt", "other");
+            let root = Root::fixture(&checkout.0);
+            let version = read(root, "file.txt").unwrap().version;
+            let (from, to) = (checkout.0.join("new.txt"), checkout.0.join("file.txt"));
+            AFTER_COMMIT_SYNC.set(Some(Box::new(move || {
+                if exchange {
+                    fs::rename(from, to).unwrap();
+                } else {
+                    fs::write(to, "other").unwrap();
+                }
+            })));
+            let fault = Editor::default()
+                .save(&data.0, root, "file.txt", &version, requested)
+                .unwrap_err();
+            assert_eq!(fault.code, code);
+            assert_eq!(
+                fs::read_to_string(checkout.0.join("file.txt")).unwrap(),
+                "other"
+            );
+        }
     }
 
     #[test]
