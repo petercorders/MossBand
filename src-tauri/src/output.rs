@@ -5,7 +5,10 @@
 //! takes the output from there by position, so an answer that got lost is asked for again and a
 //! window that starts over gets the recent output once more. Nothing is written to disk.
 
-use crate::attention::{Attention, Waiting};
+use crate::{
+    attention::{Attention, Waiting},
+    fault::Code,
+};
 use std::{
     collections::VecDeque,
     io,
@@ -53,6 +56,8 @@ pub struct Packet {
     pub cut: bool,
     /// The program can write nothing more, and this window has everything.
     pub finished: bool,
+    /// Why the reader stopped, given after the bytes it managed to read.
+    pub failure: Option<String>,
 }
 
 struct Shared {
@@ -102,20 +107,26 @@ impl Output {
 
     /// The output from a position on, or from the oldest there is. The program never waits for a
     /// window out of sight, which macOS lets run only now and then.
-    pub fn take(&self, from: u64, hidden: bool) -> Result<Packet, String> {
+    pub fn take(&self, from: u64, hidden: bool) -> Result<Packet, Code> {
         let mut kept = self.shared.kept();
-        let packet = kept.take(from, Instant::now());
+        let packet = kept.take(from, Instant::now())?;
         if hidden {
             kept.asked = None;
         }
         drop(kept);
         self.shared.asked.notify_all();
-        packet
+        Ok(packet)
     }
 
     /// Everything before this has been given to a window.
     pub fn sent(&self) -> u64 {
         self.shared.kept().sent
+    }
+
+    /// An answer from the window confirmed the last byte the reader could get.
+    pub fn acknowledged_end(&self) -> bool {
+        let kept = self.shared.kept();
+        kept.end.is_some() && kept.taken == kept.end()
     }
 
     /// Whether the session got as far as taking requests, and since when it has worked on one.
@@ -269,9 +280,12 @@ impl Kept {
             .filter(|time| !time.is_zero())
     }
 
-    fn take(&mut self, from: u64, now: Instant) -> Result<Packet, String> {
+    fn take(&mut self, from: u64, now: Instant) -> Result<Packet, Code> {
+        if from > self.sent {
+            return Err(Code::OutputPosition);
+        }
         self.asked = Some(now);
-        self.taken = self.taken.max(from.min(self.end()));
+        self.taken = self.taken.max(from);
         self.trim();
         let begin = from.clamp(self.start, self.end());
         let mut bytes = if from < begin {
@@ -285,15 +299,17 @@ impl Kept {
         let next = begin + length as u64;
         let skipped = begin > self.sent.max(from);
         self.sent = self.sent.max(next);
-        if let (0, Some(End::Failed(error))) = (length, &self.end) {
-            return Err(error.clone());
-        }
+        let failure = match (length, &self.end) {
+            (0, Some(End::Failed(error))) => Some(error.clone()),
+            _ => None,
+        };
         Ok(Packet {
             next,
             bytes,
             skipped,
             cut: from < begin,
             finished: length == 0 && self.end.is_some(),
+            failure,
         })
     }
 
@@ -422,6 +438,22 @@ mod tests {
             bytes.extend(packet.bytes);
             from = packet.next;
         }
+    }
+
+    #[test]
+    fn reading_cannot_acknowledge_output_that_was_never_sent() {
+        let mut kept = Kept::new();
+        kept.add(b"seen");
+        let first = kept.take(0, Instant::now()).unwrap();
+        kept.add(b"unseen");
+
+        assert!(kept.take(first.next + 1, Instant::now()).is_err());
+        assert_eq!((kept.sent, kept.taken), (first.next, 0));
+        assert_eq!(kept.take(0, Instant::now()).unwrap().bytes, b"seenunseen");
+        assert_eq!(
+            kept.take(first.next, Instant::now()).unwrap().bytes,
+            b"unseen"
+        );
     }
 
     #[test]

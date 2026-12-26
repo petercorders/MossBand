@@ -218,7 +218,10 @@ impl Terminals {
         tree.verify()?;
         if let Some(session) = self.sessions.get_mut(&tree.id) {
             let opened = session.opened();
-            if previous_id != Some(opened.id) || !matches!(opened.state, Status::Exited) {
+            if previous_id != Some(opened.id)
+                || !matches!(opened.state, Status::Exited)
+                || !session.pty.output.acknowledged_end()
+            {
                 return Ok(opened);
             }
             session.follow(Duration::ZERO);
@@ -346,11 +349,7 @@ impl Terminals {
         hidden: bool,
     ) -> Result<Vec<u8>, Fault> {
         let session = self.get(worktree_id, id)?;
-        let taken = session
-            .pty
-            .output
-            .take(from, hidden)
-            .map_err(terminal_error)?;
+        let taken = session.pty.output.take(from, hidden)?;
         let ended = taken.finished
             && session
                 .pty
@@ -358,6 +357,14 @@ impl Terminals {
                 .try_wait()
                 .map_err(terminal_error)?
                 .is_some();
+        if let Some(error) = taken.failure {
+            let code = if ended {
+                Code::OutputUnreadable
+            } else {
+                Code::Terminal
+            };
+            return Err(Fault::said(code, error));
+        }
         let failed = ended && session.opened().failed;
         let mut packet = Vec::with_capacity(9 + taken.bytes.len());
         packet.push(
@@ -1048,6 +1055,62 @@ mod tests {
             .unwrap()
             .start(&workspace, tree, None, false, 0, 0);
         assert_eq!(late.err().unwrap().code, Code::ProjectUnregistered);
+    }
+
+    #[test]
+    fn restart_keeps_the_ended_pty_until_the_window_acknowledges_its_last_output() {
+        use crate::workspace::tests::Fixture;
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let mut terminals = Terminals::default();
+        let launch = |_: &Path| {
+            let mut command = CommandBuilder::new("/bin/sh");
+            command.args(["-c", "printf farewell"]);
+            Ok(command)
+        };
+        let start = |terminals: &mut Terminals, previous_id| {
+            terminals
+                .start_with(
+                    workspace.resolve(&room.id).unwrap(),
+                    previous_id,
+                    80,
+                    24,
+                    launch,
+                )
+                .unwrap()
+                .id
+        };
+        let old = start(&mut terminals, None);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !matches!(terminals.status(&room.id), Status::Exited) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(start(&mut terminals, Some(old)), old, "output never read");
+        let last = loop {
+            let packet = terminals.packet(&room.id, old, 0, false).unwrap();
+            if packet[9..].ends_with(b"farewell") {
+                break u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            start(&mut terminals, Some(old)),
+            old,
+            "output sent but unacknowledged"
+        );
+        loop {
+            let packet = terminals.packet(&room.id, old, last, false).unwrap();
+            if packet[0] & 1 != 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(start(&mut terminals, Some(old)), old);
     }
 
     #[test]

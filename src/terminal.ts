@@ -5,7 +5,7 @@ import { terminalAppearance } from "./display";
 import "@xterm/xterm/css/xterm.css";
 import { recordOutput } from "./perf";
 import { onLanguage } from "./language";
-import { errorText, type Desk, type Room, type Said, type SessionState } from "./model";
+import { errorText, isFault, type Desk, type Room, type Said, type SessionState } from "./model";
 import { t } from "./text";
 
 interface Opened {
@@ -214,6 +214,12 @@ export class WorktreeTerminal {
     return this.selection && this.sessions.get(this.selection.room.id);
   }
 
+  private startable(selection: Selection) {
+    const session = this.sessions.get(selection.room.id);
+    return !selection.checking && !this.starts.has(selection.room.id) && selection.verified && !!selection.offer
+      && (!session || (session.state === "exited" && session.drained));
+  }
+
   private render() {
     const selection = this.selection;
     if (!selection) return;
@@ -223,7 +229,7 @@ export class WorktreeTerminal {
     this.filesButton.ariaBusy = String(selection.openingFiles);
     this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");
     const { offer } = selection;
-    const startable = !busy && selection.verified && !!offer && (!session || session.state === "exited");
+    const startable = this.startable(selection);
     this.startButton.hidden = !startable;
     const known = !!offer && offer !== "none";
     this.startButton.textContent = known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
@@ -232,7 +238,7 @@ export class WorktreeTerminal {
     const choice = startable && known ? (offer === "ready" ? t.resumeReady : t.faults.conversationUnsure) : "";
     const state = session && {
       running: t.codexRunning,
-      exited: session.failed ? t.resumeFailed : t.codexExited,
+      exited: !session.drained ? t.codexDraining : session.failed ? t.resumeFailed : t.codexExited,
       unknown: t.codexUnknown,
     }[session.state];
     this.status.textContent = busy
@@ -285,7 +291,7 @@ export class WorktreeTerminal {
 
   private start(resume: boolean) {
     const selection = this.selection;
-    if (!selection?.verified || this.starts.has(selection.room.id)) return;
+    if (!selection || !this.startable(selection) || (resume && selection.offer !== "ready")) return;
     this.closeButton.focus({ preventScroll: true });
     const task = this.launch(selection, resume);
     this.starts.set(selection.room.id, task);
@@ -423,13 +429,9 @@ export class WorktreeTerminal {
       }
       if (bytes[0] & 4) session.incomplete = true;
       if (bytes[0] & 1) {
-        session.drained = true;
-        session.state = "exited";
         session.error = undefined;
         session.failed = !!(bytes[0] & 8);
-        session.terminal.options.disableStdin = true;
-        if (this.selection && this.visibleSession() === session) void this.ask(this.selection);
-        this.changed();
+        this.finish(session);
       } else if (output.length) {
         if (session.position < session.sent) {
           const live = Math.min(output.length, Math.max(0, next - session.sent));
@@ -445,11 +447,20 @@ export class WorktreeTerminal {
       }
     } catch (error) {
       this.report(session, error);
-      this.suspend(session);
+      if (isFault(error) && error.code === "outputUnreadable") this.finish(session);
+      else this.suspend(session);
     } finally {
       session.reading = false;
       this.scheduleRead(session, nextRead);
     }
+  }
+
+  private finish(session: Session) {
+    session.drained = true;
+    session.state = "exited";
+    this.allowInput(session);
+    if (this.selection && this.visibleSession() === session) void this.ask(this.selection).then(() => this.focusAction());
+    this.changed();
   }
 
   // Codex draws only what changes, except for a new size.

@@ -50,9 +50,14 @@ export async function outputFoundAgain() {
 
 export async function outputEndedBefore() {
   const p = await found({ had: "LAST WORDS\x1b[6n", state: "exited" });
+  const restart = p.page.locator("#terminal-start");
+  await p.ok("checking finished", async () => !(await p.status()).includes("확인 중"));
+  assert.equal(await restart.isVisible(), false, "the last read is still held");
   await p.release();
   await p.ok("its output", async () => (await p.text()).includes("LAST WORDS"));
   await p.ok("its end", async () => (await p.status()).includes("종료되었습니다"));
+  await p.ok("restart is now available", () => restart.isVisible());
+  assert((await p.text()).includes("LAST WORDS"));
   assert.equal(await p.sent(), "");
 }
 

@@ -218,8 +218,9 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           if (fake.shuttingDown) throw { code: "quitting" };
           if (fake.startErrors.length) throw fake.startErrors.shift();
           let one = session;
-          // A running session is kept: only the exited one the caller names is replaced.
-          if (!session || (session.id === args.previousId && session.state === "exited")) {
+          // An exited session remains until the window confirms its last output.
+          const drained = !session?.queue?.length && (session?.taken ?? 0) >= (session?.out?.length ?? 0);
+          if (!session || (session.id === args.previousId && session.state === "exited" && drained)) {
             if (args.resume && fake.offers[id] !== "ready") throw { code: "conversationUnsure" };
             one = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
             // It is started before it fails.
@@ -243,9 +244,10 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
         }
         if (cmd === "terminal_read") {
           if (fake.readErrors[id]) throw fake.readErrors[id];
-          if (!Number.isSafeInteger(args.from) ) throw "from";
+          if (!Number.isSafeInteger(args.from) || args.from < 0 || args.from > (session?.sent ?? fake.attach?.sent ?? 0)) throw { code: "outputPosition" };
           fake.reads.push({ worktreeId: id, from: args.from, hidden: args.hidden });
-          const one = session ?? {};
+          const one = session ?? { state: fake.attach?.state };
+          one.taken = Math.max(one.taken ?? 0, args.from);
           one.out = [...one.out ?? [], ...new TextEncoder().encode(one.queue?.shift() ?? "")];
           const begin = Math.max(args.from, one.start ?? 0);
           // Where output is missing, output.rs ends whatever sequence the terminal was in.
@@ -254,7 +256,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           const next = Math.min(one.out.length, begin + (fake.packet ?? Infinity));
           const data = [...cut ? [0x18, 0x1b, 0x5b, 0x6d] : [], ...one.out.slice(begin, next)];
           const packet = new Uint8Array(9 + data.length);
-          packet[0] = (one.state === "exited" && !data.length ? 1 | (one.failed ? 8 : 0) : 0) | (begin > Math.max(args.from, one.sent ?? 0) ? 2 : 0) | (cut ? 4 : 0);
+          packet[0] = (one.state === "exited" && !one.queue?.length && !data.length ? 1 | (one.failed ? 8 : 0) : 0) | (begin > Math.max(args.from, one.sent ?? 0) ? 2 : 0) | (cut ? 4 : 0);
           new DataView(packet.buffer).setBigUint64(1, BigInt(next), true);
           packet.set(data, 9);
           one.sent = Math.max(one.sent ?? 0, next);
