@@ -16,6 +16,7 @@ import time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("app", type=Path)
 parser.add_argument("out", type=Path)
+parser.add_argument("--occluder", type=Path, help="optional test window built from other_window.swift")
 args = parser.parse_args()
 out = args.out.resolve()
 out.mkdir()
@@ -80,6 +81,25 @@ def shot(pid, name):
         destination.write_bytes(base64.b64decode(capture["data"].split(",")[-1]))
 
 
+def check_hidden(action):
+    order("mossbandReset(); true")
+    until(lambda: order("mossbandPerf().draws > 1"), "the normal forest did not move")
+    action()
+    until(lambda: order("document.hidden"), "AppKit did not report the window hidden")
+    before = order("mossbandPerf().draws")
+    time.sleep(1)
+    after = order("mossbandPerf().draws")
+    assert before == after, f"drew {after - before} times while hidden"
+    order("front")
+    until(lambda: order("!document.hidden && mossbandPerf().draws > " + str(after)), "the forest did not resume")
+    return after - before
+
+
+def input_idle():
+    tree = subprocess.check_output(["ioreg", "-c", "IOHIDSystem", "-r", "-d", "1"], text=True)
+    return int(tree.split('"HIDIdleTime" = ')[1].split()[0]) >= 5_000_000_000
+
+
 rooms = [
     {"id": f"w{i}", "projectId": "p0", "name": f"Grove {i + 1}", "project": "Grove",
      "branch": f"grove-{i + 1}", "path": f"/fixture/w{i}", "state": "running", "sessionId": i + 1}
@@ -120,18 +140,20 @@ with (out / "app.log").open("w") as log:
                 time.sleep(2.1)
                 shot(app.pid, f"{name}-{width}")
         order("document.querySelector('#still').click(); true")
-        order("mossbandReset(); true")
-        until(lambda: order("mossbandPerf().draws > 1"), "the normal forest did not move")
-        order("hide")
-        until(lambda: order("document.hidden"), "AppKit did not report the window hidden")
-        before = order("mossbandPerf().draws")
-        time.sleep(1)
-        after = order("mossbandPerf().draws")
-        assert before == after, f"drew {after - before} times while hidden"
-        order("front")
-        until(lambda: order("!document.hidden && mossbandPerf().draws > " + str(after)), "the forest did not resume")
-        (out / "result.json").write_text(json.dumps({"pictures": 8, "hiddenDraws": after - before, "residents": 24}) + "\n")
-        print("8 native pictures, 24 residents, 0 draws during app hide")
+        result = {"pictures": 8, "hiddenDraws": check_hidden(lambda: order("hide")), "residents": 24}
+        if args.occluder:
+            until(input_idle, "the Mac is in use")
+            with subprocess.Popen([args.occluder.resolve()], stdin=subprocess.PIPE, text=True) as other:
+                def cover():
+                    other.stdin.write("cover\n")
+                    other.stdin.flush()
+                try:
+                    result["coveredDraws"] = check_hidden(cover)
+                finally:
+                    other.stdin.write("quit\n")
+                    other.stdin.flush()
+        (out / "result.json").write_text(json.dumps(result) + "\n")
+        print(json.dumps(result))
     finally:
         if app.poll() is None:
             app.terminate()
