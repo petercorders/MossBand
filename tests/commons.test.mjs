@@ -451,6 +451,7 @@ test("tree benches keep the rocks and plants clear of the actual approach corner
   assert(nearTreeWalk(-4.23, -5.474, 0.31));
   assert(nearTreeWalk(4.54, -4.32, 0.32));
   assert(nearTreeWalk(1.37, -6.24, 0.32));
+  assert(nearTreeWalk(5.13, -5.48, 0.31, false));
   assert(!nearTreeWalk(0, -7.5, 0.31));
 });
 
@@ -460,6 +461,37 @@ test("two walks cannot claim the same tree seat", () => {
   const [first, second] = world.grove.walkers.values();
   assert(world.grove.go(first, seat, 0, [1.4]));
   assert.equal(world.grove.go(second, seat, 0, [1.4]), false);
+});
+
+test("confirmed rest includes short stops facing flowers and the creek, then the walk resumes", () => {
+  const world = forest(["answered"], { seed: 3 });
+  const glances = new Set();
+  let began = 0;
+  let lastLook;
+  world.run(240, ([position], time) => {
+    if (position.look !== lastLook) {
+      if (lastLook) assert(time - began >= 1.4 && time - began <= 4.1);
+      if (position.look) {
+        began = time;
+        glances.add(position.look);
+      }
+      lastLook = position.look;
+    }
+    if (position.look) assert.equal(position.action, "stand");
+  });
+  assert.deepEqual([...glances].sort(), ["creek", "flowers"]);
+});
+
+test("a resident turns to the user when a blocked way delays their return from a glance", () => {
+  const world = forest(["answered"], { seed: 3 });
+  assert(world.run(240, ([position]) => position.look === "flowers" ? "stop" : undefined));
+  const before = world.at(0);
+  const isClear = world.grove.isClear;
+  world.grove.isClear = () => false;
+  world.set(0, "waiting");
+  assert.deepEqual(world.at(0), { ...before, face: 0, look: undefined });
+  world.grove.isClear = isClear;
+  assert(world.run(35, ([position]) => position.action === "wave" ? "stop" : undefined));
 });
 
 test("4, 12 and 100 allocated residents keep clear while working, walking and sitting", () => {

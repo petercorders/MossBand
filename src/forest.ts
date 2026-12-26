@@ -1,7 +1,7 @@
 import * as T from "three";
 import {
   benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots,
-  logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, type WorkSlot,
+  logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, waysideFlowers, type WorkSlot,
 } from "./commons";
 
 export const box = new T.BoxGeometry();
@@ -261,6 +261,8 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
   const [{ kind, origin, site }] = slots;
   const { x, z } = siteCenter;
   const y = forestFloor;
+  flowerPatch(parent, -waysideFlowers.x, waysideFlowers.z, site * 2);
+  flowerPatch(parent, waysideFlowers.x, waysideFlowers.z, site * 2 + 1);
   if (kind === "fish") {
     for (const { worker, index } of slots) {
       piece(parent, clearingShape, bank, [0.63, 1, 0.32], [worker.x, y + 0.011, worker.z - 0.05], false);
@@ -401,8 +403,8 @@ export function buildForestEdge(parent: T.Group, origin: number, start: number, 
     const px = index * 0.61 - origin;
     const pz = index % 3 ? -5.4 - random(tuft + 1) * 3.2 : 7.0 + random(tuft + 1) * 2.9;
     const size = 0.50 + random(tuft + 2) * 0.60;
-    if (!hasBench || pz > 0 || !nearTreeWalk(px, pz, 0.56 * size)) fern(parent, px, pz, size, tuft);
-    if (index % 4 === 0 && (!hasBench || pz > 0 || !nearTreeWalk(px + 0.37, pz, 0.31))) {
+    if (pz > 0 || !nearTreeWalk(px, pz, 0.56 * size, hasBench)) fern(parent, px, pz, size, tuft);
+    if (index % 4 === 0 && (pz > 0 || !nearTreeWalk(px + 0.37, pz, 0.31, hasBench))) {
       piece(parent, stone, rocks[Math.abs(index % 3)], [0.31, 0.21, 0.23], [px + 0.37, forestFloor + 0.10, pz])
         .rotation.y = random(tuft + 3) * 3;
     }

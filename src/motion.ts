@@ -7,7 +7,7 @@ import type { SessionState } from "./model";
 
 export type ResidentPosition = {
   x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" | "stand" | "wave";
-  stride?: number; carrying?: boolean;
+  stride?: number; carrying?: boolean; look?: Place["look"];
 };
 
 export interface Resident {
@@ -186,12 +186,13 @@ function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: n
   };
 }
 
-function atPlace({ kind, face }: Place, { x, z }: Step): ResidentPosition {
+function atPlace({ kind, face, look }: Place, { x, z }: Step, waiting = false): ResidentPosition {
+  const angle = waiting ? 0 : face;
   if (kind === "tree" || kind === "log" || kind === "shelter") {
     const seat = kind === "tree" ? treeBench : kind === "log" ? logBench : benchSpot;
-    return { x, z, face, y: seat.height - 0.66, action: "rest" };
+    return { x, z, face: angle, y: seat.height - 0.66, action: "rest" };
   }
-  return { x, z, face, y: kind === "bridge" ? bridgeLift(z) : 0, action: "stand" };
+  return { x, z, face: angle, y: kind === "bridge" ? bridgeLift(z) : 0, action: "stand", look: waiting ? undefined : look };
 }
 
 // Every resident's walk is settled here. A walk starts only if it stays clear of all walks
@@ -230,7 +231,7 @@ export class Grove {
       const last = walker.frames.at(-1)!;
       if (last.place!.kind !== "work" && !open.has(last.place!.key)) {
         // The bench went away with its worksite.
-        last.place = { ...last.place!, kind: "trail" };
+        last.place = { ...last.place!, kind: "trail", look: undefined };
         walker.next = Math.min(walker.next, Math.max(time, last.at));
       }
     }
@@ -274,11 +275,11 @@ export class Grove {
     const from = frames[leg];
     const to = frames[leg + 1];
     if (!to) {
-      if (from.place!.kind !== "work") return atPlace(from.place!, from);
+      if (from.place!.kind !== "work") return atPlace(from.place!, from, walker.waiting);
       if (!walker.resting) return atWork(walker, time, steady);
       return { x: from.x, z: from.z, y: 0, face: walker.work.face, action: "stand" };
     }
-    if (from.place) return atPlace(from.place, from);
+    if (from.place) return atPlace(from.place, from, walker.waiting);
     const { x, z } = pointAt(frames, leg, time);
     const y = Math.abs(x - bridgeX) < 0.55 ? bridgeLift(z) : 0;
     return { x, z, y, face: Math.atan2(to.x - from.x, to.z - from.z), action: "walk" };
@@ -366,7 +367,7 @@ export class Grove {
 
   private arrive(walker: Walker, place: Place) {
     const seated = isSeat(place);
-    const [low, high] = seated ? [5, 14] : place.kind === "side" ? [2.5, 7] : [1.5, 4];
+    const [low, high] = seated ? [5, 14] : [1.5, 4];
     walker.next = arrival(walker.frames) + between(low, high, this.random());
     walker.strolls = seated ? 0 : walker.strolls + 1;
     walker.recent = [place.key, ...walker.recent].slice(0, 3);

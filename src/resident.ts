@@ -206,7 +206,7 @@ export function buildResident(slot: WorkSlot) {
     group, crown, feet,
     dispose: () => tackle?.dispose(),
     pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false) {
-      const { x, y, z, face, action, stride: localStride, carrying } = position;
+      const { x, y, z, face, action, stride: localStride, carrying, look } = position;
       const walking = action === "walk";
       const resting = action === "rest";
       const working = action === "work";
@@ -218,6 +218,7 @@ export function buildResident(slot: WorkSlot) {
       root.rotation.y = face;
       upper.rotation.x = resting ? 0.07 : 0;
       head.rotation.x = resting ? -0.08 : 0;
+      if (!waving && look) head.rotation.x = look === "flowers" ? 0.26 : 0.11;
       head.rotation.y = resting && !steady ? Math.sin(time * 0.75 + offset) * 0.17 : 0;
       left.scale.y = right.scale.y = 1;
       left.rotation.set(resting ? -0.48 : stride, 0, -0.11);
