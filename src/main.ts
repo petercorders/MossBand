@@ -285,6 +285,7 @@ function findResident(id: string, fromAttention = true) {
 
 function selectDesk(id: string, anchor?: HTMLButtonElement) {
   if (!findSection(id)) return;
+  if (selectedId !== id) robotDetails.scrollTop = 0;
   if (selectedId) findButton(selectedId)?.setAttribute("aria-expanded", "false");
   selectedResident?.setAttribute("aria-expanded", "false");
   selectedResident = anchor;
