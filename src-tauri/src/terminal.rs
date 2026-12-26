@@ -583,11 +583,11 @@ impl Pty {
     }
 
     fn resize(&mut self, size: PtySize) -> Result<(), Fault> {
-        self.master
-            .as_ref()
-            .ok_or(Code::SessionGone)?
-            .resize(size)
-            .map_err(terminal_error)?;
+        // The screen may still be displaying the final output when the master starts draining.
+        let Some(master) = &self.master else {
+            return Ok(());
+        };
+        master.resize(size).map_err(terminal_error)?;
         self.size = size;
         Ok(())
     }
@@ -1250,6 +1250,9 @@ else:
         }
         let began = Instant::now();
         fs::write(path.join("descendant-go"), b"").unwrap();
+        terminals
+            .resize(&room.id, old, 100, 30)
+            .expect("resizing the screen must not report a lost session while it drains");
         let limit = began + Duration::from_secs(2);
         let mut from = 0;
         let mut output = Vec::new();
