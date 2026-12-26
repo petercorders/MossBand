@@ -5,6 +5,12 @@ import { departmentColors, wateringFlower, type WorkSlot } from "./commons";
 import { fishingPose, wateringPose, waveSwing, type ResidentPosition } from "./motion";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
+fabric.emissive.setHex(0xbd9c82);
+fabric.emissiveIntensity = 0;
+
+export function colorResidentLight(lamp: number) {
+  fabric.emissiveIntensity = lamp * 0.16;
+}
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
 const trouser = 0x363e49;
 const shoes = 0x56392d;

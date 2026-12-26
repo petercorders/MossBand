@@ -1,9 +1,9 @@
 import * as T from "three";
-import { creekZ, fishingCreekZ, siteLength, waysideFlowers } from "./commons";
+import { creekZ, fishingCreekZ, siteLength, southTrailZ, waysideFlowers } from "./commons";
 import { forestFloor, oval } from "./forest";
 import { wildlifePose, type WildlifeKind } from "./wildlife-motion";
 
-export function buildWildlife() {
+export function buildWildlife(firefly: (x: number, y: number, z: number, opacity: number) => void) {
   const group = new T.Group();
   const wingShape = new T.Shape();
   wingShape.moveTo(0, 0);
@@ -32,7 +32,8 @@ export function buildWildlife() {
     start(kind: WildlifeKind, now: number, site: number, fishing: boolean) {
       const origin = site * siteLength;
       const x = origin + (kind === "butterfly" ? waysideFlowers.x : 2.65);
-      const z = kind === "butterfly" ? waysideFlowers.z : fishing ? fishingCreekZ(x, origin) : creekZ(x);
+      const z = kind === "butterfly" ? waysideFlowers.z : kind === "firefly" ? southTrailZ(x) + 0.67
+        : fishing ? fishingCreekZ(x, origin) : creekZ(x);
       effect = { kind, began: now, x, z };
       butterfly.visible = kind === "butterfly";
       ring.visible = kind === "ripple";
@@ -40,6 +41,7 @@ export function buildWildlife() {
     },
     stop() {
       const active = !!effect;
+      if (effect?.kind === "firefly") firefly(0, 0, 0, 0);
       effect = undefined;
       group.visible = false;
       return active;
@@ -50,7 +52,11 @@ export function buildWildlife() {
       const { x, z, began, kind } = effect;
       const elapsed = (now - began) / 1000;
       if (x < leftEdge || x > rightEdge) return this.stop();
-      if (kind === "ripple") {
+      if (kind === "firefly") {
+        const pose = wildlifePose(kind, elapsed);
+        if (!pose) return this.stop();
+        firefly(x + pose.x, forestFloor + 0.62 + pose.y, z + pose.z, pose.opacity);
+      } else if (kind === "ripple") {
         const pose = wildlifePose(kind, elapsed);
         if (!pose) return this.stop();
         ring.position.set(x, forestFloor + 0.039, z);

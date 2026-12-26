@@ -1,4 +1,5 @@
 import * as T from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
   logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, type WorkSlot,
@@ -46,16 +47,23 @@ const trail = matte(0xc4a475);
 const bank = matte(0x92966e);
 const creekEdge = matte(0x60928e);
 const creek = matte(0x3c8588);
+const creekSky = { value: new T.Color() };
+const creekReflection = { value: 0 };
+creek.onBeforeCompile = (shader) => {
+  shader.uniforms.creekSky = creekSky;
+  shader.uniforms.creekReflection = creekReflection;
+  shader.vertexShader = `attribute float reflection; varying float reflected;\n${shader.vertexShader}`
+    .replace("#include <color_vertex>", "#include <color_vertex>\nreflected = reflection;");
+  shader.fragmentShader = `uniform vec3 creekSky; uniform float creekReflection; varying float reflected;\n${shader.fragmentShader}`
+    .replace("#include <color_fragment>",
+      "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, creekSky, creekReflection * reflected);");
+};
 const ripple = matte(0x92b6a9);
 const rippleTints = [new T.Color(0.72, 0.85, 0.87), new T.Color(0.46, 0.68, 0.73), new T.Color(1, 1, 1)];
 const workGround = matte(0xa5966a);
 const lanternGlass = matte(0xb7a17b);
 lanternGlass.emissive.setHex(0xffab51);
 lanternGlass.emissiveIntensity = 0;
-const lamplight = new T.MeshBasicMaterial({
-  color: 0xffae59, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1,
-});
-const lanternHalo = new T.SpriteMaterial({ color: 0xffb569, opacity: 0, depthWrite: false, toneMapped: false });
 const soil = matte(0x72523d);
 const iron = matte(0x526064);
 const blooms = [matte(0xe8818c), matte(0xedb553), matte(0xf4dfaa), matte(0xbdb5e5)];
@@ -73,17 +81,16 @@ function random(seed: number) {
   return value - Math.floor(value);
 }
 
-export function colorCreek(water: T.Color, shallows: T.Color, glint: T.Color) {
+export function colorCreek(water: T.Color, shallows: T.Color, glint: T.Color, reflection: number) {
   creek.color.copy(water);
   creekEdge.color.copy(shallows);
   ripple.color.copy(glint);
+  creekSky.value.copy(glint);
+  creekReflection.value = reflection;
 }
 
 export function lightLantern(amount: number) {
-  lanternGlass.emissiveIntensity = amount * 1.4;
-  lamplight.opacity = amount * 0.62;
-  lanternHalo.opacity = amount * 0.50;
-  lamplight.visible = lanternHalo.visible = amount > 0;
+  lanternGlass.emissiveIntensity = amount * 2.15;
 }
 
 const groundTexture = (() => {
@@ -181,7 +188,7 @@ function flower(parent: T.Group, x: number, y: number, z: number, size: number, 
   piece(parent, oval, pistil, [size * 0.38, size * 0.23, size * 0.38], [x, y + 0.021, z], false);
 }
 
-function shelter(parent: T.Group, light: T.Group) {
+function shelter(parent: T.Group) {
   const { x, z } = benchSpot;
   const y = forestFloor;
   const roofZ = z - 0.90;
@@ -210,32 +217,14 @@ function shelter(parent: T.Group, light: T.Group) {
   for (const height of [1.68, 1.97]) {
     piece(parent, cylinder, endgrain, [0.15, 0.065, 0.15], [lanternX, y + height, roofZ + 0.60]);
   }
-  if (!lamplight.map) {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 64;
-    const ink = canvas.getContext("2d")!;
-    const falloff = ink.createRadialGradient(32, 32, 0, 32, 32, 32);
-    falloff.addColorStop(0, "#ffffff");
-    falloff.addColorStop(0.48, "#ffffff59");
-    falloff.addColorStop(1, "#ffffff00");
-    ink.fillStyle = falloff;
-    ink.fillRect(0, 0, 64, 64);
-    lamplight.map = lanternHalo.map = new T.CanvasTexture(canvas);
-  }
-  const pool = piece(light, ground, lamplight, [4.0, 3.3, 1], [lanternX + 0.25, y + 0.028, z + 0.13], false);
-  pool.rotation.x = -Math.PI / 2;
-  const glow = new T.Sprite(lanternHalo);
-  glow.position.set(lanternX, y + 1.82, roofZ + 0.73);
-  glow.scale.set(0.91, 0.91, 1);
-  light.add(glow);
 }
 
 export function signPosition(slot: WorkSlot): XYZ {
   return [slot.x, slot.kind === "fish" ? 2.17 : 1.55, slot.z];
 }
 
-export function buildCommons(parent: T.Group, light: T.Group) {
-  shelter(parent, light);
+export function buildCommons(parent: T.Group) {
+  shelter(parent);
   const center = creekZ(bridgeX);
   for (let index = -8; index <= 8; index++) {
     const z = center + index * 0.19;
@@ -484,13 +473,17 @@ export function buildForestEdge(
 function ribbon(
   parent: T.Group, material: T.Material, steps: number,
   edge: (fraction: number, side: number) => number[],
+  bands = [-1, 1],
 ) {
   const coords: number[] = [];
   for (let index = 0; index < steps; index++) {
     const t = index / steps;
     const next = (index + 1) / steps;
-    const a = edge(t, -1), b = edge(t, 1), c = edge(next, -1), d = edge(next, 1);
-    coords.push(...a, ...b, ...c, ...b, ...d, ...c);
+    for (let row = 1; row < bands.length; row++) {
+      const low = bands[row - 1], high = bands[row];
+      const a = edge(t, low), b = edge(t, high), c = edge(next, low), d = edge(next, high);
+      coords.push(...a, ...b, ...c, ...b, ...d, ...c);
+    }
   }
   const geometry = new T.BufferGeometry();
   geometry.setAttribute("position", new T.Float32BufferAttribute(coords, 3));
@@ -501,18 +494,29 @@ function ribbon(
 
 export function buildForestPaths(parent: T.Group, origin: number, start: number, end: number, fishing: boolean) {
   // Width and centerline are sampled in world coordinates on both sides of each chunk seam.
-  const across = (material: T.Material, center: (x: number) => number, width: (x: number) => number, rise: number) =>
+  const across = (material: T.Material, center: (x: number) => number, width: (x: number) => number, rise: number, bands?: number[]) =>
     ribbon(parent, material, Math.ceil((end - start) / 0.16), (fraction, side) => {
       const x = T.MathUtils.lerp(start, end, fraction);
       return [x - origin, forestFloor + rise, center(x) + side * width(x)];
-    });
+    }, bands);
   const channel = fishing ? (x: number) => fishingCreekZ(x, origin) : creekZ;
+  const waterWidth = (x: number) => creekWidth(x) * 0.77;
+  const path = across(trail, trailZ, (x) => 0.59 + 0.057 * Math.sin(x * 2.6), 0.017);
   const paths = [
     across(bank, channel, (x) => creekWidth(x) + 0.22 + 0.07 * Math.sin(x * 3.1), 0.008),
     across(creekEdge, channel, creekWidth, 0.015),
-    across(creek, channel, (x) => creekWidth(x) * 0.77, 0.020),
-    across(trail, trailZ, (x) => 0.59 + 0.057 * Math.sin(x * 2.6), 0.017),
+    across(creek, channel, waterWidth, 0.020, [-1, -0.48, 0.08, 0.62, 1]),
   ];
+  const surface = paths[2];
+  const vertices = surface.getAttribute("position");
+  const reflections = new Float32Array(vertices.count);
+  for (let index = 0; index < vertices.count; index++) {
+    const x = vertices.getX(index) + origin;
+    const bank = (vertices.getZ(index) - channel(x)) / waterWidth(x);
+    const patch = Math.max(0, 1 - Math.abs(bank - Math.sin(x * 0.84) * 0.51) / 0.68);
+    reflections[index] = patch * (0.35 + 0.65 * Math.sin(x * 0.59 + 1) ** 2);
+  }
+  surface.setAttribute("reflection", new T.BufferAttribute(reflections, 1));
   if (origin === 0) {
     const south = ribbon(parent, trail, 60, (fraction, side) => {
       const x = T.MathUtils.lerp(-6.75, 7.15, fraction);
@@ -529,8 +533,17 @@ export function buildForestPaths(parent: T.Group, origin: number, start: number,
       bridgeX - side * 0.70, forestFloor + 0.021,
       T.MathUtils.lerp(creekZ(bridgeX) + 1.32, southTrailZ(bridgeX), fraction),
     ]);
-    paths.push(south, approach, exit);
-  }
+    const walks = [path, south, approach, exit];
+    const joined = mergeGeometries(walks)!;
+    for (const child of [...parent.children]) {
+      if (child instanceof T.Mesh && walks.includes(child.geometry)) {
+        child.geometry.dispose();
+        child.removeFromParent();
+      }
+    }
+    piece(parent, joined, trail, [1, 1, 1], [0, 0, 0], false);
+    paths.push(joined);
+  } else paths.push(path);
   return paths;
 }
 

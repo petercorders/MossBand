@@ -1,6 +1,6 @@
 import * as T from "three";
 import { states, type SeatedSection, type Section } from "./model";
-import { buildResident } from "./resident";
+import { buildResident, colorResidentLight } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWorkArea,
   colorCreek, decorateCreek, lightLantern, signPosition, trailPebbles,
@@ -13,6 +13,7 @@ import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
 import { compactNames, fitSigns, namePreviewBox, type SignBox } from "./signs";
 import { buildWildlife } from "./wildlife";
+import { buildForestLanterns } from "./forest-lanterns";
 
 // The bridge, shelter and tree line of the first site reach past its own chunk.
 const halfSiteBounds = siteLength / 2 + 8;
@@ -77,7 +78,8 @@ export class OfficeScene {
   private readonly parcels = new Map<string, Parcel>();
   private readonly grove = new Grove();
   private readonly residents = new T.Group();
-  private readonly wildlife = buildWildlife();
+  private readonly lanterns = buildForestLanterns();
+  private readonly wildlife = buildWildlife(this.lanterns.firefly);
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly point = new T.Vector3();
   private placed = new Set<Parcel>();
@@ -160,12 +162,13 @@ export class OfficeScene {
     Object.assign(this.sun.shadow.camera, { left: -17, right: 17, top: 13, bottom: -13, far: 44 });
     this.sun.shadow.normalBias = 0.025;
     this.sun.shadow.bias = -0.0003;
-    this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents, this.wildlife.group);
+    this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents, this.wildlife.group, this.lanterns.group);
     this.preview.id = "sign-preview";
     this.preview.hidden = true;
     this.preview.ariaHidden = "true";
     overlay.append(this.preview);
     this.meadow.group.rotation.y = this.residents.rotation.y = this.wildlife.group.rotation.y = this.heading;
+    this.lanterns.group.rotation.y = this.heading;
     new ResizeObserver(() => this.invalidate()).observe(canvas);
     const updateSignFocus = () => queueMicrotask(() => this.moved());
     overlay.addEventListener("focusin", () => { this.previewPointer = false; updateSignFocus(); });
@@ -425,17 +428,23 @@ export class OfficeScene {
   }
 
   private paintLight() {
-    const { sky, fill, ground, sun, water, bank, glint, fillStrength, sunStrength, lamp, direction } = this.light.colors;
+    const { sky, fill, ground, sun, water, bank, glint, fillStrength, sunStrength, lamp, direction,
+      reflection, shadow, hazeNear, hazeFar } = this.light.colors;
     this.sky.copy(sky);
     this.haze.color.copy(sky);
+    this.haze.near = hazeNear;
+    this.haze.far = hazeFar;
     this.fill.color.copy(fill);
     this.fill.groundColor.copy(ground);
     this.fill.intensity = fillStrength;
     this.sun.color.copy(sun);
     this.sun.intensity = sunStrength;
+    this.sun.shadow.intensity = shadow;
     this.sun.position.copy(direction).add(this.sun.target.position);
-    colorCreek(water, bank, glint);
+    colorCreek(water, bank, glint, reflection);
     lightLantern(lamp);
+    this.lanterns.light(lamp);
+    colorResidentLight(lamp);
     this.renderer.shadowMap.needsUpdate = true;
   }
 
@@ -469,7 +478,10 @@ export class OfficeScene {
       this.wildlifeDue = false;
       const square = this.squares.get(index);
       if (square) {
-        const kind = this.sightings++ % 2 === 0 && square.flowers && this.light.colors.lamp < 0.5 ? "butterfly" : "ripple";
+        const lamp = this.light.colors.lamp;
+        const sighting = this.sightings++;
+        const kind = lamp > 0.77 && sighting % 3 === 1 ? "firefly"
+          : lamp < 0.5 && square.flowers && sighting % 2 === 0 ? "butterfly" : "ripple";
         this.wildlife.start(kind, now, index, square.fishing);
       }
     }
@@ -586,7 +598,7 @@ export class OfficeScene {
     const scenery = new T.Group();
     const fishing = parcels[0]?.section.slot.kind === "fish";
     const paths = buildForestPaths(group, distance, start, end, fishing);
-    if (index === 0) buildCommons(scenery, group);
+    if (index === 0) buildCommons(scenery);
     if (index === 0 || parcels.length) buildLogBench(scenery);
     const plants = parcels.length ? buildWorkArea(scenery, parcels.map(({ section }) => section.slot)) : undefined;
     if (parcels.length) {

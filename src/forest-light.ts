@@ -2,32 +2,37 @@ import * as T from "three";
 import { daylightAt, type Daylight } from "./daylight";
 
 function paint(sky: number, fill: number, ground: number, sun: number, water: number, bank: number, glint: number,
-  fillStrength: number, sunStrength: number, direction: [number, number, number], lamp: number) {
+  fillStrength: number, sunStrength: number, direction: [number, number, number], lamp: number,
+  reflection: number, shadow: number, hazeNear: number, hazeFar: number) {
   return {
     sky: new T.Color(sky), fill: new T.Color(fill), ground: new T.Color(ground), sun: new T.Color(sun),
     water: new T.Color(water), bank: new T.Color(bank), glint: new T.Color(glint),
-    fillStrength, sunStrength, direction: new T.Vector3(...direction), lamp,
+    fillStrength, sunStrength, direction: new T.Vector3(...direction), lamp, reflection, shadow, hazeNear, hazeFar,
   };
 }
 
 const palettes = {
-  morning: paint(0xd9ba99, 0xffe9d6, 0x8a9e95, 0xffd5a0, 0x5b9695, 0x79a5a0, 0xc8cfc1, 1.79, 1.95, [-13, 8, -7], 0),
-  day: paint(0x8da79c, 0xfff0da, 0x729187, 0xffe1b1, 0x3c8588, 0x60928e, 0x92b6a9, 1.88, 2.25, [-10, 14, -6], 0),
-  evening: paint(0x9b899b, 0xf2d9e7, 0x797c9e, 0xffb486, 0x51778c, 0x738b9c, 0xafa2aa, 1.62, 1.78, [13, 7, -5], 0.15),
-  night: paint(0x384860, 0xbdd3fc, 0x6683ae, 0xc7dcff, 0x35647f, 0x507687, 0x809da9, 1.29, 0.88, [9, 13, -4], 1),
+  morning: paint(0xb6ced5, 0xe1f2ff, 0xa0b7bd, 0xffecd6, 0x568c8a, 0x75a39e, 0xa9c4c5,
+    1.93, 1.34, [-13, 8, -7], 0, 0.15, 0.68, 22, 53),
+  day: paint(0x8da79c, 0xfff0da, 0x729187, 0xffe1b1, 0x3c8588, 0x60928e, 0x92b6a9,
+    1.88, 2.25, [-10, 14, -6], 0, 0, 1, 24, 57),
+  evening: paint(0xd1abbc, 0xc3d7ff, 0x8998c7, 0xffb678, 0x5c8072, 0x788f83, 0xb6a9bf,
+    1.58, 2.47, [14, 6, -6], 0.62, 0.25, 0.91, 24, 57),
+  night: paint(0x424b66, 0xa8b9e4, 0x7883a0, 0xc5d5ff, 0x4b5e64, 0x5e7377, 0x7f969e,
+    0.88, 1.27, [-11, 12, -9], 1, 0.12, 0.94, 26, 55),
 };
 
 type Paint = ReturnType<typeof paint>;
-const empty = () => paint(0, 0, 0, 0, 0, 0, 0, 0, 0, [0, 0, 0], 0);
+const empty = () => paint(0, 0, 0, 0, 0, 0, 0, 0, 0, [0, 0, 0], 0, 0, 0, 0, 0);
 
 function blend(out: Paint, from: Paint, to: Paint, mix: number) {
   for (const key of ["sky", "fill", "ground", "sun", "water", "bank", "glint"] as const) {
     out[key].lerpColors(from[key], to[key], mix);
   }
   out.direction.lerpVectors(from.direction, to.direction, mix);
-  out.fillStrength = T.MathUtils.lerp(from.fillStrength, to.fillStrength, mix);
-  out.sunStrength = T.MathUtils.lerp(from.sunStrength, to.sunStrength, mix);
-  out.lamp = T.MathUtils.lerp(from.lamp, to.lamp, mix);
+  for (const key of ["fillStrength", "sunStrength", "lamp", "reflection", "shadow", "hazeNear", "hazeFar"] as const) {
+    out[key] = T.MathUtils.lerp(from[key], to[key], mix);
+  }
 }
 
 // A clock correction, returning from another window and the daylight switch all use the same fade.
