@@ -34,6 +34,12 @@ export async function fishingSigns() {
   await page.mouse.move(1, 1);
   await selected.focus();
   await p.ok("keyboard focus shows the full name", previewName, fullName);
+  const another = page.locator(".worksite:visible:not([data-desk=w3])").first();
+  await another.hover();
+  await p.ok("hover shows its own full name while another sign has focus", previewName,
+    await another.locator(".desk-label > :last-child").textContent());
+  await page.mouse.move(1, 1);
+  await p.ok("moving the pointer away restores the focused name", previewName, fullName);
   await page.keyboard.press("Enter");
   await page.click("#robot-open");
   await page.setViewportSize({ width: 720, height: 560 });

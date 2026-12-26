@@ -73,6 +73,7 @@ export class OfficeScene {
   private placed = new Set<Parcel>();
   private readonly nearby = new Set<Parcel>();
   private hovered?: HTMLButtonElement;
+  private previewPointer = false;
   private readonly preview = document.createElement("span");
   private previewResident?: HTMLButtonElement;
   private previewSize?: { width: number; height: number; viewWidth: number; large: boolean };
@@ -147,7 +148,7 @@ export class OfficeScene {
     this.meadow.group.rotation.y = this.residents.rotation.y = this.heading;
     new ResizeObserver(() => this.invalidate()).observe(canvas);
     const updateSignFocus = () => queueMicrotask(() => this.moved());
-    overlay.addEventListener("focusin", updateSignFocus);
+    overlay.addEventListener("focusin", () => { this.previewPointer = false; updateSignFocus(); });
     overlay.addEventListener("focusout", updateSignFocus);
     new IntersectionObserver(([entry]) => {
       this.inView = entry.isIntersecting;
@@ -508,6 +509,7 @@ export class OfficeScene {
 
   private hoverSign(button?: HTMLButtonElement) {
     this.hovered = button;
+    this.previewPointer = !!button;
     this.signsDirty = true;
     this.moved();
   }
@@ -572,7 +574,7 @@ export class OfficeScene {
       (node === parcel.residentLabel && this.hovered === parcel.residentButton));
     const focused = candidates.find(({ parcel, node }) => focus === node ||
       (node === parcel.residentLabel && focus === parcel.residentButton));
-    const target = focused ?? pointed;
+    const target = this.previewPointer ? pointed ?? focused : focused ?? pointed;
     const preview = this.previewName(target?.parcel, target && {
       ...target.box, top: target.box.top - target.lift, bottom: target.box.bottom - target.lift,
     }, bubble);

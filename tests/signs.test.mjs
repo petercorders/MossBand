@@ -16,6 +16,14 @@ test("long sibling names keep the distinguishing part even with an identical suf
   assert.equal(compact.has("개울"), false);
 });
 
+test("independent worktree families with the same suffix retain a family cue", () => {
+  const first = "billing-maintenance-incident-fix";
+  const second = "checkout-maintenance-incident-fix";
+  const names = compactNames([first, second, first.replace("fix", "test"), second.replace("fix", "test")]);
+  assert.equal(names.get(first), "bill…fix");
+  assert.equal(names.get(second), "chec…fix");
+});
+
 test("the full name can stay next to its sign without covering a bubble", () => {
   const anchor = area(82, 64, 116, 88);
   assert.deepEqual(namePreviewBox(anchor, 120, 28, bounds, area(32, 15, 165, 56)), area(39, 96, 159, 124));

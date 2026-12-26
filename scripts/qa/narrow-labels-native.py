@@ -79,7 +79,7 @@ def shot(pid, name):
 
 fixture, geometry = json.loads(subprocess.check_output(["node", "--input-type=module", "-e", """
 import { fishingFixture, forestGeometry } from './tests/e2e/geometry.mjs';
-console.log(JSON.stringify([fishingFixture(16, 'en-US', true), forestGeometry.toString()]));
+console.log(JSON.stringify([fishingFixture(24, 'en-US', true), forestGeometry.toString()]));
 """], cwd=root, text=True))
 rooms = [{"id": f"w{i}", "projectId": "p0", "name": name, "project": fixture["project"], "branch": f"test/{i}",
           "path": str(home / f"w{i}"), "state": "running"} for i, name in enumerate(fixture["names"])]

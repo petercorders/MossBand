@@ -23,6 +23,7 @@ function touches(a: SignBox, b: SignBox, gap: number) {
 export function compactNames(names: string[]) {
   const ordered = [...new Set(names)].sort();
   const labels = new Map<string, string>();
+  const abbreviations = new Map<string, number[]>();
   const segments = new Intl.Segmenter();
   const parts = ordered.map((name) => [...segments.segment(name)].map(({ segment }) => segment));
   const shared = (a: string[], b: string[] = []) => {
@@ -39,6 +40,21 @@ export function compactNames(names: string[]) {
       if (/[\s/_.-]/u.test(letters[at])) { start = at + 1; break; }
     }
     labels.set(name, `…${letters.slice(start).join("")}`);
+    const beginning = letters.slice(start, start + 6).join("");
+    const similar = abbreviations.get(beginning) ?? [];
+    similar.push(i);
+    abbreviations.set(beginning, similar);
+  }
+  for (const group of abbreviations.values()) {
+    if (group.length < 2) continue;
+    for (const [at, index] of group.entries()) {
+      const letters = parts[index];
+      const prefix = Math.max(shared(letters, parts[group[at - 1]]), shared(letters, parts[group[at + 1]]));
+      const cut = Math.max(0, prefix - 2);
+      const start = letters.slice(cut, Math.max(4, prefix + 1)).join("");
+      const name = ordered[index];
+      labels.set(name, `${cut ? "…" : ""}${start}${labels.get(name)}`);
+    }
   }
   return labels;
 }
