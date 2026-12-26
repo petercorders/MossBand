@@ -29,6 +29,7 @@ pub enum Action {
     WorktreeCreate,
     TerminalStart,
     EditorSave,
+    EditorDraft,
 }
 
 #[derive(Clone, Default, Serialize)]

@@ -37,6 +37,7 @@ use workspace::{Known, Workspace};
 #[derive(Default)]
 struct Office {
     editor: editor::Editor,
+    drafts: editor::draft::Drafts,
     /// The project whose file the editor holds with changes that are not on disk.
     unsaved: Mutex<Option<String>>,
     terminal: Mutex<Terminals>,
@@ -93,6 +94,20 @@ async fn editor_read(
 }
 
 #[tauri::command]
+async fn editor_open(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    path: String,
+    discard: Option<editor::draft::Stamp>,
+) -> Result<editor::draft::Opened, Fault> {
+    let data = workspace(&app)?.data().to_owned();
+    editor_operation(app, worktree_id, move |office, root| {
+        office.drafts.open(&data, root, &path, discard)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn editor_version(
     app: tauri::AppHandle,
     worktree_id: String,
@@ -112,7 +127,8 @@ async fn editor_save(
     path: String,
     version: String,
     text: String,
-) -> Result<String, Fault> {
+    draft: Option<editor::draft::Stamp>,
+) -> Result<editor::draft::Saved, Fault> {
     diagnostics
         .measure(Action::EditorSave, async {
             let data = app
@@ -120,11 +136,35 @@ async fn editor_save(
                 .app_data_dir()
                 .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
             editor_operation(app, worktree_id, move |office, root| {
-                office.editor.save(&data, root, &path, &version, &text)
+                let saved = office.editor.save(&data, root, &path, &version, &text)?;
+                Ok(match draft {
+                    Some(draft) => {
+                        let draft_warning =
+                            office.drafts.saved(&data, draft, &version, &saved).is_err();
+                        editor::draft::Saved::WithDraft {
+                            version: saved,
+                            draft_warning,
+                        }
+                    }
+                    None => editor::draft::Saved::Version(saved),
+                })
             })
             .await
         })
         .await
+}
+
+#[tauri::command]
+async fn editor_draft(
+    app: tauri::AppHandle,
+    diagnostics: State<'_, Diagnostics>,
+    action: editor::draft::Action,
+) -> Result<editor::draft::Answer, Fault> {
+    let result = blocking(move || {
+        let workspace = workspace(&app).map_err(|_| Code::DraftUnavailable)?;
+        app.state::<Office>().drafts.dispatch(&workspace, action)
+    });
+    diagnostics.measure(Action::EditorDraft, result).await
 }
 
 impl Office {
@@ -174,8 +214,10 @@ async fn office_snapshot(
     fresh: bool,
 ) -> Result<workspace::Snapshot, Fault> {
     let snapshot = blocking(move || {
-        let mut snapshot = workspace(&app)?.snapshot(fresh)?;
+        let workspace = workspace(&app)?;
+        let mut snapshot = workspace.snapshot(fresh)?;
         let office = app.state::<Office>();
+        snapshot.draft_notice = office.drafts.waiting(workspace.data());
         match app
             .path()
             .app_data_dir()
@@ -555,6 +597,11 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                if let Ok(data) = window.app_handle().path().app_data_dir() {
+                    window.state::<Office>().drafts.window_closed(&data);
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // The page asks and then destroys the window. Until it listens, as after a
                 // reload, closing must not end a session unasked.
@@ -578,6 +625,7 @@ fn main() {
                 .on_page_load(|window, payload| {
                     if payload.event() == PageLoadEvent::Started {
                         let office = window.state::<Office>();
+                        office.drafts.cancel_close();
                         if let Ok(mut terminal) = office.terminal() {
                             terminal.cancel_quit();
                         }
@@ -603,8 +651,10 @@ fn main() {
             worktree_start,
             editor_list,
             editor_read,
+            editor_open,
             editor_version,
             editor_save,
+            editor_draft,
             terminal_attach,
             terminal_start,
             conversation_offer,

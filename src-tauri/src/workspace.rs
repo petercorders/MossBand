@@ -456,6 +456,7 @@ pub struct Snapshot {
     pub warnings: Vec<Warning>,
     pub recoveries: Vec<crate::editor::Recovery>,
     pub recovery_fault: Option<Fault>,
+    pub draft_notice: bool,
 }
 
 pub struct Workspace {
@@ -669,11 +670,19 @@ impl Workspace {
         if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(CHANGED.into());
         }
+        self.resolve_matching(|tree| tree.id == id)
+    }
+
+    pub fn resolve_checkout(&self, checkout: &str) -> Result<Worktree, Fault> {
+        self.resolve_matching(|tree| tree.checkout().is_ok_and(|key| key == checkout))
+    }
+
+    fn resolve_matching(&self, matches: impl Fn(&Worktree) -> bool) -> Result<Worktree, Fault> {
         for project in self.projects()? {
             let Ok(listing) = self.listing(&project, false) else {
                 continue;
             };
-            if let Some(tree) = listing.trees.into_iter().find(|tree| tree.id == id) {
+            if let Some(tree) = listing.trees.into_iter().find(&matches) {
                 return Ok(tree);
             }
         }

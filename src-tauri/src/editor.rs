@@ -1,3 +1,4 @@
+pub mod draft;
 mod recovery;
 
 use crate::{

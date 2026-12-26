@@ -92,6 +92,7 @@ export interface Snapshot {
   warnings: Warning[];
   recoveries?: Recovery[];
   recoveryFault?: Fault | null;
+  draftNotice?: boolean;
 }
 
 export function sectionName({ room }: Section) {

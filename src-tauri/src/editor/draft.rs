@@ -1,0 +1,804 @@
+//! Unsaved editing buffers. This store has no part in exchanging or archiving a saved file.
+
+use super::{
+    directory, identity, line_separator, read, recovery, validate_text, Document, Root, DIRECTORY,
+    MAX_BYTES,
+};
+use crate::fault::{Code, Fault};
+use crate::workspace::{Room, Workspace};
+use rustix::fs::{self, AtFlags, Dir, FlockOperation, Mode, OFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const FOLDER: &str = "editor-drafts";
+const PENDING: &str = "draft-pending";
+const SCHEMA: u32 = 1;
+const COUNT_LIMIT: usize = 16;
+const RECORD_LIMIT: usize = 2 * MAX_BYTES + 32 * 1024;
+const FRESH_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Target {
+    checkout: String,
+    path: String,
+    original: PathBuf,
+}
+
+impl Target {
+    fn for_file(root: Root<'_>, path: &str) -> Result<(Self, (u64, u64)), Fault> {
+        let folder = directory(root, "")?;
+        let metadata = folder.metadata()?;
+        let id = identity(&metadata);
+        let checkout = match root.worktree {
+            Some(tree) => tree.checkout()?,
+            #[cfg(test)]
+            None => digest(format!("{id:?}:{:?}", metadata.created()).as_bytes()),
+            #[cfg(not(test))]
+            None => return Err(Code::DraftUnavailable.into()),
+        };
+        Ok((
+            Self {
+                checkout,
+                path: path.into(),
+                original: root.path.join(path),
+            },
+            id,
+        ))
+    }
+
+    fn id(&self) -> String {
+        digest(format!("{}/{}", self.checkout, self.path).as_bytes())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Record {
+    target: Target,
+    base: String,
+    text: String,
+    written: u64,
+}
+
+impl Record {
+    pub fn checkout(&self) -> &str {
+        &self.target.checkout
+    }
+
+    pub fn preview(self, root: Option<Root<'_>>) -> Preview {
+        let disk = root.and_then(|root| read(root, &self.target.path).ok());
+        let conflict = disk.as_ref().is_none_or(|disk| disk.version != self.base);
+        Preview {
+            disk,
+            conflict,
+            text: self.text,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Envelope {
+    schema: u32,
+    previous: Option<String>,
+    checksum: String,
+    record: Record,
+}
+
+impl Envelope {
+    fn encode(record: Record, previous: Option<String>) -> Result<(Self, Vec<u8>), Fault> {
+        let envelope = Self {
+            schema: SCHEMA,
+            checksum: Self::checksum(&record, previous.as_deref())?,
+            previous,
+            record,
+        };
+        let bytes = serde_json::to_vec(&envelope).map_err(unavailable)?;
+        if bytes.len() > RECORD_LIMIT {
+            return Err(Code::DraftLimit.into());
+        }
+        Ok((envelope, bytes))
+    }
+
+    fn checksum(record: &Record, previous: Option<&str>) -> Result<String, Fault> {
+        Ok(digest(
+            &serde_json::to_vec(&(previous, record)).map_err(unavailable)?,
+        ))
+    }
+
+    fn offer(&self, id: String) -> Offer {
+        Offer {
+            id,
+            revision: self.checksum.clone(),
+            original: self.record.target.original.clone(),
+            expired: now().saturating_sub(self.record.written) >= FRESH_SECONDS,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Offer {
+    id: String,
+    revision: String,
+    original: PathBuf,
+    expired: bool,
+}
+
+#[derive(Default, Serialize)]
+pub struct Offers {
+    entries: Vec<Offer>,
+    unreadable: bool,
+}
+
+#[derive(Serialize)]
+pub struct Preview {
+    disk: Option<Document>,
+    conflict: bool,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    disk: Document,
+    ticket: u64,
+    offer: Option<Offer>,
+    unavailable: bool,
+    cleanup_warning: bool,
+    draft_text: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Stamp {
+    ticket: u64,
+    sequence: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Action {
+    List,
+    Write {
+        stamp: Stamp,
+        version: String,
+        text: String,
+    },
+    DiscardBuffer {
+        stamp: Stamp,
+    },
+    DiscardOnClose {
+        stamp: Stamp,
+    },
+    CancelClose,
+    Review {
+        id: String,
+        revision: String,
+    },
+    Discard {
+        id: String,
+        revision: String,
+    },
+    Resume {
+        id: String,
+        revision: String,
+        version: String,
+        discard: Option<Stamp>,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Answer {
+    Done(()),
+    List(Offers),
+    Review(Preview),
+    Resume {
+        opened: Opened,
+        room: Box<Room>,
+        path: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Saved {
+    Version(String),
+    WithDraft {
+        version: String,
+        draft_warning: bool,
+    },
+}
+
+struct Active {
+    ticket: u64,
+    sequence: u64,
+    version: String,
+    target: Target,
+    root: (u64, u64),
+    /// The exact draft this buffer has already written or taken up.
+    claimed: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    ticket: u64,
+    active: Option<Active>,
+    closing: Option<Stamp>,
+}
+
+#[derive(Default)]
+pub struct Drafts(Mutex<State>);
+
+impl Drafts {
+    pub fn dispatch(&self, workspace: &Workspace, action: Action) -> Result<Answer, Fault> {
+        let data = workspace.data();
+        match action {
+            Action::List => Ok(Answer::List(self.list(data, true)?)),
+            Action::Write {
+                stamp,
+                version,
+                text,
+            } => self.write(data, stamp, &version, &text).map(Answer::Done),
+            Action::DiscardBuffer { stamp } => self.discard_buffer(data, stamp).map(Answer::Done),
+            Action::DiscardOnClose { stamp } => {
+                self.state()?.closing = Some(stamp);
+                Ok(Answer::Done(()))
+            }
+            Action::CancelClose => {
+                self.cancel_close();
+                Ok(Answer::Done(()))
+            }
+            Action::Review { id, revision } => {
+                let record = self.load(data, &id, &revision)?;
+                let tree = workspace.resolve_checkout(record.checkout()).ok();
+                Ok(Answer::Review(
+                    record.preview(tree.as_ref().map(Root::worktree)),
+                ))
+            }
+            Action::Discard { id, revision } => {
+                self.discard(data, &id, &revision).map(Answer::Done)
+            }
+            Action::Resume {
+                id,
+                revision,
+                version,
+                discard,
+            } => {
+                let record = self.load(data, &id, &revision)?;
+                let tree = workspace
+                    .resolve_checkout(record.checkout())
+                    .map_err(|_| Code::DraftChanged)?;
+                let opened = self.resume(
+                    data,
+                    Root::worktree(&tree),
+                    &id,
+                    &revision,
+                    &version,
+                    discard,
+                )?;
+                Ok(Answer::Resume {
+                    opened,
+                    room: Box::new(tree.room()),
+                    path: record.target.path,
+                })
+            }
+        }
+    }
+
+    fn state(&self) -> Result<MutexGuard<'_, State>, Fault> {
+        self.0.lock().map_err(unavailable)
+    }
+
+    pub fn open(
+        &self,
+        data: &Path,
+        root: Root<'_>,
+        path: &str,
+        discard: Option<Stamp>,
+    ) -> Result<Opened, Fault> {
+        let disk = read(root, path)?;
+        let (target, root) = Target::for_file(root, path).map_err(unavailable)?;
+        let mut state = self.state()?;
+        let cleanup_warning = discard.is_some_and(|stamp| state.discard(data, stamp).is_err());
+        let id = target.id();
+        let found = (|| {
+            let store = Store::open(data, false, Some(root))?;
+            store
+                .map(|store| store.read(&id))
+                .transpose()
+                .map(Option::flatten)
+        })();
+        let unavailable = found.is_err();
+        let offer = found.ok().flatten().map(|record| record.offer(id));
+        let ticket = state.activate(target, root, &disk.version, None);
+        Ok(Opened {
+            disk,
+            ticket,
+            offer,
+            unavailable,
+            cleanup_warning,
+            draft_text: None,
+        })
+    }
+
+    pub fn write(&self, data: &Path, stamp: Stamp, version: &str, text: &str) -> Result<(), Fault> {
+        let mut state = self.state()?;
+        let Some(active) = state.active.as_mut().filter(|active| {
+            active.ticket == stamp.ticket
+                && stamp.sequence > active.sequence
+                && version == active.version
+        }) else {
+            return Ok(());
+        };
+        active.sequence = stamp.sequence;
+        validate_text(text)?;
+        if line_separator(text).is_none() {
+            return Err(Code::MixedLineEndings.into());
+        }
+        let id = active.target.id();
+        let store = Store::open(data, true, Some(active.root))?.ok_or(Code::DraftUnavailable)?;
+        let prior = store.read(&id)?;
+        if prior.as_ref().map(|record| &record.checksum) != active.claimed.as_ref() {
+            return Err(Code::DraftChanged.into());
+        }
+        if prior
+            .as_ref()
+            .is_some_and(|record| record.record.text == text && record.record.base == version)
+        {
+            return store.sync();
+        }
+        if prior.is_none() && store.ids()?.len() >= COUNT_LIMIT {
+            return Err(Code::DraftLimit.into());
+        }
+        let (record, bytes) = Envelope::encode(
+            Record {
+                target: active.target.clone(),
+                base: version.into(),
+                text: text.into(),
+                written: now(),
+            },
+            active.claimed.clone(),
+        )?;
+        store.publish(&id, &bytes, File::write_all)?;
+        active.claimed = Some(record.checksum);
+        store.sync()
+    }
+
+    /// Called only once the regular save succeeded. Fence even if cleanup cannot reach the disk.
+    pub fn saved(&self, data: &Path, stamp: Stamp, old: &str, new: &str) -> Result<(), Fault> {
+        let mut state = self.state()?;
+        let Some(active) = state
+            .active
+            .as_mut()
+            .filter(|active| active.ticket == stamp.ticket && active.version == old)
+        else {
+            return Ok(());
+        };
+        active.version = new.into();
+        active.sequence = active.sequence.max(stamp.sequence);
+        active.clear(data)
+    }
+
+    pub fn discard_buffer(&self, data: &Path, stamp: Stamp) -> Result<(), Fault> {
+        self.state()?.discard(data, stamp)
+    }
+
+    pub fn window_closed(&self, data: &Path) {
+        if let Ok(mut state) = self.state() {
+            if let Some(stamp) = state.closing.take().filter(|stamp| {
+                state
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.sequence <= stamp.sequence)
+            }) {
+                let _ = state.discard(data, stamp);
+            }
+            state.active = None;
+        }
+    }
+
+    pub fn cancel_close(&self) {
+        if let Ok(mut state) = self.state() {
+            state.closing = None;
+        }
+    }
+
+    pub fn waiting(&self, data: &Path) -> bool {
+        let waiting = || {
+            let state = self.state()?;
+            let active = state
+                .active
+                .as_ref()
+                .filter(|active| active.claimed.is_some())
+                .map(|active| active.target.id());
+            let Some(store) = Store::open(data, false, None)? else {
+                return Ok(false);
+            };
+            Ok::<_, Fault>(store.ids()?.iter().any(|id| Some(id) != active.as_ref()))
+        };
+        waiting().unwrap_or(true)
+    }
+
+    pub fn list(&self, data: &Path, hide_open: bool) -> Result<Offers, Fault> {
+        let state = self.state()?;
+        let Some(store) = Store::open(data, false, None)? else {
+            return Ok(Offers::default());
+        };
+        let mut offers = Offers::default();
+        for id in store.ids()? {
+            match store.read(&id) {
+                Ok(Some(record)) => {
+                    if !hide_open
+                        || !state
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| active.owns(&id, &record.checksum))
+                    {
+                        offers.entries.push(record.offer(id));
+                    }
+                }
+                Ok(None) => (),
+                Err(_) => offers.unreadable = true,
+            }
+        }
+        offers.entries.sort_by(|a, b| a.original.cmp(&b.original));
+        Ok(offers)
+    }
+
+    pub fn load(&self, data: &Path, id: &str, revision: &str) -> Result<Record, Fault> {
+        let _state = self.state()?;
+        let store = Store::open(data, false, None)?.ok_or(Code::DraftChanged)?;
+        Ok(store.checked(id, revision)?.record)
+    }
+
+    pub fn discard(&self, data: &Path, id: &str, revision: &str) -> Result<(), Fault> {
+        let mut state = self.state()?;
+        if state
+            .active
+            .as_ref()
+            .is_some_and(|active| active.owns(id, revision))
+        {
+            return Err(Code::DraftChanged.into());
+        }
+        let store = Store::open(data, false, None)?.ok_or(Code::DraftChanged)?;
+        store.checked(id, revision)?;
+        store.remove(id)?;
+        if let Some(active) = state
+            .active
+            .as_mut()
+            .filter(|active| active.target.id() == id)
+        {
+            active.claimed = None;
+        }
+        store.sync()
+    }
+
+    pub fn resume(
+        &self,
+        data: &Path,
+        root: Root<'_>,
+        id: &str,
+        revision: &str,
+        version: &str,
+        discard: Option<Stamp>,
+    ) -> Result<Opened, Fault> {
+        let mut state = self.state()?;
+        let store = Store::open(data, false, None)?.ok_or(Code::DraftChanged)?;
+        let envelope = store.checked(id, revision)?;
+        let record = envelope.record;
+        let path = &record.target.path;
+        let (target, folder) = Target::for_file(root, path).map_err(|_| Code::DraftChanged)?;
+        if record.target.checkout != target.checkout
+            || recovery::inside(&store.dir, folder).map_err(unavailable)?
+        {
+            return Err(Code::DraftChanged.into());
+        }
+        let disk = read(root, path).map_err(|_| Code::DraftChanged)?;
+        if disk.version != version || disk.line_separator.is_none() {
+            return Err(Code::DraftChanged.into());
+        }
+        drop(store);
+        let cleanup_warning = discard.is_some_and(|stamp| {
+            state
+                .active
+                .as_ref()
+                .is_some_and(|active| active.target.id() != id)
+                && state.discard(data, stamp).is_err()
+        });
+        let ticket = state.activate(target, folder, &disk.version, Some(envelope.checksum));
+        Ok(Opened {
+            disk,
+            ticket,
+            offer: None,
+            unavailable: false,
+            cleanup_warning,
+            draft_text: Some(record.text),
+        })
+    }
+}
+
+impl State {
+    fn discard(&mut self, data: &Path, stamp: Stamp) -> Result<(), Fault> {
+        if let Some(active) = self
+            .active
+            .as_mut()
+            .filter(|active| active.ticket == stamp.ticket)
+        {
+            active.sequence = active.sequence.max(stamp.sequence);
+            active.clear(data)?;
+        }
+        Ok(())
+    }
+
+    fn activate(
+        &mut self,
+        target: Target,
+        root: (u64, u64),
+        version: &str,
+        claimed: Option<String>,
+    ) -> u64 {
+        self.ticket += 1;
+        self.closing = None;
+        self.active = Some(Active {
+            ticket: self.ticket,
+            sequence: 0,
+            version: version.into(),
+            target,
+            root,
+            claimed,
+        });
+        self.ticket
+    }
+}
+
+impl Active {
+    fn owns(&self, id: &str, revision: &str) -> bool {
+        self.claimed.as_deref() == Some(revision) && self.target.id() == id
+    }
+
+    fn clear(&mut self, data: &Path) -> Result<(), Fault> {
+        let Some(revision) = &self.claimed else {
+            return Ok(());
+        };
+        let id = self.target.id();
+        if let Some(store) = Store::open(data, false, Some(self.root))? {
+            if store
+                .read(&id)?
+                .is_some_and(|record| record.checksum == *revision)
+            {
+                store.remove(&id)?;
+                store.sync()?;
+            }
+        }
+        self.claimed = None;
+        Ok(())
+    }
+}
+
+struct Store {
+    dir: File,
+}
+
+impl Store {
+    fn open(data: &Path, create: bool, root: Option<(u64, u64)>) -> Result<Option<Self>, Fault> {
+        let base_path = data.canonicalize().map_err(disk_fault)?;
+        let base = File::from(fs::open(base_path, DIRECTORY, Mode::empty()).map_err(disk_fault)?);
+        let outside = |dir: &File| -> Result<(), Fault> {
+            if let Some(root) = root {
+                if recovery::inside(dir, root).map_err(unavailable)? {
+                    return Err(Code::DraftUnavailable.into());
+                }
+            }
+            Ok(())
+        };
+        outside(&base)?;
+        if create {
+            outside_git(&base)?;
+            match fs::mkdirat(&base, FOLDER, Mode::RWXU) {
+                Ok(()) => base.sync_all().map_err(disk_fault)?,
+                Err(rustix::io::Errno::EXIST) => (),
+                Err(error) => return Err(disk_fault(error)),
+            }
+        }
+        let dir = match fs::openat(&base, FOLDER, DIRECTORY, Mode::empty()) {
+            Ok(dir) => recovery::check_private(File::from(dir)).map_err(unavailable)?,
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(disk_fault(error)),
+        };
+        outside(&dir)?;
+        outside_git(&dir)?;
+        fs::flock(&dir, FlockOperation::NonBlockingLockExclusive).map_err(disk_fault)?;
+        let store = Self { dir };
+        store.recover_pending();
+        Ok(Some(store))
+    }
+
+    fn ids(&self) -> Result<Vec<String>, Fault> {
+        let mut ids = Vec::new();
+        for entry in Dir::read_from(&self.dir).map_err(disk_fault)? {
+            let entry = entry.map_err(disk_fault)?;
+            if let Ok(name) = entry.file_name().to_str() {
+                if is_id(name) {
+                    ids.push(name.to_owned());
+                    if ids.len() > COUNT_LIMIT {
+                        return Err(Code::DraftLimit.into());
+                    }
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    fn read(&self, id: &str) -> Result<Option<Envelope>, Fault> {
+        if !is_id(id) {
+            return Err(Code::DraftChanged.into());
+        }
+        let envelope = self.read_entry(id)?;
+        if envelope
+            .as_ref()
+            .is_some_and(|entry| entry.record.target.id() != id)
+        {
+            return Err(Code::DraftUnavailable.into());
+        }
+        Ok(envelope)
+    }
+
+    fn read_entry(&self, name: &str) -> Result<Option<Envelope>, Fault> {
+        let file = match fs::openat(
+            &self.dir,
+            name,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(file) => private_file(File::from(file))?,
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(disk_fault(error)),
+        };
+        let mut bytes = Vec::new();
+        file.take(RECORD_LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(disk_fault)?;
+        if bytes.len() > RECORD_LIMIT {
+            return Err(Code::DraftUnavailable.into());
+        }
+        let envelope: Envelope = serde_json::from_slice(&bytes).map_err(unavailable)?;
+        if envelope.schema != SCHEMA
+            || Envelope::checksum(&envelope.record, envelope.previous.as_deref())?
+                != envelope.checksum
+            || validate_text(&envelope.record.text).is_err()
+            || line_separator(&envelope.record.text).is_none()
+        {
+            return Err(Code::DraftUnavailable.into());
+        }
+        Ok(Some(envelope))
+    }
+
+    fn recover_pending(&self) {
+        // A process can stop after the last byte reached the kernel but before the rename.
+        // Only publish a complete record based on the exact checkpoint still on disk.
+        let Ok(Some(pending)) = self.read_entry(PENDING) else {
+            return;
+        };
+        let id = pending.record.target.id();
+        let Ok(current) = self.read(&id) else { return };
+        if pending.previous.as_deref() != current.as_ref().map(|entry| entry.checksum.as_str())
+            || current.is_none() && !self.ids().is_ok_and(|ids| ids.len() < COUNT_LIMIT)
+        {
+            return;
+        }
+        if fs::renameat(&self.dir, PENDING, &self.dir, id).is_ok() {
+            let _ = self.sync();
+        }
+    }
+
+    fn checked(&self, id: &str, revision: &str) -> Result<Envelope, Fault> {
+        self.read(id)?
+            .filter(|record| record.checksum == revision)
+            .ok_or_else(|| Code::DraftChanged.into())
+    }
+
+    fn publish(
+        &self,
+        id: &str,
+        bytes: &[u8],
+        write: impl FnOnce(&mut File, &[u8]) -> std::io::Result<()>,
+    ) -> Result<(), Fault> {
+        // One private scratch name, reused after an interrupted process. The last committed record
+        // stays in place through serialization, a partial write, or a failed file sync.
+        self.remove(PENDING)?;
+        let file = fs::openat(
+            &self.dir,
+            PENDING,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(disk_fault)?;
+        let publish = (|| {
+            let mut file = private_file(File::from(file))?;
+            write(&mut file, bytes).map_err(disk_fault)?;
+            file.sync_all().map_err(disk_fault)?;
+            fs::renameat(&self.dir, PENDING, &self.dir, id).map_err(disk_fault)
+        })();
+        if publish.is_err() {
+            let _ = self.remove(PENDING);
+        }
+        publish
+    }
+
+    fn remove(&self, id: &str) -> Result<(), Fault> {
+        match fs::unlinkat(&self.dir, id, AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+            Err(error) => Err(disk_fault(error)),
+        }
+    }
+
+    fn sync(&self) -> Result<(), Fault> {
+        self.dir.sync_all().map_err(disk_fault)
+    }
+}
+
+fn outside_git(base: &File) -> Result<(), Fault> {
+    let mut folder = base.try_clone().map_err(disk_fault)?;
+    for _ in 0..1024 {
+        match fs::statat(&folder, ".git", AtFlags::SYMLINK_NOFOLLOW) {
+            Err(rustix::io::Errno::NOENT) => (),
+            _ => return Err(Code::DraftUnavailable.into()),
+        }
+        let current = identity(&folder.metadata().map_err(disk_fault)?);
+        folder =
+            File::from(fs::openat(&folder, "..", DIRECTORY, Mode::empty()).map_err(disk_fault)?);
+        if current == identity(&folder.metadata().map_err(disk_fault)?) {
+            return Ok(());
+        }
+    }
+    Err(Code::DraftUnavailable.into())
+}
+
+fn private_file(file: File) -> Result<File, Fault> {
+    let metadata = file.metadata().map_err(disk_fault)?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > RECORD_LIMIT as u64 {
+        return Err(Code::DraftUnavailable.into());
+    }
+    recovery::check_private(file).map_err(unavailable)
+}
+
+fn is_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn unavailable<T>(_: T) -> Fault {
+    Code::DraftUnavailable.into()
+}
+
+fn disk_fault(error: impl Into<std::io::Error>) -> Fault {
+    match error.into().raw_os_error() {
+        Some(libc::ENOSPC | libc::EDQUOT) => Code::DiskFull.into(),
+        _ => Code::DraftUnavailable.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests;
