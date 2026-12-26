@@ -52,7 +52,12 @@ struct Office {
     words: Mutex<Option<menu::Words>>,
     /// The window is hidden and about to be destroyed.
     leaving: AtomicBool,
+    /// When the page was asked to close the window, until it has asked to quit in turn.
+    asked: Mutex<Option<Instant>>,
 }
+
+/// The page answers a request to close at once, unless it is slow or first asks about a file.
+const PAGE_DECIDES: Duration = Duration::from_secs(5);
 
 fn workspace(app: &tauri::AppHandle) -> Result<Workspace, Fault> {
     app.path()
@@ -614,7 +619,7 @@ fn quit_check(office: State<Office>) -> Result<Vec<Ending>, Fault> {
 /// Refused when a session is running that the user has not agreed to end.
 #[tauri::command]
 fn quit_approve(office: State<Office>, ids: Vec<u32>) -> Result<bool, Fault> {
-    Ok(office.terminal()?.approve_quit(&ids))
+    office.approve_quit(&ids)
 }
 
 /// The window stayed after the approval, so sessions may start and quitting asks again.
@@ -710,6 +715,36 @@ fn has_sessions(app: &tauri::AppHandle) -> bool {
 }
 
 impl Office {
+    fn page_asked(&self) {
+        if let Ok(mut asked) = self.asked.lock() {
+            *asked = Some(Instant::now());
+        }
+    }
+
+    fn approve_quit(&self, ids: &[u32]) -> Result<bool, Fault> {
+        let approved = self.terminal()?.approve_quit(ids);
+        if let Ok(mut asked) = self.asked.lock() {
+            *asked = None;
+        }
+        Ok(approved)
+    }
+
+    /// The window is closing for good.
+    fn is_leaving(&self) -> bool {
+        self.leaving.load(Ordering::SeqCst)
+            || self.terminal().is_ok_and(|terminals| terminals.quitting())
+    }
+
+    /// Whether a later start may end because this app stays. Not while the page may still let it
+    /// quit: then neither app would be there.
+    fn is_staying(&self) -> bool {
+        let undecided = self
+            .asked
+            .lock()
+            .is_ok_and(|asked| asked.is_some_and(|at| at.elapsed() < PAGE_DECIDES));
+        !undecided && !self.is_leaving()
+    }
+
     fn stop_terminals(&self) {
         let finish = self
             .terminal()
@@ -753,6 +788,36 @@ fn appkit_asks_the_open_window_before_the_first_edit_is_reported() {
     assert!(!office.must_ask(false));
 }
 
+#[cfg(test)]
+#[test]
+fn a_later_start_ends_only_for_an_app_that_stays() {
+    let office = Office::default();
+    assert!(office.is_staying());
+    // Until the page has answered, the window may be shown but is no reason to end.
+    office.page_asked();
+    assert!(!office.is_staying() && !office.is_leaving());
+    // A question about a file may be open for as long as the user wants.
+    *office.asked.lock().unwrap() = Instant::now().checked_sub(PAGE_DECIDES);
+    assert!(office.is_staying());
+    // Approved: the window goes, unless the page takes that back.
+    office.page_asked();
+    assert!(office.approve_quit(&[]).unwrap());
+    assert!(!office.is_staying() && office.is_leaving());
+    office.terminal().unwrap().cancel_quit();
+    assert!(office.is_staying() && !office.is_leaving());
+    // Sessions that cannot be read approve nothing, and the window goes all the same.
+    std::thread::scope(|scope| {
+        let broken = scope.spawn(|| {
+            let _held = office.terminal();
+            panic!("the lock breaks");
+        });
+        assert!(broken.join().is_err());
+    });
+    assert!(office.approve_quit(&[]).is_err() && !office.is_leaving());
+    office.leaving.store(true, Ordering::SeqCst);
+    assert!(!office.is_staying() && office.is_leaving());
+}
+
 /// The window asks about unsaved files and live sessions, then closes itself.
 fn request_quit(app: &tauri::AppHandle) {
     if let Some(window) = staying(app) {
@@ -772,8 +837,8 @@ fn bring_forward(app: &tauri::AppHandle) -> bool {
 
 /// The window, unless it is just closing for good.
 fn staying(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
-    let leaving = app.state::<Office>().leaving.load(Ordering::SeqCst);
-    app.get_webview_window("office").filter(|_| !leaving)
+    app.get_webview_window("office")
+        .filter(|_| !app.state::<Office>().is_leaving())
 }
 
 fn show_window(window: &tauri::WebviewWindow) {
@@ -802,7 +867,7 @@ fn is_first(app: &tauri::AppHandle) -> bool {
                     let there = if forward {
                         bring_forward(&window)
                     } else {
-                        staying(&window).is_some()
+                        staying(&window).is_some() && window.state::<Office>().is_staying()
                     };
                     let _ = answer.send(there);
                 });
@@ -867,6 +932,7 @@ fn main() {
                 }
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                window.state::<Office>().page_asked();
                 // The page asks and then destroys the window. Until it listens, as after a
                 // reload, closing must not end a session unasked.
                 if has_sessions(window.app_handle()) {

@@ -608,6 +608,10 @@ impl Terminals {
         approved
     }
 
+    pub fn quitting(&self) -> bool {
+        self.shutting_down
+    }
+
     /// Takes an approval back. Not for an app that is already exiting.
     pub fn cancel_quit(&mut self) {
         self.shutting_down = false;

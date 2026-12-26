@@ -53,6 +53,7 @@ def launch(language="ko", first="이끼", keep=False):
     WebKit keeps that choice outside the home folder, for every run of this build on this Mac."""
     global running
     (home / "menu.txt").unlink(missing_ok=True)
+    (home / "quit-steps.txt").unlink(missing_ok=True)
     # The stand-in names no conversation, so an earlier session here leaves one that cannot go on, and the
     # button to start has another name. That is what resume_native.py looks at.
     (data / "conversations.json").unlink(missing_ok=True)
@@ -95,18 +96,29 @@ def element(tree, *words):
                  if re.match(r"\s*\d+ ", line) and all(word in line for word in words)), None)
 
 
-def click(*words, last=False):
-    """The last click closes the app, and with it the window that the tool looks at afterwards."""
+def click(*words):
     end = time.time() + 12
     # The words may be there before the control is: starting waits until the last conversation is looked up.
     while not (index := element(tree := wait_for(*words), *words)):
         assert time.time() < end, (words, tree)
         time.sleep(.3)
-    try:
-        call("click", "--element-index", index)
-    except RuntimeError:
-        if not last:
-            raise
+    call("click", "--element-index", index)
+
+
+def agree(*words):
+    """The click that ends the app. The tool looks at the window afterwards and fails when that is gone. It
+    also fails when the app takes too long to answer, and then the app may never have got the click."""
+    for _ in range(3):
+        try:
+            return click(*words)
+        except (RuntimeError, AssertionError) as error:
+            failed = error
+            end = time.time() + 3
+            while time.time() < end:
+                if running.poll() is not None or "approved" in steps(running):
+                    return
+                time.sleep(.05)
+    raise failed
 
 
 def check_backup():
@@ -117,9 +129,11 @@ def check_backup():
 
 def dock_quit():
     """What the Dock, a logout and AppleScript send."""
-    subprocess.run(["osascript", "-l", "JavaScript", "-e",
-                    "ObjC.import('AppKit'); $.NSRunningApplication"
-                    f".runningApplicationWithProcessIdentifier({running.pid}).terminate"], check=True, capture_output=True)
+    sent = subprocess.run(["osascript", "-l", "JavaScript", "-e",
+                           "ObjC.import('AppKit'); $.NSRunningApplication"
+                           f".runningApplicationWithProcessIdentifier({running.pid}).terminate"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    assert sent == "true", f"macOS did not ask the app to quit: {sent}"
 
 
 def menu_quit():
@@ -133,12 +147,41 @@ def close_button():
     call("click", "--element-index", index)
 
 
-def exited(seconds=8):
+def exited(seconds):
     try:
         running.wait(seconds)
         return True
     except subprocess.TimeoutExpired:
         return False
+
+
+def steps(process):
+    """How far this app got with quitting, and each start of its page: WebKit loads it again after a crash,
+    and an open question is gone then. background-window.patch has the app write this down."""
+    path = home / "quit-steps.txt"
+    lines = [line.split(" ", 1) for line in path.read_text().splitlines()] if path.exists() else []
+    return [name for pid, name in lines if pid == str(process.pid)]
+
+
+def ends(process=None, seconds=8):
+    """Every step of quitting may take this long, so a slow app that goes on is not taken for one that has
+    stopped. What fails says after which step, and whether the app went on later."""
+    process = process or running
+    begun, seen, told = time.time(), None, []
+    while process.poll() is None:
+        now = steps(process)
+        if now != seen:
+            told += [f"{name} at {time.time() - begun:.1f}s" for name in now[len(seen or []):]]
+            seen, end = now, time.time() + seconds
+        if time.time() > end:
+            subprocess.run(["sample", str(process.pid), "1", "-file", str(shots / f"stopped-{process.pid}.txt")], capture_output=True)
+            try:
+                process.wait(20)
+                how = f"slow, it ended after {time.time() - begun:.1f}s"
+            except subprocess.TimeoutExpired:
+                how = f"stopped, it still runs after {time.time() - begun:.1f}s"
+            raise AssertionError(f"{how}. No step for {seconds}s after: {', '.join(told)}")
+        time.sleep(.02)
 
 
 def sessions():
@@ -165,7 +208,7 @@ def start_session():
 def nothing_running():
     launch()
     dock_quit()
-    assert exited(), "it stayed open with nothing to lose"
+    ends()
 
 
 def live_session():
@@ -208,8 +251,8 @@ def live_session():
     dock_quit()
     wait_for("주민 1명이 답을 기다립니다")
     call("get-app-state", shot="quit-waiting")
-    click("button", "세션 끝내고 종료", last=True)
-    assert exited(), "it stayed open after agreeing"
+    agree("button", "세션 끝내고 종료")
+    ends()
     assert not sessions(), "a session outlived the app"
 
 
@@ -239,8 +282,9 @@ def reloaded_page():
     assert sessions() == before, "the session was not kept"
     dock_quit()
     wait_for("세션 1개가 모두 끝납니다")
-    click("button", "세션 끝내고 종료", last=True)
-    assert exited() and not sessions()
+    agree("button", "세션 끝내고 종료")
+    ends()
+    assert not sessions()
 
 
 def unsaved_file():
@@ -261,8 +305,8 @@ def unsaved_file():
     wait_for("수정됨")
     dock_quit()
     wait_for("앱 종료")
-    click("button", "변경 버리기", last=True)
-    assert exited(), "it stayed open after discarding"
+    agree("button", "변경 버리기")
+    ends()
     assert (repo / "readme.txt").read_text() == "fixture\n"
 
 
@@ -290,7 +334,7 @@ def language():
         launch(system, word)
         menu("  Quit Mossband" if system != "ko" else "  Mossband 종료", "    *Follow macOS" if system != "ko" else "    *macOS 언어 따르기")
         dock_quit()
-        assert exited()
+        ends()
     launch("en")
     call("get-app-state", shot="language-en")
     click("button", "이끼,", "select")
@@ -327,8 +371,9 @@ def language():
     click("button", "Discard changes")
     wait_for("Quit Mossband?", "Quitting ends this session.")
     call("get-app-state", shot="language-quit")
-    click("button", "End sessions and quit", last=True)
-    assert exited() and not sessions()
+    agree("button", "End sessions and quit")
+    ends()
+    assert not sessions()
     # Kept over the next start, whatever macOS speaks.
     launch("ko", "Forest village", keep=True)
     menu("    *English", "  Quit Mossband")
@@ -339,7 +384,7 @@ def language():
     time.sleep(1)
     menu("    *macOS 언어 따르기")
     menu_quit()
-    assert exited()
+    ends()
 
 
 def window(state, house=home, seconds=8):
@@ -413,8 +458,9 @@ def second_start():
     finally:
         apart.kill()
         apart.wait()
-    click("button", "세션 끝내고 종료", last=True)
-    assert exited() and not sessions()
+    agree("button", "세션 끝내고 종료")
+    ends()
+    assert not sessions()
 
 
 def only_one(starts, seconds=8):
@@ -469,19 +515,44 @@ def start_while_quitting():
             if with_session:
                 start_session()
                 dock_quit()
-                click("button", "세션 끝내고 종료", last=True)
+                agree("button", "세션 끝내고 종료")
             else:
                 dock_quit()
             time.sleep(pause)
-            second = spawn()
-            try:
-                first.wait(8)
-                time.sleep(1)
-                assert second.poll() is None, f"nothing runs, {with_session} {pause}"
-                only_one([second])
-            finally:
-                second.kill()
-                second.wait()
+            follows(first, f"{with_session} {pause}")
+
+
+def follows(first, when):
+    """A later start, while the first app quits, is the app there is in the end."""
+    second = spawn()
+    try:
+        ends(first)
+        time.sleep(1)
+        assert second.poll() is None, f"nothing runs, {when}"
+        only_one([second])
+    finally:
+        second.kill()
+        second.wait()
+
+
+def start_at_each_step():
+    """The same without luck: the first app is held at one step until the later start has asked twice."""
+    for name in ("page", "asked", "approved", "destroy", "hidden", "destroyed", "exit"):
+        launch()
+        hold = home / f"hold-{name}"
+        hold.write_text("2000")
+        try:
+            if name == "page":
+                while hold.exists():
+                    time.sleep(.02)
+            dock_quit()
+            end = time.time() + 8
+            while ("close" if name == "page" else name) not in steps(running):
+                assert time.time() < end, (name, steps(running))
+                time.sleep(.02)
+            follows(running, f"held at {name}")
+        finally:
+            hold.unlink(missing_ok=True)
 
 
 def alert(process, *words, press=False):
@@ -504,7 +575,11 @@ def stuck_first():
     for language, *words in ((None, "Mossband가 응답하지 않습니다", "button 확인"), (3, "Mossband is not responding", "button OK")):
         if language:
             choose_language(language)
-            menu("    *English")
+            # The menu marks its item at once, but the words to show come from the page.
+            end = time.time() + 8
+            while words[0] not in (data / "instance.json").read_text():
+                assert time.time() < end, "the words did not change"
+                time.sleep(.1)
         running.send_signal(signal.SIGSTOP)
         second = spawn()
         try:
@@ -553,7 +628,7 @@ def damaged_list():
     wait_for("이끼,", "고사리,")
     (home / "pick-folder").unlink()
     dock_quit()
-    assert exited()
+    ends()
     assert names(data / "projects-saved-2.json") == ["이끼", "고사리"]
     assert (data / "projects-backup-1.json").read_bytes() == before
     shutil.rmtree(second)
@@ -582,7 +657,7 @@ def damaged_list():
     assert (data / "projects-backup-1.json").read_bytes() == before
     assert sorted(path.name for path in data.glob("projects-saved-*")) == ["projects-saved-1.json", "projects-saved-2.json"]
     dock_quit()
-    assert exited()
+    ends()
     launch(first="이끼,")
     wait_for("저장소가 등록한 경로에 없습니다", gone=("백업 확인", "손상된 원본"))
     call("get-app-state", shot="damaged-again")
@@ -710,12 +785,12 @@ def unregister():
     assert json.loads((data / "projects.json").read_text()) == []
     assert on_disk() == files, "a file of the repository changed"
     dock_quit()
-    assert exited()
+    ends()
 
 
 failed = 0
 every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, language, second_start,
-                                          starts_together, start_after_kill, start_while_quitting,
+                                          starts_together, start_after_kill, start_while_quitting, start_at_each_step,
                                           stuck_first, damaged_list, callers_close_on_tab, remove_worktree, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
@@ -724,8 +799,13 @@ for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     except Exception as error:
         failed = 1
         print("FAIL", scenario.__name__, repr(error)[:3000], flush=True)
-        if running and running.poll() is None:
-            call("get-app-state", shot=f"failed-{scenario.__name__}")
+        if running:
+            print("     steps:", ", ".join(steps(running)), flush=True)
+        try:
+            if running and running.poll() is None:
+                call("get-app-state", shot=f"failed-{scenario.__name__}")
+        except RuntimeError as error:
+            print("     no picture:", repr(error)[:300], flush=True)
     finally:
         if running and running.poll() is None:
             running.kill()

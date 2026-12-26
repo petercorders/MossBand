@@ -1,6 +1,26 @@
 --- a/src-tauri/src/main.rs
 +++ b/src-tauri/src/main.rs
-@@ -344,7 +344,10 @@
+@@ -39,6 +39,19 @@
+ use tauri_plugin_dialog::DialogExt;
+ use terminal::{Condition, Ending, Opened, StartCheck, Terminals};
+ use workspace::{Known, Workspace};
++
++/// Writes down how far quitting got, and holds the app there for as long as the check asks.
++fn step(name: &str) {
++    use std::io::Write;
++    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
++    let line = format!("{} {name}\n", std::process::id());
++    let steps = std::fs::OpenOptions::new().append(true).create(true).open(home.join("quit-steps.txt"));
++    let _ = steps.and_then(|mut steps| steps.write_all(line.as_bytes()));
++    let hold = std::fs::read_to_string(home.join(format!("hold-{name}")));
++    if let Some(hold) = hold.ok().and_then(|hold| hold.parse().ok()) {
++        std::thread::sleep(Duration::from_millis(hold));
++    }
++}
+ 
+ #[derive(Default)]
+ struct Office {
+@@ -411,7 +424,10 @@
          if let Ok(Some(words)) = window.state::<Office>().words.lock().as_deref() {
              dialog = dialog.set_title(&words.pick_folder);
          }
@@ -12,7 +32,48 @@
              return Ok(false);
          };
          let began = Instant::now();
-@@ -674,7 +677,9 @@
+@@ -619,12 +635,15 @@
+ /// Refused when a session is running that the user has not agreed to end.
+ #[tauri::command]
+ fn quit_approve(office: State<Office>, ids: Vec<u32>) -> Result<bool, Fault> {
+-    office.approve_quit(&ids)
++    let approved = office.approve_quit(&ids);
++    step(if matches!(approved, Ok(true)) { "approved" } else { "refused" });
++    approved
+ }
+ 
+ /// The window stayed after the approval, so sessions may start and quitting asks again.
+ #[tauri::command]
+ fn quit_cancel(office: State<Office>) -> Result<(), Fault> {
++    step("cancelled");
+     office.terminal()?.cancel_quit();
+     Ok(())
+ }
+@@ -632,6 +651,7 @@
+ #[tauri::command]
+ async fn quit_destroy(window: tauri::WebviewWindow) -> Result<(), Fault> {
+     blocking(move || {
++        step("destroy");
+         // A later start or a click on the Dock icon must not show the window again meanwhile: it
+         // would stay, and the app with it.
+         let office = window.state::<Office>();
+@@ -651,6 +671,7 @@
+         window
+             .hide()
+             .map_err(|error| Fault::said(Code::System, error))?;
++        step("hidden");
+         // Read visibility on the window thread, then give WebKit time to drain display-link
+         // callbacks before the window and its scrolling tree are destroyed.
+         if !matches!(window.is_visible(), Ok(false)) {
+@@ -820,6 +841,7 @@
+ 
+ /// The window asks about unsaved files and live sessions, then closes itself.
+ fn request_quit(app: &tauri::AppHandle) {
++    step("asked");
+     if let Some(window) = staying(app) {
+         show_window(&window);
+         let _ = window.close();
+@@ -846,7 +868,9 @@
      let _ = window.app_handle().show();
      let _ = window.show();
      let _ = window.unminimize();
@@ -23,7 +84,7 @@
  }
  
  /// Whether this is the only app on its data folder. Otherwise the other one has come forward.
-@@ -727,6 +732,7 @@
+@@ -899,6 +923,7 @@
          return activity::run_hook();
      }
      let app = tauri::Builder::default()
@@ -31,7 +92,21 @@
          .manage(Office::default())
          .manage(Diagnostics::default())
          .plugin(tauri_plugin_dialog::init())
-@@ -768,10 +774,11 @@
+@@ -927,11 +952,13 @@
+                 nudge::wake();
+             }
+             if matches!(event, WindowEvent::Destroyed) {
++                step("destroyed");
+                 if let Ok(data) = window.app_handle().path().app_data_dir() {
+                     window.state::<Office>().drafts.window_closed(&data);
+                 }
+             }
+             if let WindowEvent::CloseRequested { api, .. } = event {
++                step("close");
+                 window.state::<Office>().page_asked();
+                 // The page asks and then destroys the window. Until it listens, as after a
+                 // reload, closing must not end a session unasked.
+@@ -941,10 +968,11 @@
              }
          })
          .setup(|app| {
@@ -44,7 +119,15 @@
                  .on_navigation(|url| {
                      (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
                          || (cfg!(debug_assertions)
-@@ -794,6 +801,113 @@
+@@ -954,6 +982,7 @@
+                 // A page that loads again has no question open, no close under way and no file open.
+                 .on_page_load(|window, payload| {
+                     if payload.event() == PageLoadEvent::Started {
++                        step("page-started");
+                         let office = window.state::<Office>();
+                         if let Ok(data) = window.path().app_data_dir() {
+                             let _ = office.drafts.cancel_close(&data);
+@@ -967,6 +996,114 @@
                      }
                  })
                  .build()?;
@@ -127,7 +210,7 @@
 +            let home = app.path().home_dir()?;
 +            std::thread::spawn(move || loop {
 +                std::thread::sleep(std::time::Duration::from_millis(100));
-+                for name in ["hide-window", "show-window", "minimize-window", "hide-app", "reload-page", "open-projects", "open-settings", "open-restore"] {
++                for name in ["hide-window", "show-window", "minimize-window", "hide-app", "reload-page", "hold-page", "open-projects", "open-settings", "open-restore"] {
 +                    if std::fs::remove_file(home.join(name)).is_err() {
 +                        continue;
 +                    }
@@ -137,6 +220,7 @@
 +                        "minimize-window" => window.minimize(),
 +                        "hide-app" => handle.hide(),
 +                        "reload-page" => window.eval("location.reload()"),
++                        "hold-page" => window.eval("for (const end = Date.now() + 2000; Date.now() < end;);"),
 +                        "open-projects" => window.eval("document.getElementById('projects').click()"),
 +                        "open-settings" => window.eval("document.getElementById('nudge-settings').click()"),
 +                        "open-restore" => window.eval("document.getElementById('notice-restore').click()"),
@@ -158,6 +242,20 @@
              #[cfg(target_os = "macos")]
              quit::guard_termination(app.handle());
              if let Ok(workspace) = workspace(app.handle()) {
+@@ -1025,7 +1162,13 @@
+     #[cfg(target_os = "macos")]
+     nudge::start(app.handle());
+     app.run(|app, event| {
++        if matches!(event, RunEvent::Exit) {
++            step("exit");
++        }
+         app.state::<Office>().finish_exit(&event);
++        if matches!(event, RunEvent::Exit) {
++            step("sessions-ended");
++        }
+         #[cfg(target_os = "macos")]
+         if matches!(event, RunEvent::Exit) {
+             nudge::stop(app);
 --- a/src-tauri/tauri.conf.json
 +++ b/src-tauri/tauri.conf.json
 @@ -2,7 +2,7 @@

@@ -118,7 +118,7 @@ fn pipe(path: &Path) -> io::Result<File> {
 
 impl First {
     /// Calls `window` for later starts, from a thread of its own: with true to bring the window
-    /// forward, with false only to look. It says whether there is one.
+    /// forward, with false only to look. It says whether there is one, and whether it stays.
     pub fn listen(self, window: impl Fn(bool) -> bool + Send + 'static) {
         thread::spawn(move || {
             let First { lock, mut pipe } = self;
