@@ -7,7 +7,7 @@ import {
 } from "./forest";
 import { ForestLight } from "./forest-light";
 import { departmentColors, siteLength } from "./commons";
-import { Grove } from "./motion";
+import { Grove, residentReach } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
@@ -39,6 +39,7 @@ interface Square {
   key: string;
   group: T.Group;
   paths: T.BufferGeometry[];
+  sway: (slot: number, angle: number) => void;
 }
 
 interface ViewSize {
@@ -98,6 +99,7 @@ export class OfficeScene {
     this.moved();
   });
   private layoutParcels: Parcel[] = [];
+  private motionParcels: Parcel[] = [];
   private size?: ViewSize;
   private pixelsPerUnit = 1;
   private appliedScroll = 0;
@@ -343,6 +345,9 @@ export class OfficeScene {
   }
 
   private removeModel(parcel: Parcel) {
+    if (!parcel.model) return;
+    const { slot } = parcel.section;
+    if (slot.kind === "water") this.squares.get(slot.site)?.sway(slot.index, 0);
     parcel.model?.group.removeFromParent();
     parcel.model?.dispose();
     parcel.model = undefined;
@@ -498,6 +503,15 @@ export class OfficeScene {
     }
 
     const size = { width, height, halfWidth, minTarget };
+    const candidates = this.layoutParcels.filter(({ section: { slot: { origin } } }) =>
+      Math.abs(origin - this.offset) <= halfWidth + 3 + residentReach);
+    const stillNear = new Set(candidates);
+    for (const parcel of this.motionParcels) {
+      if (stillNear.has(parcel)) continue;
+      this.removeModel(parcel);
+      this.hideResident(parcel);
+    }
+    this.motionParcels = candidates;
     const fishingSites = new Set(this.layoutParcels.flatMap(({ section: { slot } }) => slot.kind === "fish" ? [slot.site] : []));
     for (let index = firstVisible; index <= lastVisible; index++) {
       const parcels = this.layoutParcels.filter(({ section }) => section.slot.site === index);
@@ -532,18 +546,19 @@ export class OfficeScene {
     const paths = buildForestPaths(group, distance, start, end, fishing);
     if (index === 0) buildCommons(scenery, group);
     if (index === 0 || parcels.length) buildLogBench(scenery);
+    const plants = parcels.length ? buildWorkArea(scenery, parcels.map(({ section }) => section.slot)) : undefined;
     if (parcels.length) {
-      buildWorkArea(scenery, parcels.map(({ section }) => section.slot));
       buildTreeBench(scenery, index);
     }
     buildForestEdge(scenery, distance, start, end, parcels.length > 0, fishingSites);
     decorateCreek(scenery, distance, start, end, fishing);
     trailPebbles(scenery, distance, start, end);
-    group.add(batchStatic(scenery));
+    const batch = batchStatic(scenery, plants);
+    group.add(batch.group);
     group.position.copy(this.right).multiplyScalar(distance);
     group.rotation.y = this.heading;
     this.scene.add(group);
-    return { key, group, paths };
+    return { key, group, paths, sway: batch.sway };
   }
 
   private placeWorksite(parcel: Parcel, point: T.Vector3, size: { width: number; height: number }) {
@@ -658,7 +673,7 @@ export class OfficeScene {
   // Only residents near the view have a model. Walkers come and go without a new layout.
   private positionResidents({ width, height, halfWidth, minTarget }: ViewSize) {
     const steady = this.reduced;
-    for (const parcel of this.layoutParcels) {
+    for (const parcel of this.motionParcels) {
       const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting, lowered }, slot } } = parcel;
       const position = this.grove.position(id, this.time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
@@ -671,7 +686,8 @@ export class OfficeScene {
         this.residents.add(parcel.model.group);
       }
       const { model } = parcel;
-      model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
+      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
+      if (slot.kind === "water") this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave";
       const seated = resting && position.action === "rest";
       const showOuting = outing && !seated;
@@ -731,8 +747,8 @@ export class OfficeScene {
   }
 
   private isNear({ section: { room: { id }, slot } }: Parcel, reach: number) {
-    return Math.abs(this.grove.position(id, this.time).x - this.offset) < reach ||
-      Math.abs(slot.origin - this.offset) < reach;
+    return Math.abs(slot.origin - this.offset) < reach ||
+      Math.abs(this.grove.position(id, this.time).x - this.offset) < reach;
   }
 
   private render = (now: number) => {
@@ -741,7 +757,7 @@ export class OfficeScene {
     this.checkMotion();
     const reach = this.size.halfWidth + 3;
     const near = this.reduced || !document.hasFocus() ? []
-      : this.layoutParcels.filter((parcel) => this.isNear(parcel, reach));
+      : this.motionParcels.filter((parcel) => this.isNear(parcel, reach));
     const active = ({ section: { room: { id }, desk: { state, resting } } }: Parcel) =>
       (state === "running" && !resting) || this.grove.moving(id, this.time);
     const animate = near.some((parcel) => parcel.section.desk.resting || active(parcel));

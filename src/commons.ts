@@ -74,6 +74,12 @@ export function workSlot({ kind, site, seat }: Seat) {
 
 export type WorkSlot = ReturnType<typeof workSlot>;
 
+export function wateringFlower({ target }: WorkSlot) {
+  const z = target.z * 0.7 + siteCenter.z * 0.3;
+  const nearRow = target.z > siteCenter.z;
+  return { x: target.x * 0.78, z, stemZ: z + (nearRow ? 0.2 : -0.2), stem: nearRow ? 4 : 1 };
+}
+
 export function creekZ(x: number) {
   return 3.24 + 0.57 * Math.sin(x * 0.27) + 0.17 * Math.sin(x * 0.69);
 }

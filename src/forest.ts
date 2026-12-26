@@ -1,7 +1,7 @@
 import * as T from "three";
 import {
   benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
-  logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, waysideFlowers, type WorkSlot,
+  logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, type WorkSlot,
 } from "./commons";
 
 export const box = new T.BoxGeometry();
@@ -292,6 +292,7 @@ export function buildTreeBench(parent: T.Group, site: number) {
 
 // The props in the middle are shared. Each reserved seat adds its own block, logs or flowers.
 export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
+  const plants = new Map<T.Group, number>();
   const [{ kind, origin, site }] = slots;
   const { x, z } = siteCenter;
   const y = forestFloor;
@@ -303,7 +304,7 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
       piece(parent, stone, rocks[index % rocks.length], [0.24, 0.13, 0.19],
         [worker.x - 0.56, y + 0.08, worker.z + 0.25]).rotation.y = index;
     }
-    return;
+    return plants;
   }
   piece(parent, clearingShape, workGround, [3.62, 1, 2.02], [x, y + 0.012, z], false);
   if (kind === "chop") woodStore(parent, x, z, 3);
@@ -322,7 +323,11 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
       const side = Math.sign(worker.x);
       firewood(parent, worker.x + side * 0.26, y + 0.13, worker.z - 0.55, 0.91, 0.13, side * 1.17);
       firewood(parent, worker.x + side * 0.16, y + 0.31, worker.z - 0.61, 0.79, 0.12, side * 1.48);
-    } else flowerPatch(parent, target.x * 0.78, target.z * 0.7 + z * 0.3, index);
+    } else {
+      const { x, z, stem } = wateringFlower(slot);
+      const plant = flowerPatch(parent, x, z, index, stem)!;
+      plants.set(plant, index);
+    }
   }
   for (const side of [-1, 1]) {
     fern(parent, x + side * 3.14, z - 3.22, 0.63, site + side);
@@ -335,6 +340,7 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
         .rotation.y = random(site * 7 + step) * 2.2;
     }
   }
+  return plants;
 }
 
 function choppingBlock(parent: T.Group, x: number, z: number, seed: number) {
@@ -403,11 +409,25 @@ function flowerBed(parent: T.Group, x: number, z: number) {
   piece(parent, cylinder, creekEdge, [0.225, 0.025, 0.225], [x, y + 0.40, barrelZ]);
 }
 
-function flowerPatch(parent: T.Group, x: number, z: number, seed: number) {
+export function patchFlowerHeight(seed: number, index: number) {
+  return 0.29 + random(seed + index) * 0.30;
+}
+
+function flowerPatch(parent: T.Group, x: number, z: number, seed: number, bending?: number) {
+  let plant: T.Group | undefined;
   for (let index = 0; index < 6; index++) {
-    flower(parent, x + (index % 3 - 1) * 0.36, forestFloor + 0.29 + random(seed + index) * 0.30,
-      z + (index < 3 ? -0.2 : 0.2), 0.11, (seed + Math.floor(index / 3)) % blooms.length);
+    const stemX = x + (index % 3 - 1) * 0.36;
+    const stemZ = z + (index < 3 ? -0.2 : 0.2);
+    const top = forestFloor + patchFlowerHeight(seed, index);
+    const color = (seed + Math.floor(index / 3)) % blooms.length;
+    if (index === bending) {
+      plant = new T.Group();
+      plant.position.set(stemX, 0, stemZ);
+      parent.add(plant);
+      flower(plant, 0, top, 0, 0.11, color);
+    } else flower(parent, stemX, top, stemZ, 0.11, color);
   }
+  return plant;
 }
 
 export function buildForestEdge(
@@ -545,7 +565,7 @@ export function trailPebbles(parent: T.Group, origin: number, start: number, end
 }
 
 // Each parcel chunk shares draw calls across repeated scenery.
-export function batchStatic(source: T.Group) {
+export function batchStatic(source: T.Group, plants?: ReadonlyMap<T.Group, number>) {
   const batches = new Map<string, T.Mesh[]>();
   source.updateMatrixWorld(true);
   source.traverse((object) => {
@@ -556,13 +576,47 @@ export function batchStatic(source: T.Group) {
     else batches.set(key, [object]);
   });
   const result = new T.Group();
+  const stems = new Map<number, {
+    at: T.Vector3; angle: number;
+    parts: { mesh: T.InstancedMesh; index: number; rest: T.Matrix4 }[];
+  }>();
   for (const batch of batches.values()) {
     const first = batch[0];
     const copies = new T.InstancedMesh(first.geometry, first.material, batch.length);
     copies.castShadow = first.castShadow;
     copies.receiveShadow = first.receiveShadow;
-    batch.forEach((object, index) => copies.setMatrixAt(index, object.matrixWorld));
+    batch.forEach((object, index) => {
+      copies.setMatrixAt(index, object.matrixWorld);
+      const parent = object.parent;
+      if (!(parent instanceof T.Group)) return;
+      const id = plants?.get(parent);
+      if (id === undefined) return;
+      let stem = stems.get(id);
+      if (!stem) {
+        stem = { at: new T.Vector3(parent.position.x, forestFloor, parent.position.z), angle: 0, parts: [] };
+        stems.set(id, stem);
+      }
+      copies.instanceMatrix.setUsage(T.DynamicDrawUsage);
+      stem.parts.push({ mesh: copies, index, rest: object.matrixWorld.clone() });
+    });
     result.add(copies);
   }
-  return result;
+  const swing = new T.Matrix4();
+  const rest = new T.Matrix4();
+  const pivot = new T.Vector3();
+  return {
+    group: result,
+    sway(id: number, angle: number) {
+      const stem = stems.get(id);
+      if (!stem || stem.angle === angle) return;
+      stem.angle = angle;
+      swing.makeRotationZ(angle);
+      swing.setPosition(pivot.copy(stem.at).applyMatrix4(swing).negate().add(stem.at));
+      for (const { mesh, index, rest: straight } of stem.parts) {
+        mesh.setMatrixAt(index, rest.multiplyMatrices(swing, straight));
+        mesh.instanceMatrix.addUpdateRange(index * 16, 16);
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+    },
+  };
 }

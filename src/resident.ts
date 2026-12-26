@@ -1,8 +1,8 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { box, cylinder, forestFloor, matte, oval, piece } from "./forest";
-import { departmentColors, type WorkSlot } from "./commons";
-import { fishingPose, waveSwing, type ResidentPosition } from "./motion";
+import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight, piece } from "./forest";
+import { departmentColors, wateringFlower, type WorkSlot } from "./commons";
+import { fishingPose, wateringPose, waveSwing, type ResidentPosition } from "./motion";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
@@ -15,8 +15,7 @@ const shadowShape = new T.CircleGeometry(1, 14).rotateX(-Math.PI / 2);
 const handleWood = matte(0xb27449);
 const axeIron = matte(0x607478);
 const axeEdge = matte(0xc2d4cc);
-const logBark = matte(0x654735);
-const logEnd = matte(0xdaaa70);
+const heldLog = cylinder.clone().rotateZ(Math.PI / 2);
 const canPaint = matte(0x40899b);
 const water = matte(0x9ed9df);
 const canHandle = new T.TorusGeometry(0.135, 0.028, 5, 9, Math.PI);
@@ -30,12 +29,14 @@ function axe(group: T.Group) {
 }
 
 function armful(group: T.Group) {
+  const pieces: Piece[] = [];
   for (const [y, z, length] of [[-0.02, -0.075, 0.73], [0, 0.10, 0.80], [0.125, 0.019, 0.68]]) {
-    piece(group, cylinder, logBark, [0.096, length, 0.096], [0, y, z]).rotation.z = Math.PI / 2;
+    pieces.push([heldLog, 0x654735, [length, 0.096, 0.096], [0, y, z]]);
     for (const end of [-1, 1]) {
-      piece(group, cylinder, logEnd, [0.085, 0.019, 0.085], [end * length / 2, y, z]).rotation.z = Math.PI / 2;
+      pieces.push([heldLog, 0xdaaa70, [0.019, 0.085, 0.085], [end * length / 2, y, z]]);
     }
   }
+  part(group, "armful", pieces);
 }
 
 function wateringCan(group: T.Group) {
@@ -209,8 +210,17 @@ export function buildResident(slot: WorkSlot) {
   else if (slot.kind === "haul") armful(tool);
   else if (slot.kind === "water") wateringCan(tool);
   const tackle = slot.kind === "fish" ? fishingTackle(root, upper, tool, slot) : undefined;
-  const drops = slot.kind === "water" ? Array.from({ length: 8 }, () =>
-    piece(root, oval, water, [0.029, 0.057, 0.028], [0, 0, 0], false)) : [];
+  const drops = slot.kind === "water" ? new T.InstancedMesh(oval, water, 6) : undefined;
+  const stem = wateringFlower(slot);
+  const stemHeight = patchFlowerHeight(slot.index, stem.stem);
+  const spout = new T.Vector3();
+  const landing = new T.Vector3();
+  const droplet = new T.Matrix4();
+  if (drops) {
+    drops.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    drops.frustumCulled = false;
+    root.add(drops);
+  }
   const direction = new T.Vector3();
   const aim = (arm: T.Group, x: number, y: number, z: number) => {
     direction.set(x, y, z).sub(arm.position);
@@ -220,28 +230,35 @@ export function buildResident(slot: WorkSlot) {
 
   return {
     group, crown, feet,
-    dispose: () => tackle?.dispose(),
+    dispose() {
+      tackle?.dispose();
+      drops?.dispose();
+    },
     pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false) {
-      const { x, y, z, face, action, stride: localStride, carrying, look } = position;
+      const { x, y, z, face, action, stride: localStride, carrying, lift = 0, stoop = 0, seat, look } = position;
       const walking = action === "walk";
       const resting = action === "rest";
       const working = action === "work";
+      const underTree = seat === "tree";
       const stride = walking ? Math.sin(time * 8.7 + offset) * 0.54 : localStride ?? 0;
       const phase = ((time - started) / 1.78 + slot.index * 0.27) % 1;
+      let sway = 0;
 
       contact.position.set(x, forestFloor + (resting ? 0 : y) + 0.035, z);
-      root.position.set(x, forestFloor + y + Math.abs(stride) * 0.088, z);
+      root.position.set(x, forestFloor + y + Math.abs(stride) * 0.088 - stoop * 0.094, z);
       root.rotation.y = face;
-      upper.rotation.set(resting ? 0.07 : 0, 0, 0);
-      head.rotation.x = resting ? -0.08 : 0;
-      if (!waving && look) head.rotation.x = look === "flowers" ? 0.26 : 0.11;
-      head.rotation.y = resting && !steady ? Math.sin(time * 0.75 + offset) * 0.17 : 0;
+      upper.rotation.set(underTree ? -0.13 : resting ? 0.11 : stoop * 0.35, 0, underTree ? 0.07 : 0);
+      head.rotation.set(underTree ? 0.13 : resting ? 0.18 : stoop * 0.18, underTree && !waving ? -0.19 : 0, 0);
+      if (!waving && look) {
+        upper.rotation.x = look === "flowers" ? 0.11 : 0.04;
+        head.rotation.x = look === "flowers" ? 0.29 : look === "creek" ? 0.14 : 0.025;
+      }
       left.scale.y = right.scale.y = 1;
-      left.rotation.set(resting ? -0.48 : stride, 0, -0.11);
-      right.rotation.set(resting ? -0.54 : -stride, 0, 0.11);
+      left.rotation.set(underTree ? -0.36 : resting ? -0.60 : stride, 0, -0.11);
+      right.rotation.set(underTree ? -0.22 : resting ? -0.65 : -stride, 0, 0.11);
       tool.visible = working && !waving && (slot.kind !== "haul" || !!carrying);
       tackle?.pose(tool.visible, time - started, steady);
-      for (const drop of drops) drop.visible = false;
+      if (drops) drops.visible = false;
       if (tool.visible) {
         if (slot.kind === "chop") {
           const lift = steady ? 0.18 : chopLift(phase);
@@ -252,27 +269,44 @@ export function buildResident(slot: WorkSlot) {
           aim(left, tool.position.x - 0.049, tool.position.y, tool.position.z + 0.024);
           aim(right, tool.position.x + 0.056, tool.position.y + 0.066 * lift, tool.position.z);
         } else if (slot.kind === "haul") {
-          tool.position.set(0, 0.22, 0.31);
-          tool.rotation.x = 0;
-          aim(left, -0.24, 0.145, 0.34);
-          aim(right, 0.24, 0.145, 0.34);
+          tool.position.set(0, 0.03 + lift * 0.19, 0.35 - lift * 0.04);
+          tool.rotation.set(0.12 * (1 - lift), 0, stride * 0.06);
+          aim(left, -0.24, tool.position.y - 0.075, tool.position.z + 0.03);
+          aim(right, 0.24, tool.position.y - 0.075, tool.position.z + 0.03);
         } else if (tackle) {
           head.rotation.x = 0.13 - upper.rotation.x * 0.50;
           const { support, hold } = tackle;
           aim(left, support.x, support.y, support.z);
           aim(right, hold.x, hold.y, hold.z);
-        } else {
-          const pour = steady ? 0 : ease(phase * 6 - 0.6) * ease(4.6 - phase * 6);
-          upper.rotation.x = 0.18 * pour;
-          head.rotation.x = 0.19 * pour;
-          tool.position.set(0.16, 0.23 + 0.13 * pour, 0.34 + 0.12 * pour);
-          tool.rotation.x = 0.77 * pour;
+        } else if (drops) {
+          const { pour, flow, sway: bend } = wateringPose(time - started, slot.index, steady);
+          sway = bend;
+          upper.rotation.x = 0.21 * pour;
+          head.rotation.x = 0.23 * pour;
+          tool.position.set(0.16 - pour * 0.08, 0.16 + 0.07 * pour, 0.34 + 0.11 * pour);
+          tool.rotation.x = 0.86 * pour;
           aim(right, tool.position.x, tool.position.y, tool.position.z);
-          for (const [index, drop] of drops.entries()) {
-            const fall = (phase * 6 + index / drops.length) % 1;
-            drop.visible = pour > 0.80;
-            drop.position.set(0.16 + Math.sin(index * 3.1) * fall * 0.12,
-              0.68 - fall * fall * 0.60, 0.86 + fall * 0.57);
+          aim(left, -0.14, tool.position.y - 0.08, tool.position.z + 0.04);
+          if (flow > 0.03) {
+            drops.visible = true;
+            spout.set(0, -0.062, 0.43).applyEuler(tool.rotation).add(tool.position)
+              .applyEuler(upper.rotation).add(upper.position);
+            const dx = stem.x - slot.worker.x;
+            const dz = stem.stemZ - slot.worker.z;
+            landing.set(dx * Math.cos(face) - dz * Math.sin(face), stemHeight,
+              dx * Math.sin(face) + dz * Math.cos(face));
+            for (let index = 0; index < drops.count; index++) {
+              const fall = (time * 3.25 + index / drops.count) % 1;
+              const size = (0.016 + 0.010 * fall) * flow;
+              droplet.makeScale(size, size * (1.45 + fall), size);
+              droplet.setPosition(
+                T.MathUtils.lerp(spout.x, landing.x, fall) + Math.sin(index * 2.4) * fall * 0.10,
+                T.MathUtils.lerp(spout.y, landing.y, fall * fall),
+                T.MathUtils.lerp(spout.z, landing.z, fall),
+              );
+              drops.setMatrixAt(index, droplet);
+            }
+            drops.instanceMatrix.needsUpdate = true;
           }
         }
       }
@@ -284,11 +318,12 @@ export function buildResident(slot: WorkSlot) {
       }
       legs.forEach(({ hip, shin }, index) => {
         const step = index ? stride : -stride;
-        hip.rotation.x = resting ? -Math.PI * 0.5 : step;
-        shin.rotation.x = resting ? Math.PI * 0.5 : Math.max(0, -step) * 0.70;
+        hip.rotation.x = underTree ? -1.69 : resting ? -1.48 : step - stoop * 0.47;
+        shin.rotation.x = underTree ? 1.27 + index * 0.10 : resting ? 1.42 : Math.max(0, -step) * 0.70 + stoop * 0.74;
       });
       feet.position.set(x + (resting ? Math.sin(face) * 0.38 : 0),
         forestFloor + y + (resting ? 0.305 : 0.03), z + (resting ? Math.cos(face) * 0.38 : 0));
+      return sway;
     },
   };
 }

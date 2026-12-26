@@ -7,7 +7,9 @@ import type { SessionState } from "./model";
 
 export type ResidentPosition = {
   x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" | "stand" | "wave";
-  stride?: number; carrying?: boolean; look?: Place["look"];
+  stride?: number; carrying?: boolean; lift?: number; stoop?: number;
+  seat?: "log" | "tree" | "shelter";
+  look?: Place["look"] | "company";
 };
 
 export interface Resident {
@@ -30,6 +32,17 @@ const smooth = (value: number) => {
   const t = Math.min(1, Math.max(0, value));
   return t * t * (3 - 2 * t);
 };
+
+export function wateringPose(elapsed: number, index: number, steady: boolean) {
+  if (steady) return { pour: 0, flow: 0, sway: 0 };
+  const phase = (Math.max(0, elapsed) / 2.8 + index * 0.27) % 1;
+  return {
+    pour: smooth((phase - 0.08) / 0.22) * (1 - smooth((phase - 0.57) / 0.21)),
+    flow: smooth((phase - 0.27) / 0.07) * (1 - smooth((phase - 0.55) / 0.15)),
+    sway: Math.sin((phase - 0.35) * 42) * smooth((phase - 0.35) / 0.12) *
+      (1 - smooth((phase - 0.53) / 0.33)) * -0.17,
+  };
+}
 
 // Raise the tip, follow the cast and let the float settle. After a long wait, lift the
 // catch to hand height and lower the rod again before the next cast.
@@ -54,6 +67,8 @@ export const clearance = 0.95;
 const sampleSeconds = 0.1;
 const gridStep = 0.6;
 const wanderReach = siteLength * 2 + 1;
+// Shared stops branch off the trail, so include their approach and the width of the destination site.
+export const residentReach = wanderReach + siteLength;
 const haulCycle = 6;
 const outingSpeed = 1.4;
 const outingPause = 3.5;
@@ -73,6 +88,8 @@ interface Walker extends Resident {
   next: number;
   recent: string[];
   strolls: number;
+  encountered?: boolean;
+  encounter?: { peer: string; face: number; start: number; end: number };
 }
 
 const same = (a: Step, b: Step) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.z - b.z) < 1e-6;
@@ -173,18 +190,22 @@ function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: n
   const phase = time % haulCycle;
   // After a walk, wait for the next pickup instead of joining in the middle of a haul.
   const waiting = time < Math.ceil(arrival(frames) / haulCycle) * haulCycle;
-  if (slot.kind !== "haul" || steady || state !== "running" || waiting || phase < 0.55) {
+  if (slot.kind !== "haul" || steady || state !== "running" || waiting) {
     return { x, z, face, y: 0, action: "work" };
   }
   const outward = Math.min(1, Math.max(0, (phase - 0.55) / 2.15));
   const returning = Math.min(1, Math.max(0, (phase - 3.3) / 2.15));
   const progress = outward - returning;
   const moving = (outward > 0 && outward < 1) || (returning > 0 && returning < 1);
+  const walkStep = returning > 0 ? returning : outward;
   return {
     x: origin + worker.x + (target.x - worker.x + Math.sign(worker.x) * 0.56) * progress, z, y: 0,
     face: phase > 3.3 && phase < 5.45 ? face - Math.PI : face,
-    action: "work", stride: moving ? Math.sin(time * 8.7) * 0.54 : 0,
-    carrying: phase >= 0.55 && phase < 3.18,
+    action: "work", stride: moving ? Math.sin(time * 8.7) * 0.54 * Math.min(1, 12 * walkStep, 12 * (1 - walkStep)) : 0,
+    carrying: phase >= 0.18 && phase < 3.18,
+    lift: smooth((phase - 0.18) / 0.37) * (1 - smooth((phase - 2.74) / 0.44)),
+    stoop: smooth(phase / 0.20) * (1 - smooth((phase - 0.26) / 0.28)) +
+      smooth((phase - 2.73) / 0.44) * (1 - smooth((phase - 3.18) / 0.25)),
   };
 }
 
@@ -192,7 +213,7 @@ function atPlace({ kind, face, look }: Place, { x, z }: Step, waiting = false): 
   const angle = waiting ? 0 : face;
   if (kind === "tree" || kind === "log" || kind === "shelter") {
     const seat = kind === "tree" ? treeBench : kind === "log" ? logBench : benchSpot;
-    return { x, z, face: angle, y: seat.height - 0.66, action: "rest" };
+    return { x, z, face: angle, y: seat.height - 0.66, action: "rest", seat: kind };
   }
   return { x, z, face: angle, y: kind === "bridge" ? bridgeLift(z) : 0, action: "stand", look: waiting ? undefined : look };
 }
@@ -203,6 +224,7 @@ export class Grove {
   private readonly walkers = new Map<string, Walker>();
   private places: Place[] = [];
   private nextOuting = 18;
+  private nextEncounter = 0;
   private lastVisitor = -1;
   private readonly random: () => number;
 
@@ -224,6 +246,7 @@ export class Grove {
       // A process that ends after its answer leaves the resident resting as before.
       if (resting !== walker.resting || (!resting && (state !== walker.state || waiting !== walker.waiting))) {
         this.leaveWork(walker, time);
+        walker.encounter = undefined;
         walker.goal = resting ? "rest" : "work";
         walker.next = time;
       }
@@ -247,6 +270,7 @@ export class Grove {
       const place = walker.resting ? stillRestPlace(walker.slot) : walker.work;
       if (walker.frames.length > 1 || walker.frames[0].place!.key !== place.key) this.stop(walker, place, time);
       walker.goal = undefined;
+      walker.encounter = undefined;
       walker.next = time + between(1, 7, this.random());
     }
   }
@@ -259,11 +283,38 @@ export class Grove {
           (blocksWay(walker.frames.at(-1)!.place!) || inView(walker.id))) this.stroll(walker, time);
     }
     if (time >= this.nextOuting) this.startOuting(time, inView);
+    if (time >= this.nextEncounter) this.pairNeighbors(time, inView);
+  }
+
+  private pairNeighbors(time: number, inView: (id: string) => boolean) {
+    this.nextEncounter = time + 0.25;
+    const paused: { at: Frame; walker: Walker }[] = [];
+    for (const walker of this.walkers.values()) {
+      const at = walker.frames.at(-1)!;
+      const kind = at.place!.kind;
+      if (!walker.resting || walker.waiting || walker.goal || walker.encountered || at.at > time ||
+          walker.next - time < 1.45 || !inView(walker.id) || (kind !== "side" && kind !== "bank" && kind !== "trail")) continue;
+      const neighbor = paused.findIndex(({ at: there }) => {
+        if (!at.place!.look && !there.place!.look) return false;
+        const gap = Math.hypot(there.x - at.x, there.z - at.z);
+        return gap >= clearance && gap <= 2.9;
+      });
+      if (neighbor < 0) {
+        paused.push({ at, walker });
+        continue;
+      }
+      const [{ walker: peer, at: there }] = paused.splice(neighbor, 1);
+      const end = Math.min(walker.next, peer.next, time + 2.7);
+      const face = Math.atan2(there.x - at.x, there.z - at.z);
+      walker.encounter = { peer: peer.id, face, start: time, end };
+      peer.encounter = { peer: walker.id, face: face + Math.PI, start: time, end };
+      walker.encountered = peer.encountered = true;
+    }
   }
 
   moving(id: string, time: number) {
     const walker = this.walkers.get(id);
-    return !!walker && (walker.goal !== undefined || time < arrival(walker.frames));
+    return !!walker && (walker.goal !== undefined || time < arrival(walker.frames) || time < (walker.encounter?.end ?? 0));
   }
 
   workStarted(id: string) {
@@ -277,7 +328,17 @@ export class Grove {
     const from = frames[leg];
     const to = frames[leg + 1];
     if (!to) {
-      if (from.place!.kind !== "work") return atPlace(from.place!, from, walker.waiting);
+      if (from.place!.kind !== "work") {
+        const position = atPlace(from.place!, from, walker.waiting);
+        const turn = walker.encounter;
+        if (!steady && turn && time < turn.end && this.walkers.get(turn.peer)?.encounter?.peer === id) {
+          const delta = turn.face - position.face;
+          const reach = smooth((time - turn.start) / 0.45) * smooth((turn.end - time) / 0.45);
+          position.face += Math.atan2(Math.sin(delta), Math.cos(delta)) * reach;
+          position.look = "company";
+        }
+        return position;
+      }
       if (!walker.resting) return atWork(walker, time, steady);
       return { x: from.x, z: from.z, y: 0, face: walker.work.face, action: "stand" };
     }
@@ -341,6 +402,7 @@ export class Grove {
       const frames = walk(steps, time, speed, place);
       if (!this.isClear(walker, frames, time)) continue;
       walker.frames = frames;
+      walker.encounter = undefined;
       return true;
     }
     return false;
@@ -373,6 +435,7 @@ export class Grove {
     walker.next = arrival(walker.frames) + between(low, high, this.random());
     walker.strolls = seated ? 0 : walker.strolls + 1;
     walker.recent = [place.key, ...walker.recent].slice(0, 3);
+    walker.encountered = false;
   }
 
   private stroll(walker: Walker, time: number) {
