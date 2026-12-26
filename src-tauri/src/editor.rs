@@ -432,7 +432,7 @@ impl Editor {
             path,
             expected,
             text,
-            (|| {}, || {}, || {}),
+            (|| {}, || {}, |_| {}),
             &mut watch,
         );
         if let Some(mut watch) = watch {
@@ -555,7 +555,13 @@ impl Prepared {
         }
         let id = identity(&file.metadata);
         let fingerprint = fingerprint(&file)?;
-        staged.record(path, baseline.into(), id, fingerprint.clone())?;
+        staged.record(
+            path,
+            baseline.into(),
+            id,
+            fingerprint.clone(),
+            Some(identity(&original.metadata)),
+        )?;
         Ok(Self {
             backup,
             local,
@@ -571,7 +577,7 @@ fn save_inner(
     path: &str,
     expected: &str,
     text: &str,
-    (before_swap, after_swap, before_rollback): (impl FnOnce(), impl FnOnce(), impl FnOnce()),
+    (before_swap, after_swap, before_rollback): (impl FnOnce(), impl FnOnce(), impl FnMut(usize)),
     watch: &mut Option<Watch>,
 ) -> Result<SaveCommit, Fault> {
     validate_text(text)?;
@@ -646,11 +652,13 @@ fn save_inner(
 
     let name_c = CString::new(name).map_err(|_| Code::FileBlocked)?;
     before_swap();
-    local
-        .as_mut()
-        .unwrap_or(&mut backup)
-        .swap(&parent, &name_c)?;
+    let exchanged = local.as_mut().unwrap_or(&mut backup);
+    exchanged.swap(&parent, &name_c)?;
     after_swap();
+    let displaced_original = exchanged
+        .previous_identity()
+        .map_err(|_| exchanged.unverified(&parent, &name_c, &original_path))?
+        == identity(&original.metadata);
     let is_replacement = |file: &Snapshot| {
         identity(&file.metadata) == id
             && fingerprint(file).is_ok_and(|value| value == replacement_fingerprint)
@@ -659,6 +667,18 @@ fn save_inner(
     let still_installed = || {
         current_parent()
             && snapshot(&parent, name, OFlags::RDONLY).is_ok_and(|file| is_replacement(&file))
+    };
+    let rollback = |stage: &mut Stage, before_rollback| {
+        if !still_installed() {
+            return Err(stage.unverified(&parent, &name_c, &original_path));
+        }
+        stage.rollback(
+            (&parent, &name_c, &original_path),
+            id,
+            current_parent,
+            is_replacement,
+            before_rollback,
+        )
     };
     // The installed snapshot was already checked byte for byte before the flush.
     // Recheck its directory entry and change times without reading the file a second time.
@@ -681,7 +701,7 @@ fn save_inner(
                 } else {
                     (id, replacement_fingerprint.clone())
                 };
-                backup.record(&original_path, saved, installed_id, prepared)?;
+                backup.record(&original_path, saved, installed_id, prepared, None)?;
                 backup.keep();
                 Ok(())
             };
@@ -715,7 +735,12 @@ fn save_inner(
         };
         if let Ok(installed) = installed {
             if parent_is_current && is_replacement(&installed) {
-                let error = match archive(&stage, Some(&original_fingerprint), false) {
+                let archived = if displaced_original {
+                    archive(&stage, Some(&original_fingerprint), false)
+                } else {
+                    Err(Code::FileChanged.into())
+                };
+                let error = match archived {
                     Ok(()) => {
                         let saved = SaveCommit::confirm(
                             installed.document.version,
@@ -733,13 +758,7 @@ fn save_inner(
                     }
                     Err(error) => error,
                 };
-                stage.rollback(
-                    &parent,
-                    &name_c,
-                    still_installed,
-                    is_replacement,
-                    before_rollback,
-                )?;
+                rollback(&mut stage, before_rollback)?;
                 if parent.sync_all().is_err()
                     || archive(&stage, Some(&replacement_fingerprint), true).is_err()
                     || !backup.flush_copy()
@@ -751,6 +770,9 @@ fn save_inner(
             }
         }
         // The checkout moved or the installed file was replaced. Preserve what was displaced.
+        if !displaced_original {
+            return Err(stage.unverified(&parent, &name_c, &original_path));
+        }
         if archive(&stage, None, false).is_ok() {
             parent.sync_all().map_err(|_| stage.recovery())?;
             if !backup.flush_copy() {
@@ -763,34 +785,31 @@ fn save_inner(
     }
 
     if let Ok(installed) = snapshot(&parent, name, OFlags::RDONLY) {
-        if !parent_is_current || !is_replacement(&installed) {
-            return Err(backup.recovery());
+        if parent_is_current && is_replacement(&installed) {
+            // A rename may change ctime. Compare inode, mtime, metadata and bytes here.
+            if displaced_original
+                && snapshot(&backup.dir, "previous", OFlags::RDONLY)
+                    .and_then(|displaced| fingerprint(&displaced))
+                    .is_ok_and(|displaced| displaced == original_fingerprint)
+            {
+                let saved = SaveCommit::confirm(
+                    installed.document.version,
+                    &installed.file,
+                    &parent,
+                    Some(&backup.dir),
+                );
+                return if still_verified(&installed.metadata) {
+                    Ok(saved)
+                } else {
+                    Err(backup.recovery())
+                };
+            }
+            rollback(&mut backup, before_rollback)?;
+            return Err(Code::FileChanged.into());
         }
-        // A rename may change ctime. Compare inode, mtime, metadata and bytes here.
-        if snapshot(&backup.dir, "previous", OFlags::RDONLY)
-            .and_then(|displaced| fingerprint(&displaced))
-            .is_ok_and(|displaced| displaced == original_fingerprint)
-        {
-            let saved = SaveCommit::confirm(
-                installed.document.version,
-                &installed.file,
-                &parent,
-                Some(&backup.dir),
-            );
-            return if still_verified(&installed.metadata) {
-                Ok(saved)
-            } else {
-                Err(backup.recovery())
-            };
-        }
-        backup.rollback(
-            &parent,
-            &name_c,
-            still_installed,
-            is_replacement,
-            before_rollback,
-        )?;
-        return Err(Code::FileChanged.into());
+    }
+    if !displaced_original {
+        return Err(backup.unverified(&parent, &name_c, &original_path));
     }
     Err(backup.recovery())
 }
@@ -829,7 +848,7 @@ mod tests {
             path,
             expected,
             text,
-            (before_swap, after_swap, || {}),
+            (before_swap, after_swap, |_| {}),
             &mut None,
         )
         .map(|saved| saved.version)
@@ -1147,7 +1166,11 @@ mod tests {
             (
                 || {},
                 || (&late).write_all(b"later").unwrap(),
-                || fs::rename(checkout.0.join("external.txt"), &target).unwrap(),
+                |attempt| {
+                    if attempt == 0 {
+                        fs::rename(checkout.0.join("external.txt"), &target).unwrap();
+                    }
+                },
             ),
             &mut None,
         )
@@ -1155,6 +1178,109 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "latest");
         assert_eq!(fault.code, Code::SaveOverlapped);
         assert_eq!(fs::read_to_string(fault.value.unwrap()).unwrap(), "later");
+    }
+
+    fn race_rollback(checkout: &Fixture, data: &Fixture, writes: &[&str]) -> Fault {
+        checkout.put("file.txt", "first");
+        let target = checkout.0.join("file.txt");
+        let root = Root::fixture(&checkout.0);
+        let initial = read(root, "file.txt").unwrap();
+        let late = fs::OpenOptions::new().write(true).open(&target).unwrap();
+        super::save_inner(
+            &data.0,
+            root,
+            "file.txt",
+            &initial.version,
+            "draft",
+            (
+                || {},
+                || (&late).write_all(b"later").unwrap(),
+                |attempt| {
+                    if let Some(text) = writes.get(attempt) {
+                        checkout.put("external.txt", text);
+                        fs::rename(checkout.0.join("external.txt"), &target).unwrap();
+                    }
+                },
+            ),
+            &mut None,
+        )
+        .unwrap_err()
+    }
+
+    #[test]
+    fn restores_the_third_external_save_that_raced_compensation() {
+        let checkout = Fixture::new();
+        let data = Fixture::new();
+        let error = race_rollback(&checkout, &data, &["second", "third"]);
+        assert_eq!(
+            fs::read_to_string(checkout.0.join("file.txt")).unwrap(),
+            "third"
+        );
+        assert_eq!(error.code, Code::SaveOverlapped);
+        assert_eq!(fs::read_to_string(error.value.unwrap()).unwrap(), "second");
+    }
+
+    #[test]
+    fn restores_an_in_place_write_that_raced_compensation() {
+        let checkout = Fixture::new();
+        let data = Fixture::new();
+        checkout.put("file.txt", "first");
+        let target = checkout.0.join("file.txt");
+        let root = Root::fixture(&checkout.0);
+        let initial = read(root, "file.txt").unwrap();
+        let late = fs::OpenOptions::new().write(true).open(&target).unwrap();
+        let fault = super::save_inner(
+            &data.0,
+            root,
+            "file.txt",
+            &initial.version,
+            "draft",
+            (
+                || {},
+                || (&late).write_all(b"later").unwrap(),
+                |attempt| match attempt {
+                    0 => {
+                        checkout.put("external.txt", "second");
+                        fs::rename(checkout.0.join("external.txt"), &target).unwrap();
+                    }
+                    1 => fs::write(&target, "latest in place").unwrap(),
+                    _ => (),
+                },
+            ),
+            &mut None,
+        )
+        .unwrap_err();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "latest in place");
+        assert_eq!(fault.code, Code::SaveOverlapped);
+        assert_eq!(fs::read_to_string(fault.value.unwrap()).unwrap(), "second");
+    }
+
+    #[test]
+    fn reports_both_paths_when_the_last_rollback_exchange_races() {
+        let checkout = Fixture::new();
+        let data = Fixture::new();
+        let target = checkout.0.join("file.txt");
+        let error = race_rollback(&checkout, &data, &["second", "third", "fourth"]);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "third");
+        let fault = serde_json::to_value(error).unwrap();
+        assert_eq!(fault["code"], "saveRecoveryUnverified");
+        assert_eq!(fault["detail"], target.to_str().unwrap());
+        let previous = fault["value"].as_str().unwrap();
+        let root = directory(Root::fixture(&checkout.0), "").unwrap();
+        let store = Store::for_save(&Store::location(&data.0, false), &root).unwrap();
+        let after_normal_retention = std::time::SystemTime::now() + Duration::from_secs(8 * 86400);
+        store.sweep(after_normal_retention, false).unwrap();
+        assert_eq!(fs::read_to_string(previous).unwrap(), "fourth");
+        // The record still identifies an unrelated inode if publishing the
+        // unverified marker failed.
+        let stage = Path::new(previous).parent().unwrap();
+        fs::rename(
+            stage.join("record-unverified.json"),
+            stage.join("record.json"),
+        )
+        .unwrap();
+        store.sweep(after_normal_retention, false).unwrap();
+        assert_eq!(fs::read_to_string(previous).unwrap(), "fourth");
     }
 
     #[test]
@@ -1261,7 +1387,7 @@ mod tests {
             (
                 || fs::write(&source, "external edit before exchange").unwrap(),
                 || replacement = Some(fs::OpenOptions::new().write(true).open(&source).unwrap()),
-                || {},
+                |_| {},
             ),
             &mut watch,
         )

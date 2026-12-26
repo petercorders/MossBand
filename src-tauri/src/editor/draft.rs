@@ -10,6 +10,7 @@ use rustix::fs::{self, AtFlags, Dir, FlockOperation, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs::File,
     io::{Read, Write},
     os::unix::fs::MetadataExt,
@@ -237,7 +238,13 @@ struct Active {
 struct State {
     ticket: u64,
     active: Option<Active>,
-    closing: Option<Stamp>,
+    closing: Option<Closing>,
+}
+
+struct Closing {
+    stamp: Stamp,
+    id: String,
+    added: bool,
 }
 
 #[derive(Default)]
@@ -441,43 +448,33 @@ impl Drafts {
 
     fn schedule_close(&self, data: &Path, stamp: Stamp) -> Result<(), Fault> {
         let mut state = self.state()?;
-        if !state.active.as_ref().is_some_and(|active| {
-            active.ticket == stamp.ticket && active.sequence <= stamp.sequence
-        }) {
+        let Some(active) = state
+            .active
+            .as_ref()
+            .filter(|active| active.ticket == stamp.ticket && active.sequence <= stamp.sequence)
+        else {
             return Err(Code::DraftChanged.into());
+        };
+        let id = active.target.id();
+        if let Some(closing) = state.closing.as_mut() {
+            closing.stamp = stamp;
+            return Ok(());
         }
-        let base = close_directory(data)?;
-        let file = File::from(
-            fs::openat(
-                &base,
-                CLOSE_PENDING,
-                OFlags::WRONLY
-                    | OFlags::CREATE
-                    | OFlags::NOFOLLOW
-                    | OFlags::NONBLOCK
-                    | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .map_err(disk_fault)?,
-        );
-        if !file.metadata().map_err(disk_fault)?.is_file() {
-            return Err(Code::DraftUnavailable.into());
-        }
-        file.sync_all()
-            .and_then(|_| base.sync_all())
-            .map_err(disk_fault)?;
-        state.closing = Some(stamp);
+        let mut pending = ClosePending::read(data)?;
+        let added = pending.ids.insert(id.clone());
+        pending.write(data)?;
+        state.closing = Some(Closing { stamp, id, added });
         Ok(())
     }
 
     pub fn window_closed(&self, data: &Path) {
         if let Ok(mut state) = self.state() {
-            if let Some(stamp) = state.closing.take() {
+            if let Some(Closing { stamp, id, .. }) = state.closing.take() {
                 let current = state.active.as_ref().is_some_and(|active| {
                     active.ticket == stamp.ticket && active.sequence <= stamp.sequence
                 });
                 if current && state.discard(data, stamp).is_ok() {
-                    let _ = clear_close(data);
+                    let _ = ClosePending::remove(data, &id);
                 }
             }
             state.active = None;
@@ -486,8 +483,11 @@ impl Drafts {
 
     pub fn cancel_close(&self, data: &Path) -> Result<(), Fault> {
         let mut state = self.state()?;
-        if state.closing.take().is_some() {
-            clear_close(data)?;
+        if let Some(closing) = &state.closing {
+            if closing.added {
+                ClosePending::remove(data, &closing.id)?;
+            }
+            state.closing = None;
         }
         Ok(())
     }
@@ -518,9 +518,16 @@ impl Drafts {
             ..Offers::default()
         };
         let Some(store) = Store::open(data, false, None)? else {
+            if offers.discard_incomplete {
+                offers.discard_incomplete = clear_close(data).is_err();
+            }
             return Ok(offers);
         };
-        for id in store.ids()? {
+        let ids = store.ids()?;
+        if offers.discard_incomplete {
+            offers.discard_incomplete = ClosePending::prune(data, &ids, &store).unwrap_or(true);
+        }
+        for id in ids {
             match store.read(&id) {
                 Ok(Some(record)) => {
                     if !hide_open
@@ -564,7 +571,13 @@ impl Drafts {
         {
             active.claimed = None;
         }
-        store.sync()
+        store.sync()?;
+        if state.closing.is_none() && data.join(CLOSE_PENDING).exists() {
+            if let Ok(ids) = store.ids() {
+                let _ = ClosePending::prune(data, &ids, &store);
+            }
+        }
+        Ok(())
     }
 
     pub fn resume(
@@ -651,6 +664,88 @@ impl State {
 
 fn close_directory(data: &Path) -> Result<File, Fault> {
     super::open_directory(&data.canonicalize().map_err(disk_fault)?).map_err(unavailable)
+}
+
+#[derive(Default)]
+struct ClosePending {
+    ids: BTreeSet<String>,
+    // Older versions used an empty marker without identifying the draft.
+    legacy: bool,
+}
+
+impl ClosePending {
+    fn read(data: &Path) -> Result<Self, Fault> {
+        let dir = close_directory(data)?;
+        let file = match fs::openat(
+            &dir,
+            CLOSE_PENDING,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(file) => private_file(File::from(file))?,
+            Err(rustix::io::Errno::NOENT) => return Ok(Self::default()),
+            Err(error) => return Err(disk_fault(error)),
+        };
+        let max = (COUNT_LIMIT + 1) * 65;
+        let mut text = String::new();
+        file.take(max as u64 + 1)
+            .read_to_string(&mut text)
+            .map_err(disk_fault)?;
+        if text.len() > max || text.lines().any(|line| line != "?" && !is_id(line)) {
+            return Err(Code::DraftUnavailable.into());
+        }
+        Ok(Self {
+            legacy: text.is_empty() || text.lines().any(|line| line == "?"),
+            ids: text
+                .lines()
+                .filter(|line| is_id(line))
+                .map(str::to_owned)
+                .collect(),
+        })
+    }
+
+    fn unresolved(&self) -> bool {
+        self.legacy || !self.ids.is_empty()
+    }
+
+    fn write(&self, data: &Path) -> Result<(), Fault> {
+        if !self.unresolved() {
+            return clear_close(data);
+        }
+        let dir = close_directory(data)?;
+        let mut pending = tempfile::NamedTempFile::new_in(data).map_err(disk_fault)?;
+        if self.legacy {
+            writeln!(pending, "?").map_err(disk_fault)?;
+        }
+        for id in &self.ids {
+            writeln!(pending, "{id}").map_err(disk_fault)?;
+        }
+        pending.as_file().sync_all().map_err(disk_fault)?;
+        pending
+            .persist(data.join(CLOSE_PENDING))
+            .map_err(|error| disk_fault(error.error))?;
+        dir.sync_all().map_err(disk_fault)
+    }
+
+    fn remove(data: &Path, id: &str) -> Result<(), Fault> {
+        let mut pending = Self::read(data)?;
+        if pending.ids.remove(id) {
+            pending.write(data)?;
+        }
+        Ok(())
+    }
+
+    fn prune(data: &Path, ids: &[String], store: &Store) -> Result<bool, Fault> {
+        let mut pending = Self::read(data)?;
+        let before = (pending.legacy, pending.ids.len());
+        pending.legacy &= !ids.is_empty();
+        pending.ids.retain(|id| ids.contains(id));
+        if before != (pending.legacy, pending.ids.len()) {
+            store.sync()?;
+            pending.write(data)?;
+        }
+        Ok(pending.unresolved())
+    }
 }
 
 fn clear_close(data: &Path) -> Result<(), Fault> {

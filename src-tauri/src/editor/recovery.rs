@@ -22,6 +22,7 @@ use std::{
 const FOLDER: &str = "editor-recovery";
 const PREVIOUS: &str = "previous";
 const RECORD: &str = "record.json";
+const UNVERIFIED_RECORD: &str = "record-unverified.json";
 const COUNT_LIMIT: usize = 16;
 const BYTE_LIMIT: u64 = 16 * 1024 * 1024;
 const AGE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -70,6 +71,9 @@ struct Record {
     fingerprint: String,
     replacement: (u64, u64),
     prepared: String,
+    /// Exchange stages start with the replacement and normally end with this inode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_identity: Option<(u64, u64)>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -203,7 +207,7 @@ impl Store {
         if read_json::<Location>(&self.dir, name.as_str())?.is_some() {
             return Ok(());
         }
-        let pending = Stage::create(&self.dir, "location-pending-", None)?;
+        let pending = Stage::create(self, "location-pending-", false)?;
         let mut file = File::from(fs::openat(
             &pending.dir,
             "pending",
@@ -322,7 +326,7 @@ impl Store {
     }
 
     pub fn stage(&self) -> Result<Stage, Fault> {
-        Stage::create(&self.dir, "save-", Some(self.path.clone()))
+        Stage::create(self, "save-", true)
     }
 
     pub fn sweep(&self, now: SystemTime, report: bool) -> Result<Vec<Recovery>, Fault> {
@@ -480,7 +484,13 @@ fn damaged_id(dir: &File, stat: &fs::Stat) -> Result<String, Fault> {
 
 fn remove(parent: &File, name: &CStr, dir: &File) -> Result<(), Fault> {
     // Only remove entries this app creates, even in a malformed history folder.
-    for entry in [PREVIOUS, RECORD, "pending", "record-pending"] {
+    for entry in [
+        PREVIOUS,
+        RECORD,
+        UNVERIFIED_RECORD,
+        "pending",
+        "record-pending",
+    ] {
         match fs::unlinkat(dir, entry, AtFlags::empty()) {
             Ok(()) | Err(rustix::io::Errno::NOENT) => (),
             Err(error) => return Err(error.into()),
@@ -527,7 +537,29 @@ pub(super) fn inside(dir: &File, root: (u64, u64)) -> Result<bool, Fault> {
 }
 
 fn read_record(dir: &File) -> Result<Option<Record>, Fault> {
-    read_json(dir, RECORD)
+    let record: Option<Record> = read_json(dir, RECORD)?;
+    if let Some(record) = &record {
+        if let Some(original) = record.original_identity {
+            match entry_identity(dir, c"previous") {
+                Ok(previous) if previous != original && previous != record.replacement => {
+                    // Preserve an outside writer's inode even if marking the exchange
+                    // unverified on disk failed before the app could report its paths.
+                    return Err(Code::RecoveryUnavailable.into());
+                }
+                Ok(_) | Err(rustix::io::Errno::NOENT) => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    if record.is_none()
+        && !matches!(
+            fs::statat(dir, UNVERIFIED_RECORD, AtFlags::SYMLINK_NOFOLLOW),
+            Err(rustix::io::Errno::NOENT)
+        )
+    {
+        return Err(Code::RecoveryUnavailable.into());
+    }
+    Ok(record)
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(dir: &File, name: &str) -> Result<Option<T>, Fault> {
@@ -554,16 +586,17 @@ fn read_json<T: serde::de::DeserializeOwned>(dir: &File, name: &str) -> Result<O
 
 pub(super) struct Stage {
     parent: File,
-    history: Option<PathBuf>,
+    parent_path: PathBuf,
+    history: bool,
     name: std::ffi::CString,
     pub dir: File,
     keep: bool,
 }
 
 impl Stage {
-    fn create(parent: &File, prefix: &str, history: Option<PathBuf>) -> Result<Self, Fault> {
+    fn create(store: &Store, prefix: &str, history: bool) -> Result<Self, Fault> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let parent = parent.try_clone()?;
+        let parent = store.dir.try_clone()?;
         for _ in 0..64 {
             let name = std::ffi::CString::new(format!(
                 "{prefix}{}-{:020}",
@@ -581,7 +614,7 @@ impl Stage {
                 .map_err(Fault::from)
                 .and_then(check_private)
                 .and_then(|dir| {
-                    if history.is_some() {
+                    if history {
                         fs::flock(&dir, FlockOperation::LockExclusive)?;
                     }
                     Ok(dir)
@@ -589,6 +622,7 @@ impl Stage {
             return match dir {
                 Ok(dir) => Ok(Self {
                     parent,
+                    parent_path: store.path.clone(),
                     history,
                     name,
                     dir,
@@ -609,12 +643,14 @@ impl Stage {
         fingerprint: String,
         replacement: (u64, u64),
         prepared: String,
+        original_identity: Option<(u64, u64)>,
     ) -> Result<(), Fault> {
         let record = Record {
             original: original.into(),
             fingerprint,
             replacement,
             prepared,
+            original_identity,
         };
         let bytes = serde_json::to_vec(&record)
             .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
@@ -665,53 +701,124 @@ impl Stage {
         Ok(())
     }
 
+    pub fn previous_identity(&self) -> rustix::io::Result<(u64, u64)> {
+        entry_identity(&self.dir, c"previous")
+    }
+
     pub fn rollback(
         &mut self,
-        parent: &File,
-        name: &CStr,
-        still_installed: impl FnOnce() -> bool,
-        is_replacement: impl FnOnce(&Snapshot) -> bool,
-        before_swap: impl FnOnce(),
+        (parent, name, original): (&File, &CStr, &Path),
+        mut expected: (u64, u64),
+        current_parent: impl Fn() -> bool,
+        is_replacement: impl Fn(&Snapshot) -> bool,
+        mut before_swap: impl FnMut(usize),
     ) -> Result<(), Fault> {
-        let restored = fs::statat(&self.dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|_| self.recovery())?;
-        if !still_installed() {
-            return Err(self.recovery());
+        let mut expected_stamp = None;
+        // Allow two corrections after the rollback. Every exchange can race a
+        // rename, so verify the displaced inode even on the last attempt.
+        for attempt in 0..3 {
+            let Ok(incoming) = entry_stamp(&self.dir, c"previous") else {
+                break;
+            };
+            let Ok(live) = entry_stamp(parent, name) else {
+                break;
+            };
+            if !current_parent()
+                || live.0 != expected
+                || expected_stamp.is_some_and(|stamp| stamp != live)
+            {
+                break;
+            }
+            before_swap(attempt);
+            if self.swap(parent, name).is_err() {
+                break;
+            }
+            let Ok(displaced) = entry_stamp(&self.dir, c"previous") else {
+                break;
+            };
+            if !current_parent() || entry_stamp(parent, name).ok() != Some(incoming) {
+                break;
+            }
+            if displaced == live {
+                if attempt > 0 {
+                    if parent.sync_all().is_ok()
+                        && self.dir.sync_all().is_ok()
+                        && current_parent()
+                        && entry_stamp(parent, name).ok() == Some(incoming)
+                    {
+                        return Err(self.recovery());
+                    }
+                    break;
+                }
+                if snapshot(&self.dir, PREVIOUS, OFlags::RDONLY)
+                    .is_ok_and(|file| is_replacement(&file))
+                {
+                    return Ok(());
+                }
+            }
+            expected = incoming.0;
+            expected_stamp = Some(incoming);
         }
-        before_swap();
-        self.swap(parent, name).map_err(|_| self.recovery())?;
-        if snapshot(&self.dir, PREVIOUS, OFlags::RDONLY).is_ok_and(|file| is_replacement(&file)) {
-            return Ok(());
-        }
+        Err(self.unverified(parent, name, original))
+    }
 
-        // The path changed between the check and the exchange. Return the
-        // outside writer's file if we can still recognize what we restored.
-        if fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-            .is_ok_and(|live| (restored.st_dev, restored.st_ino) == (live.st_dev, live.st_ino))
-        {
-            let _ = self.swap(parent, name);
-            let _ = parent.sync_all();
-        }
-        Err(self.recovery())
+    pub fn unverified(&self, parent: &File, name: &CStr, original: &Path) -> Fault {
+        // Keep ambiguous contents out of the normal history pruning limits.
+        let _ = fs::renameat(&self.dir, RECORD, &self.dir, UNVERIFIED_RECORD);
+        let _ = self.dir.sync_all();
+        let _ = parent.sync_all();
+        let working = directory_path(parent)
+            .map(|path| path.join(OsStr::from_bytes(name.to_bytes())))
+            .unwrap_or_else(|| original.to_owned());
+        let previous = directory_path(&self.dir)
+            .unwrap_or_else(|| {
+                self.parent_path
+                    .join(OsStr::from_bytes(self.name.to_bytes()))
+            })
+            .join(PREVIOUS);
+        let mut fault = Fault::said(Code::SaveRecoveryUnverified, working.display());
+        fault.value = Some(previous.display().to_string());
+        fault
     }
 
     pub fn recovery(&self) -> Fault {
         match fs::statat(&self.dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if self.history.is_some() && payload_bytes(&stat) > BYTE_LIMIT => {
+            Ok(stat) if self.history && payload_bytes(&stat) > BYTE_LIMIT => {
                 return Code::RecoveryTooLarge.into();
             }
             Ok(_) => (),
             Err(_) => return Code::SaveUnknown.into(),
         }
-        let mut path = [0; libc::PATH_MAX as usize];
-        if unsafe { libc::fcntl(self.dir.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } == 0 {
-            let path = unsafe { CStr::from_ptr(path.as_ptr()) }.to_bytes();
-            let path = Path::new(OsStr::from_bytes(path)).join(PREVIOUS);
-            Fault::with(Code::SaveOverlapped, path.display())
-        } else {
-            Fault::from(Code::SaveUnknown)
-        }
+        directory_path(&self.dir).map_or_else(
+            || Code::SaveUnknown.into(),
+            |path| Fault::with(Code::SaveOverlapped, path.join(PREVIOUS).display()),
+        )
     }
+}
+
+fn entry_identity(dir: &File, name: &CStr) -> rustix::io::Result<(u64, u64)> {
+    let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok((stat.st_dev as u64, stat.st_ino))
+}
+
+type EntryStamp = ((u64, u64), (i64, i64), i64);
+
+fn entry_stamp(dir: &File, name: &CStr) -> rustix::io::Result<EntryStamp> {
+    let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    // RENAME_SWAP can change ctime. A write to the inode also changes mtime or size.
+    Ok((
+        (stat.st_dev as u64, stat.st_ino),
+        (stat.st_mtime, stat.st_mtime_nsec),
+        stat.st_size,
+    ))
+}
+
+fn directory_path(dir: &File) -> Option<PathBuf> {
+    let mut path = [0; libc::PATH_MAX as usize];
+    (unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } == 0).then(|| {
+        let path = unsafe { CStr::from_ptr(path.as_ptr()) }.to_bytes();
+        PathBuf::from(OsStr::from_bytes(path))
+    })
 }
 
 impl Drop for Stage {
@@ -719,10 +826,14 @@ impl Drop for Stage {
         if !self.keep {
             let _ = self.discard();
         }
-        if let Some(path) = self.history.take() {
+        if self.history {
             let _ = fs::flock(&self.dir, FlockOperation::Unlock);
             if let Ok(dir) = self.parent.try_clone() {
-                let _ = Store { path, dir }.sweep(SystemTime::now(), false);
+                let _ = Store {
+                    path: self.parent_path.clone(),
+                    dir,
+                }
+                .sweep(SystemTime::now(), false);
             }
         }
     }
