@@ -8,14 +8,13 @@ Node.js, Rust 및 macOS Command Line Tools가 필요합니다.
 
 ```sh
 npm ci
-cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
 npm run tauri dev
-npm run tauri build -- --bundles app
+npm run tauri build -- --bundles app --no-sign
 ```
 
 빌드 결과는 `src-tauri/target/release/bundle/macos/Mossband.app`에 있습니다.
 
-두 잠금 파일이나 포함 자산이 바뀌면 의존성을 설치한 뒤 `node scripts/notices.mjs`를 실행합니다. 새 고지 색인은 `scripts/notices-index.json`에 기록되며, 확인하지 못한 전문과 자산은 생성할 때 목록으로 나옵니다. 앱에 들어갈 전문은 빌드할 때 설치된 패키지에서 읽습니다. `node scripts/notices.mjs --check`로 전문까지 대조할 수 있습니다.
+두 잠금 파일이나 포함 자산이 바뀌면 `npm ci` 뒤 `node scripts/notices.mjs`를 실행합니다. 고지 준비는 Cargo 캐시에 필요한 패키지가 없을 때만 잠금 파일에 맞춰 내려받습니다. 앱에 들어갈 전문은 설치된 패키지와 해당 버전의 공식 저장소에서 확인한 원문에서 가져옵니다. 원문의 주소와 해시는 `scripts/notice-sources/index.json`에, 확인하지 못한 전문은 `scripts/notices-index.json`에 기록됩니다. `node scripts/notices.mjs --check`로 다시 대조할 수 있습니다.
 
 ```sh
 npm run typecheck

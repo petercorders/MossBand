@@ -137,8 +137,7 @@ Codex가 응답을 마치면 주민은 일터 앞이나 나무 아래 통나무 
 git clone https://github.com/petercorders/MossBand.git
 cd MossBand
 npm ci
-cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
-npm run tauri build -- --bundles app
+npm run tauri build -- --bundles app --no-sign
 open src-tauri/target/release/bundle/macos/Mossband.app
 ```
 
@@ -189,7 +188,6 @@ open src-tauri/target/release/bundle/macos/Mossband.app
 
 ```sh
 npm ci
-cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
 npm run tauri dev
 ```
 

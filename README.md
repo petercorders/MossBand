@@ -137,8 +137,7 @@ You need:
 git clone https://github.com/petercorders/MossBand.git
 cd MossBand
 npm ci
-cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
-npm run tauri build -- --bundles app
+npm run tauri build -- --bundles app --no-sign
 open src-tauri/target/release/bundle/macos/Mossband.app
 ```
 
@@ -187,7 +186,6 @@ Open **About** (ⓘ) to see what Mossband stores on this Mac and read the open-s
 
 ```sh
 npm ci
-cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
 npm run tauri dev
 ```
 

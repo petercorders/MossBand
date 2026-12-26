@@ -1,7 +1,7 @@
-// node scripts/notices.mjs after npm ci and cargo fetch --locked --manifest-path src-tauri/Cargo.toml.
-// Only package files from the locked releases are used as evidence. Run with --check to compare a
-// fresh generation to the checked-in index, or --check-inputs to check freshness without caches.
-import { execFileSync } from "node:child_process";
+// node scripts/notices.mjs after npm ci.
+// Run with --check to compare a fresh generation to the checked-in index,
+// or --check-inputs to check freshness without caches.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(import.meta.dirname, "..");
 const output = "src/third-party-notices.json";
 const index = "scripts/notices-index.json";
+const sourceFolder = "scripts/notice-sources";
+const sourceIndex = sourceFolder + "/index.json";
 const targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 const read = (file) => fs.readFileSync(path.join(root, file));
 const json = (file) => JSON.parse(read(file));
@@ -30,11 +32,37 @@ function assets() {
 }
 
 export function noticeInputs() {
+  const originals = json(sourceIndex).flatMap(({ evidence }) => evidence.flatMap(({ file }) =>
+    file ? [sourceFolder + "/" + file] : []));
   const files = [
     "package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
-    "src-tauri/tauri.conf.json", "vite.config.ts", "scripts/notices.mjs", ...assets(),
+    "src-tauri/tauri.conf.json", "vite.config.ts", "scripts/notices.mjs",
+    sourceIndex, ...new Set(originals), ...assets(),
   ];
   return Object.fromEntries(files.sort().map((file) => [file, digest(read(file))]));
+}
+
+function upstreamEvidence() {
+  const checked = new Map();
+  for (const { revision, packages, evidence } of json(sourceIndex)) {
+    const originals = evidence.flatMap(({ file, sha256 }) => {
+      if (!file) return [];
+      const bytes = read(sourceFolder + "/" + file);
+      if (digest(bytes) !== sha256) throw new Error("Upstream notice differs from the pinned source: " + file);
+      return [{ name: file, full: bytes.toString("utf8") }];
+    });
+    for (const { name, version } of packages) checked.set(name + "@" + version, { revision, originals });
+  }
+  return checked;
+}
+
+function upstreamDocuments(pkg, checked) {
+  if (pkg.kind !== "cargo") return [];
+  const source = checked.get(pkg.name + "@" + pkg.version);
+  if (!source?.originals.length) return [];
+  const vcs = JSON.parse(fs.readFileSync(path.join(pkg.directory, ".cargo_vcs_info.json"), "utf8"));
+  if (vcs.git?.sha1 !== source.revision) throw new Error("Upstream notice is for another release of " + pkg.name);
+  return source.originals;
 }
 
 function npmPackages() {
@@ -51,13 +79,34 @@ function npmPackages() {
     });
 }
 
+const manifest = ["--locked", "--manifest-path", "src-tauri/Cargo.toml"];
+const cargoOptions = { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 };
+
+function cargoMetadata(target) {
+  const args = [
+    "metadata", "--offline", ...manifest, "--format-version", "1", "--filter-platform", target,
+  ];
+  let result = spawnSync("cargo", args, cargoOptions);
+  if (result.status !== 0 &&
+      /no matching package named|attempting to make an HTTP request, but --offline was specified|can't checkout.+offline mode/s.test(result.stderr ?? "")) {
+    const download = spawnSync("cargo", [
+      "fetch", ...manifest, ...targets.flatMap((platform) => ["--target", platform]),
+    ], cargoOptions);
+    if (download.status !== 0) {
+      console.error("Cargo could not download the locked packages for the open-source notices, so check your network connection and run the build again.");
+      process.exit(1);
+    }
+    result = spawnSync("cargo", args, cargoOptions);
+  }
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(result.stderr.trim());
+  return JSON.parse(result.stdout);
+}
+
 function cargoPackages() {
   const packages = new Map();
   for (const target of targets) {
-    const { packages: available, resolve } = JSON.parse(execFileSync("cargo", [
-      "metadata", "--offline", "--locked", "--format-version", "1",
-      "--manifest-path", "src-tauri/Cargo.toml", "--filter-platform", target,
-    ], { cwd: root, maxBuffer: 16 * 1024 * 1024 }));
+    const { packages: available, resolve } = cargoMetadata(target);
     // The runtime dependency closure of each macOS target. Build-only and test dependencies
     // of Mossband are outside it. Normal edges include proc macros and can conservatively
     // include crates dropped by the linker.
@@ -131,6 +180,7 @@ function missingTexts(license, docs) {
 
 function generate() {
   const texts = {};
+  const checked = upstreamEvidence();
   const entries = [...npmPackages(), ...cargoPackages()]
     .sort((a, b) => {
       const key = ({ kind, name, version }) => [kind, name, version].join("/");
@@ -139,7 +189,7 @@ function generate() {
     .map((pkg) => {
       const { kind, name, version } = pkg;
       const license = typeof pkg.license === "string" ? pkg.license : null;
-      const docs = documents(pkg);
+      const docs = [...documents(pkg), ...upstreamDocuments(pkg, checked)];
       const missing = missingTexts(license, docs);
       return { kind, name, version, license, missing, documents: docs.map(({ name, full }) => {
         const id = digest(full);
