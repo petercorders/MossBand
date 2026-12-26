@@ -6,7 +6,7 @@ import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, 
 import { invoke } from "@tauri-apps/api/core";
 import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
-import { errorText, isFault, type Room, type Said } from "./model";
+import { errorText, isFault, type Recovery, type Room, type Said } from "./model";
 import { t } from "./text";
 import "./editor.css";
 
@@ -58,6 +58,8 @@ const editorMarkup = `
   </div>
   <footer class="editor-footer">
     <p id="editor-status" role="status"></p>
+    <p id="editor-recovery-note" role="status" hidden></p>
+    <button id="editor-recovery" type="button" data-t="editorRecovery" hidden></button>
     <button id="editor-check" type="button" data-t="editorCheck"></button>
   </footer>
   <div class="visually-hidden" role="log" data-t-label="news"></div>`;
@@ -107,6 +109,13 @@ export class WorktreeEditor {
       <textarea id="editor-copy-text" data-t-label="editorCopyText" readonly autofocus></textarea>
       <div class="editor-actions"><button data-t="close"></button></div>
     </form>`);
+  private readonly recoveryDialog = dialog("editor-prompt", "editor-recovery-title", `
+    <form method="dialog">
+      <h2 id="editor-recovery-title" data-t="editorRecovery"></h2>
+      <p data-t="editorRecoveryHelp"></p>
+      <textarea data-t-label="editorRecoveryPaths" readonly autofocus></textarea>
+      <div class="editor-actions"><button data-t="close"></button></div>
+    </form>`);
   private readonly filter = this.get<HTMLInputElement>("editor-filter");
   private readonly saveButton = this.get<HTMLButtonElement>("editor-save");
   private readonly status = this.get("editor-status");
@@ -134,6 +143,7 @@ export class WorktreeEditor {
   private saving = false;
   private reported = false;
   private checkTimer?: number;
+  private recoveries: Recovery[] = [];
 
   constructor(private readonly restoreFocus: (room: Room) => void) {
     onLanguage(() => this.relabel());
@@ -162,6 +172,10 @@ export class WorktreeEditor {
       if (this.buffer) void this.selectFile(this.buffer.path, true);
     });
     this.copy.addEventListener("click", () => this.copyBuffer());
+    this.get("editor-recovery").addEventListener("click", () => {
+      this.renderRecoveries();
+      openModal(this.recoveryDialog);
+    });
     this.copyDialog.addEventListener("close", () => {
       this.copyDialog.querySelector("textarea")!.value = "";
     });
@@ -174,10 +188,33 @@ export class WorktreeEditor {
     this.get("editor-title").textContent = room.name;
     openModal(this.dialog);
     this.render();
+    this.renderRecoveries();
     void this.browse("");
     this.checkTimer = window.setInterval(() => {
       if (!document.hidden && document.hasFocus()) void this.inspectDisk();
     }, 6000);
+  }
+
+  showRecoveries(recoveries: Recovery[]) {
+    this.recoveries = recoveries;
+    if (this.room) this.renderRecoveries();
+  }
+
+  private renderRecoveries() {
+    const note = this.get("editor-recovery-note");
+    const changed = this.recoveries.filter((record) => record.changed).length;
+    const message = changed ? t.editorRecoveryChanged(changed) : "";
+    if (note.textContent !== message) note.textContent = message;
+    note.hidden = !changed;
+    const button = this.get("editor-recovery");
+    if (!this.recoveries.length && document.activeElement === button) this.get("editor-close").focus();
+    button.hidden = !this.recoveries.length;
+    const text = this.recoveryDialog.querySelector("textarea")!;
+    const paths = this.recoveries.map(({ original, path, changed, interrupted }) => {
+      const kind = interrupted ? t.editorRecoveryInterrupted : changed ? t.editorRecoverySeparate : t.editorRecoveryPrevious;
+      return path === null ? t.editorRecoveryExceeded(original) : t.editorRecoveryEntry(kind, original, path);
+    }).join("\n\n");
+    if (text.value !== paths) text.value = paths;
   }
 
   verify(worktreeIds: ReadonlySet<string>) {
@@ -196,6 +233,7 @@ export class WorktreeEditor {
     this.buffer?.view.dispatch({ effects: this.wording.reconfigure(codeWords()) });
     this.confirm.querySelector("p")!.textContent = this.leaving?.() ?? "";
     this.render();
+    this.renderRecoveries();
     const entries = () => [...this.list.querySelectorAll("button")];
     const focused = entries().indexOf(document.activeElement as HTMLButtonElement);
     this.renderList();
@@ -358,7 +396,7 @@ export class WorktreeEditor {
       return true;
     } catch (error) {
       // Saving again can help with these. With anything else the file may not be what was opened.
-      if (isFault(error) && ["disk", "fileTooLarge", "notText"].includes(error.code)) this.info = kept(error);
+      if (isFault(error) && ["disk", "diskFull", "recoveryUnavailable", "recoveryVolume", "fileTooLarge", "notText"].includes(error.code)) this.info = kept(error);
       else this.conflict = kept(error);
       return false;
     } finally {
@@ -458,6 +496,7 @@ export class WorktreeEditor {
     try {
       if (this.dirty && !(await this.confirmLeave((path) => t.leaveClose(path)))) return false;
       if (this.copyDialog.open) this.copyDialog.close();
+      if (this.recoveryDialog.open) this.recoveryDialog.close();
       this.room = undefined;
       this.listingRequest++;
       this.listingNow = false;

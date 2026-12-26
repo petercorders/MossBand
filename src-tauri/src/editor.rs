@@ -1,23 +1,21 @@
+mod recovery;
+
 use crate::{
     fault::{Code, Fault},
     workspace::Worktree,
 };
+pub use recovery::Recovery;
+use recovery::{fingerprint, Store};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::{CStr, CString, OsStr},
+    ffi::CString,
     fs::{File, Metadata},
     io::{Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::MetadataExt},
-    },
-    path::{Component, Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Mutex,
-    },
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::{Component, Path},
+    sync::Mutex,
 };
 
 const MAX_BYTES: usize = 1024 * 1024;
@@ -32,6 +30,7 @@ impl From<std::io::Error> for Fault {
         match error.raw_os_error() {
             Some(libc::ENOENT) => Code::FileMissing.into(),
             Some(libc::ELOOP | libc::ENOTDIR) => Code::FileBlocked.into(),
+            Some(libc::ENOSPC | libc::EDQUOT) => Code::DiskFull.into(),
             _ => Self::said(Code::Disk, error),
         }
     }
@@ -329,86 +328,6 @@ pub fn read(root: Root<'_>, path: &str) -> Result<Document, Fault> {
     Ok(snapshot(&parent, name, OFlags::RDONLY)?.document)
 }
 
-// The same-filesystem staging directory keeps the replacement and any displaced
-// version private. A completed swap leaves the old inode here for inspection.
-struct Stage<'a> {
-    parent: &'a File,
-    name: String,
-    dir: File,
-    keep: bool,
-}
-
-impl<'a> Stage<'a> {
-    fn create(parent: &'a File) -> Result<Self, Fault> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        for _ in 0..64 {
-            let name = format!(
-                ".agent-office-recovery-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            );
-            match fs::mkdirat(parent, name.as_str(), Mode::RWXU) {
-                Ok(()) => {
-                    let dir =
-                        File::from(fs::openat(parent, name.as_str(), DIRECTORY, Mode::empty())?);
-                    return Ok(Self {
-                        parent,
-                        name,
-                        dir,
-                        keep: false,
-                    });
-                }
-                Err(rustix::io::Errno::EXIST) => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Err(Code::Disk.into())
-    }
-
-    // Both names must exist, and the displaced inode stays in the staging directory.
-    fn swap(&mut self, name: &CStr) -> Result<(), Fault> {
-        if unsafe {
-            libc::renameatx_np(
-                self.dir.as_raw_fd(),
-                c"previous".as_ptr(),
-                self.parent.as_raw_fd(),
-                name.as_ptr(),
-                libc::RENAME_SWAP,
-            )
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        self.keep = true;
-        Ok(())
-    }
-
-    fn recovery(&self, root: &Path, path: &str) -> Fault {
-        let parent = Path::new(path).parent().unwrap_or(Path::new(""));
-        let mut resolved = [0; libc::PATH_MAX as usize];
-        let staging =
-            if unsafe { libc::fcntl(self.dir.as_raw_fd(), libc::F_GETPATH, resolved.as_mut_ptr()) }
-                == 0
-            {
-                let bytes = unsafe { CStr::from_ptr(resolved.as_ptr()) }.to_bytes();
-                PathBuf::from(OsStr::from_bytes(bytes))
-            } else {
-                root.join(parent).join(&self.name)
-            };
-        let recovery = staging.join("previous");
-        Fault::with(Code::SaveOverlapped, recovery.display())
-    }
-}
-
-impl Drop for Stage<'_> {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = fs::unlinkat(&self.dir, "previous", AtFlags::empty());
-            let _ = fs::unlinkat(self.parent, self.name.as_str(), AtFlags::REMOVEDIR);
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct Editor {
     saving: Mutex<()>,
@@ -417,6 +336,7 @@ pub struct Editor {
 impl Editor {
     pub fn save(
         &self,
+        data: &Path,
         root: Root<'_>,
         path: &str,
         expected: &str,
@@ -426,16 +346,26 @@ impl Editor {
             .saving
             .lock()
             .map_err(|_| Fault::from(Code::SaveUnknown))?;
-        save_inner(root, path, expected, text, || {})
+        save_inner(data, root, path, expected, text, || {}, || {})
+    }
+
+    pub fn recoveries(&self, data: &Path) -> Result<Vec<Recovery>, Fault> {
+        let _save = self
+            .saving
+            .lock()
+            .map_err(|_| Fault::from(Code::SaveUnknown))?;
+        Store::read(data)
     }
 }
 
 fn save_inner(
+    data: &Path,
     root: Root<'_>,
     path: &str,
     expected: &str,
     text: &str,
     before_swap: impl FnOnce(),
+    after_swap: impl FnOnce(),
 ) -> Result<String, Fault> {
     validate_text(text)?;
     let (parent, name) = file_target(root, path)?;
@@ -447,7 +377,9 @@ fn save_inner(
         return Ok(original.document.version);
     }
 
-    let mut stage = Stage::create(&parent)?;
+    let original_fingerprint = fingerprint(&original)?;
+    let store = Store::for_save(data, &directory(root, "")?, parent.metadata()?.dev())?;
+    let mut stage = store.stage()?;
     let mut replacement = File::from(fs::openat(
         &stage.dir,
         "previous",
@@ -469,6 +401,17 @@ fn save_inner(
     }
     replacement.sync_all()?;
     let replacement_identity = identity(&replacement.metadata()?);
+    let prepared = snapshot(&stage.dir, "previous", OFlags::RDONLY)?;
+    if prepared.document.text != text {
+        return Err(Code::FileChanged.into());
+    }
+    let replacement_fingerprint = fingerprint(&prepared)?;
+    stage.record(
+        &root.path.join(path),
+        original_fingerprint.clone(),
+        replacement_identity,
+        replacement_fingerprint.clone(),
+    )?;
     let parent_identity = identity(&parent.metadata()?);
     let (current_parent, _) = file_target(root, path)?;
     if identity(&current_parent.metadata()?) != parent_identity
@@ -482,9 +425,11 @@ fn save_inner(
 
     let name_c = CString::new(name).map_err(|_| Code::FileBlocked)?;
     before_swap();
-    stage.swap(&name_c)?;
+    stage.swap(&parent, &name_c)?;
+    after_swap();
     let is_replacement = |file: &Snapshot| {
-        identity(&file.metadata) == replacement_identity && file.document.text == text
+        identity(&file.metadata) == replacement_identity
+            && fingerprint(file).is_ok_and(|value| value == replacement_fingerprint)
     };
     let parent_is_current = file_target(root, path)
         .and_then(|(directory, _)| Ok(directory.metadata()?))
@@ -492,26 +437,25 @@ fn save_inner(
 
     if let Ok(installed) = snapshot(&parent, name, OFlags::RDONLY) {
         if !parent_is_current || !is_replacement(&installed) {
-            return Err(stage.recovery(root.path, path));
+            return Err(stage.recovery());
         }
         // A rename may change ctime. Compare inode, mtime, metadata and bytes here.
         if snapshot(&stage.dir, "previous", OFlags::RDONLY)
-            .is_ok_and(|displaced| displaced.content_version == original.content_version)
+            .and_then(|displaced| fingerprint(&displaced))
+            .is_ok_and(|displaced| displaced == original_fingerprint)
         {
-            stage.keep = false;
             return Ok(installed.document.version);
         }
         // Put a racing external write back at its original path. During rollback
         // another writer may take our place. Keep that inode if we get it back.
-        if stage.swap(&name_c).is_ok()
+        if stage.swap(&parent, &name_c).is_ok()
             && snapshot(&stage.dir, "previous", OFlags::RDONLY)
                 .is_ok_and(|file| is_replacement(&file))
         {
-            stage.keep = false;
             return Err(Code::FileChanged.into());
         }
     }
-    Err(stage.recovery(root.path, path))
+    Err(stage.recovery())
 }
 
 #[cfg(test)]
@@ -521,11 +465,15 @@ mod tests {
         fs,
         os::unix::fs::{symlink, PermissionsExt},
         path::PathBuf,
-        sync::Barrier,
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Barrier,
+        },
     };
 
     fn save(root: &Path, path: &str, expected: &str, text: &str) -> Result<String, Fault> {
-        Editor::default().save(Root::fixture(root), path, expected, text)
+        let data = tempfile::tempdir().unwrap();
+        Editor::default().save(data.path(), Root::fixture(root), path, expected, text)
     }
 
     struct Fixture(PathBuf);
@@ -557,6 +505,88 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn keeps_writes_to_the_displaced_inode_after_save_returns() {
+        let fixture = Fixture::new();
+        let tree = fixture.0.join("tree");
+        fs::create_dir(&tree).unwrap();
+        fixture.put("tree/file.txt", "base");
+        let path = tree.join("file.txt");
+        let data = fixture.0.join("app");
+        fs::create_dir(&data).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut outside = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let version = read(Root::fixture(&tree), "file.txt").unwrap().version;
+        let editor = Editor::default();
+        editor
+            .save(&data, Root::fixture(&tree), "file.txt", &version, "draft")
+            .unwrap();
+        let history = || serde_json::to_value(editor.recoveries(&data).unwrap()).unwrap();
+        assert_eq!(history()[0]["changed"], false);
+        outside.set_len(0).unwrap();
+        outside.write_all(b"late write").unwrap();
+        outside.sync_all().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "draft");
+        assert_eq!(fs::read_dir(&tree).unwrap().count(), 1);
+        assert_eq!(
+            outside.metadata().unwrap().nlink(),
+            1,
+            "the old inode must still have a recovery path"
+        );
+        let entry = &history()[0];
+        assert_eq!(entry["changed"], true);
+        assert_eq!(entry["original"], path.to_str().unwrap());
+        let saved = Path::new(entry["path"].as_str().unwrap());
+        assert!(saved.starts_with(&data));
+        assert_eq!(fs::read_to_string(saved).unwrap(), "late write");
+        assert_eq!(fs::metadata(saved).unwrap().mode() & 0o777, 0o640);
+        assert_eq!(
+            fs::metadata(saved.parent().unwrap()).unwrap().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn restores_an_extended_attribute_changed_at_the_exchange() {
+        let fixture = Fixture::new();
+        fixture.put("file.txt", "base");
+        let path = fixture.0.join("file.txt");
+        let file = File::open(&path).unwrap();
+        let attribute = c"local.mossband.test";
+        let set = |value: &[u8]| {
+            assert_eq!(
+                unsafe {
+                    libc::fsetxattr(
+                        file.as_raw_fd(),
+                        attribute.as_ptr(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        0,
+                        0,
+                    )
+                },
+                0
+            );
+        };
+        set(b"first");
+        let data = tempfile::tempdir().unwrap();
+        let version = read(Root::fixture(&fixture.0), "file.txt").unwrap().version;
+        let result = save_inner(
+            data.path(),
+            Root::fixture(&fixture.0),
+            "file.txt",
+            &version,
+            "draft",
+            || set(b"second"),
+            || {},
+        );
+        assert_eq!(result.unwrap_err().code, Code::FileChanged);
+        assert_eq!(
+            fs::metadata(path).unwrap().ino(),
+            file.metadata().unwrap().ino()
+        );
     }
 
     #[test]
@@ -673,23 +703,32 @@ mod tests {
     #[test]
     fn restores_an_external_edit_that_overlaps_the_atomic_exchange() {
         let fixture = Fixture::new();
+        let data = tempfile::tempdir().unwrap();
         let path = "file.txt";
         fixture.put(path, "base");
         let version = read(Root::fixture(&fixture.0), path).unwrap().version;
-        let error = save_inner(Root::fixture(&fixture.0), path, &version, "draft", || {
-            fixture.put(path, "peer")
-        })
+        let error = save_inner(
+            data.path(),
+            Root::fixture(&fixture.0),
+            path,
+            &version,
+            "draft",
+            || fixture.put(path, "peer"),
+            || {},
+        )
         .unwrap_err();
         assert_eq!(error.code, Code::FileChanged);
         assert_eq!(fs::read_to_string(fixture.0.join(path)).unwrap(), "peer");
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
         let version = read(Root::fixture(&fixture.0), path).unwrap().version;
         let error = save_inner(
+            data.path(),
             Root::fixture(&fixture.0),
             path,
             &version,
             "never installed",
             || fs::remove_file(fixture.0.join(path)).unwrap(),
+            || {},
         )
         .unwrap_err();
         assert_eq!(error.code, Code::FileMissing);
@@ -703,9 +742,16 @@ mod tests {
         let version = read(Root::fixture(&fixture.0), "file.txt").unwrap().version;
         let barrier = Barrier::new(2);
         let editor = Editor::default();
+        let data = tempfile::tempdir().unwrap();
         let attempt = |text| {
             barrier.wait();
-            editor.save(Root::fixture(&fixture.0), "file.txt", &version, text)
+            editor.save(
+                data.path(),
+                Root::fixture(&fixture.0),
+                "file.txt",
+                &version,
+                text,
+            )
         };
         let (left, right) = std::thread::scope(|scope| {
             let left = scope.spawn(|| attempt("left"));
@@ -727,12 +773,14 @@ mod tests {
     #[test]
     fn exposes_a_recovery_path_when_a_directory_moves_during_exchange() {
         let fixture = Fixture::new();
+        let data = tempfile::tempdir().unwrap();
         fs::create_dir(fixture.0.join("src")).unwrap();
         fixture.put("src/file.txt", "base");
         let version = read(Root::fixture(&fixture.0), "src/file.txt")
             .unwrap()
             .version;
         let error = save_inner(
+            data.path(),
             Root::fixture(&fixture.0),
             "src/file.txt",
             &version,
@@ -741,11 +789,45 @@ mod tests {
                 fs::rename(fixture.0.join("src"), fixture.0.join("moved")).unwrap();
                 fixture.put("moved/file.txt", "external draft");
             },
+            || {},
         )
         .unwrap_err();
         assert_eq!(error.code, Code::SaveOverlapped);
         let recovery = error.value.as_deref().unwrap();
-        assert!(Path::new(recovery).starts_with(fixture.0.join("moved")));
+        assert!(Path::new(recovery).starts_with(data.path().canonicalize().unwrap()));
         assert_eq!(fs::read_to_string(recovery).unwrap(), "external draft");
+    }
+
+    #[test]
+    fn keeps_writes_to_the_replacement_after_it_is_rolled_back() {
+        let fixture = Fixture::new();
+        let data = tempfile::tempdir().unwrap();
+        fixture.put("file.txt", "base");
+        let path = fixture.0.join("file.txt");
+        let mut opened = None;
+        let version = read(Root::fixture(&fixture.0), "file.txt").unwrap().version;
+        let error = save_inner(
+            data.path(),
+            Root::fixture(&fixture.0),
+            "file.txt",
+            &version,
+            "draft",
+            || fixture.put("file.txt", "peer"),
+            || opened = Some(fs::OpenOptions::new().write(true).open(&path).unwrap()),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, Code::FileChanged);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "peer");
+        let mut opened = opened.unwrap();
+        opened.set_len(0).unwrap();
+        opened.write_all(b"late replacement write").unwrap();
+        let history =
+            serde_json::to_value(Editor::default().recoveries(data.path()).unwrap()).unwrap();
+        assert_eq!(history[0]["changed"], true);
+        let recovery = history[0]["path"].as_str().unwrap();
+        assert_eq!(
+            fs::read_to_string(recovery).unwrap(),
+            "late replacement write"
+        );
     }
 }

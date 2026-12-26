@@ -426,6 +426,8 @@ pub struct Snapshot {
     pub projects: Vec<Registered>,
     pub project_count: usize,
     pub warnings: Vec<Warning>,
+    pub recoveries: Vec<crate::editor::Recovery>,
+    pub recovery_fault: Option<Fault>,
 }
 
 pub struct Workspace {
@@ -1071,7 +1073,7 @@ pub mod tests {
         assert!(workspace.resolve(&tree.id).is_err());
         assert!(editor::read(root, "readme.txt").is_err());
         let error = editor::Editor::default()
-            .save(root, "readme.txt", &saved.version, "draft")
+            .save(&f.data, root, "readme.txt", &saved.version, "draft")
             .unwrap_err();
         assert_eq!(
             serde_json::to_value(error).unwrap()["code"],

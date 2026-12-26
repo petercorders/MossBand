@@ -8,7 +8,7 @@ import { resolve, sentences } from "../src/text.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
-const files = (folder, end) => fs.readdirSync(path.join(root, folder)).filter((name) => name.endsWith(end)).map((name) => `${folder}/${name}`);
+const files = (folder, end) => fs.readdirSync(path.join(root, folder), { recursive: true }).filter((name) => name.endsWith(end)).map((name) => `${folder}/${name}`);
 // Also written as an escape.
 const hangul = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]|\\u\{?(?:11[0-9a-f]{2}|31[3-8][0-9a-f]|a[c-f][0-9a-f]{2}|[bc][0-9a-f]{3}|d[0-7][0-9a-f]{2})/i;
 const camel = (name) => name.replace(/_(.)/g, (_, letter) => letter.toUpperCase());

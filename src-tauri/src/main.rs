@@ -109,8 +109,12 @@ async fn editor_save(
     version: String,
     text: String,
 ) -> Result<String, Fault> {
+    let data = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
     editor_operation(app, worktree_id, move |office, root| {
-        office.editor.save(root, &path, &version, &text)
+        office.editor.save(&data, root, &path, &version, &text)
     })
     .await
 }
@@ -156,6 +160,17 @@ async fn office_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace
     blocking(move || {
         let mut snapshot = workspace(&app)?.snapshot(fresh)?;
         let office = app.state::<Office>();
+        match app
+            .path()
+            .app_data_dir()
+            .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))
+            .and_then(|data| office.editor.recoveries(&data))
+        {
+            Ok(recoveries) => snapshot.recoveries = recoveries,
+            Err(error) => {
+                snapshot.recovery_fault = Some(Fault::because(Code::RecoveryUnavailable, error))
+            }
+        }
         let mut terminals = office.terminal()?;
         for room in &mut snapshot.rooms {
             room.state = terminals.status(&room.id);

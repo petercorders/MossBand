@@ -113,7 +113,7 @@ Type a branch name and Mossband creates a Git worktree from the current commit o
 
 ### Small edits without leaving
 
-Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you instead of overwriting it.
+Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you. Recovery history keeps replaced versions privately in the app data folder and flags further writes to them. The file and the app data need to be on the same volume to save.
 
 </td>
 <td width="50%">

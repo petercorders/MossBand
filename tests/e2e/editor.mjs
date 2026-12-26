@@ -101,3 +101,23 @@ export async function editorSaveTarget() {
   assert.deepEqual(await p.saves(), [{ worktreeId: "w1", path: "readme.txt" }]);
   assert.equal(await page.evaluate(() => fake.files.w0), "fixture w0\n");
 }
+
+export async function editorLateWriteRecovery() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await p.edit(1);
+  await p.append("saved in Mossband");
+  await page.click("#editor-save");
+  await p.ok("save written", async () => (await p.saves()).length, 1);
+  const original = "/checkout/readme.txt";
+  const recovery = "/app/editor-recovery/save-1-0/previous";
+  await page.evaluate(([original, path]) => { fake.recoveries = [{ original, path, changed: false }]; }, [original, recovery]);
+  await p.ok("recovery available", () => page.locator("#editor-recovery").isVisible());
+  assert.equal(await page.locator("#editor-recovery-note").isVisible(), false);
+  await page.evaluate(() => { fake.recoveries[0].changed = true; });
+  await p.ok("late write shown", () => page.locator("#editor-recovery-note").isVisible());
+  assert.match(await p.content(), /saved in Mossband/);
+  await page.click("#editor-recovery");
+  assert.equal(await page.locator(".editor-prompt[open] textarea").inputValue(), `별도로 변경된 버전 · ${original}\n${recovery}`);
+}

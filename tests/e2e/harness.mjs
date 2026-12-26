@@ -63,7 +63,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
       // Sessions, files and worktrees per id, as terminal.rs and editor.rs keep them. `attach` answers
       // for a worktree with no session here; scenarios that start their own set it to null.
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
-      files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
+      files: {}, versions: {}, saves: [], recoveries: [], added: [], createErrors: [], creates: [],
       // What the page told the menu bar.
       menus: [],
       readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
@@ -168,6 +168,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           // `p0` holds the usual worktrees and `more` lists projects without any.
           const listed = [...(fake.projects ? [{ id: "p0", name: project, path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
           return { projects: structuredClone(listed), projectCount: listed.length,
+            recoveries: structuredClone(fake.recoveries),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
         }

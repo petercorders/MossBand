@@ -181,7 +181,10 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
     if (terminal.hasRoom(closedRoom)) terminal.focusFiles();
     else restoreDeskFocus();
   });
-  if (isCurrent()) editor.open(room);
+  if (isCurrent()) {
+    editor.showRecoveries(snapshot?.recoveries ?? []);
+    editor.open(room);
+  }
 }, openCreate, () => void update());
 watchDisplay(element<HTMLButtonElement>("large-text"), () => terminal.displayChanged());
 
@@ -531,6 +534,10 @@ function renderNotice(news = true) {
   const lines: Said[] = [
     ...(problem ? [problem] : []), ...(eventMessage ? [eventMessage] : []),
     ...(snapshot?.warnings ?? []).map((warning) => () => warningText(warning)),
+    ...(snapshot?.recoveries ?? []).filter(({ changed, interrupted }) => changed || interrupted)
+      .map(({ original, path, interrupted }) => () => path === null ? t.editorRecoveryExceeded(original)
+        : interrupted ? t.editorRecoveryDraft(original, path) : t.editorLateWrite(original, path)),
+    ...(snapshot?.recoveryFault ? [() => errorText(snapshot?.recoveryFault)] : []),
     ...(gridFallback ? [() => t.no3D] : []),
   ];
   notice.hidden = !lines.length;
@@ -704,6 +711,7 @@ function renderSnapshot(data: Snapshot) {
   projectsButton.hidden = !data.projects.length;
   if (managing && projectsButton.hidden) register.focus({ preventScroll: true });
   projects.show(data.projects);
+  editor?.showRecoveries(data.recoveries ?? []);
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
   if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
   const wasSeated = !!findSection(locationId)?.slot;
@@ -851,6 +859,8 @@ createForm.addEventListener("submit", async (event) => {
       projects: snapshot?.projects ?? [],
       projectCount: snapshot?.projectCount ?? 1,
       warnings: snapshot?.warnings ?? [],
+      recoveries: snapshot?.recoveries,
+      recoveryFault: snapshot?.recoveryFault,
     };
     renderSnapshot(snapshot);
     eventMessage = () => t.created(room.name);

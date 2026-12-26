@@ -53,6 +53,10 @@ pub enum Code {
     FileTooLarge,
     NotText,
     Disk,
+    RecoveryUnavailable,
+    RecoveryVolume,
+    RecoveryTooLarge,
+    DiskFull,
     SaveOverlapped,
     SaveUnknown,
     // The first screen.
