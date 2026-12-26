@@ -212,6 +212,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const active = getActive(args.draft);
           if (active?.version === args.version) {
             active.version = saved;
+            if (fake.saveAndDraftUnconfirmed) return { version: saved, draftWarning: true, durabilityWarning: true };
             clear(active, args.draft);
           }
           return { version: saved, draftWarning: false };

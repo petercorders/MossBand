@@ -1,6 +1,6 @@
 //! Keep a private history of the file displaced by an editor save.
 
-use super::{identity, open_directory, snapshot, Root, Snapshot, DIRECTORY};
+use super::{flush_volume, identity, open_directory, snapshot, Root, Snapshot, DIRECTORY};
 use crate::fault::{Code, Fault};
 use rustix::fs::{self, AtFlags, Dir, FileType, FlockOperation, Mode, OFlags};
 use serde::{Deserialize, Serialize};
@@ -638,6 +638,10 @@ impl Stage {
 
     pub fn discard(&mut self) -> Result<(), Fault> {
         remove(&self.parent, &self.name, &self.dir)
+    }
+
+    pub fn flush_copy(&self) -> bool {
+        snapshot(&self.dir, PREVIOUS, OFlags::RDONLY).is_ok_and(|copy| flush_volume(&copy.file))
     }
 
     pub fn swap(&mut self, parent: &File, name: &CStr) -> Result<(), Fault> {

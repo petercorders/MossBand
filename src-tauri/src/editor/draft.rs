@@ -157,7 +157,7 @@ pub struct Opened {
     draft_text: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 pub struct Stamp {
     ticket: u64,
     sequence: u64,
@@ -215,6 +215,7 @@ pub enum Saved {
     WithDraft {
         version: String,
         draft_warning: bool,
+        durability_warning: bool,
     },
 }
 
@@ -375,6 +376,30 @@ impl Drafts {
 
     /// Called only once the regular save succeeded. Fence even if cleanup cannot reach the disk.
     pub fn saved(&self, data: &Path, stamp: Stamp, old: &str, new: &str) -> Result<(), Fault> {
+        self.finish_save(data, stamp, old, new, true)
+    }
+
+    pub fn keep_after_save(
+        &self,
+        data: &Path,
+        stamp: Stamp,
+        old: &str,
+        new: &str,
+        text: &str,
+    ) -> Result<(), Fault> {
+        let written = self.write(data, stamp, old, text);
+        let advanced = self.finish_save(data, stamp, old, new, false);
+        written.and(advanced)
+    }
+
+    fn finish_save(
+        &self,
+        data: &Path,
+        stamp: Stamp,
+        old: &str,
+        new: &str,
+        durable: bool,
+    ) -> Result<(), Fault> {
         let mut state = self.state()?;
         let Some(active) = state
             .active
@@ -385,7 +410,10 @@ impl Drafts {
         };
         active.version = new.into();
         active.sequence = active.sequence.max(stamp.sequence);
-        active.clear(data)
+        if durable {
+            active.clear(data)?;
+        }
+        Ok(())
     }
 
     pub fn discard_buffer(&self, data: &Path, stamp: Stamp) -> Result<(), Fault> {

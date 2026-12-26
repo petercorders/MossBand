@@ -64,6 +64,25 @@ pub struct Document {
     line_separator: Option<&'static str>,
 }
 
+#[derive(Debug)]
+pub struct SaveCommit {
+    pub version: String,
+    pub durable: bool,
+}
+
+impl SaveCommit {
+    fn confirm(version: String, file: &File, parent: &File, stage: Option<&File>) -> Self {
+        let durable = confirm_exchange(file, parent, stage);
+        #[cfg(test)]
+        AFTER_COMMIT_SYNC.with(|callback| {
+            if let Some(callback) = callback.take() {
+                callback();
+            }
+        });
+        Self { version, durable }
+    }
+}
+
 fn sensitive_name(name: &str) -> bool {
     name.starts_with(".env")
         || name.starts_with("id_rsa")
@@ -382,7 +401,7 @@ impl Editor {
         path: &str,
         expected: &str,
         text: &str,
-    ) -> Result<String, Fault> {
+    ) -> Result<SaveCommit, Fault> {
         let _saving = self
             .saving
             .lock()
@@ -467,6 +486,31 @@ fn write_version(dir: &File, name: &str, original: &Snapshot, text: &str) -> Res
     Ok(())
 }
 
+fn confirm_exchange(file: &File, parent: &File, stage: Option<&File>) -> bool {
+    #[cfg(test)]
+    if FAIL_COMMIT_SYNC.get().is_some() {
+        FAIL_COMMIT_SYNC.set(Some(true));
+        return false;
+    }
+    // Both names changed in the exchange. Flush their directories before asking the
+    // target volume to flush its write cache through the installed file descriptor.
+    if parent.sync_all().is_err() || stage.is_some_and(|stage| stage.sync_all().is_err()) {
+        return false;
+    }
+    flush_volume(file)
+}
+
+fn flush_volume(file: &File) -> bool {
+    loop {
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
 struct Prepared {
     backup: Stage,
     local: Option<Stage>,
@@ -510,7 +554,7 @@ fn save_inner(
     text: &str,
     (before_swap, after_swap, before_rollback): (impl FnOnce(), impl FnOnce(), impl FnOnce()),
     watch: &mut Option<Watch>,
-) -> Result<String, Fault> {
+) -> Result<SaveCommit, Fault> {
     validate_text(text)?;
     let (parent, name) = file_target(root, path)?;
     let original = snapshot(&parent, name, OFlags::RDWR)?;
@@ -518,7 +562,12 @@ fn save_inner(
         return Err(Code::FileChanged.into());
     }
     if original.document.text == text {
-        return Ok(original.document.version);
+        return Ok(SaveCommit::confirm(
+            original.document.version,
+            &original.file,
+            &parent,
+            None,
+        ));
     }
     if original.document.line_separator.is_none() || line_separator(text).is_none() {
         return Err(Code::MixedLineEndings.into());
@@ -644,12 +693,19 @@ fn save_inner(
             if parent_is_current && is_replacement(&installed) {
                 let error = match archive(&stage, Some(&original_fingerprint), false) {
                     Ok(()) => {
-                        parent.sync_all().map_err(|_| stage.recovery())?;
-                        stage.discard().map_err(|_| backup.recovery())?;
+                        let saved = SaveCommit::confirm(
+                            installed.document.version,
+                            &installed.file,
+                            &parent,
+                            Some(&stage.dir),
+                        );
+                        if saved.durable && backup.flush_copy() {
+                            stage.discard().map_err(|_| backup.recovery())?;
+                        }
                         if !still_installed() {
                             return Err(backup.recovery());
                         }
-                        return Ok(installed.document.version);
+                        return Ok(saved);
                     }
                     Err(error) => error,
                 };
@@ -662,6 +718,7 @@ fn save_inner(
                 )?;
                 if parent.sync_all().is_err()
                     || archive(&stage, Some(&replacement_fingerprint), true).is_err()
+                    || !backup.flush_copy()
                 {
                     return Err(stage.recovery());
                 }
@@ -672,6 +729,9 @@ fn save_inner(
         // The checkout moved or the installed file was replaced. Preserve what was displaced.
         if archive(&stage, None, false).is_ok() {
             parent.sync_all().map_err(|_| stage.recovery())?;
+            if !backup.flush_copy() {
+                return Err(stage.recovery());
+            }
             stage.discard().map_err(|_| backup.recovery())?;
             return Err(backup.recovery());
         }
@@ -687,7 +747,17 @@ fn save_inner(
             .and_then(|displaced| fingerprint(&displaced))
             .is_ok_and(|displaced| displaced == original_fingerprint)
         {
-            return Ok(installed.document.version);
+            let saved = SaveCommit::confirm(
+                installed.document.version,
+                &installed.file,
+                &parent,
+                Some(&backup.dir),
+            );
+            return if still_installed() {
+                Ok(saved)
+            } else {
+                Err(backup.recovery())
+            };
         }
         backup.rollback(
             &parent,
@@ -699,6 +769,12 @@ fn save_inner(
         return Err(Code::FileChanged.into());
     }
     Err(backup.recovery())
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_COMMIT_SYNC: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static AFTER_COMMIT_SYNC: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -732,11 +808,14 @@ mod tests {
             (before_swap, after_swap, || {}),
             &mut None,
         )
+        .map(|saved| saved.version)
     }
 
     fn save(root: &Path, path: &str, expected: &str, text: &str) -> Result<String, Fault> {
         let data = tempfile::tempdir().unwrap();
-        Editor::default().save(data.path(), Root::fixture(root), path, expected, text)
+        Editor::default()
+            .save(data.path(), Root::fixture(root), path, expected, text)
+            .map(|saved| saved.version)
     }
 
     struct Fixture(PathBuf);
@@ -767,6 +846,76 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn reports_an_external_replacement_before_returning_the_saved_version() {
+        let checkout = Fixture::new();
+        let data = Fixture::new();
+        checkout.put("file.txt", "original");
+        checkout.put("new.txt", "external");
+        let root = Root::fixture(&checkout.0);
+        let version = read(root, "file.txt").unwrap().version;
+        let (from, to) = (checkout.0.join("new.txt"), checkout.0.join("file.txt"));
+        AFTER_COMMIT_SYNC.set(Some(Box::new(move || fs::rename(from, to).unwrap())));
+        let fault = Editor::default()
+            .save(&data.0, root, "file.txt", &version, "draft")
+            .unwrap_err();
+        assert_eq!(fault.code, Code::SaveOverlapped);
+        assert_eq!(
+            fs::read_to_string(checkout.0.join("file.txt")).unwrap(),
+            "external"
+        );
+    }
+
+    #[test]
+    fn a_successful_exchange_confirms_its_durability_before_draft_cleanup() {
+        let checkout = Fixture::new();
+        let data = Fixture::new();
+        checkout.put("file.txt", "original");
+        let root = Root::fixture(&checkout.0);
+        let version = read(root, "file.txt").unwrap().version;
+        FAIL_COMMIT_SYNC.set(Some(false));
+        let saved = Editor::default()
+            .save(&data.0, root, "file.txt", &version, "draft")
+            .unwrap();
+        assert_eq!(FAIL_COMMIT_SYNC.replace(None), Some(true));
+        assert_eq!(
+            fs::read_to_string(checkout.0.join("file.txt")).unwrap(),
+            "draft"
+        );
+        assert!(!saved.durable);
+    }
+
+    #[test]
+    fn measure_save_durability_when_requested() {
+        if std::env::var_os("MOSSBAND_MEASURE_SAVE").is_none() {
+            return;
+        }
+        let checkout = Fixture::new();
+        let data = Fixture::new();
+        checkout.put("file.txt", "original");
+        let root = Root::fixture(&checkout.0);
+        let editor = Editor::default();
+        for bytes in [8 * 1024, 1024 * 1024] {
+            let mut samples = Vec::new();
+            for run in 0..24 {
+                let text = (if run % 2 == 0 { "a" } else { "b" }).repeat(bytes);
+                let version = read(root, "file.txt").unwrap().version;
+                let start = std::time::Instant::now();
+                editor
+                    .save(&data.0, root, "file.txt", &version, &text)
+                    .unwrap();
+                samples.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "{bytes} bytes n={} median={:.2}ms p95={:.2}ms",
+                samples.len(),
+                samples[12],
+                samples[22]
+            );
         }
     }
 

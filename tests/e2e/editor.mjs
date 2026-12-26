@@ -223,6 +223,26 @@ async function seedDraft(p) {
 
 const review = "dialog.editor-draft-review";
 
+export async function editorQuitDoesNotLoseAnUnconfirmedSaveWithoutADraft() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await p.edit(1);
+  await page.evaluate(() => { fake.saveAndDraftUnconfirmed = true; fake.draftFault = "diskFull"; });
+  await p.append("latest unconfirmed text");
+  await page.evaluate(() => requestClose());
+  await page.click("#editor-prompt-save");
+  await p.ok("latest text remains editable", () => page.locator("#editor-save").isEnabled());
+  assert.equal(await page.evaluate(() => fake.closed), 0);
+  assert.match(await p.content(), /latest unconfirmed text/);
+  await page.locator(".cm-content").press("Meta+z");
+  await p.ok("undo restores the original editor text", async () => (await p.content()).trim(), "fixture w1");
+  assert.equal(await page.locator("#editor-save").isEnabled(), true);
+  await page.evaluate(() => { fake.saveAndDraftUnconfirmed = false; delete fake.draftFault; });
+  await page.click("#editor-save");
+  await p.ok("explicit retry is confirmed", () => page.locator("#editor-save").isDisabled());
+}
+
 export async function editorQuitKeepsWindowWhenDraftDiscardCannotBeScheduled() {
   const p = await start();
   const { page } = p;

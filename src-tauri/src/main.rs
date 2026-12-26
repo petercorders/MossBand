@@ -138,17 +138,28 @@ async fn editor_save(
                 .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
             editor_operation(app, worktree_id, move |office, root| {
                 let saved = office.editor.save(&data, root, &path, &version, &text)?;
-                Ok(match draft {
+                match draft {
                     Some(draft) => {
-                        let draft_warning =
-                            office.drafts.saved(&data, draft, &version, &saved).is_err();
-                        editor::draft::Saved::WithDraft {
-                            version: saved,
+                        let draft_warning = if saved.durable {
+                            office
+                                .drafts
+                                .saved(&data, draft, &version, &saved.version)
+                                .is_err()
+                        } else {
+                            office
+                                .drafts
+                                .keep_after_save(&data, draft, &version, &saved.version, &text)
+                                .is_err()
+                        };
+                        Ok(editor::draft::Saved::WithDraft {
+                            version: saved.version,
                             draft_warning,
-                        }
+                            durability_warning: !saved.durable,
+                        })
                     }
-                    None => editor::draft::Saved::Version(saved),
-                })
+                    None if saved.durable => Ok(editor::draft::Saved::Version(saved.version)),
+                    None => Err(Code::SaveUnknown.into()),
+                }
             })
             .await
         })

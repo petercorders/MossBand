@@ -18,7 +18,7 @@ interface DraftList { entries: DraftOffer[]; unreadable: boolean; discardIncompl
 interface DraftPreview { disk: DiskDocument | null; conflict: boolean; text: string }
 interface Opened { disk: DiskDocument; ticket: number; offer: DraftOffer | null; unavailable: boolean; cleanupWarning: boolean; draftText: string | null }
 interface Resumed { opened: Opened; room: Room; path: string }
-interface Saved { version: string; draftWarning: boolean }
+interface Saved { version: string; draftWarning: boolean; durabilityWarning?: boolean }
 interface Stamp { ticket: number; sequence: number }
 type DraftAction = { kind: "list" }
   | { kind: "write"; stamp: Stamp; version: string; text: string }
@@ -41,7 +41,8 @@ interface Buffer {
   ticket: number;
   sequence: number;
   draftFloor: number;
-  checkpoint: Text;
+  checkpoint?: Text;
+  unconfirmed?: boolean;
   hasDraft: boolean;
   draftWarning: Said | undefined;
 }
@@ -516,7 +517,8 @@ export class WorktreeEditor {
   private get needsChoice() {
     const buffer = this.buffer;
     const writing = this.writingDraft;
-    return this.dirty || !!buffer && (buffer.hasDraft || writing?.buffer === buffer && writing.sequence > buffer.draftFloor);
+    return this.dirty || !!buffer && (buffer.unconfirmed || buffer.hasDraft ||
+      writing?.buffer === buffer && writing.sequence > buffer.draftFloor);
   }
 
   private get dirty() {
@@ -768,12 +770,20 @@ export class WorktreeEditor {
       this.clearDraftTimer();
       buffer.version = saved.version;
       buffer.draftFloor = buffer.sequence;
-      buffer.checkpoint = state.doc;
-      buffer.hasDraft = false;
       buffer.baseline = state.doc;
       buffer.baselineSeparator = state.lineBreak;
+      buffer.unconfirmed = !!(saved.durabilityWarning && saved.draftWarning);
+      if (buffer.unconfirmed) {
+        if (!buffer.hasDraft) buffer.checkpoint = undefined;
+        buffer.draftWarning = () => t.editorDraftKeepFailed;
+        this.queueDraft();
+        return false;
+      }
+      buffer.checkpoint = state.doc;
+      buffer.hasDraft = false;
       buffer.draftWarning = saved.draftWarning ? () => t.editorDraftCleanup : undefined;
-      this.info = () => t.editorSaved;
+      this.info = () => saved.durabilityWarning ? t.editorSaveDurability : t.editorSaved;
+      if (saved.draftWarning || saved.durabilityWarning) this.draftsChanged();
       return true;
     } catch (error) {
       // Saving again can help with these. With anything else the file may not be what was opened.
