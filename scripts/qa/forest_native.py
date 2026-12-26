@@ -23,6 +23,7 @@ parser.add_argument("--seconds", type=float, default=60, help="of the forest in 
 parser.add_argument("--times", type=int, default=50, help="of every transition")
 parser.add_argument("--warmup", type=float, default=60)
 parser.add_argument("--idle", type=float, default=60, help="seconds without input before it starts")
+parser.add_argument("--rest", action="store_true", help="everybody rests; only for front and look")
 options = parser.parse_args()
 build, out = options.build.resolve(), options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -52,15 +53,15 @@ class Forest:
         self.ids = [f"w{i}" for i in range(count)]
         role = lambda i: "wait" if i % 10 == 0 else "rest" if i % 10 in (1, 4, 7) else "work"
         roles = {4: ["work", "wait", "work", "work"], 12: ["work", "rest", "wait", "work"] * 3}
-        roles = roles.get(count) or [role(i) for i in range(count)]
+        roles = ["rest"] * count if options.rest else roles.get(count) or [role(i) for i in range(count)]
         self.rests = [id for id, one in zip(self.ids, roles) if one == "rest"]
         self.waits = [id for id, one in zip(self.ids, roles) if one == "wait"]
         # Who waits after a change: as many others, all of them at work until then.
         works = [id for id, one in zip(self.ids, roles) if one == "work"]
-        self.others = works[::max(1, len(works) // len(self.waits))][:len(self.waits)]
+        self.others = works[::max(1, len(works) // max(1, len(self.waits)))][:len(self.waits)]
         projects = 1 if count == 4 else 3
         rooms = [{"id": id, "projectId": f"p{i % projects}", "name": f"숲{i + 1}", "project": f"숲 {i % projects + 1}",
-                  "branch": f"b{i + 1}", "path": f"/x/{id}", "state": "running"} for i, id in enumerate(self.ids)]
+                  "branch": f"b{i + 1}", "path": f"/x/{id}", "state": "running", "sessionId": i + 1} for i, id in enumerate(self.ids)]
         self.write("snapshot.json", {"rooms": rooms, "projects": [], "projectCount": projects, "warnings": []})
         self.change()
 
@@ -78,9 +79,9 @@ class Forest:
     def tell(self):
         since = int(time.time() - self.began)
         self.write("activity.json", {id: {
-            "report": "done" if id in self.rests else "test",
+            "sessionId": i + 1, "report": "done" if id in self.rests else "test",
             "waiting": {"number": self.wait, "kind": "permission", "seconds": since} if id in self.waits else None,
-        } for id in self.ids})
+        } for i, id in enumerate(self.ids)})
 
     def do(self, what, seconds=20):
         """The time in milliseconds at which the app did it, and what a script gave."""
