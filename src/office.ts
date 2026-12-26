@@ -445,6 +445,7 @@ export class OfficeScene {
     lightLantern(lamp);
     this.lanterns.light(lamp);
     colorResidentLight(lamp);
+    this.overlay.toggleAttribute("data-lanterns", lamp > 0.15);
     this.renderer.shadowMap.needsUpdate = true;
   }
 

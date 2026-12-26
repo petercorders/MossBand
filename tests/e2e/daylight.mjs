@@ -35,6 +35,8 @@ export async function daylightReadability() {
     for (const [hour, period] of [[6, "morning"], [12, "day"], [18, "evening"], [0, "night"]]) {
       const { page, shot } = await forestAt(hour, width, height);
       assert.equal(await page.locator(".resident[data-desk=w0]").getAttribute("data-waiting"), "Needs approval");
+      const background = await page.locator(nameplate).evaluate((label) => getComputedStyle(label).backgroundColor);
+      assert.equal(background, hour === 0 || hour === 18 ? "rgb(255, 217, 138)" : "rgb(46, 74, 55)");
       for (const ratio of await contrast(page)) assert(ratio >= 4.5, `${width} ${period} contrast ${ratio}`);
       for (const ratio of await contrast(page, residentNameplate)) assert(ratio >= 4.5, `${width} ${period} resident contrast ${ratio}`);
       pictures.push(await page.locator("#floor").screenshot());

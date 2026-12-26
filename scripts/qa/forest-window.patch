@@ -11,11 +11,10 @@
      "devUrl": "http://127.0.0.1:1420",
 --- a/src-tauri/src/main.rs
 +++ b/src-tauri/src/main.rs
-@@ -146,9 +146,60 @@
+@@ -206,9 +206,60 @@
      }
  }
 
--/// `fresh` asks Git even if nothing seems to have changed.
 +/// scripts/qa/forest_native.py writes the answers: residents without a repository, a PTY or Codex.
 +fn made_up(name: &str) -> Result<serde_json::Value, Fault> {
 +    let home = std::env::var_os("HOME").unwrap_or_default();
@@ -62,19 +61,21 @@
 +    });
 +}
 +
- #[tauri::command]
--async fn office_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace::Snapshot, Fault> {
++#[tauri::command]
 +async fn office_snapshot() -> Result<serde_json::Value, Fault> {
 +    blocking(|| made_up("snapshot.json")).await
 +}
 +
-+/// `fresh` asks Git even if nothing seems to have changed.
+ /// `fresh` asks Git even if nothing seems to have changed.
+-#[tauri::command]
+-async fn office_snapshot(
 +#[allow(dead_code)]
-+async fn real_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace::Snapshot, Fault> {
-     blocking(move || {
-         let mut snapshot = workspace(&app)?.snapshot(fresh)?;
-         let office = app.state::<Office>();
-@@ -237,11 +288,8 @@
++async fn real_snapshot(
+     app: tauri::AppHandle,
+     diagnostics: State<'_, Diagnostics>,
+     fresh: bool,
+@@ -336,12 +387,9 @@
+ async fn terminal_attach(
      app: tauri::AppHandle,
      worktree_id: String,
 -) -> Result<Option<Opened>, Fault> {
@@ -89,7 +90,8 @@
  }
 
  #[tauri::command]
-@@ -271,10 +319,23 @@
+@@ -386,11 +434,24 @@
+     from: u64,
      hidden: bool,
  ) -> Result<Response, Fault> {
 +    if made_up("opened.json").is_ok_and(|sessions| sessions[&worktree_id]["id"] == id) {
@@ -114,7 +116,7 @@
      Ok(office.terminal()?.activity())
  }
 
-@@ -315,5 +376,8 @@
+@@ -412,6 +473,9 @@
      cols: u16,
      rows: u16,
  ) -> Result<(), Fault> {
@@ -123,7 +125,8 @@
 +    }
      office.terminal()?.resize(&worktree_id, id, cols, rows)
  }
-@@ -483,6 +547,11 @@
+
+@@ -623,6 +687,11 @@
                  .on_new_window(|_, _| NewWindowResponse::Deny)
                  // A page that loads again has no question open, no close under way and no file open.
                  .on_page_load(|window, payload| {
@@ -134,8 +137,8 @@
 +                    }
                      if payload.event() == PageLoadEvent::Started {
                          let office = window.state::<Office>();
-                         if let Ok(mut terminal) = office.terminal() {
-@@ -496,6 +565,7 @@
+                         office.drafts.cancel_close();
+@@ -637,6 +706,7 @@
                  .build()?;
              #[cfg(target_os = "macos")]
              quit::guard_termination(app.handle());

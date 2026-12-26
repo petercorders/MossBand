@@ -280,6 +280,11 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   font-size: 0.625rem;
   white-space: normal;
 }
+#placards[data-lanterns] .worksite .desk-label[data-waiting] {
+  background: #ffd98a;
+  color: #44290a;
+}
+#placards[data-lanterns] .worksite .desk-label[data-waiting]::before { color: inherit; }
 #placards .resident .desk-label {
   position: absolute;
   top: 100%;
