@@ -413,7 +413,7 @@ export class OfficeScene {
     this.camera.position.copy(initialCamera).add(shift);
     // Short windows keep both rows of a worksite and the bank in view.
     this.camera.position.addScaledVector(
-      this.point.setFromMatrixColumn(this.camera.matrixWorld, 1), Math.max(0, 6.75 - croppedHeight) * 0.9,
+      this.point.setFromMatrixColumn(this.camera.matrixWorld, 1), Math.max(0, 6.75 - halfHeight) * 0.9,
     );
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();

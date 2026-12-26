@@ -82,7 +82,7 @@ import { fishingFixture, forestGeometry } from './tests/e2e/geometry.mjs';
 console.log(JSON.stringify([fishingFixture(24, 'en-US', true), forestGeometry.toString()]));
 """], cwd=root, text=True))
 rooms = [{"id": f"w{i}", "projectId": "p0", "name": name, "project": fixture["project"], "branch": f"test/{i}",
-          "path": str(home / f"w{i}"), "state": "running", "sessionId": i + 1} for i, name in enumerate(fixture["names"])]
+          "path": f"/fixture/w{i}", "state": "running", "sessionId": i + 1} for i, name in enumerate(fixture["names"])]
 project = {"id": "p0", "name": fixture["project"], "path": str(home), "problem": None, "blocked": None}
 write(home / "snapshot.json", {"rooms": rooms, "projects": [project], "projectCount": 1, "warnings": []})
 write(home / "opened.json", {"w3": {"id": 4, "state": "running", "cols": 80, "rows": 24, "sent": 0, "failed": False}})
