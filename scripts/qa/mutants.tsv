@@ -29,7 +29,7 @@ activity	src/activity.ts	confirmed(conditions?.[id]?.waiting)	conditions ? confi
 activity	src/activity.ts	if (this.watched.get(id) !== entry) continue;	entry; const now = this.watched.get(id); if (now) now.waiting = confirmed(conditions?.[id]?.waiting); if (now !== entry) continue;	늦은 답이 다음 세션으로
 commons	src/motion.ts	if (resting !== walker.resting || (!resting && (state !== walker.state || waiting !== walker.waiting))) {	if (resting !== walker.resting || state !== walker.state) {	종료가 산책을 끊음
 commons	src/motion.ts	if (resting !== walker.resting || (!resting && (state !== walker.state || waiting !== walker.waiting))) {	if (state !== walker.state) {	옛 구조: 프로세스 상태만
-commons	src/motion.ts	        this.leaveWork(walker, time);\n        walker.goal = resting	        walker.goal = resting	나르던 자리에서 건너뜀
+commons	src/motion.ts	        this.leaveWork(walker, time);	        // Skip returning from the middle of a haul.	나르던 자리에서 건너뜀
 commons	src/motion.ts	const place = walker.resting ? stillRestPlace	const place = walker.state === "exited" ? stillRestPlace	모션 감소에서 완료 무시
 commons	src/motion.ts	 || waiting !== walker.waiting		대기가 이동을 바꾸지 않음
 commons	src/motion.ts	!resting && !waiting && !goal	!resting && !goal	대기 중 공용 쉼터 방문
