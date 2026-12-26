@@ -44,12 +44,14 @@ export function alone(scenario) {
 // `first` opens a forest with no project yet, as on the first run. `sessions` were there before the page.
 // The window speaks Korean unless `locale` says otherwise, and `names` are what its worktrees are called.
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
-export async function open({ first, sessions, slow, states, seats, names = korean, project = "숲", reduceTransparency = false, ...options } = {}) {
+export async function open({ first, sessions, slow, states, seats, names = korean, project = "숲", reduceTransparency = false,
+  forestTime, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
+  if (forestTime) await page.clock.setFixedTime(forestTime);
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
   await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats]) => {
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));

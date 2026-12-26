@@ -520,6 +520,20 @@ function setFallback(enabled: boolean) {
   renderNotice();
 }
 
+const daylightButton = element<HTMLButtonElement>("always-day");
+const daylightKey = "agent-office.always-day";
+try {
+  daylightButton.ariaPressed = String(localStorage.getItem(daylightKey) === "true");
+} catch { /* This window can still change its lighting. */ }
+daylightButton.addEventListener("click", () => {
+  const day = daylightButton.ariaPressed !== "true";
+  daylightButton.ariaPressed = String(day);
+  scene?.setAlwaysDay(day);
+  try {
+    localStorage.setItem(daylightKey, String(day));
+  } catch { /* The next window follows the local time. */ }
+});
+
 try {
   scene = new OfficeScene(map, element("map-track"), element<HTMLCanvasElement>("floor"), element("placards"),
     selectDesk, setFallback, (site) => {
@@ -528,7 +542,7 @@ try {
         renderNavigation();
       }
       renderSelection();
-    }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0);
+    }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0, daylightButton.ariaPressed === "true");
 } catch (error) {
   console.warn("WebGL unavailable", error);
   setFallback(true);
@@ -536,6 +550,7 @@ try {
 
 // The system's own setting already stops everything, and the list has nothing that moves.
 function renderStill() {
+  daylightButton.hidden = gridFallback;
   still.hidden = systemStill.matches || gridFallback;
   checkFocus();
 }

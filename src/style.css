@@ -554,7 +554,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .legend span { gap: 5px; white-space: nowrap; }
 .map-controls { gap: 10px; }
 #still { font-size: 0.5625rem; }
-#still[aria-pressed=true] { border-color: #31583e; background: #31583e; color: #fff7e4; }
+:is(#still, #always-day)[aria-pressed=true] { border-color: #31583e; background: #31583e; color: #fff7e4; }
 #map-position { min-width: 48px; text-align: center; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .tip { justify-self: end; }
 kbd {

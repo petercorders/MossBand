@@ -3,8 +3,9 @@ import { states, type SeatedSection, type Section } from "./model";
 import { buildResident } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWorkArea,
-  decorateCreek, signPosition, trailPebbles,
+  colorCreek, decorateCreek, lightLantern, signPosition, trailPebbles,
 } from "./forest";
+import { ForestLight } from "./forest-light";
 import { departmentColors, siteLength } from "./commons";
 import { Grove } from "./motion";
 import { describeWait } from "./activity";
@@ -63,7 +64,10 @@ export class OfficeScene {
   private readonly heading: number;
   private readonly meadow = buildMeadow();
   private readonly sun = new T.DirectionalLight(0xffe1b1, 2.25);
-  private readonly sunPosition = new T.Vector3(-10, 14, -6);
+  private readonly fill = new T.HemisphereLight();
+  private readonly sky = new T.Color();
+  private readonly haze = new T.Fog(this.sky, 24, 57);
+  private readonly light: ForestLight;
   private readonly squares = new Map<number, Square>();
   private readonly parcels = new Map<string, Parcel>();
   private readonly grove = new Grove();
@@ -110,6 +114,9 @@ export class OfficeScene {
   private reduced = false;
   private lost = false;
   private held?: object;
+  private lightCheck = true;
+  private lightPending = true;
+  private lightTimer = 0;
 
   constructor(
     private readonly viewport: HTMLElement,
@@ -120,6 +127,7 @@ export class OfficeScene {
     private readonly fallback: (enabled: boolean) => void,
     private readonly moved: (site?: number) => void,
     private readonly attentionHeight: () => number,
+    private alwaysDay: boolean,
   ) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
     this.renderer.shadowMap.enabled = true;
@@ -133,15 +141,16 @@ export class OfficeScene {
     this.camera.updateMatrixWorld();
     this.right.setFromMatrixColumn(this.camera.matrixWorld, 0);
     this.heading = Math.atan2(-this.right.z, this.right.x);
-    this.scene.background = new T.Color(0x708263);
-    this.scene.add(new T.HemisphereLight(0xfff0da, 0x729187, 1.88));
-    this.sun.position.copy(this.sunPosition);
+    this.light = new ForestLight(alwaysDay);
+    this.scene.background = this.sky;
+    this.scene.fog = this.haze;
+    this.paintLight();
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(1536, 1536);
     Object.assign(this.sun.shadow.camera, { left: -17, right: 17, top: 13, bottom: -13, far: 44 });
     this.sun.shadow.normalBias = 0.025;
     this.sun.shadow.bias = -0.0003;
-    this.scene.add(this.sun, this.sun.target, this.meadow.group, this.residents);
+    this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents);
     this.preview.id = "sign-preview";
     this.preview.hidden = true;
     this.preview.ariaHidden = "true";
@@ -157,7 +166,11 @@ export class OfficeScene {
     }).observe(canvas);
     this.reduceMotion.addEventListener("change", () => this.checkMotion());
     // macOS gives a window the focus before it says that the window is seen again. That draws it.
-    window.addEventListener("focus", () => { if (!document.hidden) this.invalidate(); });
+    window.addEventListener("focus", () => {
+      if (document.hidden) return;
+      this.wakeLight();
+      this.invalidate();
+    });
     window.addEventListener("blur", () => this.stopFrames());
     viewport.addEventListener("scroll", () => {
       // Programmatic navigation and resize already set the camera.
@@ -293,6 +306,11 @@ export class OfficeScene {
     this.checkMotion();
   }
 
+  setAlwaysDay(alwaysDay: boolean) {
+    this.alwaysDay = alwaysDay;
+    this.wakeLight();
+  }
+
   // While the window was out of sight nobody asked who waits. The picture from before stays until the
   // answer is there, so that no hand is raised for a wait that is over.
   hold(answer: Promise<void>) {
@@ -371,11 +389,52 @@ export class OfficeScene {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.lastDraw = undefined;
+    window.clearTimeout(this.lightTimer);
   }
 
   private visibilityChanged() {
     if (document.hidden || !this.inView) this.stopFrames();
-    else this.invalidate();
+    else {
+      this.wakeLight();
+      this.invalidate();
+    }
+  }
+
+  private wakeLight() {
+    window.clearTimeout(this.lightTimer);
+    this.lightPending = this.lightCheck = true;
+    this.requestFrame();
+  }
+
+  private paintLight() {
+    const { sky, fill, ground, sun, water, bank, glint, fillStrength, sunStrength, lamp, direction } = this.light.colors;
+    this.sky.copy(sky);
+    this.haze.color.copy(sky);
+    this.fill.color.copy(fill);
+    this.fill.groundColor.copy(ground);
+    this.fill.intensity = fillStrength;
+    this.sun.color.copy(sun);
+    this.sun.intensity = sunStrength;
+    this.sun.position.copy(direction).add(this.sun.target.position);
+    colorCreek(water, bank, glint);
+    lightLantern(lamp);
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  private updateLight(now: number) {
+    if (!this.lightPending || !document.hasFocus()) return false;
+    this.lightPending = false;
+    if (this.lightCheck) this.light.retarget(now, this.alwaysDay);
+    const changed = this.light.advance(now);
+    if (changed) this.paintLight();
+    const fading = this.light.fading;
+    if (!fading && this.alwaysDay) return changed;
+    this.lightTimer = window.setTimeout(() => {
+      this.lightPending = true;
+      this.lightCheck = !fading;
+      this.requestFrame();
+    }, fading ? 100 : 15_000);
+    return changed;
   }
 
   private requestFrame() {
@@ -417,7 +476,7 @@ export class OfficeScene {
     );
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
-    this.sun.position.copy(this.sunPosition).add(shift);
+    this.sun.position.copy(this.light.colors.direction).add(shift);
     this.sun.target.position.copy(shift);
     this.sun.target.updateMatrixWorld();
 
@@ -471,7 +530,7 @@ export class OfficeScene {
     const scenery = new T.Group();
     const fishing = parcels[0]?.section.slot.kind === "fish";
     const paths = buildForestPaths(group, distance, start, end, fishing);
-    if (index === 0) buildCommons(scenery);
+    if (index === 0) buildCommons(scenery, group);
     if (index === 0 || parcels.length) buildLogBench(scenery);
     if (parcels.length) {
       buildWorkArea(scenery, parcels.map(({ section }) => section.slot));
@@ -687,7 +746,8 @@ export class OfficeScene {
       (state === "running" && !resting) || this.grove.moving(id, this.time);
     const animate = near.some((parcel) => parcel.section.desk.resting || active(parcel));
     const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
-    if (this.dirty || (animate && elapsed >= frameInterval - early)) {
+    if (this.dirty || (animate && elapsed >= frameInterval - early) || (!animate && this.lightPending)) {
+      const lightChanged = this.updateLight(now);
       if (animate) {
         this.time += Math.min(elapsed, 100) / 1000;
         const ids = new Set(near.map(({ section }) => section.room.id));
@@ -698,7 +758,7 @@ export class OfficeScene {
       this.busy = near.some(active);
       if (animate && (this.busy || wasBusy || this.dirty)) this.followResident(this.size);
       this.lastDraw = now;
-      if (this.dirty || this.busy || wasBusy) {
+      if (this.dirty || this.busy || wasBusy || lightChanged) {
         if (import.meta.env.VITE_MOSSBAND_PERF) recordInterval(elapsed);
         this.draw(this.size);
       }

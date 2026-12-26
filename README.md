@@ -172,6 +172,7 @@ Good to know:
 | <kbd>⌘S</kbd> | Save the open file in the editor |
 
 The button with two bars below the forest stops all movement. Mossband also follows the Reduce Motion setting of macOS.
+The forest's light follows your Mac's clock. In the evening shadows lengthen, and at night the shelter lantern lights up. Choose **Always show daylight** (☀) below the forest to keep it in daylight. Mossband remembers your choice.
 The magnifying glass next to the worktree picker also opens search. Results include worktrees you have yet to start.
 
 ### Display

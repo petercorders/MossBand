@@ -48,6 +48,12 @@ const creekEdge = matte(0x60928e);
 const creek = matte(0x3c8588);
 const ripple = [matte(0x7aa9a1), matte(0x52928e), matte(0x92b6a9)];
 const workGround = matte(0xa5966a);
+const lanternGlass = matte(0xb7a17b);
+lanternGlass.emissive.setHex(0xffab51);
+lanternGlass.emissiveIntensity = 0;
+const lamplight = new T.MeshBasicMaterial({
+  color: 0xffae59, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1,
+});
 const soil = matte(0x72523d);
 const iron = matte(0x526064);
 const blooms = [matte(0xe8818c), matte(0xedb553), matte(0xf4dfaa), matte(0xbdb5e5)];
@@ -63,6 +69,20 @@ for (let index = 1; index < edgePoints.count; index++) {
 function random(seed: number) {
   const value = Math.sin(seed * 27.183 + 16) * 43758.5453;
   return value - Math.floor(value);
+}
+
+export function colorCreek(water: T.Color, shallows: T.Color, glint: T.Color) {
+  creek.color.copy(water);
+  creekEdge.color.copy(shallows);
+  for (const [index, material] of ripple.entries()) {
+    material.color.lerpColors(water, glint, [0.62, 0.25, 1][index]);
+  }
+}
+
+export function lightLantern(amount: number) {
+  lanternGlass.emissiveIntensity = amount * 1.4;
+  lamplight.opacity = amount * 0.55;
+  lamplight.visible = amount > 0;
 }
 
 const groundTexture = (() => {
@@ -160,7 +180,7 @@ function flower(parent: T.Group, x: number, y: number, z: number, size: number, 
   piece(parent, oval, pistil, [size * 0.38, size * 0.23, size * 0.38], [x, y + 0.021, z], false);
 }
 
-function shelter(parent: T.Group) {
+function shelter(parent: T.Group, light: T.Group) {
   const { x, z } = benchSpot;
   const y = forestFloor;
   const roofZ = z - 0.90;
@@ -185,18 +205,32 @@ function shelter(parent: T.Group) {
   }
   const lanternX = x - 0.75;
   piece(parent, cylinder, endgrain, [0.026, 0.28, 0.026], [lanternX, y + 2.03, roofZ + 0.60]);
-  piece(parent, cylinder, blooms[2], [0.11, 0.23, 0.11], [lanternX, y + 1.82, roofZ + 0.60]);
+  piece(parent, cylinder, lanternGlass, [0.11, 0.23, 0.11], [lanternX, y + 1.82, roofZ + 0.60]);
   for (const height of [1.68, 1.97]) {
     piece(parent, cylinder, endgrain, [0.15, 0.065, 0.15], [lanternX, y + height, roofZ + 0.60]);
   }
+  if (!lamplight.map) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    const ink = canvas.getContext("2d")!;
+    const falloff = ink.createRadialGradient(32, 32, 0, 32, 32, 32);
+    falloff.addColorStop(0, "#ffffff");
+    falloff.addColorStop(0.48, "#ffffff59");
+    falloff.addColorStop(1, "#ffffff00");
+    ink.fillStyle = falloff;
+    ink.fillRect(0, 0, 64, 64);
+    lamplight.map = new T.CanvasTexture(canvas);
+  }
+  const pool = piece(light, ground, lamplight, [4.0, 3.3, 1], [lanternX + 0.25, y + 0.028, z - 0.22], false);
+  pool.rotation.x = -Math.PI / 2;
 }
 
 export function signPosition(slot: WorkSlot): XYZ {
   return [slot.x, slot.kind === "fish" ? 2.17 : 1.55, slot.z];
 }
 
-export function buildCommons(parent: T.Group) {
-  shelter(parent);
+export function buildCommons(parent: T.Group, light: T.Group) {
+  shelter(parent, light);
   const center = creekZ(bridgeX);
   for (let index = -8; index <= 8; index++) {
     const z = center + index * 0.19;
