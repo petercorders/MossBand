@@ -135,6 +135,7 @@ impl Start {
             Some(data) => match self.conversations.lookup(data, &key) {
                 Ok(thread) => thread,
                 Err(LookupError::Unwritten) => return Err(Code::ConversationNotSaved.into()),
+                Err(LookupError::Newer) => return Err(Code::ConversationNewer.into()),
                 Err(LookupError::Unsure) => None,
             },
             None => None,

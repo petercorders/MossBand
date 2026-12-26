@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { sentences } from "../../src/text.ts";
 import { open } from "./harness.mjs";
 
 const dimensions = [[720, 560], [840, 600], [1280, 840], [1728, 1117]];
@@ -90,6 +91,20 @@ export async function notificationUnavailableAndUnreadable() {
   assert.equal(await page.isChecked("#nudge-alerts"), true);
   assert.match(await page.locator("#nudge-status").textContent(), /Could not check macOS notification permission/);
   assert.equal(await page.locator("#nudge-retry").isVisible(), true);
+}
+
+// A record that a newer version wrote is not changed, so the switch goes back and says what helps.
+export async function notificationSettingsOfANewerVersion() {
+  const p = await open({ locale: "en-US" });
+  const { page } = p;
+  await settings(p);
+  for (const [fault, said] of [["notificationsNewer", sentences.en.faults.notificationsNewer], ["storage", sentences.en.nudgeFailed]]) {
+    await page.evaluate((fault) => { fake.nudgeFault = fault; }, fault);
+    await page.click("#nudge-badge");
+    await p.ok(fault, () => page.locator("#nudge-status").textContent(), said);
+    assert.equal(await page.isChecked("#nudge-badge"), true);
+    assert.equal(await page.locator("#nudge-badge").isDisabled(), false);
+  }
 }
 
 export async function notificationSettingsSizes() {

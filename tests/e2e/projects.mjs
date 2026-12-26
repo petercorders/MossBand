@@ -1,5 +1,6 @@
 // Ending the warning of a repository that was moved or deleted, and taking a project off the list.
 import assert from "node:assert/strict";
+import { sentences } from "../../src/text.ts";
 import { forest, open } from "./harness.mjs";
 
 export async function projectsForgetEndedTerminal() {
@@ -23,6 +24,29 @@ export async function projectsForgetEndedTerminal() {
   await p.ok("the worktree is available again", () => page.locator("#room-select option[value=w0]").count(), 1);
   await p.run(0);
   assert.deepEqual(await page.evaluate(() => fake.starts.map(({ previousId }) => previousId)), [null, null]);
+}
+
+// A newer version wrote the list: its projects are there, and what would change it is refused with the reason.
+export async function projectsOfANewerVersion() {
+  const p = await forest();
+  const { page } = p;
+  const { storage, projectsNewer } = sentences.ko.faults;
+  const text = () => page.locator("#notice-text").textContent();
+  await page.evaluate(() => {
+    fake.warnings = [{ project: null, worktree: null, fault: { code: "projectsNewer" } }];
+    fake.registerErrors = [{ code: "storage", cause: { code: "projectsNewer" } }];
+    fake.unregisterErrors = [{ code: "storage", cause: { code: "projectsNewer" } }];
+  });
+  await page.click("#refresh");
+  await p.ok("says so", text, projectsNewer);
+  await p.run(0);
+  await page.click("#register");
+  await p.ok("answers the button too", text, `${storage} ${projectsNewer}\n${projectsNewer}`);
+  await page.click("#projects");
+  await page.click("[aria-label='숲 등록 해제']");
+  await page.click("#unregister-agree");
+  await p.ok("answers the removal", () => page.locator("#unregister-error").textContent(), `${storage} ${projectsNewer}`);
+  await p.shot("projects-newer");
 }
 
 export async function projectsEventuallyReleaseMissingEndedTerminal() {

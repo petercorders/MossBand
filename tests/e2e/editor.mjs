@@ -267,7 +267,22 @@ export async function editorQuitKeepsWindowWhenDraftDiscardCannotBeScheduled() {
 
 export async function editorRecoveryWithoutProjects() {
   const p = await open({ first: true, storageLost: true });
+  await reachDraftAndRecovery(p);
+}
+
+// The list is in a form only a newer version reads. Refreshing would not help, so it is not advised.
+export async function editorRecoveryWithProjectsOfANewerVersion() {
+  const p = await open({ first: true, storageLost: true });
   const { page } = p;
+  await page.evaluate(() => { fake.lost = { code: "projectsNewer" }; });
+  await page.click("#refresh");
+  const text = () => page.locator("#notice-text").textContent();
+  await p.ok("says what helps", async () => (await text()).includes("Mossband를 업데이트하세요"));
+  assert(!(await text()).includes("새로고침"));
+  await reachDraftAndRecovery(p);
+}
+
+async function reachDraftAndRecovery({ page }) {
   assert.equal(await page.locator("#notice-drafts").isVisible(), true);
   await page.click("#notice-drafts");
   await page.locator(".editor-draft-list button:visible").click();

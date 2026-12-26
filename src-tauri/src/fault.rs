@@ -11,6 +11,8 @@ pub enum Code {
     System,
     Storage,
     ProjectsUnreadable,
+    ProjectsNewer,
+    NotificationsNewer,
     // Projects and worktrees.
     WorktreeChanged,
     WorktreeMissing,
@@ -52,6 +54,7 @@ pub enum Code {
     ConversationChecking,
     ConversationUnsure,
     ConversationNotSaved,
+    ConversationNewer,
     ConversationStartUnsafe,
     ConversationInUse,
     InputTooLarge,

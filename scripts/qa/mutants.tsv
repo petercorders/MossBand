@@ -464,3 +464,21 @@ daylight	src/office.ts	if (!this.lightPending) return false;	if (!this.lightPend
 daylight	src/office.ts	this.reduced || !focused || this.lightAway	this.reduced || this.lightAway	다른 앱 뒤에서도 빛을 여러 장으로 서서히 바꿈
 daylight	src/office.ts	this.reduced || !focused || this.lightAway	this.reduced || !focused	돌아온 첫 그림이 옛 빛임
 daylight	src/office.ts	focused ? 15_000 : 30_000	15_000	다른 앱 뒤에서 빛을 너무 자주 그림
+records	src-tauri/src/record_file.rs	        Ok(record) if record.newer() => return Err(io::Error::other(Newer)),\n		더 새로운 형식의 기록을 덮어씀
+records	src-tauri/src/record_file.rs	        Err(_) if format > Some(FORMAT) => Err(io::Error::other(Newer)),\n		읽지 못하는 새 형식을 손상으로 봄
+records	src-tauri/src/record_file.rs	Ok(_) => back_up(data, path)?,	Ok(_) => {}	형식을 바꾸기 전에 백업하지 않음
+records	src-tauri/src/record_file.rs	=> preserve(data, path)?,	=> {}	손상된 기록을 보관하지 않음
+records	src-tauri/src/record_file.rs	.rev().skip(BACKUPS)	.rev().skip(usize::MAX)	백업이 끝없이 늘어남
+records	src-tauri/src/record_file.rs	numbers.iter().rev().skip(BACKUPS)	numbers.iter().skip(BACKUPS)	새 백업부터 지움
+records	src-tauri/src/record_file.rs	.max().unwrap_or(Some(FORMAT))	.max().unwrap_or(None)	빈 목록이 백업을 밀어냄
+records	src-tauri/src/record_file.rs	        entry.insert(FIELD.into(), FORMAT.into());\n	        let _ = entry;\n	형식 버전을 쓰지 않음
+records	src-tauri/src/record_file.rs	    let mut file = tempfile::NamedTempFile::new_in(data)?;\n	    if read::<T>(path).is_ok_and(|one| one.format.is_none()) {\n        back_up(data, path)?;\n    }\n    let mut file = tempfile::NamedTempFile::new_in(data)?;\n	저장에 실패해도 백업을 쌓음
+records	src-tauri/src/record_file.rs	Ok(_) => back_up(data, path)?,	Ok(_) => {}	저장에 실패해도 백업을 쌓음
+records	src-tauri/src/record_file.rs	    file.persist(path)?;\n    File::open(data)	    fs::write(path, fs::read(file.path())?)?;\n    File::open(data)	기록을 제자리에서 고쳐 씀
+records	src-tauri/src/record_file.rs	libc::O_NOFOLLOW | libc::O_NONBLOCK	libc::O_NONBLOCK	링크가 가리키는 파일을 기록으로 읽음
+records	src-tauri/src/workspace.rs	            warnings: newer.into_iter().collect(),\n	            warnings: newer.into_iter().take(0).collect(),\n	새 형식의 목록을 말없이 보여 줌
+records	src-tauri/src/conversation.rs	return Err(or_newer(LookupError::Unwritten));	return Err(LookupError::Unwritten);	새 형식 때문에 못 쓴 대화를 다시 시도하라고 함
+records	src-tauri/src/nudge.rs	    record_file::store(path, &settings)\n	    fs::write(path, serde_json::to_vec(&settings)?)\n	알림 설정만 확인 없이 덮어씀
+resume	src/terminal.ts	offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure	t.faults.conversationUnsure	새 형식의 대화 기록을 불확실한 대화로 안내
+nudge	src/nudge.ts	isFault(error) && error.code === "notificationsNewer" ? errorText(error) : t.nudgeFailed	t.nudgeFailed	새 형식의 알림 설정에 다시 시도하라고 함
+editor	src/main.ts	["noAnswer", "projectsNewer"]	["noAnswer"]	새 형식의 목록에 새로고침하라고 함

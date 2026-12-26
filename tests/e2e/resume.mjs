@@ -74,6 +74,16 @@ export async function resumeWhenConversationWasNotSaved() {
   await p.ok("the latest conversation is offered after a retry", p.choices, [again, "새로 시작"]);
 }
 
+export async function resumeWithTheRecordOfANewerVersion() {
+  const p = await stage();
+  await p.offers({ w0: "newer" });
+  await p.show(0);
+  await p.ok("only a new conversation", p.choices, ["새로 시작"]);
+  await p.says("conversations.json은 더 새로운 버전의 Mossband가 저장했으므로");
+  await p.page.click("#terminal-start");
+  await p.has("SESSION w0");
+}
+
 export async function resumeWaitsForTheFinalHook() {
   const p = await stage();
   await p.offers({ w0: "checking", w1: "none" });

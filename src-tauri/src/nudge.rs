@@ -5,7 +5,7 @@ mod policy;
 #[cfg(test)]
 mod tests;
 
-use crate::{blocking, workspace, Code, Fault, Office};
+use crate::{blocking, record_file, workspace, Code, Fault, Office};
 #[cfg(test)]
 use policy::Effects;
 use policy::{target, Policy, Settings, Wait};
@@ -86,7 +86,13 @@ impl State {
 
     fn store(&mut self, settings: Settings) -> Result<(), Fault> {
         let path = self.path.as_deref().ok_or(Code::Storage)?;
-        save(path, settings).map_err(|error| Fault::said(Code::Storage, error))?;
+        save(path, settings).map_err(|error| {
+            if record_file::is_newer(&error) {
+                Code::NotificationsNewer.into()
+            } else {
+                Fault::said(Code::Storage, error)
+            }
+        })?;
         self.settings = settings;
         Ok(())
     }
@@ -145,22 +151,12 @@ fn tomorrow() -> u64 {
 }
 
 fn saved(path: &Path) -> io::Result<Settings> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
-        Err(error) => Err(error),
-    }
+    Ok(record_file::read(path)?.content)
 }
 
 fn save(path: &Path, settings: Settings) -> io::Result<()> {
-    use std::io::Write;
-    let data = path.parent().ok_or(io::ErrorKind::NotFound)?;
-    fs::create_dir_all(data)?;
-    let mut file = tempfile::NamedTempFile::new_in(data)?;
-    file.write_all(&serde_json::to_vec(&settings)?)?;
-    file.as_file().sync_all()?;
-    file.persist(path)?;
-    Ok(())
+    fs::create_dir_all(path.parent().ok_or(io::ErrorKind::NotFound)?)?;
+    record_file::store(path, &settings)
 }
 
 pub fn start(app: &AppHandle) {

@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { onLanguage } from "./language";
 import { openModal } from "./modal";
+import { errorText, isFault, type Said } from "./model";
 import { t } from "./text";
 import "./nudge.css";
 
@@ -32,7 +33,7 @@ const retry = element<HTMLButtonElement>("nudge-retry");
 
 let view: View | undefined;
 let busy = false;
-let failed = false;
+let failure: Said | undefined;
 let expiry: number | undefined;
 
 function render() {
@@ -50,8 +51,8 @@ function render() {
   if (dialog.open && muted) {
     expiry = window.setTimeout(() => { if (busy) render(); else void update(); }, remaining);
   }
-  retry.hidden = !failed && authorization !== "unreadable";
-  status.textContent = failed ? t.nudgeFailed : busy ? t.nudgeChecking
+  retry.hidden = !failure && authorization !== "unreadable";
+  status.textContent = failure ? failure() : busy ? t.nudgeChecking
     : authorization === "denied" ? t.nudgeDenied
     : authorization === "unavailable" ? t.nudgeUnavailable
     : authorization === "unreadable" ? t.nudgeUnreadable
@@ -62,12 +63,12 @@ async function update(action?: Setting) {
   if (busy) return;
   const focus = dialog.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
   busy = true;
-  failed = false;
+  failure = undefined;
   render();
   try {
     view = await invoke<View>("nudge_settings", { action });
-  } catch {
-    failed = true;
+  } catch (error) {
+    failure = () => isFault(error) && error.code === "notificationsNewer" ? errorText(error) : t.nudgeFailed;
   } finally {
     busy = false;
     render();

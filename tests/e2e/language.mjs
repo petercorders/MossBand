@@ -219,7 +219,7 @@ export async function languageWhileRemoving() {
 export async function languageOfFailedRefresh() {
   const p = await start(english);
   const { page } = p;
-  for (const [code, said] of [["storage", `${sentences.en.faults.storage} ${sentences.en.tryRefresh}`], ["noAnswer", sentences.en.faults.noAnswer]]) {
+  for (const [code, said] of [["storage", `${sentences.en.faults.storage} ${sentences.en.tryRefresh}`], ["noAnswer", sentences.en.faults.noAnswer], ["projectsNewer", sentences.en.faults.projectsNewer]]) {
     await page.evaluate((code) => { fake.lost = { code }; }, code);
     await page.click("#refresh");
     await p.ok(code, () => p.text("#notice-text"), said);

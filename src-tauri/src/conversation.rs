@@ -6,13 +6,14 @@
 //! a conversation that was seen to begin and to go on in that folder. Only ids are kept, never
 //! anything that was said.
 
+use crate::record_file;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::CString,
     fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, Write},
+    io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -85,11 +86,14 @@ pub enum Offer {
     Unsure,
     /// The latest observation could not be saved yet.
     Unwritten,
+    /// A later version of Mossband wrote the file, so this one adds nothing to it.
+    Newer,
 }
 
 pub enum LookupError {
     Unsure,
     Unwritten,
+    Newer,
 }
 
 /// By folder: the conversation, or something else where the last one is not certain.
@@ -170,7 +174,7 @@ impl Shared {
 
     fn publish(&mut self, data: &Path, known: &Known, changed: bool) -> io::Result<()> {
         if changed || !self.pending.is_empty() {
-            store(data, known)?;
+            record_file::store(&data.join(FILE), known)?;
         }
         for key in std::mem::take(&mut self.pending).into_keys() {
             self.confirm(data, &key);
@@ -208,6 +212,7 @@ impl Conversations {
             Ok(Some(_)) => Offer::Ready,
             Err(LookupError::Unsure) => Offer::Unsure,
             Err(LookupError::Unwritten) => Offer::Unwritten,
+            Err(LookupError::Newer) => Offer::Newer,
         }
     }
 
@@ -270,26 +275,31 @@ impl Conversations {
 
     pub fn lookup(&self, data: &Path, key: &str) -> Result<Option<Thread>, LookupError> {
         let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = if shared.pending.contains_key(key) {
-            let mut known = read_for_update(data).map_err(|_| LookupError::Unwritten)?;
+        if shared.pending.contains_key(key) {
+            let mut known = read_for_update(data).map_err(unwritten)?;
             let changed = shared.overlay(&mut known);
-            shared
-                .publish(data, &known, changed)
-                .map_err(|_| LookupError::Unwritten)?;
-            known
-        } else {
-            if mark_path(data, key)
-                .try_exists()
-                .map_err(|_| LookupError::Unwritten)?
-                && !shared.marks.get(key).is_some_and(|mark| mark.trusted)
-            {
-                return Err(LookupError::Unwritten);
-            }
-            read(data).map_err(|_| LookupError::Unsure)?
+            shared.publish(data, &known, changed).map_err(unwritten)?;
+        }
+        // A file that is there and cannot be read may have known a conversation.
+        let record = record_file::read::<Known>(&data.join(FILE));
+        let newer = match &record {
+            Ok(record) => record.newer(),
+            Err(error) => record_file::is_newer(error),
         };
+        let or_newer = |error| if newer { LookupError::Newer } else { error };
+        if mark_path(data, key)
+            .try_exists()
+            .map_err(|_| LookupError::Unwritten)?
+            && !shared.marks.get(key).is_some_and(|mark| mark.trusted)
+        {
+            return Err(or_newer(LookupError::Unwritten));
+        }
+        let known = record.map_err(|_| or_newer(LookupError::Unsure))?.content;
         match known.get(key) {
             None => Ok(None),
-            Some(thread) => known_as(thread).map(Some).ok_or(LookupError::Unsure),
+            Some(thread) => known_as(thread)
+                .map(Some)
+                .ok_or(or_newer(LookupError::Unsure)),
         }
     }
 
@@ -443,28 +453,17 @@ fn known_as(thread: &serde_json::Value) -> Option<Thread> {
     Thread::parse(thread.as_str()?)
 }
 
-/// A file that is there and cannot be read may have known a conversation.
-fn read(data: &Path) -> io::Result<Known> {
-    crate::record_file::read(&data.join(FILE))
-}
-
 fn read_for_update(data: &Path) -> io::Result<Known> {
-    match read(data) {
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            crate::record_file::preserve(data, FILE, "conversations-damaged-")?;
-            Ok(Known::new())
-        }
-        result => result,
-    }
+    record_file::read_for_update(&data.join(FILE))
 }
 
-fn store(data: &Path, known: &Known) -> io::Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(data)?;
-    file.write_all(&serde_json::to_vec_pretty(known)?)?;
-    file.as_file().sync_all()?;
-    file.persist(data.join(FILE))?;
-    fs::File::open(data)?.sync_all()?;
-    Ok(())
+/// Why the latest conversation is not on disk.
+fn unwritten(error: io::Error) -> LookupError {
+    if record_file::is_newer(&error) {
+        LookupError::Newer
+    } else {
+        LookupError::Unwritten
+    }
 }
 
 /// Whether some program holds this conversation. Codex keeps a file of that name open for as long as
@@ -515,6 +514,7 @@ fn held(_: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record_file::published;
 
     // Begun at 5 and at 6 milliseconds.
     const ONE: &str = "00000000-0005-7a92-a615-7a479eff6fb1";
@@ -573,7 +573,7 @@ mod tests {
         fs::set_permissions(data, fs::Permissions::from_mode(0o500)).unwrap();
         follower.heard(talk(TWO, "/a", Some("/a")));
         let offered_during_failure = conversations.of(data, "a");
-        let disk_during_failure = read(data).unwrap();
+        let disk_during_failure = read_for_update(data).unwrap();
         fs::set_permissions(data, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(offered_during_failure, Err(()));
         assert_eq!(
@@ -582,7 +582,7 @@ mod tests {
         );
         assert_eq!(conversations.of(data, "a"), Ok(Thread::parse(TWO)));
         assert_eq!(
-            read(data).unwrap().get("a").and_then(known_as),
+            read_for_update(data).unwrap().get("a").and_then(known_as),
             Thread::parse(TWO)
         );
     }
@@ -604,6 +604,74 @@ mod tests {
                 .starts_with("conversations-damaged-")
                 && fs::read_to_string(entry.path().join(FILE)).is_ok_and(|text| text == damaged)
         }));
+    }
+
+    #[test]
+    fn going_to_the_public_version_and_back_loses_no_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = data.join(FILE);
+        let of = |key: &str| Conversations::default().of(data, key);
+        published::store(&path, &published::Known::from([("b".into(), ONE.into())])).unwrap();
+        let unmarked = fs::read(&path).unwrap();
+        assert_eq!(of("b"), Ok(Thread::parse(ONE)));
+
+        let all = Conversations::default();
+        let a = all.follow(data, "a".into(), Path::new("/a"), STARTING);
+        a.heard(talk(TWO, "/a", Some("/a")));
+        assert_eq!(
+            published::backups(data, "conversations"),
+            [("conversations-backup-1.json".to_owned(), unmarked)]
+        );
+
+        // The public version looks up worktrees by their key, and writes everything back.
+        let mut old: published::Known = published::read(&path).unwrap();
+        assert_eq!(old["format"], 1);
+        assert_eq!((&old["a"], &old["b"]), (&TWO.into(), &ONE.into()));
+        old.insert("c".into(), ONE.into());
+        published::store(&path, &old).unwrap();
+        for (key, id) in [("a", TWO), ("b", ONE), ("c", ONE)] {
+            assert_eq!(of(key), Ok(Thread::parse(id)), "{key}");
+        }
+        assert_eq!(of("d"), Ok(None));
+    }
+
+    #[test]
+    fn a_newer_conversation_list_is_used_but_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = data.join(FILE);
+        let offer = |all: &Conversations, key| serde_json::to_value(all.offer(data, key)).unwrap();
+        let other = "00000000-0007-7000-8000-000000000003";
+        let newer = format!(r#"{{"format": 2, "a": "{ONE}", "b": "{other}", "c": {{"id": 5}}}}"#);
+        fs::write(&path, &newer).unwrap();
+        let all = Conversations::default();
+        let a = all
+            .follow_guarded(data, "a".into(), Path::new("/a"), STARTING)
+            .unwrap();
+        // The same conversation goes on, so there is nothing to write.
+        a.heard(talk(ONE, "/a", Some("/a")));
+        assert_eq!(offer(&all, "a"), "ready");
+        assert_eq!(offer(&all, "c"), "newer");
+        // Another one is not remembered, and the one before it is no longer offered.
+        a.heard(talk(TWO, "/a", Some("/a")));
+        drop(a);
+        for all in [&all, &Conversations::default()] {
+            assert_eq!(offer(all, "a"), "newer");
+            assert_eq!(offer(all, "b"), "ready");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+
+        // Also in a shape this version cannot read.
+        let newer = r#"[{"format": 2}]"#;
+        fs::write(&path, newer).unwrap();
+        let b = all.follow(data, "b".into(), Path::new("/b"), STARTING);
+        b.heard(talk(TWO, "/b", Some("/b")));
+        assert_eq!(offer(&all, "b"), "newer");
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+        for kept in ["conversations-damaged-", "conversations-backup-"] {
+            assert!(published::names(data, kept).is_empty());
+        }
     }
 
     #[test]

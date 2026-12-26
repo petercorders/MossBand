@@ -1,4 +1,7 @@
-use crate::fault::{Code, Fault};
+use crate::{
+    fault::{Code, Fault},
+    record_file::{self, Record},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(target_os = "macos")]
@@ -6,7 +9,7 @@ use std::collections::HashSet;
 use std::{
     collections::HashMap,
     fs::{self, File, Metadata, OpenOptions},
-    io::{Read, Write},
+    io::Read,
     os::unix::{fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -534,9 +537,21 @@ impl Workspace {
         answer
     }
 
+    fn registry(&self) -> PathBuf {
+        self.data.join("projects.json")
+    }
+
     fn projects(&self) -> Result<Vec<Project>, Fault> {
-        crate::record_file::read(&self.data.join("projects.json"))
-            .map_err(|error| Fault::said(Code::ProjectsUnreadable, error))
+        Ok(self.record()?.content)
+    }
+
+    fn record(&self) -> Result<Record<Vec<Project>>, Fault> {
+        record_file::read(&self.registry()).map_err(|error| {
+            if record_file::is_newer(&error) {
+                return Code::ProjectsNewer.into();
+            }
+            Fault::said(Code::ProjectsUnreadable, error)
+        })
     }
 
     /// Answers with the id the project has on the list.
@@ -575,16 +590,8 @@ impl Workspace {
 
         let id = project.id.clone();
         let _lock = self.lock("projects.lock")?;
-        let mut projects =
-            match crate::record_file::read::<Vec<Project>>(&self.data.join("projects.json")) {
-                Ok(projects) => projects,
-                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                    crate::record_file::preserve(&self.data, "projects.json", "projects-damaged-")
-                        .map_err(storage_error)?;
-                    Vec::new()
-                }
-                Err(error) => return Err(Fault::said(Code::ProjectsUnreadable, error)),
-            };
+        let mut projects: Vec<Project> = record_file::read_for_update(&self.registry())
+            .map_err(|error| not_changed(Code::ProjectsUnreadable, error))?;
         if let Some(entry) = projects.iter_mut().find(|entry| entry.id == project.id) {
             if project.separate_primary.is_none()
                 && entry.git_dir == project.git_dir
@@ -602,7 +609,7 @@ impl Workspace {
         } else {
             projects.push(project);
         }
-        self.store(&projects)?;
+        self.store(projects)?;
         Ok(id)
     }
 
@@ -619,7 +626,7 @@ impl Workspace {
             return Err(Code::RepositoryStillThere.into());
         }
         projects.remove(index);
-        self.store(&projects)
+        self.store(projects)
     }
 
     /// A worktree found before its project was taken off the list must not get a session after it.
@@ -630,17 +637,9 @@ impl Workspace {
         Err(Code::ProjectUnregistered.into())
     }
 
-    fn store(&self, projects: &[Project]) -> Result<(), Fault> {
-        let mut file = tempfile::NamedTempFile::new_in(&self.data).map_err(storage_error)?;
-        let json = serde_json::to_vec_pretty(projects).map_err(storage_error)?;
-        file.write_all(&json).map_err(storage_error)?;
-        file.as_file().sync_all().map_err(storage_error)?;
-        file.persist(self.data.join("projects.json"))
-            .map_err(storage_error)?;
-        File::open(&self.data)
-            .and_then(|directory| directory.sync_all())
-            .map_err(storage_error)?;
-        Ok(())
+    fn store(&self, projects: Vec<Project>) -> Result<(), Fault> {
+        record_file::store(&self.registry(), &projects)
+            .map_err(|error| not_changed(Code::Storage, error))
     }
 
     fn lock(&self, name: &str) -> Result<File, Fault> {
@@ -658,7 +657,9 @@ impl Workspace {
     }
 
     pub fn snapshot(&self, fresh: bool) -> Result<Snapshot, Fault> {
-        let projects = self.projects()?;
+        let record = self.record()?;
+        let newer = record.newer().then(|| Code::ProjectsNewer.into());
+        let projects = record.content;
         self.known
             .projects
             .lock()
@@ -666,6 +667,7 @@ impl Workspace {
             .retain(|id, _| projects.iter().any(|project| &project.id == id));
         let mut snapshot = Snapshot {
             project_count: projects.len(),
+            warnings: newer.into_iter().collect(),
             ..Snapshot::default()
         };
         for project in projects {
@@ -919,6 +921,14 @@ impl Workspace {
     }
 }
 
+/// The window already says that the list is of a newer version, so this has to read as an answer.
+fn not_changed(code: Code, error: std::io::Error) -> Fault {
+    if record_file::is_newer(&error) {
+        return Fault::because(Code::Storage, Code::ProjectsNewer.into());
+    }
+    Fault::said(code, error)
+}
+
 fn storage_error(error: impl std::fmt::Display) -> Fault {
     Fault::said(Code::Storage, error)
 }
@@ -1073,6 +1083,7 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Fault> {
 pub mod tests {
     use super::*;
     use crate::editor;
+    use crate::record_file::published;
     use std::sync::Barrier;
 
     pub struct Fixture {
@@ -1561,6 +1572,121 @@ pub mod tests {
                 && fs::read(entry.path().join("projects.json"))
                     .is_ok_and(|bytes| bytes == b"[damaged")
         }));
+    }
+
+    /// Another repository next to the one of the fixture.
+    fn beside(fixture: &Fixture) -> PathBuf {
+        let repo = fixture.repo.parent().unwrap().join("another checkout");
+        fs::create_dir(&repo).unwrap();
+        fixture_git(&repo, &["init", "-q", "-b", "main", "--template="]);
+        Fixture::commit(&repo);
+        repo
+    }
+
+    #[test]
+    fn going_to_the_public_version_and_back_loses_no_project() {
+        let fixture = Fixture::new(true);
+        let first = fixture.register();
+        let second = beside(&fixture);
+        let workspace = fixture.workspace();
+        let registry = fixture.data.join("projects.json");
+        let old = || published::read::<Vec<published::Project>>(&registry).unwrap();
+
+        // The public version writes the list, without a format.
+        published::store(&registry, &old()).unwrap();
+        let unmarked = fs::read(&registry).unwrap();
+        assert!(!String::from_utf8_lossy(&unmarked).contains("format"));
+        let listed = workspace.snapshot(true).unwrap();
+        assert_eq!(listed.rooms[0].id, first.id);
+        assert!(listed.warnings.is_empty());
+        // Reading changes nothing.
+        assert_eq!(fs::read(&registry).unwrap(), unmarked);
+        assert!(published::backups(&fixture.data, "projects").is_empty());
+
+        // This version adds one. What was there is kept first.
+        workspace.register(&second).unwrap();
+        assert_eq!(
+            published::backups(&fixture.data, "projects"),
+            [("projects-backup-1.json".to_owned(), unmarked)]
+        );
+        let marked: Vec<serde_json::Value> = published::read(&registry).unwrap();
+        assert_eq!(marked.len(), 2);
+        assert!(marked.iter().all(|entry| entry["format"] == 1));
+
+        // The public version sees both, and what it writes is whole again here.
+        let both = old();
+        assert_eq!(both.len(), 2);
+        published::store(&registry, &both).unwrap();
+        assert_eq!(workspace.snapshot(true).unwrap().rooms.len(), 2);
+        workspace.unregister(&first.project_id, false).unwrap();
+        assert_eq!(old(), both[1..]);
+        assert_eq!(published::backups(&fixture.data, "projects").len(), 2);
+    }
+
+    #[test]
+    fn a_newer_project_list_is_used_but_never_replaced() {
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let second = beside(&fixture);
+        let workspace = fixture.workspace();
+        let registry = fixture.data.join("projects.json");
+        let mut entries: Vec<serde_json::Value> = published::read(&registry).unwrap();
+        entries[0]["format"] = 2.into();
+        entries[0]["later"] = "only a newer version knows".into();
+        let readable = serde_json::to_vec(&entries).unwrap();
+        let other = br#"{"format": 2, "projects": {}}"#.to_vec();
+        let not_changed = Fault::because(Code::Storage, Code::ProjectsNewer.into());
+        for newer in [&readable, &other] {
+            fs::write(&registry, newer).unwrap();
+            let refused = workspace.register(&second).unwrap_err();
+            assert_eq!(refused, not_changed);
+            assert_eq!(&fs::read(&registry).unwrap(), newer);
+        }
+        let failed = workspace.snapshot(true).err().unwrap();
+        assert_eq!(failed, Code::ProjectsNewer.into());
+
+        // Its projects stay in use, with a word on why the list cannot change.
+        fs::write(&registry, &readable).unwrap();
+        let refused = workspace.unregister(&room.project_id, false).unwrap_err();
+        assert_eq!(refused, not_changed);
+        assert_eq!(fs::read(&registry).unwrap(), readable);
+        let listed = workspace.snapshot(true).unwrap();
+        assert_eq!(listed.rooms[0].id, room.id);
+        let said = serde_json::to_value(&listed.warnings).unwrap();
+        assert_eq!(said[0]["fault"]["code"], "projectsNewer");
+        assert!(workspace.resolve(&room.id).is_ok());
+        for kept in ["projects-damaged-", "projects-backup-"] {
+            assert!(published::names(&fixture.data, kept).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_keeps_the_project_list() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new(true);
+        fixture.register();
+        let second = beside(&fixture);
+        let workspace = fixture.workspace();
+        let registry = fixture.data.join("projects.json");
+        let old: Vec<published::Project> = published::read(&registry).unwrap();
+        published::store(&registry, &old).unwrap();
+        let before = (
+            fs::read(&registry).unwrap(),
+            published::names(&fixture.data, ""),
+        );
+        let mode =
+            |mode| fs::set_permissions(&fixture.data, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let refused = workspace.register(&second);
+        mode(0o700);
+        assert_eq!(refused.unwrap_err().code, Code::Storage);
+        let after = (
+            fs::read(&registry).unwrap(),
+            published::names(&fixture.data, ""),
+        );
+        assert_eq!(after, before);
+        workspace.register(&second).unwrap();
+        assert_eq!(workspace.snapshot(true).unwrap().rooms.len(), 2);
     }
 
     #[test]

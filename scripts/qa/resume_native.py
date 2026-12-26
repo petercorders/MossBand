@@ -346,7 +346,7 @@ def alike():
         assert "resume" in lab.argv()[-1]
         # The file of ids holds nothing that was said, and no path.
         kept = (lab.data / "conversations.json").read_text()
-        assert re.fullmatch(r'\{\s*"[0-9a-f]{64}": "[0-9a-f-]{36}"\s*\}', kept), kept
+        assert re.fullmatch(r'\{\s*"[0-9a-f]{64}": "[0-9a-f-]{36}",\s*"format": 1\s*\}', kept), kept
     finally:
         lab.close()
 

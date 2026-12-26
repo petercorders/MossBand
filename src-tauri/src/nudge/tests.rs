@@ -1,5 +1,5 @@
 use super::*;
-use crate::attention::Attention;
+use crate::{attention::Attention, record_file::published};
 
 const BEGIN: u64 = 10_000;
 const APPROVAL: &str = "\x1b]7501;state=blocked:app=codex:kind=permission\x07";
@@ -101,6 +101,73 @@ fn a_notification_settings_timeout_preserves_the_saved_choice() {
         Authorization::Unreadable
     );
     assert!(state.settings.alerts && saved(&path).unwrap().alerts);
+}
+
+#[test]
+fn going_to_the_public_version_and_back_keeps_the_notification_settings() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("notifications.json");
+    let old = published::Settings {
+        badge: false,
+        alerts: true,
+        quiet_until: BEGIN,
+    };
+    published::store(&path, &old).unwrap();
+    let unmarked = std::fs::read(&path).unwrap();
+    let mut state = State::new(Some(path.clone()), saved(&path).unwrap());
+    state.store(state.settings).unwrap();
+    assert_eq!(
+        published::backups(folder.path(), "notifications"),
+        [("notifications-backup-1.json".to_owned(), unmarked)]
+    );
+    let marked: serde_json::Value = published::read(&path).unwrap();
+    assert_eq!(marked["format"], 1);
+    assert_eq!(published::read::<published::Settings>(&path).unwrap(), old);
+}
+
+#[test]
+fn newer_notification_settings_are_used_but_never_replaced() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("notifications.json");
+    for (newer, readable) in [
+        (r#"{"format": 2, "badge": false, "alerts": true}"#, true),
+        (r#"{"format": 2, "badge": {"color": "red"}}"#, false),
+    ] {
+        std::fs::write(&path, newer).unwrap();
+        let settings = saved(&path);
+        assert_eq!(settings.is_ok(), readable);
+        let settings = settings.unwrap_or_default();
+        assert_eq!(settings.alerts, readable);
+        let mut state = State::new(Some(path.clone()), settings);
+        let refused = state
+            .store(Settings {
+                alerts: !readable,
+                ..settings
+            })
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(refused.code).unwrap(),
+            "notificationsNewer"
+        );
+        assert_eq!(state.settings.alerts, readable);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+        assert_eq!(published::names(folder.path(), "").len(), 1);
+    }
+}
+
+#[test]
+fn damaged_notification_settings_are_kept_before_new_ones_are_written() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("notifications.json");
+    std::fs::write(&path, "{\"badge\": fal").unwrap();
+    assert!(saved(&path).is_err());
+    let mut state = State::new(Some(path.clone()), Settings::default());
+    state.store(enabled()).unwrap();
+    assert!(saved(&path).unwrap().alerts);
+    let kept = published::names(folder.path(), "notifications-damaged-");
+    assert_eq!(kept.len(), 1);
+    let kept = folder.path().join(&kept[0]).join("notifications.json");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "{\"badge\": fal");
 }
 
 fn step(policy: &mut Policy, now: u64, waits: &[Wait], front: bool, settings: Settings) -> Effects {

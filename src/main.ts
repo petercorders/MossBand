@@ -895,8 +895,8 @@ async function refreshWorkspace() {
         renderSnapshot(data);
       } catch (error) {
         if (queuedRefresh) continue;
-        // "No answer" already says to refresh.
-        problem = () => isFault(error) && error.code !== "noAnswer" ? `${errorText(error)} ${t.tryRefresh}` : errorText(error);
+        // "No answer" already says to refresh, and refreshing does not make this version newer.
+        problem = () => isFault(error) && !["noAnswer", "projectsNewer"].includes(error.code) ? `${errorText(error)} ${t.tryRefresh}` : errorText(error);
         workspaceState = "failed";
         renderConnection();
         if (!snapshot) renderWithoutSnapshot();

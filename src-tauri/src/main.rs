@@ -456,6 +456,7 @@ async fn conversation_offer(
         began,
         match &offer {
             Ok(conversation::Offer::Unwritten) => Some(Code::ConversationNotSaved),
+            Ok(conversation::Offer::Newer) => Some(Code::ConversationNewer),
             Ok(_) => None,
             Err(error) => Some(error.code),
         },

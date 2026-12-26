@@ -131,6 +131,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const action = args.action;
           if (action) {
             fake.nudgeActions.push(action);
+            if (fake.nudgeFault) throw { code: fake.nudgeFault };
             if (action.kind === "badge" || action.kind === "alerts") fake.nudges[action.kind] = action.on;
             else fake.nudges.quietUntil = action.kind === "resume" ? 0 : Math.floor(Date.now() / 1000) + 3600;
           }
