@@ -1,11 +1,77 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { noticeInputs } from "../scripts/notices.mjs";
 
 const json = (name) => JSON.parse(fs.readFileSync(new URL(name, import.meta.url), "utf8"));
 const { entries, inputs } = json("../scripts/notices-index.json");
+const lockedTarget = "aarch64-apple-darwin";
+const otherTarget = "x86_64-apple-darwin";
+
+function cargo(t, scenario) {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mossband-notices-"));
+  t.after(() => fs.rmSync(fixture, { recursive: true }));
+  const log = path.join(fixture, "calls");
+  fs.writeFileSync(path.join(fixture, "cargo"), `#!/usr/bin/env node
+const fs = require("node:fs");
+const commands = process.argv.slice(2);
+const log = process.env.NOTICE_TEST_LOG;
+const scenario = process.env.NOTICE_TEST_SCENARIO;
+const count = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\\n").length : 0;
+fs.appendFileSync(log, JSON.stringify(commands) + "\\n");
+if (commands[0] === "metadata") {
+  if (scenario === "warm" || count === 2) console.log("{}");
+  else {
+    console.error("error: no matching package named fixture found");
+    process.exitCode = 101;
+  }
+} else if (scenario === "offline" || scenario === "changedLock") {
+  console.error(scenario === "offline" ? "Could not resolve hostname" : "the lock file needs to be updated but --locked was passed");
+  process.exitCode = 101;
+}
+`, { mode: 0o700 });
+  const url = new URL("../scripts/notices.mjs", import.meta.url);
+  const result = spawnSync(process.execPath, [
+    "--input-type=module", "--eval", "import { cargoMetadata } from " + JSON.stringify(url.href)
+      + "; cargoMetadata(" + JSON.stringify(lockedTarget) + ");",
+  ], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: fixture + path.delimiter + process.env.PATH, NOTICE_TEST_LOG: log, NOTICE_TEST_SCENARIO: scenario },
+  });
+  return { result, calls: fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse) };
+}
+
+test("a warm notice cache is read offline without a fetch", (t) => {
+  const { result, calls } = cargo(t, "warm");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(calls.map(([command]) => command), ["metadata"]);
+  assert(calls[0].includes("--offline"));
+});
+
+test("a cold notice cache fetches both locked targets then retries offline", (t) => {
+  const { result, calls } = cargo(t, "cold");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(calls.map(([command]) => command), ["metadata", "fetch", "metadata"]);
+  assert.deepEqual(calls[1], ["fetch", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--target", lockedTarget, "--target", otherTarget]);
+  assert.deepEqual(calls[2], calls[0]);
+});
+
+test("a missing connection produces one message with the retry action", (t) => {
+  const { result } = cargo(t, "offline");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^Cargo could not download the locked packages[^\n]+run the build again\.\n$/);
+});
+
+test("a lock file error keeps Cargo's reason", (t) => {
+  const { result } = cargo(t, "changedLock");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /the lock file needs to be updated but --locked was passed/);
+  assert.doesNotMatch(result.stderr, /check your network connection/);
+});
 
 test("changes to the dependency locks or packaged assets require regenerating the notices", () => {
   assert.deepEqual(inputs, noticeInputs(), "Run node scripts/notices.mjs");

@@ -82,7 +82,7 @@ function npmPackages() {
 const manifest = ["--locked", "--manifest-path", "src-tauri/Cargo.toml"];
 const cargoOptions = { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 };
 
-function cargoMetadata(target) {
+export function cargoMetadata(target) {
   const args = [
     "metadata", "--offline", ...manifest, "--format-version", "1", "--filter-platform", target,
   ];
@@ -92,7 +92,12 @@ function cargoMetadata(target) {
     const download = spawnSync("cargo", [
       "fetch", ...manifest, ...targets.flatMap((platform) => ["--target", platform]),
     ], cargoOptions);
+    if (download.error) throw download.error;
     if (download.status !== 0) {
+      const reason = download.stderr.trim();
+      if (!/offline mode|network failure|could not (?:resolve host|connect)|failed to connect|connection (?:reset|refused|timed out)|timeout was reached/i.test(reason)) {
+        throw new Error(reason);
+      }
       console.error("Cargo could not download the locked packages for the open-source notices, so check your network connection and run the build again.");
       process.exit(1);
     }
