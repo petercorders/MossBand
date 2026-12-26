@@ -20,6 +20,7 @@ use std::{
 
 const FOLDER: &str = "editor-drafts";
 const PENDING: &str = "draft-pending";
+const CLOSE_PENDING: &str = "editor-draft-discard.pending";
 const SCHEMA: u32 = 1;
 const COUNT_LIMIT: usize = 16;
 const RECORD_LIMIT: usize = 2 * MAX_BYTES + 32 * 1024;
@@ -131,9 +132,11 @@ pub struct Offer {
 }
 
 #[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Offers {
     entries: Vec<Offer>,
     unreadable: bool,
+    discard_incomplete: bool,
 }
 
 #[derive(Serialize)]
@@ -247,11 +250,11 @@ impl Drafts {
             } => self.write(data, stamp, &version, &text).map(Answer::Done),
             Action::DiscardBuffer { stamp } => self.discard_buffer(data, stamp).map(Answer::Done),
             Action::DiscardOnClose { stamp } => {
-                self.state()?.closing = Some(stamp);
+                self.schedule_close(data, stamp)?;
                 Ok(Answer::Done(()))
             }
             Action::CancelClose => {
-                self.cancel_close();
+                self.cancel_close(data)?;
                 Ok(Answer::Done(()))
             }
             Action::Review { id, revision } => {
@@ -389,27 +392,63 @@ impl Drafts {
         self.state()?.discard(data, stamp)
     }
 
+    fn schedule_close(&self, data: &Path, stamp: Stamp) -> Result<(), Fault> {
+        let mut state = self.state()?;
+        if !state.active.as_ref().is_some_and(|active| {
+            active.ticket == stamp.ticket && active.sequence <= stamp.sequence
+        }) {
+            return Err(Code::DraftChanged.into());
+        }
+        let base = close_directory(data)?;
+        let file = File::from(
+            fs::openat(
+                &base,
+                CLOSE_PENDING,
+                OFlags::WRONLY
+                    | OFlags::CREATE
+                    | OFlags::NOFOLLOW
+                    | OFlags::NONBLOCK
+                    | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(disk_fault)?,
+        );
+        if !file.metadata().map_err(disk_fault)?.is_file() {
+            return Err(Code::DraftUnavailable.into());
+        }
+        file.sync_all()
+            .and_then(|_| base.sync_all())
+            .map_err(disk_fault)?;
+        state.closing = Some(stamp);
+        Ok(())
+    }
+
     pub fn window_closed(&self, data: &Path) {
         if let Ok(mut state) = self.state() {
-            if let Some(stamp) = state.closing.take().filter(|stamp| {
-                state
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.sequence <= stamp.sequence)
-            }) {
-                let _ = state.discard(data, stamp);
+            if let Some(stamp) = state.closing.take() {
+                let current = state.active.as_ref().is_some_and(|active| {
+                    active.ticket == stamp.ticket && active.sequence <= stamp.sequence
+                });
+                if current && state.discard(data, stamp).is_ok() {
+                    let _ = clear_close(data);
+                }
             }
             state.active = None;
         }
     }
 
-    pub fn cancel_close(&self) {
-        if let Ok(mut state) = self.state() {
-            state.closing = None;
+    pub fn cancel_close(&self, data: &Path) -> Result<(), Fault> {
+        let mut state = self.state()?;
+        if state.closing.take().is_some() {
+            clear_close(data)?;
         }
+        Ok(())
     }
 
     pub fn waiting(&self, data: &Path) -> bool {
+        if data.join(CLOSE_PENDING).exists() {
+            return true;
+        }
         let waiting = || {
             let state = self.state()?;
             let active = state
@@ -427,10 +466,13 @@ impl Drafts {
 
     pub fn list(&self, data: &Path, hide_open: bool) -> Result<Offers, Fault> {
         let state = self.state()?;
-        let Some(store) = Store::open(data, false, None)? else {
-            return Ok(Offers::default());
+        let mut offers = Offers {
+            discard_incomplete: state.closing.is_none() && data.join(CLOSE_PENDING).exists(),
+            ..Offers::default()
         };
-        let mut offers = Offers::default();
+        let Some(store) = Store::open(data, false, None)? else {
+            return Ok(offers);
+        };
         for id in store.ids()? {
             match store.read(&id) {
                 Ok(Some(record)) => {
@@ -530,7 +572,10 @@ impl State {
             .as_mut()
             .filter(|active| active.ticket == stamp.ticket)
         {
-            active.sequence = active.sequence.max(stamp.sequence);
+            if active.sequence > stamp.sequence {
+                return Err(Code::DraftChanged.into());
+            }
+            active.sequence = stamp.sequence;
             active.clear(data)?;
         }
         Ok(())
@@ -554,6 +599,19 @@ impl State {
             claimed,
         });
         self.ticket
+    }
+}
+
+fn close_directory(data: &Path) -> Result<File, Fault> {
+    super::open_directory(&data.canonicalize().map_err(disk_fault)?).map_err(unavailable)
+}
+
+fn clear_close(data: &Path) -> Result<(), Fault> {
+    let dir = close_directory(data)?;
+    match fs::unlinkat(&dir, CLOSE_PENDING, AtFlags::empty()) {
+        Ok(()) => dir.sync_all().map_err(disk_fault),
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(error) => Err(disk_fault(error)),
     }
 }
 

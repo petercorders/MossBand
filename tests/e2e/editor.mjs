@@ -223,6 +223,24 @@ async function seedDraft(p) {
 
 const review = "dialog.editor-draft-review";
 
+export async function editorQuitKeepsWindowWhenDraftDiscardCannotBeScheduled() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await p.edit(1);
+  await p.append("draft before Dock quit");
+  await p.ok("draft written", () => page.evaluate(() => !!fake.drafts["w1/readme.txt"]));
+  await page.evaluate(() => { fake.draftCloseFails = true; requestClose(); });
+  await page.click("#editor-discard");
+  await p.ok("shows failed discard", async () => /초안 삭제를 예약할 수 없/.test(await page.locator("#editor-status").innerText()));
+  assert.deepEqual(await page.evaluate(() => [fake.destroyRequests, fake.shuttingDown]), [0, false]);
+  assert.match(await p.content(), /draft before Dock quit/);
+  await page.evaluate(() => requestClose());
+  await page.click("#editor-prompt-keep");
+  await p.ok("kept the checkpoint and closed", () => page.evaluate(() => fake.closed), 1);
+  assert.match(await page.evaluate(() => fake.drafts["w1/readme.txt"].text), /draft before Dock quit/);
+}
+
 export async function editorRecoveryWithoutProjects() {
   const p = await open({ first: true, storageLost: true });
   const { page } = p;

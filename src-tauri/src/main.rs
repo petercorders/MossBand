@@ -492,19 +492,15 @@ fn has_sessions(app: &tauri::AppHandle) -> bool {
 impl Office {
     #[cfg(any(target_os = "macos", test))]
     fn must_ask(&self, has_window: bool) -> bool {
-        let Ok(mut terminals) = self.terminal() else {
-            return has_window;
-        };
-        if !has_window {
-            terminals.shutdown();
-            return false;
+        // An edit can be visible before its first IPC reaches Rust. The window can
+        // decide from the current buffer and approve under the terminal lock.
+        if has_window {
+            return true;
         }
-        // A start can pass its worktree check while AppKit is asking. Keep the same terminal
-        // lock until approval closes the gate to that start.
-        self.unsaved
-            .lock()
-            .map_or(true, |unsaved| unsaved.is_some())
-            || !terminals.approve_quit(&[])
+        if let Ok(mut terminals) = self.terminal() {
+            terminals.shutdown();
+        }
+        false
     }
 
     fn finish_exit(&self, event: &RunEvent) {
@@ -522,6 +518,14 @@ impl Office {
 fn must_ask(app: &tauri::AppHandle) -> bool {
     app.state::<Office>()
         .must_ask(app.get_webview_window("office").is_some())
+}
+
+#[cfg(test)]
+#[test]
+fn appkit_asks_the_open_window_before_the_first_edit_is_reported() {
+    let office = Office::default();
+    assert!(office.must_ask(true));
+    assert!(!office.must_ask(false));
 }
 
 /// The window asks about unsaved files and live sessions, then closes itself.
@@ -647,7 +651,9 @@ fn main() {
                 .on_page_load(|window, payload| {
                     if payload.event() == PageLoadEvent::Started {
                         let office = window.state::<Office>();
-                        office.drafts.cancel_close();
+                        if let Ok(data) = window.path().app_data_dir() {
+                            let _ = office.drafts.cancel_close(&data);
+                        }
                         if let Ok(mut terminal) = office.terminal() {
                             terminal.cancel_quit();
                         }

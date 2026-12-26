@@ -14,7 +14,7 @@ interface Entry { name: string; directory: boolean }
 interface Listing { entries: Entry[]; limited: boolean }
 interface DiskDocument { text: string; version: string; lineSeparator: string | null }
 interface DraftOffer { id: string; revision: string; original: string; expired: boolean }
-interface DraftList { entries: DraftOffer[]; unreadable: boolean }
+interface DraftList { entries: DraftOffer[]; unreadable: boolean; discardIncomplete?: boolean }
 interface DraftPreview { disk: DiskDocument | null; conflict: boolean; text: string }
 interface Opened { disk: DiskDocument; ticket: number; offer: DraftOffer | null; unavailable: boolean; cleanupWarning: boolean; draftText: string | null }
 interface Resumed { opened: Opened; room: Room; path: string }
@@ -120,6 +120,7 @@ export class WorktreeEditor {
       <div class="editor-actions">
         <button value="cancel" data-t="cancel" autofocus></button>
         <button value="discard" id="editor-discard" data-t="editorDiscard"></button>
+        <button value="keep" id="editor-prompt-keep" data-t="editorDraftKeepQuit" hidden></button>
         <button value="save" id="editor-prompt-save" class="editor-primary" data-t="editorSaveAndGo"></button>
       </div>
     </form>`);
@@ -186,6 +187,7 @@ export class WorktreeEditor {
   private listingRequest = 0;
   private transitioning = false;
   private quitting = false;
+  private quitDiscardFailed = false;
   private saving = false;
   private reported = false;
   private checkTimer?: number;
@@ -300,8 +302,9 @@ export class WorktreeEditor {
   private renderDraftList() {
     const list = this.draftList;
     const status = this.draftsDialog.querySelector("p")!;
-    status.textContent = this.draftListMessage?.() ?? (list?.unreadable ? t.editorDraftSomeUnreadable
+    const message = this.draftListMessage?.() ?? (list?.unreadable ? t.editorDraftSomeUnreadable
       : !list ? t.editorReadingDraft : list.entries.length ? "" : t.editorDraftNone);
+    status.textContent = [list?.discardIncomplete ? t.editorDraftDiscardIncomplete : "", message].filter(Boolean).join(" ");
     status.hidden = !status.textContent;
     const entries = this.draftsDialog.querySelector("ul")!;
     const focus = entries.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.id : undefined;
@@ -524,7 +527,7 @@ export class WorktreeEditor {
   private render() {
     const dirty = this.dirty;
     if (this.reported !== this.unsaved) {
-      // Quit from the Dock never reaches this window unless the app knows there is something to lose.
+      // A project with unsaved edits cannot be taken off the list.
       this.reported = this.unsaved;
       void invoke("quit_unsaved", { projectId: this.reported ? this.room!.projectId : null }).catch(() => { this.reported = !this.reported; });
     }
@@ -814,7 +817,7 @@ export class WorktreeEditor {
     text.select();
   }
 
-  private async confirmLeave(question: (path: string) => string, reload = false): Promise<"go" | "discard" | "cancel"> {
+  private async confirmLeave(question: (path: string) => string, reload = false, keepDraft = false): Promise<"go" | "discard" | "cancel" | "keep"> {
     const path = this.buffer!.path;
     this.leaving = () => question(path);
     this.confirm.querySelector("h2")!.textContent = this.dirty ? t.editorUnsavedTitle : t.editorDrafts;
@@ -822,6 +825,7 @@ export class WorktreeEditor {
     const save = this.confirm.querySelector<HTMLButtonElement>("#editor-prompt-save")!;
     save.hidden = reload;
     save.disabled = !!this.conflict;
+    this.confirm.querySelector<HTMLButtonElement>("#editor-prompt-keep")!.hidden = !keepDraft;
     const answer = new Promise<string>((resolve) => {
       const pending = new AbortController();
       const finish = (choice: string) => {
@@ -847,6 +851,7 @@ export class WorktreeEditor {
     openModal(this.confirm);
     const choice = await answer;
     if (choice === "save") return await this.save() ? "go" : "cancel";
+    if (choice === "keep" && keepDraft) return "keep";
     return choice === "discard" ? "discard" : "cancel";
   }
 
@@ -858,13 +863,31 @@ export class WorktreeEditor {
     this.transitioning = true;
     this.lockEditor();
     try {
-      const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveQuit(path)) : "go";
+      const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveQuit(path), false, this.quitDiscardFailed) : "go";
       if (choice === "cancel") return false;
+      if (choice === "keep" && this.buffer) {
+        this.clearDraftTimer();
+        await this.checkpointDraft();
+        if (!this.buffer.hasDraft || this.buffer.checkpoint !== this.buffer.view.state.doc) {
+          this.info = () => t.editorDraftKeepFailed;
+          this.queueDraft();
+          return false;
+        }
+      }
       const leaving = await proceed();
       this.quitting = leaving;
       if (leaving) this.clearDraftTimer();
       if (leaving && choice === "discard" && this.buffer) {
-        await draft({ kind: "discardOnClose", stamp: this.stamp(this.buffer) }).catch(() => {});
+        try {
+          await draft({ kind: "discardOnClose", stamp: this.stamp(this.buffer) });
+        } catch (error) {
+          const cancelError = await invoke("quit_cancel").then(() => undefined, (failure: unknown) => failure);
+          this.quitting = false;
+          this.quitDiscardFailed = true;
+          this.info = () => [t.editorDraftQuitRetry, errorText(error), cancelError ? errorText(cancelError) : ""].filter(Boolean).join(" ");
+          this.queueDraft();
+          return false;
+        }
       }
       return leaving;
     } finally {

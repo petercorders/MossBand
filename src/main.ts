@@ -875,11 +875,11 @@ async function refreshWorkspace() {
         renderConnection();
         if (!snapshot) renderWithoutSnapshot();
         const [drafts, saved] = await Promise.allSettled([
-          invoke<{ entries: unknown[]; unreadable: boolean }>("editor_draft", { action: { kind: "list" } }),
+          invoke<{ entries: unknown[]; unreadable: boolean; discardIncomplete?: boolean }>("editor_draft", { action: { kind: "list" } }),
           invoke<RecoveryHistory>("editor_recovery"),
         ]);
         if (queuedRefresh) continue;
-        draftWaiting = drafts.status === "rejected" || !!(drafts.value.entries.length || drafts.value.unreadable);
+        draftWaiting = drafts.status === "rejected" || !!(drafts.value.entries.length || drafts.value.unreadable || drafts.value.discardIncomplete);
         recovery = saved.status === "fulfilled" ? saved.value : { ...recovery, fault: { code: "recoveryUnavailable" } };
         editor?.showRecoveries(recovery.entries, recovery.fault);
       }

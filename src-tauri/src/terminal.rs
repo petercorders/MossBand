@@ -903,18 +903,20 @@ mod tests {
         let fixture = Fixture::new(true);
         let room = fixture.register();
         let tree = fixture.workspace().resolve(&room.id).unwrap();
-        let office = Office::default();
-
-        assert!(!office.must_ask(true));
-        let late = office
-            .terminal()
-            .unwrap()
-            .start_with(tree, None, 80, 24, |_| {
+        for has_window in [false, true] {
+            let office = Office::default();
+            assert_eq!(office.must_ask(has_window), has_window);
+            let mut terminals = office.terminal().unwrap();
+            if has_window {
+                assert!(terminals.approve_quit(&[]));
+            }
+            let late = terminals.start_with(tree.clone(), None, 80, 24, |_| {
                 let mut command = CommandBuilder::new("/bin/sh");
                 command.args(["-c", "read -r line"]);
                 Ok(command)
             });
-        assert_eq!(late.err().map(|error| error.code), Some(Code::Quitting));
+            assert_eq!(late.err().map(|error| error.code), Some(Code::Quitting));
+        }
     }
 
     #[test]

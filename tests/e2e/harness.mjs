@@ -222,7 +222,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             entries: Object.values(fake.drafts).filter((record) => record.revision !== fake.draftActive?.claimed).map(offer),
             unreadable: !!fake.draftCorrupt,
           };
-          if (action.kind === "discardOnClose") { fake.draftClosing = action.stamp; return null; }
+          if (action.kind === "discardOnClose") {
+            if (fake.draftCloseFails) throw { code: "draftUnavailable" };
+            fake.draftClosing = action.stamp;
+            return null;
+          }
           if (action.kind === "cancelClose") { fake.draftClosing = undefined; return null; }
           if (action.kind === "write") {
             fake.draftWrites.push(action.text);
