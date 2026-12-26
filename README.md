@@ -55,7 +55,7 @@ When Codex stops for an approval or a question, its resident turns to you and wa
 
 Not now? Lower the hand for ten minutes from the speech bubble. Mossband never answers for you.
 
-The Dock badge counts residents who need you while Mossband is in the background. In **About → Notification settings**, you can turn on quiet macOS notifications or pause alerts outside the forest.
+The Dock badge counts residents who need you while Mossband is in the background. The Dock badge works in unsigned builds. macOS notifications are unavailable in those builds. Open **About → Notification settings** to manage the badge and pause alerts outside the forest.
 
 </td>
 <td width="50%">

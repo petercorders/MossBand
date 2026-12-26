@@ -47,13 +47,14 @@ pub fn wake() {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Authorization {
     Allowed,
     Undecided,
     Denied,
     Unavailable,
+    Unreadable,
 }
 
 struct State {
@@ -67,6 +68,49 @@ struct State {
     /// The OS can refuse an unsigned app without recording a permission decision.
     refused: bool,
     retry_alert_after: Instant,
+}
+
+impl State {
+    fn new(path: Option<PathBuf>, settings: Settings) -> Self {
+        Self {
+            path,
+            settings,
+            policy: Policy::default(),
+            words: None,
+            badge: 0,
+            open: None,
+            refused: false,
+            retry_alert_after: Instant::now(),
+        }
+    }
+
+    fn store(&mut self, settings: Settings) -> Result<(), Fault> {
+        let path = self.path.as_deref().ok_or(Code::Storage)?;
+        save(path, settings).map_err(|error| Fault::said(Code::Storage, error))?;
+        self.settings = settings;
+        Ok(())
+    }
+
+    fn apply_authorization(&mut self, reported: Authorization) -> Result<Authorization, Fault> {
+        self.refused = match reported {
+            Authorization::Unavailable => true,
+            Authorization::Allowed | Authorization::Denied => false,
+            Authorization::Unreadable => return Ok(reported),
+            Authorization::Undecided => self.refused,
+        };
+        let status = if self.refused {
+            Authorization::Unavailable
+        } else {
+            reported
+        };
+        if status == Authorization::Unavailable && self.settings.alerts {
+            self.store(Settings {
+                alerts: false,
+                ..self.settings
+            })?;
+        }
+        Ok(status)
+    }
 }
 
 struct Snapshot {
@@ -129,16 +173,7 @@ pub fn start(app: &AppHandle) {
         .as_deref()
         .and_then(|path| saved(path).ok())
         .unwrap_or_default();
-    app.manage(Mutex::new(State {
-        path,
-        settings,
-        policy: Policy::default(),
-        words: None,
-        badge: 0,
-        open: None,
-        refused: false,
-        retry_alert_after: Instant::now(),
-    }));
+    app.manage(Mutex::new(State::new(path, settings)));
     mac::install(app);
     let (update, changes) = sync_channel(1);
     if UPDATE.set(update).is_ok() {
@@ -319,7 +354,7 @@ fn clicked(app: &AppHandle, number: Option<u64>) {
 pub struct View {
     badge: bool,
     alerts: bool,
-    muted: bool,
+    quiet_until: u64,
     authorization: Authorization,
 }
 
@@ -349,27 +384,21 @@ pub async fn nudge_settings(app: AppHandle, action: Option<Setting>) -> Result<V
                     Setting::Today => next.quiet_until = tomorrow(),
                     Setting::Resume => next.quiet_until = next.quiet_until.min(now()),
                 }
-                let path = state.path.as_deref().ok_or(Code::Storage)?;
-                save(path, next).map_err(|error| Fault::said(Code::Storage, error))?;
-                state.settings = next;
+                state.store(next)?;
             }
             ask
         };
         wake();
         let authorization = mac::authorization(ask);
         let mut state = shared.lock().map_err(|_| Code::NoAnswer)?;
-        if ask {
-            state.refused = authorization == Authorization::Unavailable;
+        let authorization = state.apply_authorization(authorization)?;
+        if authorization == Authorization::Unavailable {
+            wake();
         }
-        let authorization = if state.refused && authorization == Authorization::Undecided {
-            Authorization::Unavailable
-        } else {
-            authorization
-        };
         Ok(View {
             badge: state.settings.badge,
             alerts: state.settings.alerts,
-            muted: now() < state.settings.quiet_until,
+            quiet_until: state.settings.quiet_until,
             authorization,
         })
     })

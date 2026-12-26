@@ -139,7 +139,9 @@
         <section id="information-about">
           <p data-t="informationLocal"></p>
           <p data-t="informationCodex"></p>
-          <button id="nudge-settings" type="button" aria-haspopup="dialog" data-t="nudgeSettings" hidden></button>
+          <div class="information-actions">
+            <button id="nudge-settings" type="button" aria-haspopup="dialog" data-t="nudgeSettings" hidden></button>
+          </div>
           <h3 data-t="informationStorage"></h3>
           <p data-t="informationAppData"></p>
           <ul>
@@ -189,14 +191,15 @@
       </div>
       <fieldset id="nudge-pause" disabled>
         <legend data-t="nudgePause"></legend>
-        <div>
+        <p id="nudge-paused" data-t="nudgeMuted" hidden></p>
+        <div class="information-actions">
           <button id="nudge-hour" type="button" data-t="nudgeHour"></button>
           <button id="nudge-today" type="button" data-t="nudgeToday"></button>
           <button id="nudge-resume" type="button" data-t="nudgeResume" hidden></button>
         </div>
       </fieldset>
       <p id="nudge-status" role="status"></p>
-      <div class="nudge-footer">
+      <div class="information-actions information-footer nudge-footer">
         <button id="nudge-retry" type="button" data-t="informationRetry" hidden></button>
         <button id="nudge-close" type="button" data-t="close"></button>
       </div>

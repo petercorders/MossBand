@@ -172,6 +172,30 @@ fn status(settings: &UNNotificationSettings) -> Authorization {
     }
 }
 
+pub(super) fn receive_authorization(
+    answer: mpsc::Receiver<Authorization>,
+    timeout: Duration,
+) -> Authorization {
+    answer
+        .recv_timeout(timeout)
+        .unwrap_or(Authorization::Unreadable)
+}
+
+pub(super) fn request_status(granted: bool, error: Option<&NSError>) -> Authorization {
+    match error {
+        // UserNotifications reports UNErrorCodeNotificationsNotAllowed for an unsigned app.
+        Some(error)
+            if error.code() == 1
+                && *error.domain() == *objc2_foundation::ns_string!("UNErrorDomain") =>
+        {
+            Authorization::Unavailable
+        }
+        Some(_) => Authorization::Unreadable,
+        None if granted => Authorization::Allowed,
+        None => Authorization::Denied,
+    }
+}
+
 pub(super) fn authorization(requested: bool) -> Authorization {
     autoreleasepool(|_| {
         let Some(center) = center() else {
@@ -184,9 +208,7 @@ pub(super) fn authorization(requested: bool) -> Authorization {
                 let _ = reply.send(status(unsafe { value.as_ref() }));
             },
         ));
-        let read = heard
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap_or(Authorization::Unavailable);
+        let read = receive_authorization(heard, Duration::from_secs(2));
         if !requested || read != Authorization::Undecided {
             return read;
         }
@@ -194,18 +216,11 @@ pub(super) fn authorization(requested: bool) -> Authorization {
         center.requestAuthorizationWithOptions_completionHandler(
             UNAuthorizationOptions::Alert,
             &RcBlock::new(move |granted: objc2::runtime::Bool, error: *mut NSError| {
-                let _ = reply.send(if !error.is_null() {
-                    Authorization::Unavailable
-                } else if granted.as_bool() {
-                    Authorization::Allowed
-                } else {
-                    Authorization::Denied
-                });
+                // SAFETY: When present, the NSError is valid until the block returns.
+                let _ = reply.send(request_status(granted.as_bool(), unsafe { error.as_ref() }));
             }),
         );
-        heard
-            .recv_timeout(Duration::from_secs(120))
-            .unwrap_or(Authorization::Undecided)
+        receive_authorization(heard, Duration::from_secs(120))
     })
 }
 

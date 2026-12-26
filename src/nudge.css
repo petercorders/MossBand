@@ -15,10 +15,8 @@
 #nudge-dialog > h2 { margin: 0 0 12px; font-size: 1.3125rem; }
 #nudge-options { display: grid; gap: 8px; margin: 12px 0; }
 #nudge-options label { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-#nudge-options input { margin: 0; }
+#nudge-options input { margin: 0; accent-color: var(--green); }
 #nudge-pause { border: 1px solid #cbd0c2; border-radius: 8px; margin: 0; min-width: 0; }
-#nudge-pause > div, .nudge-footer { display: flex; flex-wrap: wrap; gap: 8px; }
-#nudge-dialog button { min-height: 28px; }
-#nudge-settings { min-height: 28px; }
+#nudge-dialog #nudge-paused { margin-bottom: 8px; }
 #nudge-status:not(:empty) { margin-top: 12px; }
-.nudge-footer { justify-content: flex-end; margin-top: 12px; }
+.nudge-footer { margin-top: 12px; }

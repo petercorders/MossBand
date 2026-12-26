@@ -5,11 +5,11 @@ import { openModal } from "./modal";
 import { t } from "./text";
 import "./nudge.css";
 
-type Authorization = "allowed" | "undecided" | "denied" | "unavailable";
+type Authorization = "allowed" | "undecided" | "denied" | "unavailable" | "unreadable";
 interface View {
   badge: boolean;
   alerts: boolean;
-  muted: boolean;
+  quietUntil: number;
   authorization: Authorization;
 }
 type Setting = { kind: "badge" | "alerts"; on: boolean } | { kind: "hour" | "today" | "resume" };
@@ -24,26 +24,38 @@ const status = element("nudge-status");
 const badge = element<HTMLInputElement>("nudge-badge");
 const alerts = element<HTMLInputElement>("nudge-alerts");
 const pause = element<HTMLFieldSetElement>("nudge-pause");
+const paused = element("nudge-paused");
+const hour = element<HTMLButtonElement>("nudge-hour");
+const today = element<HTMLButtonElement>("nudge-today");
 const resume = element<HTMLButtonElement>("nudge-resume");
 const retry = element<HTMLButtonElement>("nudge-retry");
 
 let view: View | undefined;
 let busy = false;
 let failed = false;
+let expiry: number | undefined;
 
 function render() {
   badge.checked = view?.badge ?? false;
   alerts.checked = view?.alerts ?? false;
-  badge.disabled = alerts.disabled = pause.disabled = busy || !view;
-  dialog.setAttribute("aria-busy", String(busy));
-  resume.hidden = !view?.muted;
-  retry.hidden = !failed;
   const authorization = view?.authorization;
+  badge.disabled = pause.disabled = busy || !view;
+  alerts.disabled = badge.disabled || authorization === "unavailable";
+  dialog.setAttribute("aria-busy", String(busy));
+  const remaining = (view?.quietUntil ?? 0) * 1000 - Date.now();
+  const muted = remaining > 0;
+  paused.hidden = resume.hidden = !muted;
+  hour.hidden = today.hidden = muted;
+  clearTimeout(expiry);
+  if (dialog.open && muted) {
+    expiry = window.setTimeout(() => { if (busy) render(); else void update(); }, remaining);
+  }
+  retry.hidden = !failed && authorization !== "unreadable";
   status.textContent = failed ? t.nudgeFailed : busy ? t.nudgeChecking
     : authorization === "denied" ? t.nudgeDenied
     : authorization === "unavailable" ? t.nudgeUnavailable
-    : authorization === "undecided" && view?.alerts ? t.nudgeUndecided
-    : view?.muted ? t.nudgeMuted : "";
+    : authorization === "unreadable" ? t.nudgeUnreadable
+    : authorization === "undecided" && view?.alerts ? t.nudgeUndecided : "";
 }
 
 async function update(action?: Setting) {
@@ -59,8 +71,11 @@ async function update(action?: Setting) {
   } finally {
     busy = false;
     render();
-    if (dialog.open && focus && document.activeElement === document.body) {
-      (focus.hidden ? element("nudge-hour") : focus).focus({ preventScroll: true });
+    const active = document.activeElement;
+    if (dialog.open && focus && (active === focus || active === dialog || !dialog.contains(active))) {
+      const replacement = pause.contains(focus) ? (resume.hidden ? hour : resume) : alerts;
+      const restored = focus.hidden ? replacement : focus;
+      (restored.matches(":disabled") ? badge : restored).focus({ preventScroll: true });
     }
   }
 }
@@ -72,12 +87,16 @@ function settings() {
     title.focus({ preventScroll: true });
     void update();
   });
-  dialog.addEventListener("close", () => { if (!dialog.open) trigger.focus({ preventScroll: true }); });
+  dialog.addEventListener("close", () => {
+    if (dialog.open) return;
+    clearTimeout(expiry);
+    trigger.focus({ preventScroll: true });
+  });
   element("nudge-close").addEventListener("click", () => dialog.close());
   badge.addEventListener("change", () => void update({ kind: "badge", on: badge.checked }));
   alerts.addEventListener("change", () => void update({ kind: "alerts", on: alerts.checked }));
-  element("nudge-hour").addEventListener("click", () => void update({ kind: "hour" }));
-  element("nudge-today").addEventListener("click", () => void update({ kind: "today" }));
+  hour.addEventListener("click", () => void update({ kind: "hour" }));
+  today.addEventListener("click", () => void update({ kind: "today" }));
   resume.addEventListener("click", () => void update({ kind: "resume" }));
   retry.addEventListener("click", () => void update());
   window.addEventListener("focus", () => { if (dialog.open) void update(); });

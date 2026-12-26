@@ -39,6 +39,70 @@ fn notification_preferences_use_local_defaults_and_survive_a_restart() {
     assert!(!restored.badge && restored.alerts && restored.quiet_until == BEGIN);
 }
 
+#[test]
+fn unavailable_notifications_are_saved_off_and_can_be_enabled_in_a_later_build() {
+    use objc2_foundation::{ns_string, NSError};
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("notifications.json");
+    let mut state = State::new(Some(path.clone()), Settings::default());
+    state
+        .store(Settings {
+            alerts: true,
+            badge: false,
+            quiet_until: BEGIN,
+        })
+        .unwrap();
+    // SAFETY: The fixture supplies a static domain string and no additional object.
+    let refused =
+        unsafe { NSError::errorWithDomain_code_userInfo(ns_string!("UNErrorDomain"), 1, None) };
+    let status = mac::request_status(false, Some(&refused));
+    assert_eq!(
+        state.apply_authorization(status).unwrap(),
+        Authorization::Unavailable
+    );
+    assert!(!state.settings.alerts);
+    let restored = saved(&path).unwrap();
+    assert!(!restored.alerts && !restored.badge && restored.quiet_until == BEGIN);
+    assert_eq!(
+        state.apply_authorization(Authorization::Undecided).unwrap(),
+        Authorization::Unavailable
+    );
+
+    let mut later = State::new(Some(path.clone()), restored);
+    assert_eq!(
+        later.apply_authorization(Authorization::Undecided).unwrap(),
+        Authorization::Undecided
+    );
+    later
+        .store(Settings {
+            alerts: true,
+            ..restored
+        })
+        .unwrap();
+    assert_eq!(
+        later
+            .apply_authorization(mac::request_status(true, None))
+            .unwrap(),
+        Authorization::Allowed
+    );
+    assert!(saved(&path).unwrap().alerts);
+}
+
+#[test]
+fn a_notification_settings_timeout_preserves_the_saved_choice() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("notifications.json");
+    let mut state = State::new(Some(path.clone()), Settings::default());
+    state.store(enabled()).unwrap();
+    let (_pending, answer) = std::sync::mpsc::channel();
+    let timed_out = mac::receive_authorization(answer, Duration::ZERO);
+    assert_eq!(
+        state.apply_authorization(timed_out).unwrap(),
+        Authorization::Unreadable
+    );
+    assert!(state.settings.alerts && saved(&path).unwrap().alerts);
+}
+
 fn step(policy: &mut Policy, now: u64, waits: &[Wait], front: bool, settings: Settings) -> Effects {
     let effect = policy.step(now, waits, front, settings, true);
     if let Some(&number) = effect.alert.first() {

@@ -442,3 +442,9 @@ nudge-rust	src-tauri/src/nudge/policy.rs	let Some(waits) = confirmed else {\n   
 nudge-rust	src-tauri/src/nudge/policy.rs	.all(|number| target(waits, *number).is_some())	.any(|number| target(waits, *number).is_none())	끝난 대기에 늦게 도착한 알림을 남김
 nudge	src/main.ts	activity.waiting(target.id)?.number === target.number	!!activity.waiting(target.id)	옛 알림을 눌러 새 질문을 고름
 nudge	src/nudge.ts	void update({ kind: "alerts", on: alerts.checked })	void update()	설정에서 macOS 알림을 켤 수 없음
+nudge-rust	src-tauri/src/nudge.rs	if status == Authorization::Unavailable && self.settings.alerts {	if status == Authorization::Denied && self.settings.alerts {	사용할 수 없는 알림을 켠 채 저장
+nudge-rust	src-tauri/src/nudge/mac.rs	.unwrap_or(Authorization::Unreadable)	.unwrap_or(Authorization::Unavailable)	권한 조회 시간 초과가 선택을 지움
+nudge	src/nudge.ts	hour.hidden = today.hidden = muted;	hour.hidden = today.hidden = false;	끄는 동안에도 끄기 선택이 남음
+nudge	src/nudge.ts	(resume.hidden ? hour : resume)	(resume.hidden ? hour : today)	잠시 끈 뒤 포커스가 숨은 버튼으로 감
+nudge	src/nudge.css	accent-color: var(--green);	accent-color: auto;	체크 상자의 앱 색을 무시함
+nudge	index.html	<div class="information-actions information-footer nudge-footer">	<div class="nudge-footer">	알림 닫기 버튼이 기본 스타일로 돌아감

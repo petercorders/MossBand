@@ -71,7 +71,7 @@ export async function open({ first, sessions, slow, states, seats, names = korea
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: null, editorMissing: false,
       // What the page told the menu bar.
       menus: [],
-      nudges: { badge: true, alerts: false, muted: false, authorization: "undecided" },
+      nudges: { badge: true, alerts: false, quietUntil: 0, authorization: "undecided" },
       nudgeActions: [], nudgeLowered: [], nudgeOpen: null,
       readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
       // The first run: how many projects there are, what Git and Codex answer, and the folder picker.
@@ -119,9 +119,10 @@ export async function open({ first, sessions, slow, states, seats, names = korea
           if (action) {
             fake.nudgeActions.push(action);
             if (action.kind === "badge" || action.kind === "alerts") fake.nudges[action.kind] = action.on;
-            else fake.nudges.muted = action.kind !== "resume";
+            else fake.nudges.quietUntil = action.kind === "resume" ? 0 : Math.floor(Date.now() / 1000) + 3600;
           }
           await fake.held.nudgeSettings;
+          if (fake.nudges.authorization === "unavailable") fake.nudges.alerts = false;
           return structuredClone(fake.nudges);
         }
         if (cmd === "nudge_take_open") {
