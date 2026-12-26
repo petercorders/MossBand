@@ -1225,6 +1225,8 @@ except OSError as error:
     mark("descendant-alive", str(error.errno))
 else:
     mark("descendant-alive", "open")
+wait("descendant-restarted")
+mark("descendant-survived-restart")
 "#,
                     if flood { "flood" } else { "quiet" },
                 ]);
@@ -1317,6 +1319,12 @@ else:
         let next = restart(&mut terminals);
         assert_ne!(next, old);
         assert_eq!(reader.strong_count(), 0);
+        fs::write(path.join("descendant-restarted"), b"").unwrap();
+        let limit = Instant::now() + Duration::from_secs(1);
+        while !path.join("descendant-survived-restart").exists() {
+            assert!(Instant::now() < limit, "restart ended the old descendant");
+            thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(
             terminals.packet(&room.id, old, 0, false).unwrap_err().code,
             Code::SessionGone
