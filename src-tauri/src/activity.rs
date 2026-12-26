@@ -315,6 +315,7 @@ impl Tracker {
 pub struct Activity {
     tracker: Arc<Mutex<Tracker>>,
     folder: TempDir,
+    worked: Arc<std::sync::atomic::AtomicBool>,
     finish: mpsc::Sender<Finished>,
     thread: thread::JoinHandle<()>,
 }
@@ -323,36 +324,75 @@ struct Finished {
     until: Instant,
     _tracker: Arc<Mutex<Tracker>>,
     _folder: TempDir,
-    _follower: Option<Follower>,
+    follower: Option<Follower>,
+    worked: bool,
 }
 
 impl Activity {
     /// `heard` is told in which conversation the session is, from a thread of its own.
-    pub fn listen(heard: impl Fn(Talk) + Send + 'static) -> io::Result<Self> {
+    pub fn listen(
+        heard: impl Fn(Talk) + Send + 'static,
+        worked: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
         let folder = tempfile::Builder::new().prefix("mossband-").tempdir()?;
         let socket = UnixDatagram::bind(folder.path().join("s"))?;
         const POLL: Duration = Duration::from_millis(500);
         socket.set_read_timeout(Some(POLL))?;
         let tracker = Arc::new(Mutex::new(Tracker::new(Instant::now())));
         let shared = Arc::downgrade(&tracker);
+        let work = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reported = work.clone();
         let (finish, finishing) = mpsc::channel::<Finished>();
         let thread = thread::Builder::new()
             .name("codex-activity".into())
             .spawn(move || {
                 let mut buffer = [0; MAX_SIGNAL];
                 let mut finished: Option<Finished> = None;
+                let mut draining = None;
                 while shared.strong_count() > 0 {
                     if finished.is_none() {
                         finished = finishing.try_recv().ok();
                     }
-                    if finished
-                        .as_ref()
-                        .is_some_and(|finished| Instant::now() >= finished.until)
-                    {
-                        return;
+                    if let Some(finished) = &finished {
+                        // A hook can spend the whole grace period in the callback while
+                        // a newer observation is already queued in the socket.
+                        if draining.is_none() && Instant::now() >= finished.until {
+                            draining = Some(if socket.set_nonblocking(true).is_ok() {
+                                64
+                            } else {
+                                0
+                            });
+                        }
+                        if let Some(remaining) = draining.as_mut() {
+                            if *remaining == 0 {
+                                if let Some(follower) = &finished.follower {
+                                    follower.unsure();
+                                }
+                                return;
+                            }
+                            *remaining -= 1;
+                        }
                     }
-                    let Ok(length) = socket.recv(&mut buffer) else {
-                        continue;
+                    if finished.is_none() && reported.swap(false, Relaxed) {
+                        worked();
+                    }
+                    let length = match socket.recv(&mut buffer) {
+                        Ok(length) => length,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            if let (Some(_), Some(finished)) = (draining, &finished) {
+                                if error.kind() != io::ErrorKind::WouldBlock {
+                                    if let Some(follower) = &finished.follower {
+                                        follower.unsure();
+                                    }
+                                } else if finished.worked {
+                                    worked();
+                                }
+                                return;
+                            }
+                            continue;
+                        }
                     };
                     let Some(tracker) = shared.upgrade() else {
                         return;
@@ -372,21 +412,36 @@ impl Activity {
         Ok(Self {
             tracker,
             folder,
+            worked: work,
             finish,
             thread,
         })
     }
 
-    pub fn finish(self, follower: Option<Follower>) -> thread::JoinHandle<()> {
+    pub fn worked(&self) {
+        self.worked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn finish(self, follower: Option<Follower>, worked: bool) -> thread::JoinHandle<()> {
         // Let the socket's own thread receive hooks already in transit. No
         // window polling or new thread is needed to release the final resources.
-        let _ = self.finish.send(Finished {
+        let sent = self.finish.send(Finished {
             until: Instant::now() + Duration::from_millis(500),
             _tracker: self.tracker,
             _folder: self.folder,
-            _follower: follower,
+            follower,
+            worked,
         });
-        self.thread
+        match sent {
+            Ok(()) => self.thread,
+            Err(finish) => thread::spawn(move || {
+                let _ = self.thread.join();
+                if let Some(follower) = &finish.0.follower {
+                    follower.unsure();
+                }
+            }),
+        }
     }
 
     /// Adds the hooks to this one session. Codex asks the user to trust them before running any,
@@ -675,7 +730,7 @@ pub mod tests {
 
     #[test]
     fn a_socket_takes_only_known_signals() {
-        let activity = Activity::listen(|_| panic!("nothing was said")).unwrap();
+        let activity = Activity::listen(|_| panic!("nothing was said"), || {}).unwrap();
         let path = activity.folder.path().join("s");
         let sender = UnixDatagram::unbound().unwrap();
         for forged in [
@@ -698,7 +753,7 @@ pub mod tests {
     #[test]
     fn a_socket_takes_the_whole_tool_signal_for_a_fork() {
         let (send, received) = std::sync::mpsc::channel();
-        let activity = Activity::listen(move |talk| send.send(talk).unwrap()).unwrap();
+        let activity = Activity::listen(move |talk| send.send(talk).unwrap(), || {}).unwrap();
         let thread = Thread::parse("ffffffff-ffff-7fff-bfff-ffffffffffff").unwrap();
         let talk = Talk {
             thread,
@@ -722,5 +777,48 @@ pub mod tests {
             .unwrap();
         assert_eq!(received.recv_timeout(Duration::from_secs(1)), Ok(talk));
         assert_eq!(activity.report(), Some(Report::Using(Step::Delegate)));
+    }
+
+    #[test]
+    fn finishing_receives_a_hook_queued_while_the_previous_callback_is_busy() {
+        let (send, received) = mpsc::channel();
+        let (release, paused) = mpsc::channel();
+        let first = Thread::parse("00000000-0001-7000-8000-000000000001").unwrap();
+        let last = Thread::parse("00000000-0002-7000-8000-000000000002").unwrap();
+        let activity = Activity::listen(
+            move |talk| {
+                send.send(talk.thread).unwrap();
+                if talk.thread == first {
+                    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+            },
+            || {},
+        )
+        .unwrap();
+        let socket = UnixDatagram::unbound().unwrap();
+        let path = activity.folder.path().join("s");
+        let hook = |thread, turn| {
+            let message = Message {
+                signal: Signal::Prompt { turn },
+                talk: Some(Talk {
+                    thread,
+                    folder: 1,
+                    born: Some(1),
+                    parent: None,
+                    side: false,
+                }),
+            };
+            socket
+                .send_to(&serde_json::to_vec(&message).unwrap(), &path)
+                .unwrap();
+        };
+        hook(first, 1);
+        assert_eq!(received.recv_timeout(Duration::from_secs(1)), Ok(first));
+        hook(last, 2);
+        let worker = activity.finish(None, false);
+        thread::sleep(Duration::from_millis(550));
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(received.try_recv(), Ok(last));
     }
 }

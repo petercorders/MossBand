@@ -21,6 +21,101 @@ fn a_failed_discard_after_destroy_is_listed_on_the_next_launch() {
     let offers = reopened.list(&lab.data, true).unwrap();
     assert!(offers.discard_incomplete);
     assert_eq!(offers.entries.len(), 1);
+    let remaining = &offers.entries[0];
+    reopened
+        .discard(&lab.data, &remaining.id, &remaining.revision)
+        .unwrap();
+    assert!(!reopened.list(&lab.data, true).unwrap().discard_incomplete);
+    assert!(!reopened.waiting(&lab.data));
+}
+
+#[test]
+fn resolving_a_failed_discard_keeps_the_other_draft() {
+    let lab = Lab::new();
+    let other = lab.open();
+    lab.write(&other, 1, "keep this").unwrap();
+    disk::write(lab.root.join("discard.txt"), "original").unwrap();
+    let target = lab
+        .drafts
+        .open(&lab.data, Root::fixture(&lab.root), "discard.txt", None)
+        .unwrap();
+    lab.write(&target, 1, "remove this").unwrap();
+    lab.drafts
+        .schedule_close(&lab.data, stamp(&target, 2))
+        .unwrap();
+    assert!(!lab.drafts.list(&lab.data, true).unwrap().discard_incomplete);
+
+    let folder = lab.data.join(FOLDER);
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o500)).unwrap();
+    lab.drafts.window_closed(&lab.data);
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o700)).unwrap();
+
+    let reopened = Drafts::default();
+    let offers = reopened.list(&lab.data, true).unwrap();
+    assert!(offers.discard_incomplete);
+    let pending = offers
+        .entries
+        .iter()
+        .find(|draft| draft.original.ends_with("discard.txt"))
+        .unwrap();
+    reopened
+        .discard(&lab.data, &pending.id, &pending.revision)
+        .unwrap();
+    let offers = reopened.list(&lab.data, true).unwrap();
+    assert!(!offers.discard_incomplete);
+    assert_eq!(offers.entries.len(), 1);
+    assert_eq!(
+        reopened
+            .load(
+                &lab.data,
+                &offers.entries[0].id,
+                &offers.entries[0].revision
+            )
+            .unwrap()
+            .text,
+        "keep this"
+    );
+}
+
+#[test]
+fn a_later_close_does_not_clear_an_unresolved_discard() {
+    let lab = Lab::new();
+    let first = lab.open();
+    lab.write(&first, 1, "still here").unwrap();
+    lab.drafts
+        .schedule_close(&lab.data, stamp(&first, 2))
+        .unwrap();
+    let folder = lab.data.join(FOLDER);
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o500)).unwrap();
+    lab.drafts.window_closed(&lab.data);
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o700)).unwrap();
+
+    let reopened = Drafts::default();
+    disk::write(lab.root.join("second.txt"), "original").unwrap();
+    let second = reopened
+        .open(&lab.data, Root::fixture(&lab.root), "second.txt", None)
+        .unwrap();
+    reopened
+        .write(
+            &lab.data,
+            stamp(&second, 1),
+            &second.disk.version,
+            "discard this",
+        )
+        .unwrap();
+    reopened
+        .schedule_close(&lab.data, stamp(&second, 2))
+        .unwrap();
+    reopened.cancel_close(&lab.data).unwrap();
+    assert!(reopened.list(&lab.data, true).unwrap().discard_incomplete);
+    reopened
+        .schedule_close(&lab.data, stamp(&second, 3))
+        .unwrap();
+    reopened.window_closed(&lab.data);
+    let pending = Drafts::default().list(&lab.data, true).unwrap();
+    assert!(pending.discard_incomplete);
+    assert_eq!(pending.entries.len(), 1);
+    assert!(pending.entries[0].original.ends_with("file.txt"));
 }
 
 #[test]
@@ -448,10 +543,10 @@ fn a_failed_switch_does_not_discard_the_current_buffer() {
         .into_iter()
         .any(|offer| lab.record(&offer).text == "do not lose this"));
 
-    lab.drafts.state().unwrap().closing = Some(stamp(&b, 4));
+    lab.drafts.schedule_close(&lab.data, stamp(&b, 4)).unwrap();
     lab.drafts.cancel_close(&lab.data).unwrap();
     assert_eq!(lab.drafts.list(&lab.data, false).unwrap().entries.len(), 2);
-    lab.drafts.state().unwrap().closing = Some(stamp(&b, 5));
+    lab.drafts.schedule_close(&lab.data, stamp(&b, 5)).unwrap();
     lab.drafts.window_closed(&lab.data);
     assert_eq!(lab.drafts.list(&lab.data, false).unwrap().entries.len(), 1);
     assert_eq!(lab.record(&first).text, "first draft");
@@ -462,7 +557,9 @@ fn an_earlier_close_agreement_cannot_discard_a_newer_checkpoint() {
     let lab = Lab::new();
     let opened = lab.open();
     lab.write(&opened, 1, "before closing").unwrap();
-    lab.drafts.state().unwrap().closing = Some(stamp(&opened, 2));
+    lab.drafts
+        .schedule_close(&lab.data, stamp(&opened, 2))
+        .unwrap();
     lab.write(&opened, 3, "later checkpoint").unwrap();
     lab.drafts.window_closed(&lab.data);
     assert_eq!(lab.record(&lab.offer()).text, "later checkpoint");

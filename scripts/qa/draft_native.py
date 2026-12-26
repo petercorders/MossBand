@@ -134,7 +134,10 @@ def prepare(copy):
     replace(rust / "editor.rs", "    before_swap();", '    before_swap();\n    crate::draft_qa_pause("save");')
     replace(rust / "editor.rs", "    after_swap();", '    after_swap();\n    crate::draft_qa_pause("finder");')
     rollback = rust / "editor/recovery.rs"
-    if "pub fn rollback(" in rollback.read_text():
+    if "before_swap(attempt);" in rollback.read_text():
+        replace(rollback, "            before_swap(attempt);", '''            before_swap(attempt);
+            crate::draft_qa_pause(["rollback", "compensation", "last-exchange"][attempt]);''')
+    elif "pub fn rollback(" in rollback.read_text():
         replace(rollback, "        before_swap();", '        before_swap();\n        crate::draft_qa_pause("rollback");')
     else:
         replace(rust / "editor.rs", "        before_rollback();", '        before_rollback();\n        crate::draft_qa_pause("rollback");')

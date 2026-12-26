@@ -78,6 +78,8 @@ pub struct Talk {
 pub enum Offer {
     /// No conversation is known.
     None,
+    /// The ended session may still write its last observation.
+    Checking,
     Ready,
     /// There was one, and it is not certain which or whose.
     Unsure,
@@ -200,8 +202,18 @@ impl Shared {
 pub struct Conversations(Arc<Mutex<Shared>>);
 
 impl Conversations {
+    pub fn offer(&self, data: &Path, key: &str) -> Offer {
+        match self.lookup(data, key) {
+            Ok(None) => Offer::None,
+            Ok(Some(_)) => Offer::Ready,
+            Err(LookupError::Unsure) => Offer::Unsure,
+            Err(LookupError::Unwritten) => Offer::Unwritten,
+        }
+    }
+
     /// Follows a session that starts in a folder. `key` names the folder wherever it is moved, and
     /// `starting` is the millisecond since 1970 in which Codex is about to be launched.
+    #[cfg(test)]
     pub fn follow(
         &self,
         data: &Path,
@@ -210,6 +222,18 @@ impl Conversations {
         starting: Option<u64>,
     ) -> Follower {
         let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        self.follow_locked(&mut shared, data, key, folder, starting, false)
+    }
+
+    fn follow_locked(
+        &self,
+        shared: &mut Shared,
+        data: &Path,
+        key: String,
+        folder: &Path,
+        starting: Option<u64>,
+        owns_mark: bool,
+    ) -> Follower {
         let session = shared.sessions.entry(key.clone()).or_default();
         *session += 1;
         Follower {
@@ -220,7 +244,7 @@ impl Conversations {
             starting,
             key,
             told: Arc::default(),
-            owns_mark: false,
+            owns_mark,
         }
     }
 
@@ -241,10 +265,7 @@ impl Conversations {
                 active: true,
             },
         );
-        drop(shared);
-        let mut follower = self.follow(data, key, folder, starting);
-        follower.owns_mark = true;
-        Ok(follower)
+        Ok(self.follow_locked(&mut shared, data, key, folder, starting, true))
     }
 
     pub fn lookup(&self, data: &Path, key: &str) -> Result<Option<Thread>, LookupError> {

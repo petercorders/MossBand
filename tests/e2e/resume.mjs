@@ -74,6 +74,20 @@ export async function resumeWhenConversationWasNotSaved() {
   await p.ok("the latest conversation is offered after a retry", p.choices, [again, "새로 시작"]);
 }
 
+export async function resumeWaitsForTheFinalHook() {
+  const p = await stage();
+  await p.offers({ w0: "checking", w1: "none" });
+  await p.show(0);
+  await p.says("마지막 대화 기록을 확인하는 중");
+  assert.deepEqual(await p.choices(), []);
+  await p.show(1);
+  await p.ok("another worktree can start", p.choices, ["Codex 시작"]);
+  await p.offers({ w0: ["checking", "ready"] });
+  await p.show(0);
+  await p.ok("resume after checking", p.choices, [again, "새로 시작"]);
+  assert.deepEqual(await p.started(), []);
+}
+
 export async function resumeTwice() {
   const p = await stage();
   const { page } = p;

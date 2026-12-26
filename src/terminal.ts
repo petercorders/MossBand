@@ -21,7 +21,7 @@ interface Opened {
 }
 
 // What conversation.rs knows of an earlier conversation in a worktree.
-type Offer = "none" | "ready" | "unsure" | "unwritten";
+type Offer = "none" | "checking" | "ready" | "unsure" | "unwritten";
 
 interface Session extends Opened {
   roomId: string;
@@ -265,7 +265,8 @@ export class WorktreeTerminal {
 
   private startable(selection: Selection) {
     const session = this.sessions.get(selection.room.id);
-    return !selection.checking && !this.starts.has(selection.room.id) && selection.verified && !!selection.offer
+    return !selection.checking && !this.starts.has(selection.room.id) && selection.verified
+      && !!selection.offer && selection.offer !== "checking"
       && (!session || (session.state === "exited" && session.drained));
   }
 
@@ -278,6 +279,7 @@ export class WorktreeTerminal {
     this.filesButton.ariaBusy = String(selection.openingFiles);
     this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");
     const { offer } = selection;
+    const confirming = offer === "checking";
     const startable = this.startable(selection);
     this.startButton.hidden = !startable;
     const known = !!offer && offer !== "none";
@@ -291,7 +293,7 @@ export class WorktreeTerminal {
       exited: !session.drained ? t.codexDraining : session.failed ? t.resumeFailed : t.codexExited,
       unknown: t.codexUnknown,
     }[session.state];
-    this.status.textContent = busy
+    this.status.textContent = confirming ? t.faults.conversationChecking : busy
       ? (selection.checking ? t.worktreeChecking : t.codexStarting)
       : selection.error?.() || session?.error?.()
         || state && [state, session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
@@ -307,21 +309,25 @@ export class WorktreeTerminal {
     const current = () => this.selection === selection && this.worktrees.get(selection.room.id) === room && asked === this.asked;
     selection.offer = undefined;
     this.render();
-    let offer: Offer = "none";
-    try {
-      offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.room.id });
-    } catch (error) {
-      if (!current()) return;
-      if (this.retryAfterSnapshot(room, error)) {
-        selection.verified = false;
-        selection.error = () => errorText(error);
-        this.render();
-        return;
+    while (current()) {
+      let offer: Offer = "none";
+      try {
+        offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.room.id });
+      } catch (error) {
+        if (!current()) return;
+        if (this.retryAfterSnapshot(room, error)) {
+          selection.verified = false;
+          selection.error = () => errorText(error);
+          this.render();
+          return;
+        }
       }
+      if (!current()) return;
+      selection.offer = offer;
+      this.render();
+      if (offer !== "checking") return;
+      await new Promise(resolve => window.setTimeout(resolve, 125));
     }
-    if (!current()) return;
-    selection.offer = offer;
-    this.render();
   }
 
   private async attach(selection: Selection) {
@@ -387,7 +393,8 @@ export class WorktreeTerminal {
       if (this.selection === selection && selection.verified) this.show(session);
     } catch (error) {
       if (this.selection?.room.id === worktreeId && this.worktrees.get(worktreeId) === room) {
-        this.selection.error = () => errorText(error);
+        this.selection.error = isFault(error) && error.code === "conversationChecking"
+          ? undefined : () => errorText(error);
         await this.ask(this.selection);
       }
     } finally {

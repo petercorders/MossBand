@@ -34,7 +34,7 @@ use tauri::{
     Emitter, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
-use terminal::{Condition, Ending, Opened, Terminals};
+use terminal::{Condition, Ending, Opened, StartCheck, Terminals};
 use workspace::{Known, Workspace};
 
 #[derive(Default)]
@@ -186,6 +186,34 @@ impl Office {
         self.terminal
             .lock()
             .map_err(|_| Code::TerminalsUnreadable.into())
+    }
+
+    fn start_terminal(
+        &self,
+        workspace: &Workspace,
+        tree: workspace::Worktree,
+        previous_id: Option<u32>,
+        resume: bool,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Opened, Fault> {
+        #[cfg(target_os = "macos")]
+        let verified = tree.clone();
+        let start = {
+            let mut terminals = self.terminal()?;
+            // Unregister checks these same reservations before changing the project list.
+            workspace.check_registered(&tree)?;
+            match terminals.begin_start(tree, previous_id, resume, cols, rows)? {
+                StartCheck::Existing(opened) => return Ok(opened),
+                StartCheck::New(start) => start,
+            }
+        };
+        let mut prepared = start.prepare(workspace.data());
+        let mut terminals = self.terminal()?;
+        let opened = terminals.finish_start(&start, &mut prepared)?;
+        #[cfg(target_os = "macos")]
+        workspace.track_session(verified);
+        Ok(opened)
     }
 
     /// Why a project cannot be taken off the list now.
@@ -398,14 +426,8 @@ async fn terminal_start(
     let started = blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
-        let office = app.state::<Office>();
-        let mut terminal = office.terminal()?;
-        #[cfg(target_os = "macos")]
-        let verified = tree.clone();
-        let opened = terminal.start(&workspace, tree, previous_id, resume, cols, rows)?;
-        #[cfg(target_os = "macos")]
-        workspace.track_session(verified);
-        Ok(opened)
+        app.state::<Office>()
+            .start_terminal(&workspace, tree, previous_id, resume, cols, rows)
     });
     diagnostics.measure(Action::TerminalStart, started).await
 }
@@ -421,7 +443,12 @@ async fn conversation_offer(
     let offer = blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
-        app.state::<Office>().terminal()?.offer(&workspace, &tree)
+        let office = app.state::<Office>();
+        let check = office.terminal()?.conversation_check(&tree);
+        Ok(match check {
+            Ok(conversations) => conversations.offer(workspace.data(), &tree.checkout()?),
+            Err(offer) => offer,
+        })
     })
     .await;
     diagnostics.record(
@@ -537,6 +564,15 @@ fn has_sessions(app: &tauri::AppHandle) -> bool {
 }
 
 impl Office {
+    fn stop_terminals(&self) {
+        let finish = self
+            .terminal()
+            .map(|mut terminals| terminals.take_shutdown());
+        if let Ok(finish) = finish {
+            finish();
+        }
+    }
+
     #[cfg(any(target_os = "macos", test))]
     fn must_ask(&self, has_window: bool) -> bool {
         // An edit can be visible before its first IPC reaches Rust. The window can
@@ -544,17 +580,13 @@ impl Office {
         if has_window {
             return true;
         }
-        if let Ok(mut terminals) = self.terminal() {
-            terminals.shutdown();
-        }
+        self.stop_terminals();
         false
     }
 
     fn finish_exit(&self, event: &RunEvent) {
         if matches!(event, RunEvent::Exit) {
-            if let Ok(mut terminal) = self.terminal() {
-                terminal.shutdown();
-            }
+            self.stop_terminals();
         }
     }
 }

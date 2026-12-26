@@ -49,6 +49,7 @@ pub enum Code {
     SessionGone,
     Quitting,
     CodexMissing,
+    ConversationChecking,
     ConversationUnsure,
     ConversationNotSaved,
     ConversationStartUnsafe,
@@ -74,6 +75,7 @@ pub enum Code {
     DraftLimit,
     DiskFull,
     SaveOverlapped,
+    SaveRecoveryUnverified,
     SaveUnknown,
     // The first screen.
     ToolTimeout,

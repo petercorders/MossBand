@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::workspace::Workspace;
 use crate::{
     activity::{Activity, Report},
     attention::Waiting,
@@ -5,7 +7,7 @@ use crate::{
     fault::{Code, Fault},
     output::Output,
     setup,
-    workspace::{Workspace, Worktree},
+    workspace::Worktree,
 };
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
@@ -14,6 +16,7 @@ use std::{
     io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -29,6 +32,8 @@ pub struct Terminals {
     conversations: Conversations,
     next_id: u32,
     sessions: HashMap<String, Session>,
+    retired: Vec<(Option<Worktree>, thread::JoinHandle<()>)>,
+    starting: HashMap<u32, (Worktree, mpsc::Receiver<()>)>,
     shutting_down: bool,
 }
 
@@ -86,17 +91,107 @@ pub struct Ending {
     waiting: bool,
 }
 
+pub enum StartCheck {
+    Existing(Opened),
+    New(Box<Start>),
+}
+
+pub struct Start {
+    id: u32,
+    tree: Worktree,
+    size: PtySize,
+    resume: bool,
+    conversations: Conversations,
+    _done: mpsc::Sender<()>,
+}
+
+pub struct Prepared {
+    command: Option<CommandBuilder>,
+    activity: Option<Activity>,
+    follower: Option<Follower>,
+}
+
+impl Start {
+    pub fn prepare(&self, data: &Path) -> Result<Prepared, Fault> {
+        self.prepare_with(Some(data), |cwd, thread| {
+            if thread.is_some_and(|thread| {
+                codex_home().is_some_and(|home| conversation::in_use(&home, thread))
+            }) {
+                return Err(Code::ConversationInUse.into());
+            }
+            command_from_paths(cwd, &codex_paths(), thread)
+        })
+    }
+
+    fn prepare_with(
+        &self,
+        data: Option<&Path>,
+        command: impl FnOnce(&Path, Option<Thread>) -> Result<CommandBuilder, Fault>,
+    ) -> Result<Prepared, Fault> {
+        let tree = &self.tree;
+        let key = tree.checkout()?;
+        // Looked up again here: what the window was told may be old by now.
+        let thread = match data.filter(|_| self.resume) {
+            Some(data) => match self.conversations.lookup(data, &key) {
+                Ok(thread) => thread,
+                Err(LookupError::Unwritten) => return Err(Code::ConversationNotSaved.into()),
+                Err(LookupError::Unsure) => None,
+            },
+            None => None,
+        };
+        if self.resume && thread.is_none() {
+            return Err(Code::ConversationUnsure.into());
+        }
+        let mut command = command(&tree.path, thread)?;
+        let starting = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .and_then(|since| u64::try_from(since.as_millis()).ok());
+        let follower = data
+            .map(|data| {
+                self.conversations
+                    .follow_guarded(data, key, &tree.path, starting)
+            })
+            .transpose()
+            .map_err(|error| Fault::said(Code::ConversationStartUnsafe, error))?;
+        let hearing = follower.clone();
+        let checkout = tree.clone();
+        let working = follower.clone();
+        let activity = data.and_then(|_| {
+            Activity::listen(
+                move |talk| {
+                    if let Some(follower) = &hearing {
+                        if checkout.verify().is_ok() {
+                            follower.heard(talk);
+                        } else {
+                            follower.unsure();
+                        }
+                    }
+                },
+                move || {
+                    if let Some(follower) = &working {
+                        follower.worked();
+                    }
+                },
+            )
+            .ok()
+        });
+        if let (Some(activity), Ok(program)) = (&activity, std::env::current_exe()) {
+            activity.attach(&mut command, &program);
+        }
+        Ok(Prepared {
+            command: Some(command),
+            activity,
+            follower,
+        })
+    }
+}
+
 impl Session {
     fn opened(&mut self) -> Opened {
         let (state, failed) = match self.pty.poll_child() {
             Ok(Some(status)) => {
-                if self.activity.is_some() || self.follower.is_some() {
-                    self.follow(Duration::ZERO);
-                    let follower = self.follower.take();
-                    if let Some(activity) = self.activity.take() {
-                        self.finishing = Some(activity.finish(follower));
-                    }
-                }
+                self.finish_hooks();
                 (Status::Exited, !status.success())
             }
             Ok(None) => (Status::Running, false),
@@ -117,23 +212,82 @@ impl Session {
     fn follow(&self, patience: Duration) {
         let worked = self.pty.output.progress().1;
         let since = |time| SystemTime::now().duration_since(time).unwrap_or(HOOK_TAKES);
-        if let Some(follower) = &self.follower {
+        if let Some(activity) = &self.activity {
             if worked.is_some_and(|time| since(time) >= patience) {
-                follower.worked();
+                activity.worked();
             }
         }
     }
-}
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        if let Some(finishing) = self.finishing.take() {
-            let _ = finishing.join();
+    fn finish_hooks(&mut self) {
+        let worked = self.pty.output.progress().1.is_some();
+        let follower = self.follower.take();
+        if let Some(activity) = self.activity.take() {
+            self.finishing = Some(activity.finish(follower, worked));
+        } else if let Some(follower) = follower {
+            // The socket could not start. Record unobserved work without doing disk I/O here.
+            self.finishing = Some(thread::spawn(move || {
+                if worked {
+                    follower.worked();
+                }
+            }));
         }
     }
 }
 
 impl Terminals {
+    fn starting(&mut self, matches: impl Fn(&Worktree) -> bool) -> usize {
+        self.starting
+            .retain(|_, (_, done)| matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        self.starting
+            .values()
+            .filter(|(tree, _)| matches(tree))
+            .count()
+    }
+
+    fn remove(&mut self, id: &str) {
+        if let Some(session) = self.sessions.remove(id) {
+            self.retire(session);
+        }
+    }
+
+    fn retire(&mut self, mut session: Session) {
+        self.retired.retain(|(_, worker)| !worker.is_finished());
+        let tree = (session.activity.is_some()
+            || session.follower.is_some()
+            || session
+                .finishing
+                .as_ref()
+                .is_some_and(|hooks| !hooks.is_finished()))
+        .then(|| session.tree.clone());
+        self.retired.push((
+            tree,
+            thread::spawn(move || {
+                session.finish_hooks();
+                let hooks = session.finishing.take();
+                drop(session);
+                if let Some(hooks) = hooks {
+                    let _ = hooks.join();
+                }
+            }),
+        ));
+    }
+
+    fn hooks_finishing(&mut self, tree: &Worktree) -> bool {
+        self.retired.retain(|(_, worker)| !worker.is_finished());
+        self.retired.iter().any(|(prior, _)| {
+            prior
+                .as_ref()
+                .is_some_and(|prior| tree.same_checkout(prior))
+        }) || self.sessions.values().any(|session| {
+            tree.same_checkout(&session.tree)
+                && session
+                    .finishing
+                    .as_ref()
+                    .is_some_and(|hooks| !hooks.is_finished())
+        })
+    }
+
     pub fn check_room(&mut self, room: &mut crate::workspace::Room) {
         if let Some(session) = self.sessions.get_mut(&room.id) {
             room.session_id = Some(session.id);
@@ -156,29 +310,33 @@ impl Terminals {
         let present: HashSet<_> = rooms.iter().map(|room| room.id.as_str()).collect();
         let mut live = Vec::new();
         let mut ended = Vec::new();
-        self.sessions.retain(|id, session| {
+        let mut expired = Vec::new();
+        for (id, session) in &mut self.sessions {
             if present.contains(id.as_str()) {
                 session.missing_since = None;
-                return true;
+                continue;
             }
             if !matches!(session.opened().state, Status::Exited) {
                 live.push(session.id);
-                return true;
+                continue;
             }
             let since = *session.missing_since.get_or_insert(now);
             if now.saturating_duration_since(since) >= MISSING_ENDED_AGE {
-                return false;
+                expired.push(id.clone());
+                continue;
             }
             ended.push((since, session.id, id.clone()));
-            true
-        });
+        }
+        for id in expired {
+            self.remove(&id);
+        }
         let unavailable = !live.is_empty();
         ended.sort_unstable_by_key(|entry| std::cmp::Reverse((entry.0, entry.1)));
         for (index, (_, session_id, room_id)) in ended.into_iter().enumerate() {
             if index < MISSING_ENDED_LIMIT {
                 live.push(session_id);
             } else {
-                self.sessions.remove(&room_id);
+                self.remove(&room_id);
             }
         }
         live.sort_unstable();
@@ -187,22 +345,29 @@ impl Terminals {
 
     /// Sessions of a project that may be running, wherever its worktrees are by now.
     pub fn live_in(&mut self, project_id: &str) -> usize {
-        self.sessions
-            .values_mut()
-            .filter(|session| session.tree.project_id() == project_id)
-            .filter_map(|session| (!matches!(session.opened().state, Status::Exited)).then_some(()))
-            .count()
+        let starting = self.starting(|tree| tree.project_id() == project_id);
+        starting
+            + self
+                .sessions
+                .values_mut()
+                .filter(|session| session.tree.project_id() == project_id)
+                .filter_map(|session| {
+                    (!matches!(session.opened().state, Status::Exited)).then_some(())
+                })
+                .count()
     }
 
     /// Called after unregistering under the same lock that ruled out live sessions.
     pub fn forget_project(&mut self, project_id: &str) {
-        self.sessions.retain(|_, session| {
-            if session.tree.project_id() != project_id {
-                return true;
-            }
-            session.follow(Duration::ZERO);
-            false
-        });
+        let ids: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.tree.project_id() == project_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.remove(&id);
+        }
     }
 
     pub fn attach(&mut self, tree: &Worktree) -> Result<Option<Opened>, Fault> {
@@ -210,55 +375,25 @@ impl Terminals {
         Ok(self.sessions.get_mut(&tree.id).map(Session::opened))
     }
 
-    pub fn start(
-        &mut self,
-        workspace: &Workspace,
-        tree: Worktree,
-        previous_id: Option<u32>,
-        resume: bool,
-        cols: u16,
-        rows: u16,
-    ) -> Result<Opened, Fault> {
-        // Unregistering holds these terminals too, so the answer stays true until the session is counted.
-        workspace.check_registered(&tree)?;
-        let data = Some(workspace.data());
-        self.start_in(
-            data,
-            tree,
-            previous_id,
-            resume,
-            cols,
-            rows,
-            |cwd, thread| {
-                if thread.is_some_and(|thread| {
-                    codex_home().is_some_and(|home| conversation::in_use(&home, thread))
-                }) {
-                    return Err(Code::ConversationInUse.into());
-                }
-                command_from_paths(cwd, &codex_paths(), thread)
-            },
-        )
+    /// A conversation lookup can touch disk, so the caller releases the terminal lock first.
+    pub fn conversation_check(&mut self, tree: &Worktree) -> Result<Conversations, Offer> {
+        if self.sessions.values_mut().any(|session| {
+            tree.same_checkout(&session.tree) && !matches!(session.opened().state, Status::Exited)
+        }) {
+            return Err(Offer::None);
+        }
+        if self.hooks_finishing(tree) || self.starting(|prior| tree.same_checkout(prior)) != 0 {
+            return Err(Offer::Checking);
+        }
+        Ok(self.conversations.clone())
     }
 
-    /// What can go on in a worktree. Nothing while a session is there.
-    pub fn offer(&mut self, workspace: &Workspace, tree: &Worktree) -> Result<Offer, Fault> {
-        if let Some(session) = self.sessions.get_mut(&tree.id) {
-            session.follow(Duration::ZERO);
-            if !matches!(session.opened().state, Status::Exited) {
-                return Ok(Offer::None);
-            }
-        }
-        Ok(
-            match self
-                .conversations
-                .lookup(workspace.data(), &tree.checkout()?)
-            {
-                Ok(None) => Offer::None,
-                Ok(Some(_)) => Offer::Ready,
-                Err(LookupError::Unsure) => Offer::Unsure,
-                Err(LookupError::Unwritten) => Offer::Unwritten,
-            },
-        )
+    #[cfg(test)]
+    fn offer(&mut self, workspace: &Workspace, tree: &Worktree) -> Result<Offer, Fault> {
+        Ok(match self.conversation_check(tree) {
+            Ok(conversations) => conversations.offer(workspace.data(), &tree.checkout()?),
+            Err(offer) => offer,
+        })
     }
 
     #[cfg(test)]
@@ -276,6 +411,7 @@ impl Terminals {
     }
 
     /// `command` gets the conversation to go on with. `data` is where conversations are remembered.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn start_in(
         &mut self,
@@ -287,6 +423,23 @@ impl Terminals {
         rows: u16,
         command: impl FnOnce(&Path, Option<Thread>) -> Result<CommandBuilder, Fault>,
     ) -> Result<Opened, Fault> {
+        match self.begin_start(tree, previous_id, resume, cols, rows)? {
+            StartCheck::Existing(opened) => Ok(opened),
+            StartCheck::New(start) => {
+                let mut prepared = start.prepare_with(data, command);
+                self.finish_start(&start, &mut prepared)
+            }
+        }
+    }
+
+    pub fn begin_start(
+        &mut self,
+        tree: Worktree,
+        previous_id: Option<u32>,
+        resume: bool,
+        cols: u16,
+        rows: u16,
+    ) -> Result<StartCheck, Fault> {
         if self.shutting_down {
             return Err(Code::Quitting.into());
         }
@@ -297,9 +450,8 @@ impl Terminals {
                 || !matches!(opened.state, Status::Exited)
                 || !session.pty.output.acknowledged_end()
             {
-                return Ok(opened);
+                return Ok(StartCheck::Existing(opened));
             }
-            session.follow(Duration::ZERO);
         }
         if self.sessions.iter_mut().any(|(id, session)| {
             id != &tree.id
@@ -308,63 +460,54 @@ impl Terminals {
         }) {
             return Err(Code::SessionElsewhere.into());
         }
-        let next_id = self.next_id.checked_add(1).ok_or(Code::Terminal)?;
+        if self.hooks_finishing(&tree) || self.starting(|prior| tree.same_checkout(prior)) != 0 {
+            return Err(Code::ConversationChecking.into());
+        }
         let size = grid(cols, rows)?;
-        let key = tree.checkout()?;
-        // Looked up again here: what the window was told may be old by now.
-        let thread = match data.filter(|_| resume) {
-            Some(data) => match self.conversations.lookup(data, &key) {
-                Ok(thread) => thread,
-                Err(LookupError::Unwritten) => return Err(Code::ConversationNotSaved.into()),
-                Err(LookupError::Unsure) => None,
-            },
-            None => None,
-        };
-        if resume && thread.is_none() {
-            return Err(Code::ConversationUnsure.into());
-        }
-        let mut command = command(&tree.path, thread)?;
-        let starting = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()
-            .and_then(|since| u64::try_from(since.as_millis()).ok());
-        let follower = data
-            .map(|data| {
-                self.conversations
-                    .follow_guarded(data, key, &tree.path, starting)
-            })
-            .transpose()
-            .map_err(|error| Fault::said(Code::ConversationStartUnsafe, error))?;
-        let hearing = follower.clone();
-        let checkout = tree.clone();
-        let activity = Activity::listen(move |talk| {
-            if let Some(follower) = &hearing {
-                if checkout.verify().is_ok() {
-                    follower.heard(talk);
-                } else {
-                    follower.unsure();
-                }
-            }
-        })
-        .ok();
-        if let (Some(activity), Ok(program)) = (&activity, std::env::current_exe()) {
-            activity.attach(&mut command, &program);
-        }
-        tree.verify()?;
-        let pty = Pty::spawn(command, &tree.path, size)?;
-        tree.verify()?;
-        self.next_id = next_id;
-        let mut session = Session {
-            id: next_id,
-            pty,
+        self.next_id = self.next_id.checked_add(1).ok_or(Code::Terminal)?;
+        let (send, done) = mpsc::channel();
+        self.starting.insert(self.next_id, (tree.clone(), done));
+        Ok(StartCheck::New(Box::new(Start {
+            id: self.next_id,
             tree,
-            activity,
+            size,
+            resume,
+            conversations: self.conversations.clone(),
+            _done: send,
+        })))
+    }
+
+    pub fn finish_start(
+        &mut self,
+        start: &Start,
+        prepared: &mut Result<Prepared, Fault>,
+    ) -> Result<Opened, Fault> {
+        if self.shutting_down {
+            return Err(Code::Quitting.into());
+        }
+        let prepared = prepared.as_mut().map_err(|error| error.clone())?;
+        start.tree.verify()?;
+        let pty = Pty::spawn(
+            prepared.command.take().expect("one launch"),
+            &start.tree.path,
+            start.size,
+        )?;
+        let mut session = Session {
+            id: start.id,
+            pty,
+            tree: start.tree.clone(),
+            activity: prepared.activity.take(),
             finishing: None,
-            follower,
+            follower: prepared.follower.take(),
             missing_since: None,
-            resumed: resume,
+            resumed: start.resume,
         };
+        if let Err(error) = session.tree.verify() {
+            self.retire(session);
+            return Err(error);
+        }
         let opened = session.opened();
+        self.remove(&session.tree.id);
         self.sessions.insert(session.tree.id.clone(), session);
         Ok(opened)
     }
@@ -481,13 +624,29 @@ impl Terminals {
         self.get(worktree_id, id)?.pty.resize(grid(cols, rows)?)
     }
 
-    pub fn shutdown(&mut self) {
+    pub fn take_shutdown(&mut self) -> impl FnOnce() {
         self.shutting_down = true;
-        for session in self.sessions.values_mut() {
-            session.opened();
-            session.follow(Duration::ZERO);
+        let sessions = std::mem::take(&mut self.sessions);
+        let retired = std::mem::take(&mut self.retired);
+        let starting = std::mem::take(&mut self.starting);
+        move || {
+            let mut workers: Vec<_> = retired.into_iter().map(|(_, worker)| worker).collect();
+            for mut session in sessions.into_values() {
+                session.finish_hooks();
+                workers.extend(session.finishing.take());
+            }
+            for worker in workers {
+                let _ = worker.join();
+            }
+            for (_, done) in starting.into_values() {
+                let _ = done.recv();
+            }
         }
-        self.sessions.clear();
+    }
+
+    #[cfg(test)]
+    fn shutdown(&mut self) {
+        self.take_shutdown()();
     }
 
     fn get(&mut self, worktree_id: &str, id: u32) -> Result<&mut Session, Fault> {
@@ -718,6 +877,154 @@ impl Drop for Pty {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    fn ended_with_unfinished_hook() -> (
+        crate::workspace::tests::Fixture,
+        Worktree,
+        Terminals,
+        u32,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        use crate::workspace::tests::Fixture;
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&main.id).unwrap();
+        let mut terminals = Terminals::default();
+        let id = terminals
+            .start_with(tree.clone(), None, 80, 24, |_| {
+                Ok(CommandBuilder::new("/usr/bin/true"))
+            })
+            .unwrap()
+            .id;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut from = 0;
+        loop {
+            let packet = terminals.packet(&tree.id, id, from, false).unwrap();
+            from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            if packet[0] & 1 != 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (release, paused) = std::sync::mpsc::channel();
+        terminals.sessions.get_mut(&tree.id).unwrap().finishing = Some(thread::spawn(move || {
+            let _ = paused.recv();
+        }));
+        (fixture, tree, terminals, id, release)
+    }
+
+    #[test]
+    fn restarting_does_not_wait_for_the_final_hook_under_the_terminal_lock() {
+        use std::sync::{mpsc, Mutex};
+        let (_fixture, tree, terminals, id, release) = ended_with_unfinished_hook();
+        let terminals = Mutex::new(terminals);
+        let (returned, response) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let result = terminals
+                    .lock()
+                    .unwrap()
+                    .start_with(tree, Some(id), 80, 24, |_| {
+                        Ok(CommandBuilder::new("/usr/bin/true"))
+                    });
+                returned.send(result).unwrap();
+            });
+            let result = response.recv_timeout(Duration::from_millis(400));
+            let available = terminals.try_lock().is_ok();
+            release.send(()).unwrap();
+            assert!(
+                result.is_ok() && available,
+                "restart kept terminal requests waiting for the hook"
+            );
+        });
+    }
+
+    #[test]
+    fn quitting_waits_until_a_prepared_start_cleans_up_its_marker() {
+        use crate::workspace::tests::Fixture;
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&main.id).unwrap();
+        let mut terminals = Terminals::default();
+        let StartCheck::New(start) = terminals
+            .begin_start(tree.clone(), None, false, 80, 24)
+            .unwrap()
+        else {
+            panic!("expected a preparation reservation");
+        };
+        let mut prepared = start.prepare_with(Some(workspace.data()), |_, _| {
+            Ok(CommandBuilder::new("/usr/bin/true"))
+        });
+        assert!(prepared.is_ok());
+        assert_eq!(terminals.live_in(tree.project_id()), 1);
+        assert!(terminals.approve_quit(&[]));
+        let finish = terminals.take_shutdown();
+        thread::scope(|threads| {
+            let (completed, waiting) = mpsc::channel();
+            threads.spawn(move || {
+                finish();
+                completed.send(()).unwrap();
+            });
+            let prematurely_returned = waiting.recv_timeout(Duration::from_millis(100)).is_ok();
+            let refused = terminals.finish_start(&start, &mut prepared);
+            drop(prepared);
+            drop(start);
+            assert!(!prematurely_returned);
+            assert!(matches!(refused, Err(fault) if fault.code == Code::Quitting));
+            assert_eq!(waiting.recv_timeout(Duration::from_secs(3)), Ok(()));
+        });
+        assert_eq!(
+            Conversations::default().of(workspace.data(), &tree.checkout().unwrap()),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn conversation_offer_stays_pending_until_the_final_hook_is_written() {
+        let (fixture, tree, mut terminals, _, release) = ended_with_unfinished_hook();
+        let workspace = fixture.workspace();
+        let first = Thread::parse("00000000-0001-7000-8000-000000000001").unwrap();
+        let last = Thread::parse("00000000-0002-7000-8000-000000000002").unwrap();
+        let folder = conversation::number(tree.path.to_str().unwrap());
+        let follower = terminals.conversations.follow(
+            workspace.data(),
+            tree.checkout().unwrap(),
+            &tree.path,
+            Some(0),
+        );
+        let talk = |thread| conversation::Talk {
+            thread,
+            folder,
+            born: Some(folder),
+            parent: None,
+            side: false,
+        };
+        follower.heard(talk(first));
+
+        let offer = terminals.offer(&workspace, &tree).unwrap();
+        release.send(()).unwrap();
+        terminals
+            .sessions
+            .get_mut(&tree.id)
+            .unwrap()
+            .finishing
+            .take()
+            .unwrap()
+            .join()
+            .unwrap();
+        follower.heard(talk(last));
+        assert_eq!(serde_json::to_value(offer).unwrap(), "checking");
+        assert_eq!(terminals.offer(&workspace, &tree).unwrap(), Offer::Ready);
+        assert_eq!(
+            terminals
+                .conversations
+                .of(workspace.data(), &tree.checkout().unwrap()),
+            Ok(Some(last))
+        );
+    }
 
     #[test]
     fn ended_output_survives_a_worktree_round_trip_and_expires_after_removal() {
@@ -1246,10 +1553,7 @@ mod tests {
         assert_eq!(workspace.snapshot(false).unwrap().project_count, 0);
 
         // A start that found its worktree before that. The empty size starts nothing by itself.
-        let late = office
-            .terminal()
-            .unwrap()
-            .start(&workspace, tree, None, false, 0, 0);
+        let late = office.start_terminal(&workspace, tree, None, false, 0, 0);
         assert_eq!(late.err().unwrap().code, Code::ProjectUnregistered);
     }
 
@@ -1471,7 +1775,14 @@ mark("descendant-survived-restart")
         assert_ne!(outcome, "open", "the old PTY still has a master descriptor");
         let next = restart(&mut terminals);
         assert_ne!(next, old);
-        assert_eq!(reader.strong_count(), 0);
+        let reaped = Instant::now() + Duration::from_secs(1);
+        while reader.strong_count() != 0 {
+            assert!(
+                Instant::now() < reaped,
+                "the old reader resources were not released"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
         fs::write(path.join("descendant-restarted"), b"").unwrap();
         let limit = Instant::now() + Duration::from_secs(1);
         while !path.join("descendant-survived-restart").exists() {
@@ -1627,12 +1938,28 @@ done
             .is_err());
         fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
 
-        let one = terminals
-            .start_with(resolve(&room.id), None, 80, 24, launch)
-            .unwrap();
-        let two = terminals
-            .start_with(resolve(&second.id), None, 80, 24, launch)
-            .unwrap();
+        let start = |terminals: &mut Terminals, room: &str, previous| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                match terminals.start_in(
+                    Some(workspace.data()),
+                    resolve(room),
+                    previous,
+                    false,
+                    80,
+                    24,
+                    |cwd, _| launch(cwd),
+                ) {
+                    Err(error) if error.code == Code::ConversationChecking => {
+                        assert!(Instant::now() < deadline);
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    result => break result.unwrap(),
+                }
+            }
+        };
+        let one = start(&mut terminals, &room.id, None);
+        let two = start(&mut terminals, &second.id, None);
         assert_ne!(one.id, two.id);
         wait_for_packet(
             &mut terminals,
@@ -1735,9 +2062,7 @@ done
                 .unwrap()
                 .id
         );
-        let restarted = terminals
-            .start_with(resolve(&room.id), Some(one.id), 80, 24, launch)
-            .unwrap();
+        let restarted = start(&mut terminals, &room.id, Some(one.id));
         assert_ne!(restarted.id, one.id);
         let mut snapshot_room = resolve(&room.id).room();
         terminals.check_room(&mut snapshot_room);
@@ -1821,21 +2146,37 @@ done
         let resolve = |id: &str| workspace.resolve(id).unwrap();
         let ran = Cell::new(0);
         let start = |terminals: &mut Terminals, room: &str, previous, resume| {
-            terminals.start_in(
-                Some(&data),
-                resolve(room),
-                previous,
-                resume,
-                80,
-                24,
-                |cwd, thread| {
-                    ran.set(ran.get() + 1);
-                    command_from_paths(cwd, std::slice::from_ref(&bin), thread)
-                },
-            )
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let result = terminals.start_in(
+                    Some(&data),
+                    resolve(room),
+                    previous,
+                    resume,
+                    80,
+                    24,
+                    |cwd, thread| {
+                        ran.set(ran.get() + 1);
+                        command_from_paths(cwd, std::slice::from_ref(&bin), thread)
+                    },
+                );
+                if !matches!(&result, Err(error) if error.code == Code::ConversationChecking) {
+                    break result;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
         };
         let offer = |terminals: &mut Terminals, room: &str| {
-            terminals.offer(&workspace, &resolve(room)).unwrap()
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let offer = terminals.offer(&workspace, &resolve(room)).unwrap();
+                if offer != Offer::Checking {
+                    break offer;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
         };
         let remembered = |terminals: &Terminals, room: &str, expected| {
             let key = resolve(room).checkout().unwrap();
