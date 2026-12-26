@@ -226,6 +226,12 @@ exec /usr/bin/sandbox-exec -p '{profile}' {codex} "$@"
         self.quit()
         self.launch()
 
+    def crash(self):
+        """The app and its sessions end without a word."""
+        self.app.kill()
+        self.app.wait()
+        self.end_codex()
+
     def processes(self):
         return [int(pid) for pid in subprocess.run(["pgrep", "-f", str(self.root)], capture_output=True, text=True).stdout.split()
                 if int(pid) not in (os.getpid(), self.app.pid, self.model.pid)]
@@ -382,14 +388,67 @@ def refused():
         lab.wait_for("승인 필요")
         lab.key("Return")
         time.sleep(7)
-        lab.app.kill()
-        lab.app.wait()
-        lab.end_codex()
+        lab.crash()
         lab.launch()
         assert lab.panel("이끼") == [NEW]
         lab.wait_for("최신 대화 ID를 저장하지 못했습니다")
         lab.call("get-app-state", shot="unsure")
     finally:
+        lab.close()
+
+
+def killed():
+    """The app is killed while a session runs, again and again. The saved conversation is there to choose, with a word
+    that it may not be the last one, and nothing starts by itself. What could not be saved is not offered."""
+    lab = Lab("killed")
+    word = "앱이 갑자기 종료된 적이 있어"
+
+    def after_crash(shot=None):
+        lab.crash()
+        started = len(lab.argv())
+        lab.launch()
+        assert lab.panel("이끼") == [RESUME, NEW]
+        lab.wait_for(word)
+        time.sleep(2)
+        assert len(lab.argv()) == started, "something started by itself"
+        if shot:
+            lab.call("get-app-state", shot=shot)
+
+    try:
+        lab.begin("이끼", "MARK-FIRST")
+        first = lab.record("MARK-FIRST").stem[-36:]
+        after_crash("killed")
+        lab.resume("MARK-FIRST", thread=first)
+        # The same one goes on, and then a new session that has not said anything.
+        after_crash()
+        lab.click("button", NEW)
+        lab.ready()
+        after_crash()
+        lab.click("button", NEW)
+        lab.ready()
+        assert lab.request("hello MARK-SECOND") == ["MARK-SECOND"]
+        second = lab.record("MARK-SECOND").stem[-36:]
+        after_crash()
+        lab.resume("MARK-SECOND", thread=second)
+        # Heard and ended as it should: certain again.
+        lab.again()
+        assert lab.panel("이끼") == [RESUME, NEW]
+        lab.wait_for("사용량이 들 수 있습니다", gone=(word,))
+        assert not any((lab.data / "conversations-in-progress").iterdir())
+
+        lab.click("button", NEW)
+        lab.ready()
+        lab.data.chmod(0o500)
+        assert lab.request("hello MARK-LOST") == ["MARK-LOST"]
+        lab.crash()
+        lab.data.chmod(0o700)
+        assert second in (lab.data / "conversations.json").read_text()
+        lab.launch()
+        assert lab.panel("이끼") == [NEW], "an older conversation is offered"
+        lab.wait_for("최신 대화 ID를 저장하지 못했습니다", gone=(word,))
+        lab.call("get-app-state", shot="not-saved")
+    finally:
+        lab.data.chmod(0o700)
         lab.close()
 
 
@@ -766,7 +825,7 @@ def search_and_resume():
 
 
 failed = 0
-every = {one.__name__: one for one in (own, moved, fails, alike, refused, new, fork, elsewhere, recreated, taken,
+every = {one.__name__: one for one in (own, moved, fails, alike, refused, killed, new, fork, elsewhere, recreated, taken,
                                     swapped, side, spoiled2, unnumbered, later, search_and_resume)}
 for part in [every[name] for name in sys.argv[3:]] or every.values():
     begun = time.time()

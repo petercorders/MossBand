@@ -49,6 +49,41 @@ export async function resumeChoice() {
   assert.deepEqual(await p.started(), [["w0", true], ["w0", false]]);
 }
 
+export async function resumeAfterTheAppWasKilled() {
+  const p = await stage();
+  const { page } = p;
+  const word = "앱이 갑자기 종료된 적이 있어 저장된 대화가 마지막 대화가 아닐 수 있습니다.";
+  await p.offers({ w0: "interrupted", w1: "ready" });
+  await p.show(0);
+  await p.ok("both", p.choices, [again, "새로 시작"]);
+  await p.says(word);
+  await p.says(cost);
+  assert.ok(!(await p.status()).includes("저장하지 못했습니다"), await p.status());
+  // Nothing goes on by itself, and the focus is not on the older conversation.
+  await page.waitForTimeout(500);
+  assert.deepEqual(await p.started(), []);
+  assert.equal(await p.focus(), "terminal-start");
+  await p.shot("resume-interrupted");
+  // One that is certain says nothing of it.
+  await p.show(1);
+  await p.ok("both of another", p.choices, [again, "새로 시작"]);
+  assert.ok(!(await p.status()).includes(word), await p.status());
+  await p.show(0);
+  await p.ok("both again", p.choices, [again, "새로 시작"]);
+  await page.click("#terminal-resume");
+  await p.has("RESUMED w0");
+  await p.type("goes on");
+  // It said nothing before it ended, so the word stays.
+  await page.keyboard.type("exit");
+  await page.keyboard.press("Enter");
+  await p.ok("both after the end", p.choices, [again, "새로 시작"]);
+  await p.says("Codex 프로세스가 종료되었습니다.");
+  await p.says(word);
+  await page.click("#terminal-start");
+  await p.has("SESSION w0");
+  assert.deepEqual(await p.started(), [["w0", true], ["w0", false]]);
+}
+
 export async function resumeUnsure() {
   const p = await stage();
   await p.offers({ w0: "unsure" });
@@ -237,6 +272,10 @@ export async function resumeEnglish() {
   await page.evaluate(() => chooseLanguage("en"));
   await p.ok("English", p.choices, ["Resume conversation", "Start new"]);
   await p.says("Resuming may use more of your Codex plan");
+  await p.offers({ w0: "interrupted" });
+  await p.show(1);
+  await p.show(0);
+  await p.says("Mossband quit unexpectedly");
   // Everything is still inside the panel when it is narrow.
   for (const [width, height] of [[1280, 840], [900, 700], [720, 720]]) {
     await page.setViewportSize({ width, height });

@@ -381,7 +381,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           // An exited session remains until the window confirms its last output.
           const drained = !session?.queue?.length && (session?.taken ?? 0) >= (session?.out?.length ?? 0);
           if (!session || (session.id === args.previousId && session.state === "exited" && drained)) {
-            if (args.resume && fake.offers[id] !== "ready") throw { code: "conversationUnsure" };
+            if (args.resume && !["ready", "interrupted"].includes(fake.offers[id])) throw { code: "conversationUnsure" };
             one = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
             // It is started before it fails.
             if (args.resume && fake.failsToResume) {

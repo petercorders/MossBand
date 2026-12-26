@@ -21,7 +21,9 @@ interface Opened {
 }
 
 // What conversation.rs knows of an earlier conversation in a worktree.
-type Offer = "none" | "checking" | "ready" | "unsure" | "unwritten" | "newer";
+type Offer = "none" | "checking" | "ready" | "interrupted" | "unsure" | "unwritten" | "newer";
+
+const resumable = (offer?: Offer) => offer === "ready" || offer === "interrupted";
 
 interface Session extends Opened {
   roomId: string;
@@ -284,9 +286,10 @@ export class WorktreeTerminal {
     this.startButton.hidden = !startable;
     const known = !!offer && offer !== "none";
     this.startButton.textContent = known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
-    this.resumeButton.hidden = !startable || offer !== "ready";
+    this.resumeButton.hidden = !startable || !resumable(offer);
     // Why there is one button or two.
     const choice = startable && known ? (offer === "ready" ? t.resumeReady
+      : offer === "interrupted" ? `${t.resumeInterrupted} ${t.resumeReady}`
       : offer === "unwritten" ? t.faults.conversationNotSaved
       : offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure) : "";
     const state = session && {
@@ -371,7 +374,7 @@ export class WorktreeTerminal {
 
   private start(resume: boolean) {
     const selection = this.selection;
-    if (!selection || !this.startable(selection) || (resume && selection.offer !== "ready")) return;
+    if (!selection || !this.startable(selection) || (resume && !resumable(selection.offer))) return;
     const room = this.worktrees.get(selection.room.id);
     if (!room) return;
     this.closeButton.focus({ preventScroll: true });

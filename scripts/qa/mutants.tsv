@@ -389,8 +389,8 @@ rust	src-tauri/src/terminal.rs	                session.follow(HOOK_TAKES);\n	   
 rust	src-tauri/src/attention.rs	            self.ready = true;\n		열린 대화의 끝을 재개 실패로 봄
 rust	src-tauri/src/activity.rs	                    if let Some(talk) = talk.filter(|_| current) {	                    if let Some(talk) = talk.filter(|_| !current) {	hook이 알린 대화를 듣지 않음
 rust	src-tauri/src/activity.rs	(first.r#type == "session_meta").then_some(first.payload)	Some(first.payload)	기록의 첫 줄이 아닌 것도 시작한 곳으로 읽음
-resume	src/terminal.ts	this.resumeButton.hidden = !startable || offer !== "ready";	this.resumeButton.hidden = !startable;	이을 대화가 없어도 단추가 보임
-resume	src/terminal.ts	this.resumeButton.hidden = !startable || offer !== "ready";	this.resumeButton.hidden = true;	이전 대화를 이을 단추가 없음
+resume	src/terminal.ts	this.resumeButton.hidden = !startable || !resumable(offer);	this.resumeButton.hidden = !startable;	이을 대화가 없어도 단추가 보임
+resume	src/terminal.ts	this.resumeButton.hidden = !startable || !resumable(offer);	this.resumeButton.hidden = true;	이전 대화를 이을 단추가 없음
 resume	src/terminal.ts	this.resumeButton.addEventListener("click", () => this.start(true));	this.resumeButton.addEventListener("click", () => this.start(false));	이어서를 눌러도 새로 시작함
 resume	src/terminal.ts	!selection?.verified || this.starts.has(selection.room.id)	!selection?.verified	두 번 누르면 두 번 시작함
 resume	src/terminal.ts	if (this.selection !== selection || asked !== this.asked) return;\n    selection.offer	if (this.selection !== selection) return;\n    selection.offer	앞선 질문의 답이 나중 답을 덮음
@@ -485,3 +485,16 @@ editor	src/main.ts	["noAnswer", "projectsNewer"]	["noAnswer"]	새 형식의 목�
 locks	src-tauri/src/editor/recovery.rs	        let _ = fs::flock(&self.0, FlockOperation::Unlock);\n		옛 구조: 잠금을 닫기만 하고 풀지 않아 시작 중인 자식에게 남음
 layout	src/main.ts	${floorBar.offsetHeight + waiting.offsetHeight}px	57px	옛 구조: 안내의 자리가 고정되어 큰 글자에서 조작 단추를 덮음
 layout	src/main.ts	floorBar.offsetHeight + waiting.offsetHeight	floorBar.offsetHeight	안내가 시작 전 주민의 줄을 덮음
+crash	src-tauri/src/conversation.rs	if newer || saved.is_none() || saved != expected(data, key) {	if true {	옛 구조: 강제 종료 뒤 저장된 대화가 있어도 새로 시작만 권함
+crash	src-tauri/src/conversation.rs	if newer || saved.is_none() || saved != expected(data, key) {	if newer || saved.is_none() {	저장에 실패한 채 끝나도 옛 대화를 권함
+crash	src-tauri/src/conversation.rs	if newer || saved.is_none() || saved != expected(data, key) {	if saved.is_none() || saved != expected(data, key) {	더 새로운 형식의 기록에서 강제 종료 뒤 대화를 권함
+crash	src-tauri/src/conversation.rs	        note_expected(&self.data, &self.key, known_as(&value));\n		저장할 대화를 표식에 먼저 적지 않음
+crash	src-tauri/src/conversation.rs	                note_expected(&self.data, &self.key, None);\n		기록을 읽지 못해 못 쓴 대화를 표식에 남기지 않음
+crash	src-tauri/src/conversation.rs	            note_expected(data, &key, saved);\n		첫 요청 전에 강제 종료되면 앞의 대화를 권하지 않음
+crash	src-tauri/src/conversation.rs	Ok(Some(saved)) if saved.interrupted => Offer::Interrupted,	Ok(Some(saved)) if false && saved.interrupted => Offer::Interrupted,	마지막 대화가 아닐 수 있다고 알리지 않음
+crash	src-tauri/src/terminal.rs	Ok(saved) => saved.map(|saved| saved.thread),	Ok(saved) => saved.filter(|saved| !saved.interrupted).map(|saved| saved.thread),	강제 종료 뒤 고른 대화를 잇지 않음
+locks	src-tauri/src/editor/recovery.rs	        let _turn = turn();\n        let mut entries	        let mut entries	옛 구조: 저장이나 다른 읽기가 보는 항목이 복구 이력에서 빠짐
+locks	src-tauri/src/editor/recovery.rs	        let _turn = turn();\n        let Ok(Ok(	        let Ok(Ok(	옛 구조: 추가 쓰기를 확인하는 항목이 복구 이력에서 빠짐
+resume	src/terminal.ts	offer === "ready" || offer === "interrupted"	offer === "ready"	옛 구조: 강제 종료 뒤 이어서 단추가 없음
+resume	src/terminal.ts	${t.resumeInterrupted} ${t.resumeReady}	${t.resumeReady}	마지막 대화가 아닐 수 있다는 말이 없음
+resume	src/terminal.ts	if (offer !== "checking") return;	if (offer === "interrupted") void this.launch(selection, room, true); if (offer !== "checking") return;	강제 종료 뒤 묻지 않고 이음

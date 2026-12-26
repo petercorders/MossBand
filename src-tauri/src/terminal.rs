@@ -133,7 +133,7 @@ impl Start {
         // Looked up again here: what the window was told may be old by now.
         let thread = match data.filter(|_| self.resume) {
             Some(data) => match self.conversations.lookup(data, &key) {
-                Ok(thread) => thread,
+                Ok(saved) => saved.map(|saved| saved.thread),
                 Err(LookupError::Unwritten) => return Err(Code::ConversationNotSaved.into()),
                 Err(LookupError::Newer) => return Err(Code::ConversationNewer.into()),
                 Err(LookupError::Unsure) => None,
@@ -2343,9 +2343,15 @@ done
         end(&mut terminals, &moved, id, "0");
         assert_eq!(offer(&mut terminals, &moved), Offer::Ready);
 
+        // The app was killed while a session ran. The user may choose the saved conversation.
+        fs::write(data.join("conversations-in-progress").join(&key), &later).unwrap();
+        terminals = Terminals::default();
+        assert_eq!(offer(&mut terminals, &moved), Offer::Interrupted);
+
         // If this tree moves while Codex runs, a hook at its old path cannot claim a new id.
-        let id = start(&mut terminals, &moved, Some(id), true).unwrap().id;
+        let id = start(&mut terminals, &moved, None, true).unwrap().id;
         let said = wait_for_packet(&mut terminals, &moved, id, Some(";"));
+        assert!(said.contains(&format!("resumed {later} --cd")), "{said}");
         let off = away.with_file_name("off");
         let off_path = off.to_str().unwrap();
         fixture_git(&f.repo, &["worktree", "move", to, off_path]);
