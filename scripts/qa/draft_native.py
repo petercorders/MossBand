@@ -1,9 +1,10 @@
 """Drive the editor in a disposable macOS build and kill only its own processes.
 
-Run both commands under heavy.sh. Build the prepared copy with npm run build and
-cargo build --locked --features tauri/custom-protocol, using the shared QA target.
+Run these commands under heavy.sh. Build from the prepared copy with the shared QA target.
 
     python3 scripts/qa/draft_native.py prepare <new copy directory>
+    npm run build
+    TAURI_CONFIG="$(cat draft-qa-config.json)" cargo build --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
     python3 scripts/qa/draft_native.py test <built executable> <new results directory>
     python3 scripts/qa/draft_native.py finder <built executable> <new results directory> <test volume>
 
@@ -80,11 +81,11 @@ def prepare(copy):
             dest = copy / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest)
-    config = copy / "src-tauri/tauri.conf.json"
-    data = json.loads(config.read_text())
-    data["identifier"] = IDENTIFIER
-    data["app"]["windows"][0]["focus"] = False
-    config.write_text(json.dumps(data))
+    config = json.loads((copy / "src-tauri/tauri.conf.json").read_text())
+    windows = config["app"]["windows"]
+    windows[0]["focus"] = False
+    # Keep tauri.conf.json intact so the frontend can verify the shipped notices.
+    (copy / "draft-qa-config.json").write_text(json.dumps({"identifier": IDENTIFIER, "app": {"windows": windows}}))
     rust = copy / "src-tauri/src"
     replace(rust / "main.rs", "fn main() {", BRIDGE + "\nfn main() {")
     replace(rust / "main.rs", "let app = tauri::Builder::default()", "let app = tauri::Builder::default().activate_ignoring_other_apps(false)")

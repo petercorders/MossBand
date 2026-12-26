@@ -359,6 +359,15 @@ mod tests {
         let began = Instant::now() - Duration::from_millis(17);
         state.record(Action::WorktreeCreate, began, Some(fault.code));
         state.record(Action::WorktreeCreate, Instant::now(), None);
+        let draft = Fault::said(
+            Code::DraftUnavailable,
+            "could not open /fixture/home/editor-drafts/뿌리 & 🌱 with sk-fixture-draft-content",
+        );
+        let draft_result =
+            tauri::async_runtime::block_on(state.measure(Action::EditorDraft, async {
+                Err::<(), Fault>(draft.clone())
+            }));
+        assert_eq!(draft_result.unwrap_err(), draft);
         let preview = state.preview(versions(codex), error).unwrap();
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("진단 & 🌱 report.json");
@@ -379,6 +388,8 @@ mod tests {
             "command",
             "--token",
             "gitUnreadable",
+            "editor-drafts",
+            "sk-fixture-draft-content",
         ] {
             assert!(!saved.contains(forbidden), "{forbidden}");
         }
@@ -407,6 +418,10 @@ mod tests {
         assert_eq!(worktree["count"], 2);
         assert!(worktree["longestMs"].as_u64().unwrap() >= 17);
         assert_eq!(worktree["errors"], serde_json::json!({"gitFailed": 1}));
+        let draft = &report["operations"]["editorDraft"];
+        assert_eq!(keys(draft), ["count", "errors", "latestMs", "longestMs"]);
+        assert_eq!(draft["count"], 1);
+        assert_eq!(draft["errors"], serde_json::json!({"draftUnavailable": 1}));
     }
 
     #[test]

@@ -9,6 +9,19 @@ const contents = JSON.stringify({
 }, null, 2) + "\n";
 const privateName = "fixture-봄&🌱-sk-fake-42";
 
+function controlFits(button, smallest) {
+  const bounds = button.getBoundingClientRect();
+  const center = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  const peers = button.closest("dialog, .topbar").querySelectorAll("button");
+  return bounds.width >= smallest && bounds.height >= smallest && bounds.left >= 0 && bounds.right <= innerWidth
+    && bounds.top >= 0 && bounds.bottom <= innerHeight && button.contains(center)
+    && [...peers].filter((peer) => peer !== button && peer.checkVisibility()).every((peer) => {
+      const box = peer.getBoundingClientRect();
+      return Math.min(bounds.right, box.right) <= Math.max(bounds.left, box.left)
+        || Math.min(bounds.bottom, box.bottom) <= Math.max(bounds.top, box.top);
+    });
+}
+
 async function start(locale = "ko-KR") {
   const app = await open({ locale, reducedMotion: "reduce", project: privateName, names: [privateName] });
   await app.page.evaluate((contents) => {
@@ -96,12 +109,17 @@ export async function diagnosticsLanguageAndSizes() {
         return bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight
           && action.bottom <= bounds.bottom && node.scrollWidth <= node.clientWidth + 1;
       }), [locale, width, height, view].join(" "));
+      const actions = page.locator("#information-dialog button:visible");
+      for (const action of await actions.all()) {
+        assert(await action.evaluate(controlFits, 28), [locale, width, height, view, await action.getAttribute("id")].join(" "));
+      }
       await page.screenshot({ path: path.join(shots, ["information", locale, width, height, view].join("-") + ".png") });
     };
     for (const [width, height] of [[720, 560], [840, 600], [1024, 720], [1280, 840]]) {
       await page.setViewportSize({ width, height });
-      assert(await page.locator("#information").evaluate((node) => node.getBoundingClientRect().right <= innerWidth));
+      assert(await page.locator("#information").evaluate(controlFits, 24), [locale, width, height, "information"].join(" "));
       await page.click("#information");
+      assert.match(await page.locator("#information-about").textContent(), /editor-drafts/);
       await frame(width, height, "about");
       await page.click("#information-diagnostics");
       await p.ok("preview content", () => page.locator("#diagnostics-contents").textContent(), contents);
