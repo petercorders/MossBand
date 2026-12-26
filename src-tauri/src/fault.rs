@@ -50,6 +50,8 @@ pub enum Code {
     Quitting,
     CodexMissing,
     ConversationUnsure,
+    ConversationNotSaved,
+    ConversationStartUnsafe,
     ConversationInUse,
     InputTooLarge,
     OutputPosition,

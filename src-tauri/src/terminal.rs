@@ -1,7 +1,7 @@
 use crate::{
     activity::{Activity, Report},
     attention::Waiting,
-    conversation::{self, Conversations, Follower, Offer, Thread},
+    conversation::{self, Conversations, Follower, LookupError, Offer, Thread},
     fault::{Code, Fault},
     output::Output,
     setup,
@@ -198,10 +198,14 @@ impl Terminals {
             }
         }
         Ok(
-            match self.conversations.of(workspace.data(), &tree.checkout()?) {
+            match self
+                .conversations
+                .lookup(workspace.data(), &tree.checkout()?)
+            {
                 Ok(None) => Offer::None,
                 Ok(Some(_)) => Offer::Ready,
-                Err(()) => Offer::Unsure,
+                Err(LookupError::Unsure) => Offer::Unsure,
+                Err(LookupError::Unwritten) => Offer::Unwritten,
             },
         )
     }
@@ -258,7 +262,11 @@ impl Terminals {
         let key = tree.checkout()?;
         // Looked up again here: what the window was told may be old by now.
         let thread = match data.filter(|_| resume) {
-            Some(data) => self.conversations.of(data, &key).ok().flatten(),
+            Some(data) => match self.conversations.lookup(data, &key) {
+                Ok(thread) => thread,
+                Err(LookupError::Unwritten) => return Err(Code::ConversationNotSaved.into()),
+                Err(LookupError::Unsure) => None,
+            },
             None => None,
         };
         if resume && thread.is_none() {
@@ -269,7 +277,13 @@ impl Terminals {
             .duration_since(SystemTime::UNIX_EPOCH)
             .ok()
             .and_then(|since| u64::try_from(since.as_millis()).ok());
-        let follower = data.map(|data| self.conversations.follow(data, key, &tree.path, starting));
+        let follower = data
+            .map(|data| {
+                self.conversations
+                    .follow_guarded(data, key, &tree.path, starting)
+            })
+            .transpose()
+            .map_err(|error| Fault::said(Code::ConversationStartUnsafe, error))?;
         let hearing = follower.clone();
         let checkout = tree.clone();
         let activity = Activity::listen(move |talk| {

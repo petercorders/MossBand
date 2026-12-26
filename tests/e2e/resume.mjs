@@ -62,6 +62,18 @@ export async function resumeUnsure() {
   await p.ok("start is there", p.choices, ["Codex 시작"]);
 }
 
+export async function resumeWhenConversationWasNotSaved() {
+  const p = await stage();
+  await p.offers({ w0: "unwritten" });
+  await p.show(0);
+  await p.ok("only a new conversation while writing fails", p.choices, ["새로 시작"]);
+  await p.says("최신 대화 ID를 저장하지 못했습니다");
+  await p.offers({ w0: "ready" });
+  await p.show(1);
+  await p.show(0);
+  await p.ok("the latest conversation is offered after a retry", p.choices, [again, "새로 시작"]);
+}
+
 export async function resumeTwice() {
   const p = await stage();
   const { page } = p;

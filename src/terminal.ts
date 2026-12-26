@@ -21,7 +21,7 @@ interface Opened {
 }
 
 // What conversation.rs knows of an earlier conversation in a worktree.
-type Offer = "none" | "ready" | "unsure";
+type Offer = "none" | "ready" | "unsure" | "unwritten";
 
 interface Session extends Opened {
   roomId: string;
@@ -282,7 +282,8 @@ export class WorktreeTerminal {
     this.startButton.textContent = known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
     this.resumeButton.hidden = !startable || offer !== "ready";
     // Why there is one button or two.
-    const choice = startable && known ? (offer === "ready" ? t.resumeReady : t.faults.conversationUnsure) : "";
+    const choice = startable && known ? (offer === "ready" ? t.resumeReady
+      : offer === "unwritten" ? t.faults.conversationNotSaved : t.faults.conversationUnsure) : "";
     const state = session && {
       running: t.codexRunning,
       exited: !session.drained ? t.codexDraining : session.failed ? t.resumeFailed : t.codexExited,

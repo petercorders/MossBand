@@ -390,14 +390,26 @@ async fn terminal_start(
 #[tauri::command]
 async fn conversation_offer(
     app: tauri::AppHandle,
+    diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
 ) -> Result<conversation::Offer, Fault> {
-    blocking(move || {
+    let began = Instant::now();
+    let offer = blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
         app.state::<Office>().terminal()?.offer(&workspace, &tree)
     })
-    .await
+    .await;
+    diagnostics.record(
+        Action::ConversationOffer,
+        began,
+        match &offer {
+            Ok(conversation::Offer::Unwritten) => Some(Code::ConversationNotSaved),
+            Ok(_) => None,
+            Err(error) => Some(error.code),
+        },
+    );
+    offer
 }
 
 #[tauri::command]

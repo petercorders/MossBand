@@ -28,6 +28,7 @@ pub enum Action {
     ProjectRegister,
     WorktreeCreate,
     TerminalStart,
+    ConversationOffer,
     EditorSave,
     EditorDraft,
 }
