@@ -354,6 +354,10 @@ async function fits(locale, long = false) {
       await p.ok("the waiting resident was opened", () => page.locator("#robot-title").textContent(),
         await worksite.locator(".desk-label > :last-child").textContent());
       await p.ok("bubble", () => page.locator("#robot-lower").isVisible());
+      if (panel && width <= 840) {
+        const details = await page.locator("#robot-details").evaluate((node) => node.clientHeight);
+        assert(details >= 16, `${where(`${side}-bubble`)} has room for the first line of details`);
+      }
       await check(`${side}-bubble`);
       await p.wait(3, null);
       await p.ok("not called", p.count, null);

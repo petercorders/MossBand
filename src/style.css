@@ -648,6 +648,9 @@ kbd {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 58px minmax(235px, 49fr) minmax(225px, 51fr);
   }
+  :root:not([data-large-text]) body:has(#terminal-panel:not([hidden])):has(#waiting:not([hidden])) {
+    grid-template-rows: 58px minmax(260px, 55fr) minmax(200px, 45fr);
+  }
   #terminal-panel { border-inline-start: 0; border-top: 1px solid #5a7162; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar { padding-block: 6px; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar h2 { font-size: 1.5625rem; }
