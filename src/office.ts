@@ -119,6 +119,7 @@ export class OfficeScene {
     private readonly select: (id: string, anchor?: HTMLButtonElement) => void,
     private readonly fallback: (enabled: boolean) => void,
     private readonly moved: (site?: number) => void,
+    private readonly attentionHeight: () => number,
   ) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
     this.renderer.shadowMap.enabled = true;
@@ -386,11 +387,14 @@ export class OfficeScene {
   private layout() {
     const { clientWidth: width, clientHeight: height } = this.canvas;
     if (width === 0 || height === 0) return undefined;
-    const aspect = width / height;
+    // A new caller takes a strip at the top without zooming or moving the seats sideways.
+    const framingHeight = height + this.attentionHeight();
+    const aspect = width / framingHeight;
     const hasFishing = this.layoutParcels.some(({ section: { slot } }) => slot.kind === "fish");
-    const minHalfHeight = T.MathUtils.lerp(hasFishing ? 5 : 3.3, 6.75, T.MathUtils.smoothstep(height, 135, 285));
+    const minHalfHeight = T.MathUtils.lerp(hasFishing ? 5 : 3.3, 6.75, T.MathUtils.smoothstep(framingHeight, 135, 285));
     const halfHeight = Math.max(minHalfHeight, 10.4 / aspect);
     const halfWidth = halfHeight * aspect;
+    const croppedHeight = halfHeight * height / framingHeight;
     const reach = Math.max(0, halfWidth - 2.1);
     const { focusX } = this;
     const preferred = focusX === undefined ? this.requestedOffset
@@ -399,17 +403,17 @@ export class OfficeScene {
     const minTarget = height < 200 ? 24 : 30;
     this.meadow.resize(this.travel + Math.max(44, 2 * halfWidth + 4),
       Math.max(36, halfHeight * 3.2 + 4), this.travel / 2);
-    this.pixelsPerUnit = height / (2 * halfHeight);
+    this.pixelsPerUnit = framingHeight / (2 * halfHeight);
     this.track.style.width = `${width + Math.ceil(this.travel * this.pixelsPerUnit)}px`;
     const left = Math.round(this.offset * this.pixelsPerUnit);
     if (Math.abs(this.viewport.scrollLeft - left) >= 1) this.viewport.scrollLeft = left;
     this.appliedScroll = this.viewport.scrollLeft;
-    Object.assign(this.camera, { left: -halfWidth, right: halfWidth, top: halfHeight, bottom: -halfHeight });
+    Object.assign(this.camera, { left: -halfWidth, right: halfWidth, top: croppedHeight, bottom: -croppedHeight });
     const shift = this.right.clone().multiplyScalar(this.offset);
     this.camera.position.copy(initialCamera).add(shift);
     // Short windows keep both rows of a worksite and the bank in view.
     this.camera.position.addScaledVector(
-      this.point.setFromMatrixColumn(this.camera.matrixWorld, 1), Math.max(0, 6.75 - halfHeight) * 0.9,
+      this.point.setFromMatrixColumn(this.camera.matrixWorld, 1), Math.max(0, 6.75 - croppedHeight) * 0.9,
     );
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();

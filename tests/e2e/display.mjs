@@ -93,8 +93,11 @@ async function inspect(page, where, { controls = [], labels = [], boundaries = [
       if (!node.textContent.trim()) failures.push(`${selector} empty`);
       const range = document.createRange();
       range.selectNodeContents(node);
-      for (const rect of range.getClientRects()) {
-        if (!rect.width || !rect.height) continue;
+      const details = node.closest("#robot-details[tabindex='0']")?.getBoundingClientRect();
+      for (const raw of range.getClientRects()) {
+        const rect = { left: raw.left, right: raw.right, top: Math.max(raw.top, details?.top ?? raw.top),
+          bottom: Math.min(raw.bottom, details?.bottom ?? raw.bottom) };
+        if (!raw.width || rect.bottom <= rect.top) continue;
         const own = node.getBoundingClientRect();
         const blocks = node.closest(".topbar, .robot-card, .terminal-header, .terminal-toolbar, dialog");
         if (outside(rect, windowBox) || rect.left < own.left - 1 || rect.right > own.right + 1 ||
@@ -195,6 +198,15 @@ async function matrix(locale) {
     await inspect(page, `${name} with session`, {
       controls: [...forest.controls, ...terminal.controls], labels: [...forest.labels, ...terminal.labels],
     });
+    const details = page.locator("#robot-details[tabindex='0']");
+    if (await details.count()) {
+      await details.focus();
+      await page.keyboard.press("End");
+      await p.ok("the end of the details can be read with the keyboard", () => details.evaluate((node) =>
+        node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 1));
+      await page.keyboard.press("Home");
+      await p.ok("the beginning can be read again", () => details.evaluate((node) => node.scrollTop), 0);
+    }
     await p.shot(`${name}-session`);
 
     await page.click("#search-worktrees");

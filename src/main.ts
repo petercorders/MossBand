@@ -248,8 +248,10 @@ const activity = new ActivityWatch(
   () => document.hidden,
 );
 
-const attention = new AttentionList(element("attention"), element<HTMLButtonElement>("attention-toggle"),
-  element("attention-list"), findResident,
+const attentionRoot = element("attention");
+const attentionRows = element("attention-list");
+const attention = new AttentionList(attentionRoot, element<HTMLButtonElement>("attention-toggle"),
+  attentionRows, findResident,
   () => (picker.disabled ? register : picker).focus({ preventScroll: true }),
   // Opening the list gives the selected resident's space back to the forest.
   () => clearSelection());
@@ -523,7 +525,7 @@ try {
         renderNavigation();
       }
       renderSelection();
-    });
+    }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0);
 } catch (error) {
   console.warn("WebGL unavailable", error);
   setFallback(true);
