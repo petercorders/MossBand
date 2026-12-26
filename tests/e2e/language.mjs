@@ -341,9 +341,17 @@ async function fits(locale, long = false) {
       await check(side);
       await p.wait(3, "permission", 3700);
       await p.ok("called", async () => !!(await p.count()));
-      // The bubble of the first one may lie over this one.
-      await page.locator(".worksite[data-desk=w3]").focus();
-      await page.keyboard.press("Enter");
+      // This worktree's nameplate may have given way to the first worktree's bubble.
+      const worksite = page.locator(".worksite[data-desk=w3]");
+      if (await worksite.isVisible()) {
+        await worksite.focus();
+        await page.keyboard.press("Enter");
+      } else {
+        await page.click("#attention-toggle");
+        await page.locator("[data-caller=w3]").click();
+      }
+      await p.ok("the waiting resident was opened", () => page.locator("#robot-title").textContent(),
+        await worksite.locator(".desk-label > :last-child").textContent());
       await p.ok("bubble", () => page.locator("#robot-lower").isVisible());
       await check(`${side}-bubble`);
       await p.wait(3, null);

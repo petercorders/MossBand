@@ -20,8 +20,16 @@ async function start(locale, viewport) {
 
 async function selectResident(p) {
   const worksite = p.page.locator(".worksite[data-desk=w0]");
-  await worksite.focus();
-  await p.page.keyboard.press("Enter");
+  await p.page.evaluate(() => new Promise((ready) => requestAnimationFrame(() => requestAnimationFrame(ready))));
+  if (await worksite.isVisible()) {
+    await worksite.focus();
+    await p.page.keyboard.press("Enter");
+  } else {
+    await p.page.click("#attention-toggle");
+    await p.page.locator("[data-caller=w0]").click();
+  }
+  const name = await worksite.locator(".desk-label > :last-child").textContent();
+  await p.ok("chosen name", () => text(p, "#robot-title"), name);
   await p.ok("chosen resident", () => p.page.locator("#robot-open").isVisible());
 }
 

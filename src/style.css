@@ -649,10 +649,10 @@ kbd {
   }
   body:has(#terminal-panel:not([hidden])) #robot-details :is(h3, .robot-task) { grid-column: 1 / -1; }
   body:has(#terminal-panel:not([hidden])) .robot-place { margin: 0; }
-  body:has(#terminal-panel:not([hidden])) .robot-task { display: flex; align-items: baseline; gap: 6px; padding-top: 4px; }
+  body:has(#terminal-panel:not([hidden])) .robot-task { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding-top: 4px; }
   body:has(#terminal-panel:not([hidden])) .robot-task[hidden] { display: none; }
   body:has(#terminal-panel:not([hidden])) #robot-task-label { flex: none; }
-  body:has(#terminal-panel:not([hidden])) #robot-task-text { min-width: 0; }
+  body:has(#terminal-panel:not([hidden])) #robot-task-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
   body:has(#terminal-panel:not([hidden])) .office:has(#attention-list:not([hidden])) {
     display: grid;
     grid-template-columns: minmax(0, min(34%, 260px)) minmax(0, 1fr);
