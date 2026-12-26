@@ -86,7 +86,7 @@ impl Store {
             .ok_or(Code::RecoveryUnavailable)?
             .canonicalize()?;
         let base = File::from(fs::open(&base_path, DIRECTORY, Mode::empty())?);
-        if inside(&base, identity(&root.metadata()?))? {
+        if inside(&base, identity(&root.metadata()?))? || !outside_git(&base)? {
             return Err(Code::RecoveryUnavailable.into());
         }
         let store = Self::create_at(base_path.join(name), &base, name)?;
@@ -124,11 +124,12 @@ impl Store {
         };
         let mut failure = Fault::from(Code::RecoveryUnavailable);
         if let Some(tree) = root.worktree {
-            let path = tree.admin_path();
+            // Git can prune the admin directory of an individual linked worktree.
+            let path = tree.recovery_admin_path();
             let result = (|| {
                 let base = open_directory(path)?;
                 let metadata = base.metadata()?;
-                if !tree.matches_admin(&metadata)
+                if !tree.matches_recovery_admin(&metadata)
                     || metadata.dev() != device
                     || (!path.components().any(|part| part.as_os_str() == ".git")
                         && !outside_git(&base)?)
@@ -893,6 +894,24 @@ mod tests {
             "unlisted recovery"
         );
         assert_eq!(std::fs::read_to_string(source).unwrap(), "draft");
+    }
+
+    #[test]
+    fn refuses_an_archive_inside_an_enclosing_checkout() {
+        let outer = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q", "--template="])
+            .arg(outer.path())
+            .status()
+            .unwrap()
+            .success());
+        let data = outer.path().join("app");
+        let checkout = outer.path().join("inner");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::create_dir(&checkout).unwrap();
+        let root = File::open(checkout).unwrap();
+        assert!(Store::for_save(&Store::location(&data, false), &root).is_err());
+        assert!(std::fs::read_dir(data).unwrap().next().is_none());
     }
 
     #[test]

@@ -375,12 +375,12 @@ impl Worktree {
         Identity::of(metadata) == self.identity
     }
 
-    pub fn admin_path(&self) -> &Path {
-        &self.admin
+    pub fn recovery_admin_path(&self) -> &Path {
+        &self.project.git_dir
     }
 
-    pub fn matches_admin(&self, metadata: &Metadata) -> bool {
-        Identity::of(metadata) == self.admin_identity
+    pub fn matches_recovery_admin(&self, metadata: &Metadata) -> bool {
+        Identity::of(metadata) == self.project.identity
     }
 
     pub fn verify(&self) -> Result<(), Fault> {

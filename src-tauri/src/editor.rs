@@ -940,6 +940,87 @@ mod tests {
     }
 
     #[test]
+    fn cross_volume_staging_supports_linked_and_separate_git_administration() {
+        use crate::workspace::tests::{fixture_git, Fixture as Repository};
+        let (Some(checkout_volume), Some(app_volume)) = (
+            std::env::var_os("MOSSBAND_TEST_VOLUME"),
+            std::env::var_os("MOSSBAND_TEST_APP_VOLUME"),
+        ) else {
+            return;
+        };
+        for (linked, remote_admin) in [(false, false), (true, false), (true, true)] {
+            let checkout = tempfile::tempdir_in(&checkout_volume).unwrap();
+            let app = tempfile::tempdir_in(&app_volume).unwrap();
+            let checkout = checkout.path().canonicalize().unwrap();
+            let data = app.path().canonicalize().unwrap();
+            let primary = checkout.join("primary");
+            fs::create_dir(&primary).unwrap();
+            let admin = (if remote_admin { &data } else { &checkout }).join("metadata");
+            fixture_git(
+                &primary,
+                &[
+                    "init",
+                    "-q",
+                    "--template=",
+                    "--separate-git-dir",
+                    admin.to_str().unwrap(),
+                ],
+            );
+            Repository::commit(&primary);
+            let path = if linked {
+                let path = checkout.join("linked");
+                fixture_git(
+                    &primary,
+                    &["worktree", "add", "-q", "--detach", path.to_str().unwrap()],
+                );
+                path
+            } else {
+                primary.clone()
+            };
+            let workspace = crate::workspace::Workspace::new(data.clone(), Default::default());
+            workspace.register(&primary).unwrap();
+            let id = workspace
+                .snapshot(true)
+                .unwrap()
+                .rooms
+                .into_iter()
+                .find(|room| room.path == path)
+                .unwrap()
+                .id;
+            let tree = workspace.resolve(&id).unwrap();
+            let root = Root::worktree(&tree);
+            let version = read(root, "readme.txt").unwrap().version;
+            let status = || {
+                let output = std::process::Command::new("/usr/bin/git")
+                    .current_dir(&path)
+                    .args(["status", "--porcelain"])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+                output.stdout
+            };
+            save_inner(
+                &data,
+                root,
+                "readme.txt",
+                &version,
+                "replacement",
+                || {
+                    fixture_git(&path, &["add", "-A"]);
+                    assert!(status().is_empty());
+                },
+                || {},
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read_to_string(path.join("readme.txt")).unwrap(),
+                "replacement"
+            );
+            assert_eq!(status(), b" M readme.txt\n");
+        }
+    }
+
+    #[test]
     fn watches_the_replacement_after_rolling_back_a_cross_volume_conflict() {
         let Some(volume) = std::env::var_os("MOSSBAND_TEST_VOLUME") else {
             return;
