@@ -96,6 +96,20 @@ def check_hidden(action):
     return after - before
 
 
+def visit(index):
+    before = order("mossbandPerf().draws")
+    order(f"""(() => {{
+      const room = document.querySelector('#room-select');
+      room.value = 'w{index}';
+      room.dispatchEvent(new Event('change'));
+      return true;
+    }})()""")
+    until(lambda: order(f"mossbandPerf().draws > {before}"), "the night tour did not draw the new view")
+    until(lambda: order(f"!!document.querySelector('.resident[data-desk=w{index}]:not([hidden])')"),
+          f"resident {index + 1} was missing on the night tour")
+    return order("[...document.querySelectorAll('.resident:not([hidden])')].map(room => room.dataset.desk)")
+
+
 def input_idle():
     tree = subprocess.check_output(["ioreg", "-c", "IOHIDSystem", "-r", "-d", "1"], text=True)
     return int(tree.split('"HIDIdleTime" = ')[1].split()[0]) >= 5_000_000_000
@@ -141,23 +155,18 @@ with (out / "app.log").open("w") as log:
                 time.sleep(2.1)
                 shot(app.pid, f"{name}-{width}")
         visible = set()
-        for index in (0, 8, 16, 23, 0):
-            before = order("mossbandPerf().draws")
-            order(f"""(() => {{
-              const room = document.querySelector('#room-select');
-              room.value = 'w{index}';
-              room.dispatchEvent(new Event('change'));
-              return true;
-            }})()""")
-            until(lambda: order(f"mossbandPerf().draws > {before}"), "the night tour did not draw the new view")
-            until(lambda: order(f"!!document.querySelector('.resident[data-desk=w{index}]:not([hidden])')"),
-                  f"resident {index + 1} was missing on the night tour")
-            visible.update(order("[...document.querySelectorAll('.resident:not([hidden])')].map(room => room.dataset.desk)"))
-            if index != 0:
+        visits = 0
+        for index in (0, 8, 16, 23, *range(1, len(rooms))):
+            if f"w{index}" in visible:
+                continue
+            visible.update(visit(index))
+            if index:
                 shot(app.pid, f"night-720-grove-{index + 1}")
+                visits += 1
         assert len(visible) == len(rooms), f"only {len(visible)} residents appeared on the night tour"
+        visit(0)
         order("document.querySelector('#still').click(); true")
-        result = {"pictures": 8, "nightTourPictures": 3, "hiddenDraws": check_hidden(lambda: order("hide")),
+        result = {"pictures": 8, "nightTourPictures": visits, "hiddenDraws": check_hidden(lambda: order("hide")),
                   "residents": 24, "nightTourResidents": len(visible)}
         if args.information:
             assert order("""(() => {
