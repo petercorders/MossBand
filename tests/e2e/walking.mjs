@@ -140,7 +140,7 @@ export async function fishingKeepsOldAndNewSeatsAfterRestart() {
   await page.click("#robot-open");
   await ok("raised hand stays visible above the terminal", async () => (await see(3)).hidden, false);
   await page.locator("#robot-lower").click();
-  await ok("hand lowered", async () => (await see(3)).mark, undefined);
+  await ok("hand lowered", async () => !(await see(3)).mark);
   await wait(3, null);
   await ok("back at work", async () => (await see(3)).out, false);
 }

@@ -126,6 +126,7 @@ test("fishing casts, waits and lifts in place, with a steady pose and a raised h
   const wait = fishingPose(5, 0, false);
   const lift = fishingPose(10.3, 0, false);
   assert(windup.pitch < wait.pitch && cast.pitch > wait.pitch);
+  assert(windup.rise > 0.3 && cast.rise > 0.3);
   assert.equal(wait.reach, 1);
   assert.equal(wait.rise, 0);
   assert(lift.catch && lift.rise > 0.8 && lift.reach < 0.2);

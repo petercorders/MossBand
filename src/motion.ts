@@ -43,7 +43,7 @@ export function fishingPose(elapsed: number, index: number, steady: boolean) {
   return {
     pitch: 0.94 - windup * 0.67 + cast * 0.39 - lift * 0.54,
     grip: 0.18 + windup * 0.15 + lift * 0.17,
-    reach, rise: arc + lift * 0.89, catch: time >= 9.4 && time < 11.4,
+    reach, rise: arc + (1 - reach) * 0.36 + lift * 0.89, catch: time >= 9.4 && time < 11.4,
   };
 }
 
