@@ -150,7 +150,7 @@ Good to know:
 - Each worktree runs one Codex session at a time. Mossband itself also runs once: opening it again brings the window you have to the front.
 - Mossband asks before quitting with a running session, including when you quit from the Dock. Once quitting is approved, no new session starts. Your files and branches stay.
 - If Mossband knows your last conversation, you can choose **Resume conversation** or **Start new**. Resuming a long conversation may use more of your Codex plan. Mossband remembers the conversation id for that worktree and resumes the main conversation after a `/side` question.
-- When Codex ends, the terminal shows its last output before offering to start again.
+- When Codex ends, the terminal shows its last output before offering to start again. If another process keeps the old terminal open, Mossband reads its output for at most half a second after noticing the exit.
 - Screen readers can read the terminal output, including the text around a Codex approval prompt.
 - If a worktree reappears in the list, Mossband reconnects its terminal.
 - Removing a project from the list clears its ended terminal sessions. The repository and resumable Codex conversations stay.

@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     io,
-    os::{fd::RawFd, unix::fs::PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
     time::{Duration, SystemTime},
@@ -84,13 +84,12 @@ pub struct Ending {
 
 impl Session {
     fn opened(&mut self) -> Opened {
-        let (state, failed) = match self.pty.child.try_wait() {
+        let (state, failed) = match self.pty.poll_child() {
             Ok(Some(status)) => (Status::Exited, !status.success()),
             Ok(None) => (Status::Running, false),
             Err(_) => (Status::Unknown, false),
         };
-        let master = self.pty.master.as_ref().unwrap();
-        let size = master.get_size().unwrap_or_default();
+        let size = self.pty.size();
         Opened {
             id: self.id,
             state,
@@ -372,13 +371,8 @@ impl Terminals {
     ) -> Result<Vec<u8>, Fault> {
         let session = self.get(worktree_id, id)?;
         let taken = session.pty.output.take(from, hidden)?;
-        let ended = taken.finished
-            && session
-                .pty
-                .child
-                .try_wait()
-                .map_err(terminal_error)?
-                .is_some();
+        let exited = session.pty.poll_child();
+        let ended = taken.finished && exited.map_err(terminal_error)?.is_some();
         if let Some(error) = taken.failure {
             let code = if ended {
                 Code::OutputUnreadable
@@ -417,13 +411,7 @@ impl Terminals {
         cols: u16,
         rows: u16,
     ) -> Result<(), Fault> {
-        self.get(worktree_id, id)?
-            .pty
-            .master
-            .as_ref()
-            .unwrap()
-            .resize(grid(cols, rows)?)
-            .map_err(terminal_error)
+        self.get(worktree_id, id)?.pty.resize(grid(cols, rows)?)
     }
 
     pub fn shutdown(&mut self) {
@@ -524,7 +512,7 @@ struct Pty {
     output: Output,
     master: Option<Box<dyn MasterPty + Send>>,
     child: Box<dyn Child + Send + Sync>,
-    fd: RawFd,
+    size: PtySize,
 }
 
 impl Pty {
@@ -572,13 +560,46 @@ impl Pty {
             output,
             master: Some(pair.master),
             child,
-            fd,
+            size,
         })
     }
 
+    fn size(&self) -> PtySize {
+        self.master
+            .as_ref()
+            .and_then(|master| master.get_size().ok())
+            .unwrap_or(self.size)
+    }
+
+    fn poll_child(&mut self) -> io::Result<Option<portable_pty::ExitStatus>> {
+        let status = self.child.try_wait()?;
+        if status.is_some() {
+            self.size = self.size();
+            if let Some(master) = self.master.take() {
+                self.output.drain(master);
+            }
+        }
+        Ok(status)
+    }
+
+    fn resize(&mut self, size: PtySize) -> Result<(), Fault> {
+        self.master
+            .as_ref()
+            .ok_or(Code::SessionGone)?
+            .resize(size)
+            .map_err(terminal_error)?;
+        self.size = size;
+        Ok(())
+    }
+
     fn write(&self, bytes: &[u8]) -> io::Result<usize> {
+        let fd = self
+            .master
+            .as_ref()
+            .and_then(|master| master.as_raw_fd())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
         // SAFETY: master owns fd and bytes is readable for its full length.
-        let length = unsafe { libc::write(self.fd, bytes.as_ptr().cast(), bytes.len()) };
+        let length = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
         if length >= 0 {
             return Ok(length as usize);
         }
@@ -1133,6 +1154,174 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert_ne!(start(&mut terminals, Some(old)), old);
+    }
+
+    #[test]
+    fn a_quiet_descendant_does_not_hold_a_restart() {
+        restart_with_descendant(false);
+    }
+
+    #[test]
+    fn a_continuously_writing_descendant_does_not_hold_a_restart() {
+        restart_with_descendant(true);
+    }
+
+    fn restart_with_descendant(flood: bool) {
+        use crate::workspace::tests::Fixture;
+        use std::fs;
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let tree = fixture.workspace().resolve(&room.id).unwrap();
+        let path = &room.path;
+        let mut terminals = Terminals::default();
+        let old = terminals
+            .start_with(tree.clone(), None, 80, 24, |_| {
+                let mut command = CommandBuilder::new("/usr/bin/python3");
+                // On macOS the controlling session leader's exit can hang up the slave even
+                // while a descendant holds it. Exercise the case where the slave stays usable.
+                command.set_controlling_tty(false);
+                command.args([
+                    "-c",
+                    r#"import os, pathlib, sys, time
+
+def mark(name, value=""):
+    pathlib.Path(name).write_text(value)
+
+until = time.monotonic() + 8
+def wait(name):
+    while not pathlib.Path(name).exists():
+        if time.monotonic() >= until:
+            os._exit(70)
+        time.sleep(.001)
+
+if os.fork() != 0:
+    wait("descendant-ready")
+    os.write(1, b"codex-final\n")
+    os._exit(0)
+
+os.setsid()
+mark("descendant-ready")
+wait("descendant-go")
+os.set_blocking(1, False)
+try:
+    os.write(1, b"descendant-final\n")
+except OSError as error:
+    mark("descendant-error", str(error))
+    raise
+if sys.argv[1] == "flood":
+    while time.monotonic() < until and not pathlib.Path("descendant-late").exists():
+        try:
+            os.write(1, b"old-stream\n" * 32)
+        except BlockingIOError:
+            pass
+        except OSError:
+            break
+        time.sleep(.001)
+wait("descendant-late")
+try:
+    os.write(1, b"old-late\n")
+except OSError as error:
+    mark("descendant-alive", str(error.errno))
+else:
+    mark("descendant-alive", "open")
+"#,
+                    if flood { "flood" } else { "quiet" },
+                ]);
+                Ok(command)
+            })
+            .unwrap()
+            .id;
+        let reader = terminals.sessions[&room.id].pty.output.watch();
+        let restart = |terminals: &mut Terminals| {
+            terminals
+                .start_with(tree.clone(), Some(old), 80, 24, |_| {
+                    let mut command = CommandBuilder::new("/bin/sh");
+                    command.args(["-c", "printf new-session"]);
+                    Ok(command)
+                })
+                .unwrap()
+                .id
+        };
+        let limit = Instant::now() + Duration::from_secs(4);
+        while !matches!(terminals.status(&room.id), Status::Exited) {
+            assert!(Instant::now() < limit, "Codex is still running");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let began = Instant::now();
+        fs::write(path.join("descendant-go"), b"").unwrap();
+        let limit = began + Duration::from_secs(2);
+        let mut from = 0;
+        let mut output = Vec::new();
+        loop {
+            let packet = terminals.packet(&room.id, old, from, false).unwrap();
+            from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            output.extend_from_slice(&packet[9..]);
+            if output
+                .windows(b"descendant-final".len())
+                .any(|part| part == b"descendant-final")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < limit,
+                "the descendant's output never arrived: {:?}, {:?}",
+                String::from_utf8_lossy(&output),
+                fs::read_to_string(path.join("descendant-error"))
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            restart(&mut terminals),
+            old,
+            "last packet is not acknowledged"
+        );
+        loop {
+            let packet = terminals.packet(&room.id, old, from, false).unwrap();
+            from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            output.extend_from_slice(&packet[9..]);
+            if packet[0] & 1 != 0 {
+                break;
+            }
+            assert!(Instant::now() < limit, "the descendant kept the PTY open");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("codex-final") && output.contains("descendant-final"));
+        assert_eq!(output.contains("old-stream"), flood);
+        let limit = Instant::now() + Duration::from_millis(300);
+        while reader.strong_count() > 1 {
+            assert!(Instant::now() < limit, "the old reader is still running");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // The old PTY is closed while the final screen is still available for a new attach.
+        fs::write(path.join("descendant-late"), b"").unwrap();
+        let limit = Instant::now() + Duration::from_secs(1);
+        let outcome = loop {
+            if let Ok(value) = fs::read_to_string(path.join("descendant-alive")) {
+                if !value.is_empty() {
+                    break value;
+                }
+            }
+            assert!(
+                Instant::now() < limit,
+                "the descendant did not survive the cutoff"
+            );
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_ne!(outcome, "open", "the old PTY still has a master descriptor");
+        let next = restart(&mut terminals);
+        assert_ne!(next, old);
+        assert_eq!(reader.strong_count(), 0);
+        assert_eq!(
+            terminals.packet(&room.id, old, 0, false).unwrap_err().code,
+            Code::SessionGone
+        );
+        assert_eq!(
+            wait_for_packet(&mut terminals, &room.id, next, None),
+            "new-session"
+        );
     }
 
     #[test]
