@@ -188,6 +188,40 @@ export async function projectsUnregister() {
   await p.ok("where it began", p.focus, "projects");
 }
 
+// Keys typed while the window is busy arrive together, before the page hears that a question was closed.
+export async function projectsTypedAhead() {
+  const p = await start();
+  const { page } = p;
+  await p.more(lost);
+  await p.ok("warned", () => p.visible("#notice-projects"));
+  const ahead = async (...keys) => {
+    await page.evaluate(() => {
+      window.heard = 0;
+      document.querySelector("#unregister-dialog").addEventListener("close", () => { heard++; }, { once: true });
+      setTimeout(() => { for (const end = performance.now() + 300; performance.now() < end;); });
+    });
+    await page.waitForTimeout(50);
+    await Promise.all(keys.map((key) => page.keyboard.press(key)));
+    await p.ok("heard", () => page.evaluate(() => heard), 1);
+    await page.waitForTimeout(100);
+  };
+  await page.click("#projects");
+  await p.ok("opened", p.label, "옛집 다시 등록");
+  await page.keyboard.press("Tab");
+  // Two questions, both given up. The next Enter must ask again and not close the list.
+  await ahead("Enter", "Enter", "Enter", "Escape");
+  assert.equal(await p.label(), "옛집 등록 해제");
+  // Given up and moved on: the focus stays where the user took it.
+  await ahead("Enter", "Escape", "Tab");
+  assert.equal(await p.focus(), "projects-close");
+  // WebKit does not focus a button that is clicked, and the question still leads back to it.
+  await page.evaluate(() => document.querySelector("[aria-label='숲 등록 해제']").click());
+  await p.ok("asked", p.focus, "unregister-stay");
+  await page.keyboard.press("Escape");
+  await p.ok("back at the one clicked", p.label, "숲 등록 해제");
+  assert.deepEqual(await p.calls(), [[], []]);
+}
+
 // The question follows the project by its id, and the app has the last word.
 export async function projectsBlocked() {
   const p = await start();

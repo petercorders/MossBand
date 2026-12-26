@@ -65,9 +65,10 @@ export class ProjectList {
     });
     this.confirm.addEventListener("close", () => {
       if (this.confirm.open) return;
-      const row = this.rows.get(this.asked ?? "");
       this.asked = undefined;
-      if (this.dialog.open) (row?.remove ?? this.closeButton).focus();
+      // Closing already gave the focus back to the button that asked. This event comes later, when the
+      // user may have moved on or closed a second question, so it only steps in when that button is gone.
+      if (this.dialog.open && !this.dialog.contains(document.activeElement)) this.closeButton.focus();
     });
   }
 
@@ -174,6 +175,8 @@ export class ProjectList {
     this.news = this.failure = undefined;
     this.renderNews();
     this.renderQuestion();
+    // Where the focus returns to. WebKit does not focus a button that is clicked.
+    this.rows.get(id)!.remove.focus();
     openModal(this.confirm, "alertdialog");
     this.stay.focus();
     void this.update();
