@@ -1,7 +1,7 @@
 import * as T from "three";
 import {
   benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots,
-  logBench, siteCenter, southTrailZ, trailZ, type WorkSlot,
+  logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, type WorkSlot,
 } from "./commons";
 
 export const box = new T.BoxGeometry();
@@ -245,6 +245,17 @@ export function buildLogBench(parent: T.Group) {
   }
 }
 
+export function buildTreeBench(parent: T.Group, site: number) {
+  const { x, z, height, length } = treeBench;
+  groveTree(parent, x - 0.36, z - 0.87, 1.20, site + 41);
+  for (const side of [-1, 1]) {
+    firewood(parent, x + side * 0.74, forestFloor + 0.09, z, 0.63, 0.11, 0);
+    fern(parent, x + side * 1.49, z - 0.28, 0.62, site + side);
+  }
+  firewood(parent, x, forestFloor + 0.18, z, length, 0.16, Math.PI / 2);
+  piece(parent, box, wood, [length - 0.06, 0.06, 0.36], [x, forestFloor + height - 0.03, z]);
+}
+
 // The props in the middle are shared. Each reserved seat adds its own block, logs or flowers.
 export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
   const [{ kind, origin, site }] = slots;
@@ -278,7 +289,7 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
     } else flowerPatch(parent, target.x * 0.78, target.z * 0.7 + z * 0.3, index);
   }
   for (const side of [-1, 1]) {
-    fern(parent, x + side * 4.45, z - 1.75, 0.63, site + side);
+    fern(parent, x + side * 3.14, z - 3.22, 0.63, site + side);
     const lane = Math.abs(slots[0].lane) * side;
     const start = z + 1.55;
     const end = trailZ(origin + lane) - 0.44;
@@ -363,14 +374,18 @@ function flowerPatch(parent: T.Group, x: number, z: number, seed: number) {
   }
 }
 
-export function buildForestEdge(parent: T.Group, origin: number, start: number, end: number) {
+export function buildForestEdge(parent: T.Group, origin: number, start: number, end: number, hasBench: boolean) {
   for (let index = Math.ceil(start / 1.88); index * 1.88 < end; index++) {
     const seed = index * 11;
     const x = index * 1.88 - origin;
-    const z = -6.7 - random(seed) * 2.4;
+    const edge = -6.7 - random(seed) * 2.4;
     const scale = 0.95 + random(seed + 2) * 0.71;
-    if (index % 4 === 0) groveTree(parent, x, z, scale, seed);
-    else pine(parent, x, z, scale, seed);
+    if (!hasBench || Math.abs(x - treeBench.x) > 1.67) {
+      const reach = (index % 4 === 0 ? 1.51 : 1.21) * scale;
+      const z = hasBench ? Math.min(edge, treeWalkFront - 0.38 - reach) : edge;
+      if (index % 4 === 0) groveTree(parent, x, z, scale, seed);
+      else pine(parent, x, z, scale, seed);
+    }
     // Leave the front of the shared shelter open so residents resting there can be seen.
     if (index % 3 === 1 && index !== 1) groveTree(parent, x + 0.6, 7.7 + random(seed + 1) * 1.2, scale * 0.68, seed + 5);
   }
@@ -385,8 +400,9 @@ export function buildForestEdge(parent: T.Group, origin: number, start: number, 
     const tuft = index * 9;
     const px = index * 0.61 - origin;
     const pz = index % 3 ? -5.4 - random(tuft + 1) * 3.2 : 7.0 + random(tuft + 1) * 2.9;
-    fern(parent, px, pz, 0.50 + random(tuft + 2) * 0.60, tuft);
-    if (index % 4 === 0) {
+    const size = 0.50 + random(tuft + 2) * 0.60;
+    if (!hasBench || pz > 0 || !nearTreeWalk(px, pz, 0.56 * size)) fern(parent, px, pz, size, tuft);
+    if (index % 4 === 0 && (!hasBench || pz > 0 || !nearTreeWalk(px + 0.37, pz, 0.31))) {
       piece(parent, stone, rocks[Math.abs(index % 3)], [0.31, 0.21, 0.23], [px + 0.37, forestFloor + 0.10, pz])
         .rotation.y = random(tuft + 3) * 3;
     }

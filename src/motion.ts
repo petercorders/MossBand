@@ -1,5 +1,6 @@
 import {
-  benchSpot, bridgeLift, bridgeX, logBench, logPlace, restPlaces, shelterPlaces, siteLength, walkZ, workPlace,
+  benchSpot, bridgeLift, bridgeX, logBench, logPlace, restPlaces, shelterYard,
+  siteLength, stillRestPlace, treeBench, walkZ, workPlace,
   type Place, type Step, type WorkSlot,
 } from "./commons.ts";
 import type { SessionState } from "./model";
@@ -53,7 +54,7 @@ const gridStep = 0.6;
 const wanderReach = siteLength * 2 + 1;
 const haulCycle = 6;
 const outingSpeed = 1.4;
-const outingRest = 3.5;
+const outingPause = 3.5;
 const returnSpeeds = [2.2, 1.7, 1.25, 0.9];
 const settleSpeeds = [1.8, 1.4, 1];
 
@@ -73,7 +74,7 @@ interface Walker extends Resident {
 }
 
 const same = (a: Step, b: Step) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.z - b.z) < 1e-6;
-const isSeat = ({ kind }: Place) => kind === "log" || kind === "shelter";
+const isSeat = ({ kind }: Place) => kind === "log" || kind === "tree" || kind === "shelter";
 // Someone standing here is in the way of the shared trail or the bridge.
 const blocksWay = ({ kind }: Place) => kind === "trail" || kind === "bridge" || kind === "bank";
 const between = (low: number, high: number, random: number) => low + (high - low) * random;
@@ -186,8 +187,9 @@ function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: n
 }
 
 function atPlace({ kind, face }: Place, { x, z }: Step): ResidentPosition {
-  if (kind === "log" || kind === "shelter") {
-    return { x, z, face, y: (kind === "log" ? logBench : benchSpot).height - 0.66, action: "rest" };
+  if (kind === "tree" || kind === "log" || kind === "shelter") {
+    const seat = kind === "tree" ? treeBench : kind === "log" ? logBench : benchSpot;
+    return { x, z, face, y: seat.height - 0.66, action: "rest" };
   }
   return { x, z, face, y: kind === "bridge" ? bridgeLift(z) : 0, action: "stand" };
 }
@@ -236,10 +238,10 @@ export class Grove {
     else for (const walker of this.walkers.values()) this.pursue(walker, time);
   }
 
-  // Reduced motion keeps each resident at their own work spot or log seat.
+  // Reduced motion keeps each resident at their own work spot or bench seat.
   settle(time: number) {
     for (const walker of this.walkers.values()) {
-      const place = walker.resting ? logPlace(walker.slot.site, walker.slot.bench) : walker.work;
+      const place = walker.resting ? stillRestPlace(walker.slot) : walker.work;
       if (walker.frames.length > 1 || walker.frames[0].place!.key !== place.key) this.stop(walker, place, time);
       walker.goal = undefined;
       walker.next = time + between(1, 7, this.random());
@@ -376,7 +378,7 @@ export class Grove {
     const options = this.places.flatMap((place) => {
       const distance = Math.abs(place.approach[0].x - walker.slot.origin);
       if (distance > wanderReach || walker.recent.includes(place.key)) return [];
-      let weight = { log: 1, shelter: 2, side: 2, trail: 2, bridge: 3, bank: 2, work: 0 }[place.kind];
+      let weight = { log: 1, tree: 1.7, shelter: 2, side: 2, trail: 2, bridge: 3, bank: 2, work: 0 }[place.kind];
       if (isSeat(place)) weight *= seated ? 0.1 : walker.strolls > 2 ? 6 : 1;
       weight /= 1 + Math.abs(place.approach[0].x - here.x) / siteLength;
       return [{ place, order: Math.log(1 - this.random()) / weight }];
@@ -400,15 +402,12 @@ export class Grove {
     const turn = ready.findIndex(({ slot }) => slot.seat > this.lastVisitor);
     const walker = ready[Math.max(0, turn)];
     if (!walker) return;
-    for (const shelter of shelterPlaces) {
-      const out = walk(this.route(walker, shelter, time), time, outingSpeed, shelter);
-      const back = walk(pathBetween(shelter, walker.work), arrival(out) + outingRest, outingSpeed, walker.work);
-      const frames = [...out, ...back];
-      if (!this.isClear(walker, frames, time)) continue;
-      walker.frames = frames;
-      this.lastVisitor = walker.slot.seat;
-      this.nextOuting = arrival(frames) + 3;
-      return;
-    }
+    const out = walk(this.route(walker, shelterYard, time), time, outingSpeed, shelterYard);
+    const back = walk(pathBetween(shelterYard, walker.work), arrival(out) + outingPause, outingSpeed, walker.work);
+    const frames = [...out, ...back];
+    if (!this.isClear(walker, frames, time)) return;
+    walker.frames = frames;
+    this.lastVisitor = walker.slot.seat;
+    this.nextOuting = arrival(frames) + 3;
   }
 }

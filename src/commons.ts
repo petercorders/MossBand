@@ -6,6 +6,7 @@ export const departmentColors = [0xb64d46, 0xeab750, 0x657296, 0x4e8a7f];
 export const bridgeX = -0.35;
 export const benchSpot = { x: 2.15, z: 6.46, height: 0.49, length: 2.03 };
 export const logBench = { x: 0, z: 0.03, height: 0.53, length: 5.1 };
+export const treeBench = { x: 0, z: -6.01, height: 0.355, length: 2.24 };
 export const siteCenter = { x: 0, z: -3.33 };
 
 type Point = readonly [x: number, z: number];
@@ -26,6 +27,16 @@ const seats = [
   { side: 1, z: -4.40, bench: 2 },
 ];
 const aisle = 4.1;
+const treeAisle = aisle + 0.24;
+export const treeWalkFront = treeBench.z + 0.47;
+
+// Keep scenery clear of the bench and the two approaches from the trail.
+export function nearTreeWalk(x: number, z: number, radius: number) {
+  const margin = radius + 0.38;
+  return (Math.abs(x) < treeAisle + margin && Math.abs(z - treeWalkFront) < margin) ||
+    (Math.abs(Math.abs(x) - treeAisle) < margin && z > treeWalkFront - margin) ||
+    (Math.abs(x - treeBench.x) < treeBench.length / 2 + margin && Math.abs(z - treeBench.z) < margin);
+}
 
 export function workSlot({ kind, site, seat }: Seat) {
   const { side, z, bench } = seats[seat];
@@ -88,7 +99,7 @@ export interface Step {
 
 export interface Place {
   key: string;
-  kind: "work" | "log" | "shelter" | "side" | "trail" | "bridge" | "bank";
+  kind: "work" | "log" | "tree" | "shelter" | "side" | "trail" | "bridge" | "bank";
   face: number;
   // The way in from the shared trail. The first step is on the trail and the last is the place itself.
   approach: Step[];
@@ -108,8 +119,29 @@ export function logPlace(site: number, bench: number): Place {
   return { key: `log/${site}/${bench}`, kind: "log", face: 0, approach: [onTrail(x), { x, z: logBench.z }] };
 }
 
+export function treePlace(site: number, side: number): Place {
+  const origin = site * siteLength;
+  const lane = origin + side * treeAisle;
+  const x = origin + side * 0.59;
+  return {
+    key: `tree/${site}/${side}`, kind: "tree", face: 0,
+    approach: [onTrail(lane), { x: lane, z: treeWalkFront }, { x, z: treeWalkFront }, { x, z: treeBench.z }],
+  };
+}
+
+// In a still forest each resident has an assigned seat, including the two under the tree.
+export function stillRestPlace({ site, bench }: WorkSlot) {
+  if (bench === 1 || bench === 2) return treePlace(site, bench === 1 ? -1 : 1);
+  return logPlace(site, bench);
+}
+
 const bridgeSteps = [onTrail(bridgeX), { x: bridgeX, z: creekZ(bridgeX) }];
 const southSteps = [...bridgeSteps, { x: bridgeX, z: southTrailZ(bridgeX) }];
+const shelterYardX = 0.46;
+export const shelterYard: Place = {
+  key: "shelter-yard", kind: "side", face: 0.64,
+  approach: [...southSteps, { x: shelterYardX, z: southTrailZ(shelterYardX) + 0.60 }],
+};
 const bankStep = 0.68;
 
 function bankPlace(steps: number, face: number): Place {
@@ -145,6 +177,7 @@ export function restPlaces(sites: Iterable<number>): Place[] {
   for (const site of used) {
     for (let bench = 0; bench < seats.length; bench++) places.push(logPlace(site, bench));
     for (const side of [-1, 1]) {
+      places.push(treePlace(site, side));
       const x = site * siteLength + side * 3.05;
       places.push({ key: `side/${site}/${side}`, kind: "side", face: side * -0.5, approach: [onTrail(x), { x, z: -0.35 }] });
     }

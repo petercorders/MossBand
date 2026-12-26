@@ -269,7 +269,7 @@ export function buildResident(slot: WorkSlot) {
         shin.rotation.x = resting ? Math.PI * 0.5 : Math.max(0, -step) * 0.70;
       });
       feet.position.set(x + (resting ? Math.sin(face) * 0.38 : 0),
-        forestFloor + (resting ? 0.17 : y + 0.03), z + (resting ? Math.cos(face) * 0.38 : 0));
+        forestFloor + y + (resting ? 0.305 : 0.03), z + (resting ? Math.cos(face) * 0.38 : 0));
     },
   };
 }

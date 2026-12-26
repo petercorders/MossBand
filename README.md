@@ -89,7 +89,7 @@ Open a session and the Codex CLI runs in a terminal on the right, with your own 
 
 ### A well-earned rest
 
-When Codex finishes its answer, the resident takes a seat on the log bench, strolls along the creek or crosses the bridge. Send the next request and they walk back to work.
+When Codex finishes its answer, the resident takes a seat on a log bench by the worksite or under a tree, strolls along the creek, or crosses the bridge. Send the next request and they walk back to work.
 
 </td>
 <td width="50%">

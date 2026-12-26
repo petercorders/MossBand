@@ -2,7 +2,7 @@ import * as T from "three";
 import { states, type SeatedSection, type Section } from "./model";
 import { buildResident } from "./resident";
 import {
-  batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildWorkArea,
+  batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWorkArea,
   decorateCreek, signPosition, trailPebbles,
 } from "./forest";
 import { departmentColors, siteLength } from "./commons";
@@ -400,8 +400,11 @@ export class OfficeScene {
     const paths = buildForestPaths(group, distance, start, end, fishing);
     if (index === 0) buildCommons(scenery);
     if (index === 0 || parcels.length) buildLogBench(scenery);
-    if (parcels.length) buildWorkArea(scenery, parcels.map(({ section }) => section.slot));
-    buildForestEdge(scenery, distance, start, end);
+    if (parcels.length) {
+      buildWorkArea(scenery, parcels.map(({ section }) => section.slot));
+      buildTreeBench(scenery, index);
+    }
+    buildForestEdge(scenery, distance, start, end, parcels.length > 0);
     decorateCreek(scenery, distance, start, end, fishing);
     trailPebbles(scenery, distance, start, end);
     group.add(batchStatic(scenery));
