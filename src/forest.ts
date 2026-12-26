@@ -46,7 +46,8 @@ const trail = matte(0xc4a475);
 const bank = matte(0x92966e);
 const creekEdge = matte(0x60928e);
 const creek = matte(0x3c8588);
-const ripple = [matte(0x7aa9a1), matte(0x52928e), matte(0x92b6a9)];
+const ripple = matte(0x92b6a9);
+const rippleTints = [new T.Color(0.72, 0.85, 0.87), new T.Color(0.46, 0.68, 0.73), new T.Color(1, 1, 1)];
 const workGround = matte(0xa5966a);
 const lanternGlass = matte(0xb7a17b);
 lanternGlass.emissive.setHex(0xffab51);
@@ -75,9 +76,7 @@ function random(seed: number) {
 export function colorCreek(water: T.Color, shallows: T.Color, glint: T.Color) {
   creek.color.copy(water);
   creekEdge.color.copy(shallows);
-  for (const [index, material] of ripple.entries()) {
-    material.color.lerpColors(water, glint, [0.62, 0.25, 1][index]);
-  }
+  ripple.color.copy(glint);
 }
 
 export function lightLantern(amount: number) {
@@ -543,10 +542,11 @@ export function decorateCreek(parent: T.Group, origin: number, start: number, en
     const width = creekWidth(worldX);
     const sample = random(index * 2) - 0.5;
     const tone = Math.abs(index % 3);
-    const glint = piece(parent, oval, ripple[tone],
+    const glint = piece(parent, oval, ripple,
       [0.10 + 0.27 * random(index * 3), 0.004, 0.019 + 0.046 * random(index + 51)],
       [x, forestFloor + 0.025, center + sample * width * 1.42], false);
     glint.rotation.y = -0.18 * Math.cos(worldX * 0.27);
+    glint.userData.tint = rippleTints[tone];
     if (Math.abs(worldX - bridgeX) < 1.15) continue;
     const side = index % 2 ? 1 : -1;
     if (fishing && side < 0 && fishingSpots.some((spot) => Math.abs(spot - x) < 0.67)) continue;
@@ -593,6 +593,7 @@ export function batchStatic(source: T.Group, plants?: ReadonlyMap<T.Group, numbe
     copies.receiveShadow = first.receiveShadow;
     batch.forEach((object, index) => {
       copies.setMatrixAt(index, object.matrixWorld);
+      if (object.material === ripple) copies.setColorAt(index, object.userData.tint);
       const parent = object.parent;
       if (!(parent instanceof T.Group)) return;
       const id = plants?.get(parent);

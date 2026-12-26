@@ -799,6 +799,11 @@ export class OfficeScene {
     this.frame = 0;
     if (!this.size || !this.inView || document.hidden || this.lost || this.held) return;
     this.checkMotion();
+    const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
+    if (!this.dirty && this.lastDraw !== undefined && elapsed < frameInterval - early) {
+      this.requestFrame();
+      return;
+    }
     const reach = this.size.halfWidth + 3;
     const focused = document.hasFocus();
     const near = this.reduced || !focused ? []
@@ -807,8 +812,7 @@ export class OfficeScene {
       (state === "running" && !resting) || this.grove.moving(id, this.time);
     const animateResidents = near.some((parcel) => parcel.section.desk.resting || active(parcel));
     const animate = animateResidents || this.wildlife.active || this.wildlifeDue;
-    const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
-    if (this.dirty || (animate && (this.lastDraw === undefined || elapsed >= frameInterval - early)) || (!animate && this.lightPending)) {
+    if (this.dirty || animate || this.lightPending) {
       const lightChanged = this.updateLight(now);
       if (animateResidents) {
         this.time += Math.min(elapsed, 100) / 1000;
