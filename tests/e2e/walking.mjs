@@ -132,7 +132,8 @@ export async function fishingKeepsOldAndNewSeatsAfterRestart() {
   await wait(3, "permission");
   await ok("fishing resident asks for attention", async () => !!(await see(3)).mark);
   const waiting = await see(3);
-  assert(Math.abs(waiting.x - position.x) < 1);
+  // A turn can move the projected head slightly while the resident stays at the same spot.
+  assert(Math.abs(waiting.x - position.x) < 3);
   assert.equal(waiting.log, false);
   await page.setViewportSize({ width: 640, height: 540 });
   await page.locator(".worksite[data-desk=w3]").click();
@@ -142,7 +143,6 @@ export async function fishingKeepsOldAndNewSeatsAfterRestart() {
   await ok("hand lowered", async () => (await see(3)).mark, undefined);
   await wait(3, null);
   await ok("back at work", async () => (await see(3)).out, false);
-  assert.equal((await see(3)).out, false);
 }
 
 export async function fishingKeepsSeatsWhenPersistentStorageCannotWrite() {
