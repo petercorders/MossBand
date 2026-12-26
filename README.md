@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/en/hero.webp" alt="The Mossband window in daylight, with Codex residents at work by a creek and a nameplate for each worktree" width="960" />
+  <img src="docs/assets/readme/en/hero.webp" alt="Codex residents at several worksites by a creek in daylight. One raises a hand beneath a Needs approval nameplate." width="960" />
 </p>
 
 Mossband is in early development for Apple Silicon Macs. There’s no app download yet. You can build it from source and use it in English or Korean. These screenshots show Mossband running with sample projects.
@@ -53,7 +53,10 @@ Not now? Lower the hand for ten minutes from the speech bubble. Mossband never a
 </tr>
 <tr>
 <td align="center">
-  <img src="docs/assets/readme/en/raise-hand-still.webp" alt="The Needs you list is open above two residents asking for approval and an answer" width="760" />
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/en/raise-hand-still.webp" />
+    <img src="docs/assets/readme/en/raise-hand.webp" alt="A resident turns from work and raises a hand beneath a Needs approval nameplate." width="560" />
+  </picture>
 </td>
 </tr>
 </table>

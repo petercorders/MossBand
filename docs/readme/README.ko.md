@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="../assets/readme/hero.webp" alt="낮의 Mossband 창. Codex 주민들이 워크트리 이름표를 달고 개울가 일터에서 일한다." width="960" />
+  <img src="../assets/readme/hero.webp" alt="낮의 개울가 여러 일터에 Codex 주민들이 모여 있다. 주민 한 명이 승인 필요 이름표 아래에서 손을 든다." width="960" />
 </p>
 
 Mossband는 Apple Silicon Mac용으로 개발 중입니다. 아직 내려받을 수 있는 앱이 없어 소스에서 직접 빌드합니다. 한국어와 영어를 지원하며, 사진은 예시 프로젝트를 실제 앱에서 열어 찍었습니다.
@@ -53,7 +53,10 @@ Codex가 승인이나 답을 기다린다고 알리면 주민이 돌아서서 �
 </tr>
 <tr>
 <td align="center">
-  <img src="../assets/readme/raise-hand-still.webp" alt="확인 필요 목록 아래에서 주민 두 명이 승인과 답변을 기다린다." width="760" />
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="../assets/readme/raise-hand-still.webp" />
+    <img src="../assets/readme/raise-hand.webp" alt="일하던 주민이 돌아서서 승인 필요 이름표 아래에서 손을 든다." width="560" />
+  </picture>
 </td>
 </tr>
 </table>
