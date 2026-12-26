@@ -173,3 +173,160 @@ export async function editorLimitedFolderFilter() {
   assert.equal(await page.locator(".editor-entry.file").count(), 1);
   assert.equal(await page.locator("#editor-list-limited").isVisible(), true);
 }
+
+export async function editorDraftCoalescesWhileSavingIndependently() {
+  const p = await start();
+  const { page } = p;
+  const writes = () => page.evaluate(() => fake.draftWrites.length);
+  await p.show(1);
+  await p.edit(1);
+  await page.evaluate(() => gate("draftWrite"));
+  await p.append("first");
+  await p.ok("one checkpoint started", writes, 1);
+  await p.append(" second");
+  await p.append(" third");
+  await page.waitForTimeout(600);
+  assert.equal(await writes(), 1);
+  await page.evaluate(() => fake.release.draftWrite());
+  await p.ok("only newest checkpoint follows", writes, 2);
+  assert.match(await page.evaluate(() => fake.draftWrites[1]), /first second third/);
+  await page.evaluate(() => gate("draftWrite"));
+  await p.append(" final");
+  await p.ok("last write held", writes, 3);
+  await page.click("#editor-save");
+  await p.ok("save proceeds before draft write answers", async () => (await p.saves()).length, 1);
+  await p.ok("save no longer needed", () => page.locator("#editor-save").isDisabled());
+  await page.evaluate(() => fake.release.draftWrite());
+  await p.ok("save and late write do not leave a draft", () => page.evaluate(() => Object.keys(fake.drafts).length), 0);
+  assert.match(await page.evaluate(() => fake.files.w1), /first second third final/);
+}
+
+async function seedDraft(p) {
+  await p.page.evaluate(() => {
+    fake.drafts["w1/readme.txt"] = { id: "w1/readme.txt", original: "/x/1/readme.txt", worktreeId: "w1",
+      path: "readme.txt", text: "preserved draft\n", revision: "r1", base: "0", expired: false };
+  });
+}
+
+const review = "dialog.editor-draft-review";
+
+export async function editorDraftComparesAndNeverWritesUntilSave() {
+  const p = await start();
+  const { page } = p;
+  await seedDraft(p);
+  await p.show(1);
+  await p.edit(1);
+  const modal = page.locator(review);
+  await p.ok("automatic draft review", () => modal.isVisible());
+  assert.match(await modal.innerText(), /디스크 파일이 바뀌었습니다/);
+  assert.equal(await modal.locator("textarea").nth(0).inputValue(), "fixture w1\n");
+  assert.equal(await modal.locator("textarea").nth(1).inputValue(), "preserved draft\n");
+  await p.shot("draft-compare-conflict");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => Object.keys(fake.drafts).length), 1);
+  await page.click(".editor-entry.file");
+  await page.click("#editor-draft-resume");
+  await p.ok("draft in editor", async () => (await p.content()).trim(), "preserved draft");
+  assert.equal(await page.evaluate(() => fake.files.w1), "fixture w1\n");
+  assert.equal(await page.evaluate(() => Object.keys(fake.drafts).length), 1);
+  await p.shot("draft-continued");
+  await page.click("#editor-save");
+  await p.ok("explicit save applies recovered text", () => page.evaluate(() => fake.files.w1), "preserved draft\n");
+  assert.equal(await page.evaluate(() => Object.keys(fake.drafts).length), 0);
+}
+
+export async function editorDraftReviewTargetDisappears() {
+  const p = await start();
+  const { page } = p;
+  await seedDraft(p);
+  await page.click("#notice-drafts");
+  await page.click(".editor-draft-list button");
+  await page.evaluate(() => { fake.editorMissing = true; });
+  await page.click("#editor-draft-resume");
+  await p.ok("changed target returns to the list", () => page.locator(review).isVisible(), false);
+  assert.equal(await p.editor(), false);
+  assert.equal(await page.evaluate(() => Object.keys(fake.drafts).length), 1);
+  await page.click(".editor-draft-list button");
+  assert(await page.locator("#editor-draft-resume").isDisabled());
+  assert.equal(await page.locator(`${review} textarea`).nth(1).inputValue(), "preserved draft\n");
+  await page.evaluate(() => { fake.drafts["w1/readme.txt"].revision = "r2"; });
+  await page.click("#editor-draft-discard");
+  await p.ok("changed draft returns to list", () => page.locator(review).isVisible(), false);
+  assert.equal(await page.evaluate(() => Object.keys(fake.drafts).length), 1);
+  await page.click(".editor-draft-list button");
+  await page.click("#editor-draft-discard");
+  await p.ok("confirmed discard clears only the chosen version", () => page.evaluate(() => Object.keys(fake.drafts).length), 0);
+}
+
+export async function editorDraftWriteFailureKeepsEditingAndSaving() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await p.edit(1);
+  await page.evaluate(() => { fake.draftFault = "diskFull"; });
+  await p.append("draft with no space");
+  await p.ok("checkpoint failure is shown", async () => (await page.locator("#editor-status").textContent()).includes("편집 초안을 남기지 못했습니다"));
+  await p.append(" and more");
+  await page.click("#editor-save");
+  await p.ok("the save uses the complete buffer", async () => (await page.evaluate(() => fake.files.w1)).includes("draft with no space and more"));
+}
+
+export async function editorDraftUndoAndCloseRequiresAnExplicitChoice() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await p.edit(1);
+  await p.append("undo this");
+  await p.ok("a checkpoint is on disk", () => page.evaluate(() => Object.keys(fake.drafts).length), 1);
+  await page.keyboard.press("Meta+z");
+  await p.ok("undo matches the file", async () => (await p.content()).trim(), "fixture w1");
+  await page.click("#editor-close");
+  await p.ok("the checkpoint is still subject to a choice", p.prompt);
+  await page.click("#editor-discard");
+  await p.ok("closed", p.editor, false);
+  assert.equal(await page.evaluate(() => Object.keys(fake.drafts).length), 0);
+}
+
+export async function editorDraftFailedResumeKeepsTheOtherBuffer() {
+  const p = await start();
+  const { page } = p;
+  await seedDraft(p);
+  await p.show(0);
+  await p.edit(0);
+  await p.append("keep the other buffer");
+  await p.ok("other checkpoint is on disk", () => page.evaluate(() => Object.keys(fake.drafts).length), 2);
+  await page.click("#editor-drafts");
+  assert.equal(await page.locator(".editor-draft-list button").count(), 1);
+  await page.click(".editor-draft-list button");
+  await page.click("#editor-draft-resume");
+  await page.evaluate(() => { fake.editorMissing = true; });
+  await page.click("#editor-discard");
+  await p.ok("failed resumption returned to the draft list", () => page.locator(review).isVisible(), false);
+  await p.ok("failed resumption kept both drafts", () => page.evaluate(() => Object.keys(fake.drafts).length), 2);
+  await p.ok("the old buffer is intact", async () => (await p.content()).includes("keep the other buffer"));
+}
+
+export async function editorDraftSurvivesFailedWindowClose() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await p.edit(1);
+  await p.append("keep through failed close");
+  await p.ok("checkpointed", () => page.evaluate(() => Object.keys(fake.drafts).length), 1);
+  await page.evaluate(() => { fake.destroyFails = true; gate("destroy"); requestClose(); });
+  await p.ok("quit asks first", p.prompt);
+  await page.click("#editor-discard");
+  await p.ok("window destroy is pending", () => page.evaluate(() => fake.destroyRequests), 1);
+  await p.append(" must not edit yet");
+  assert.doesNotMatch(await p.content(), /must not edit yet/);
+  await page.evaluate(() => fake.release.destroy());
+  await p.ok("failed quit has been cancelled", () => page.evaluate(() => fake.checks > 0 && fake.draftClosing === undefined && !fake.shuttingDown));
+  assert.equal(await page.evaluate(() => Object.keys(fake.drafts).length), 1);
+  assert.match(await p.content(), /keep through failed close/);
+  await p.append(" can edit again");
+  assert.match(await p.content(), /can edit again/);
+  await page.evaluate(() => { fake.destroyFails = false; requestClose(); });
+  await p.ok("quit asks again", p.prompt);
+  await page.click("#editor-discard");
+  await p.ok("actual window close clears the draft", () => page.evaluate(() => fake.closed === 1 && Object.keys(fake.drafts).length === 0));
+}

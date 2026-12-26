@@ -47,6 +47,7 @@ const empty = element("empty");
 const register = element<HTMLButtonElement>("register");
 const projectsButton = element<HTMLButtonElement>("projects");
 const noticeProjects = element<HTMLButtonElement>("notice-projects");
+const noticeDrafts = element<HTMLButtonElement>("notice-drafts");
 const bubble = element("robot-bubble");
 const robotDetails = element("robot-details");
 const robotTitle = element("robot-title");
@@ -193,13 +194,22 @@ function restoreDeskFocus(desk?: Desk) {
   (button && !button.hidden ? button : picker.disabled ? register : picker).focus({ preventScroll: true });
 }
 
-const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) => {
+async function getEditor() {
   const { WorktreeEditor } = await import("./editor");
-  if (!isCurrent()) return;
-  editor ??= new WorktreeEditor((closedRoom) => {
+  return editor ??= new WorktreeEditor((closedRoom) => {
     if (terminal.hasRoom(closedRoom)) terminal.focusFiles();
     else restoreDeskFocus();
-  });
+  }, () => void update());
+}
+
+noticeDrafts.addEventListener("click", async () => {
+  const editor = await getEditor();
+  editor.showRecoveries(snapshot?.recoveries ?? []);
+  await editor.openDrafts();
+});
+
+const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) => {
+  const editor = await getEditor();
   if (isCurrent()) {
     editor.showRecoveries(snapshot?.recoveries ?? []);
     editor.open(room);
@@ -221,6 +231,7 @@ if (isTauri()) {
     try {
       await getCurrentWindow().destroy();
     } catch {
+      await editor?.cancelQuitDiscard();
       await invoke("quit_cancel");
       eventMessage = () => t.closeFailed;
       renderNotice();
@@ -557,6 +568,7 @@ function renderNotice(news = true) {
       .map(({ original, path, interrupted }) => () => path === null ? t.editorRecoveryExceeded(original)
         : interrupted ? t.editorRecoveryDraft(original, path) : t.editorLateWrite(original, path)),
     ...(snapshot?.recoveryFault ? [() => errorText(snapshot?.recoveryFault)] : []),
+    ...(snapshot?.draftNotice ? [() => t.editorDraftNotice] : []),
     ...(gridFallback ? [() => t.no3D] : []),
   ];
   notice.hidden = !lines.length;
@@ -567,6 +579,8 @@ function renderNotice(news = true) {
   if (news && fresh.length) announcer.say(() => fresh.map((line) => line()).join(" "));
   const focused = document.activeElement === noticeProjects;
   noticeProjects.hidden = !snapshot?.projects.some(({ problem }) => problem);
+  noticeDrafts.hidden = !snapshot?.draftNotice;
+  if (noticeDrafts.hidden && document.activeElement === noticeDrafts) focusProjects();
   if (focused && (notice.hidden || noticeProjects.hidden)) focusProjects();
 }
 

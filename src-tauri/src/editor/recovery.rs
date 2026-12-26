@@ -268,7 +268,7 @@ fn payload_bytes(stat: &fs::Stat) -> u64 {
     (stat.st_size as u64).max((stat.st_blocks as u64).saturating_mul(512))
 }
 
-fn inside(dir: &File, root: (u64, u64)) -> Result<bool, Fault> {
+pub(super) fn inside(dir: &File, root: (u64, u64)) -> Result<bool, Fault> {
     let mut dir = dir.try_clone()?;
     for _ in 0..1024 {
         let here = identity(&dir.metadata()?);
@@ -537,7 +537,7 @@ impl Watch {
     }
 }
 
-fn check_private(dir: File) -> Result<File, Fault> {
+pub(super) fn check_private(dir: File) -> Result<File, Fault> {
     let meta = dir.metadata()?;
     if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } || acl(&dir)?.is_some()
     {
