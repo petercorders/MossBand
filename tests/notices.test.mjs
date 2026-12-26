@@ -29,8 +29,13 @@ if (commands[0] === "metadata") {
     console.error("error: no matching package named fixture found");
     process.exitCode = 101;
   }
-} else if (scenario === "offline" || scenario === "changedLock") {
-  console.error(scenario === "offline" ? "Could not resolve hostname" : "the lock file needs to be updated but --locked was passed");
+} else if (scenario !== "cold") {
+  const errors = {
+    offline: "note: offline mode (via \x60--offline\x60) can sometimes cause surprising resolution failures",
+    disconnected: "Caused by:\\n  [6] Could not resolve hostname (Could not resolve host: index.crates.io)",
+    changedLock: "error: the lock file /fixtures/offline mode/Cargo.lock needs to be updated but --locked was passed",
+  };
+  console.error(errors[scenario]);
   process.exitCode = 101;
 }
 `, { mode: 0o700 });
@@ -61,15 +66,17 @@ test("a cold notice cache fetches both locked targets then retries offline", (t)
 });
 
 test("a missing connection produces one message with the retry action", (t) => {
-  const { result } = cargo(t, "offline");
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /^Cargo could not download the locked packages[^\n]+run the build again\.\n$/);
+  for (const scenario of ["offline", "disconnected"]) {
+    const { result } = cargo(t, scenario);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^Cargo could not download the locked packages[^\n]+run the build again\.\n$/);
+  }
 });
 
 test("a lock file error keeps Cargo's reason", (t) => {
   const { result } = cargo(t, "changedLock");
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /the lock file needs to be updated but --locked was passed/);
+  assert.match(result.stderr, /the lock file \/fixtures\/offline mode\/Cargo\.lock needs to be updated but --locked was passed/);
   assert.doesNotMatch(result.stderr, /check your network connection/);
 });
 
