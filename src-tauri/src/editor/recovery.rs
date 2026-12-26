@@ -1,11 +1,12 @@
 //! Keep a private history of the file displaced by an editor save.
 
-use super::{identity, snapshot, Snapshot, DIRECTORY};
+use super::{identity, open_directory, snapshot, Root, Snapshot, DIRECTORY};
 use crate::fault::{Code, Fault};
 use rustix::fs::{self, AtFlags, Dir, FileType, FlockOperation, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     ffi::{c_int, c_void, CStr, OsStr},
     fs::File,
     io::{self, Read, Write},
@@ -46,6 +47,12 @@ struct Record {
     prepared: String,
 }
 
+#[derive(Deserialize, Serialize)]
+struct Location {
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
 pub(super) struct Store {
     path: PathBuf,
     dir: File,
@@ -82,11 +89,7 @@ impl Store {
         if inside(&base, identity(&root.metadata()?))? {
             return Err(Code::RecoveryUnavailable.into());
         }
-        match fs::mkdirat(&base, name, Mode::RWXU) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => (),
-            Err(error) => return Err(error.into()),
-        }
-        let store = Self::open_at(base_path.join(name), &base, name)?;
+        let store = Self::create_at(base_path.join(name), &base, name)?;
         if inside(&store.dir, identity(&root.metadata()?))? {
             return Err(Code::RecoveryUnavailable.into());
         }
@@ -94,8 +97,133 @@ impl Store {
         Ok(store)
     }
 
+    fn create_at(path: PathBuf, base: &File, name: &OsStr) -> Result<Self, Fault> {
+        match fs::mkdirat(base, name, Mode::RWXU) {
+            Ok(()) => base.sync_all()?,
+            Err(rustix::io::Errno::EXIST) => (),
+            Err(error) => return Err(error.into()),
+        }
+        Self::open_at(path, base, name)
+    }
+
+    pub fn device(&self) -> Result<u64, Fault> {
+        Ok(self.dir.metadata()?.dev())
+    }
+
+    pub fn local(data: &Path, root: Root<'_>, device: u64, archive: &Self) -> Result<Self, Fault> {
+        let location = Self::location(data, true);
+        let name = location.file_name().ok_or(Code::RecoveryUnavailable)?;
+        let create = |path: &Path, base: &File| {
+            let store = Self::create_at(path.join(name), base, name)?;
+            if store.device()? != device {
+                return Err(Code::RecoveryUnavailable.into());
+            }
+            archive.remember(&store)?;
+            store.sweep(SystemTime::now(), false)?;
+            Ok(store)
+        };
+        let mut failure = Fault::from(Code::RecoveryUnavailable);
+        if let Some(tree) = root.worktree {
+            let path = tree.admin_path();
+            let result = (|| {
+                let base = open_directory(path)?;
+                let metadata = base.metadata()?;
+                if !tree.matches_admin(&metadata)
+                    || metadata.dev() != device
+                    || (!path.components().any(|part| part.as_os_str() == ".git")
+                        && !outside_git(&base)?)
+                {
+                    return Err(Code::RecoveryUnavailable.into());
+                }
+                create(path, &base)
+            })();
+            match result {
+                Ok(store) => return Ok(store),
+                Err(error) => failure = error,
+            }
+        }
+        // A linked worktree's admin directory can live on the other volume.
+        // Look above the checkout for a same-device location that no Git worktree contains.
+        for path in root.path.ancestors().skip(1) {
+            let base = open_directory(path)?;
+            if base.metadata()?.dev() != device {
+                break;
+            }
+            if outside_git(&base)? {
+                match create(path, &base) {
+                    Ok(store) => return Ok(store),
+                    Err(error) => failure = error,
+                }
+            }
+        }
+        Err(failure)
+    }
+
+    fn remember(&self, local: &Self) -> Result<(), Fault> {
+        let location = Location {
+            path: local.path.clone(),
+            identity: identity(&local.dir.metadata()?),
+        };
+        let bytes = serde_json::to_vec(&location)
+            .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
+        if bytes.len() as u64 > RECORD_LIMIT {
+            return Err(Code::RecoveryUnavailable.into());
+        }
+        let hash: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let name = format!("local-{hash}");
+        if read_json::<Location>(&self.dir, name.as_str())?.is_some() {
+            return Ok(());
+        }
+        let pending = Stage::create(&self.dir, "location-pending-", None)?;
+        let mut file = File::from(fs::openat(
+            &pending.dir,
+            "pending",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::renameat(&pending.dir, "pending", &self.dir, name.as_str())?;
+        self.dir.sync_all()?;
+        Ok(())
+    }
+
+    fn local_history(&self, seen: &mut HashSet<(u64, u64)>) -> Result<Vec<Recovery>, Fault> {
+        let mut recovery = Vec::new();
+        for entry in Dir::read_from(&self.dir)?.filter_map(Result::ok) {
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if !name.starts_with("local-") {
+                continue;
+            }
+            let Some(location) = read_json::<Location>(&self.dir, name)? else {
+                continue;
+            };
+            let dir = match open_directory(&location.path).and_then(check_private) {
+                Ok(dir) => dir,
+                Err(error) if error.code == Code::FileMissing => continue,
+                Err(error) => return Err(error),
+            };
+            if identity(&dir.metadata()?) == location.identity && seen.insert(location.identity) {
+                recovery.extend(
+                    Self {
+                        path: location.path,
+                        dir,
+                    }
+                    .sweep(SystemTime::now(), true)?,
+                );
+            }
+        }
+        Ok(recovery)
+    }
+
     pub fn read(data: &Path) -> Result<Vec<Recovery>, Fault> {
         let mut recovery = Vec::new();
+        let mut seen = HashSet::new();
         let mut trouble = None;
         let mut readable = false;
         for fallback in [false, true] {
@@ -107,12 +235,21 @@ impl Store {
                     .ok_or(Code::RecoveryUnavailable)?
                     .canonicalize()?;
                 let base = File::from(fs::open(&base_path, DIRECTORY, Mode::empty())?);
-                Self::open_at(base_path.join(name), &base, name)?.sweep(SystemTime::now(), true)
+                Self::open_at(base_path.join(name), &base, name)
             })();
             match result {
-                Ok(entries) => {
-                    readable = true;
-                    recovery.extend(entries);
+                Ok(store) => {
+                    match store.sweep(SystemTime::now(), true) {
+                        Ok(entries) => {
+                            readable = true;
+                            recovery.extend(entries);
+                        }
+                        Err(error) => trouble = Some(error),
+                    }
+                    match store.local_history(&mut seen) {
+                        Ok(entries) => recovery.extend(entries),
+                        Err(error) => trouble = Some(error),
+                    }
                 }
                 Err(error) if error.code == Code::FileMissing => (),
                 Err(error) => trouble = Some(error),
@@ -268,6 +405,23 @@ fn payload_bytes(stat: &fs::Stat) -> u64 {
     (stat.st_size as u64).max((stat.st_blocks as u64).saturating_mul(512))
 }
 
+fn outside_git(base: &File) -> Result<bool, Fault> {
+    let mut dir = base.try_clone()?;
+    for _ in 0..1024 {
+        match fs::statat(&dir, ".git", AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => return Ok(false),
+            Err(rustix::io::Errno::NOENT) => (),
+            Err(error) => return Err(error.into()),
+        }
+        let here = identity(&dir.metadata()?);
+        dir = File::from(fs::openat(&dir, "..", DIRECTORY, Mode::empty())?);
+        if here == identity(&dir.metadata()?) {
+            return Ok(true);
+        }
+    }
+    Err(Code::RecoveryUnavailable.into())
+}
+
 pub(super) fn inside(dir: &File, root: (u64, u64)) -> Result<bool, Fault> {
     let mut dir = dir.try_clone()?;
     for _ in 0..1024 {
@@ -284,9 +438,13 @@ pub(super) fn inside(dir: &File, root: (u64, u64)) -> Result<bool, Fault> {
 }
 
 fn read_record(dir: &File) -> Result<Option<Record>, Fault> {
+    read_json(dir, RECORD)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(dir: &File, name: &str) -> Result<Option<T>, Fault> {
     let file = match fs::openat(
         dir,
-        RECORD,
+        name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     ) {
@@ -314,10 +472,6 @@ pub(super) struct Stage {
 }
 
 impl Stage {
-    pub fn local(parent: &File) -> Result<Self, Fault> {
-        Self::create(parent, ".agent-office-recovery-", None)
-    }
-
     fn create(parent: &File, prefix: &str, history: Option<PathBuf>) -> Result<Self, Fault> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = parent.try_clone()?;

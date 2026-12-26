@@ -113,7 +113,7 @@ Type a branch name and confirm the starting branch and commit. If the starting p
 
 ### Small edits without leaving
 
-Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you. Recovery history keeps replaced versions privately, including when you save on another volume that supports atomic file exchange. Mossband reports additional changes it captures in recovery history.
+Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you. Recovery history keeps replaced versions privately, including when you save on another volume that supports atomic file exchange. Mossband stages cross-volume saves outside the files Git can track and reports additional changes it captures in recovery history.
 
 After an unexpected quit, open **Editing drafts** to compare unsaved changes with the file on disk. You can continue editing the draft or discard it. The file changes when you save.
 

@@ -375,6 +375,14 @@ impl Worktree {
         Identity::of(metadata) == self.identity
     }
 
+    pub fn admin_path(&self) -> &Path {
+        &self.admin
+    }
+
+    pub fn matches_admin(&self, metadata: &Metadata) -> bool {
+        Identity::of(metadata) == self.admin_identity
+    }
+
     pub fn verify(&self) -> Result<(), Fault> {
         self.project.verify()?;
         if !directory(&self.path).is_ok_and(|(path, id)| path == self.path && id == self.identity)

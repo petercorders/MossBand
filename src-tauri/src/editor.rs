@@ -146,16 +146,7 @@ fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
     {
         return Err(Code::FileBlocked.into());
     }
-    let mut current = File::from(fs::open("/", DIRECTORY, Mode::empty())?);
-    for part in root.components() {
-        match part {
-            Component::RootDir => (),
-            Component::Normal(name) => {
-                current = File::from(fs::openat(&current, name, DIRECTORY, Mode::empty())?);
-            }
-            _ => return Err(Code::FileBlocked.into()),
-        }
-    }
+    let mut current = open_directory(root)?;
     let metadata = current.metadata()?;
     if let Some(tree) = worktree {
         if !tree.matches_root(&metadata) {
@@ -173,6 +164,23 @@ fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
             if current.metadata()?.dev() != device {
                 return Err(Code::FileBlocked.into());
             }
+        }
+    }
+    Ok(current)
+}
+
+fn open_directory(path: &Path) -> Result<File, Fault> {
+    if !path.is_absolute() {
+        return Err(Code::FileBlocked.into());
+    }
+    let mut current = File::from(fs::open("/", DIRECTORY, Mode::empty())?);
+    for part in path.components() {
+        match part {
+            Component::RootDir => (),
+            Component::Normal(name) => {
+                current = File::from(fs::openat(&current, name, DIRECTORY, Mode::empty())?);
+            }
+            _ => return Err(Code::FileBlocked.into()),
         }
     }
     Ok(current)
@@ -453,16 +461,13 @@ struct Prepared {
 impl Prepared {
     fn new(
         store: &Store,
-        parent: &File,
+        local: Option<Stage>,
         path: &Path,
         original: &Snapshot,
         baseline: &str,
         text: &str,
     ) -> Result<Self, Fault> {
         let backup = store.stage()?;
-        let local = (backup.dir.metadata()?.dev() != parent.metadata()?.dev())
-            .then(|| Stage::local(parent))
-            .transpose()?;
         let staged = local.as_ref().unwrap_or(&backup);
         write_version(&staged.dir, "previous", original, text)?;
         let file = snapshot(&staged.dir, "previous", OFlags::RDONLY)?;
@@ -509,9 +514,15 @@ fn save_inner(
     let recovery_store = |fallback| Store::for_save(&Store::location(data, fallback), &folder);
     let prepare = |fallback| {
         let store = recovery_store(fallback)?;
+        let device = parent.metadata()?.dev();
+        let local = if store.device()? == device {
+            None
+        } else {
+            Some(Store::local(data, root, device, &store)?.stage()?)
+        };
         Prepared::new(
             &store,
-            &parent,
+            local,
             &original_path,
             &original,
             &original_fingerprint,
@@ -821,6 +832,111 @@ mod tests {
         assert_eq!(fs::metadata(backup).unwrap().mode() & 0o777, 0o640);
         assert_eq!(history()[0]["changed"], true);
         assert_eq!(fs::read_to_string(&source).unwrap(), "draft");
+    }
+
+    #[test]
+    fn an_interrupted_cross_volume_save_stays_out_of_git() {
+        use std::process::Command;
+
+        let (Some(volume), Some(app_volume)) = (
+            std::env::var_os("MOSSBAND_TEST_VOLUME"),
+            std::env::var_os("MOSSBAND_TEST_APP_VOLUME"),
+        ) else {
+            return;
+        };
+        let git = |path: &Path, args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{:?}", output);
+            output.stdout
+        };
+        if let Some(checkout) = std::env::var_os("MOSSBAND_TEST_INTERRUPTED_CHECKOUT") {
+            let path = PathBuf::from(checkout);
+            let data = PathBuf::from(std::env::var_os("MOSSBAND_TEST_INTERRUPTED_DATA").unwrap());
+            let workspace = crate::workspace::Workspace::new(data.clone(), Default::default());
+            workspace.register(&path).unwrap();
+            let room = workspace
+                .snapshot(true)
+                .unwrap()
+                .rooms
+                .into_iter()
+                .find(|room| room.path == path)
+                .unwrap();
+            let tree = workspace.resolve(&room.id).unwrap();
+            let root = Root::worktree(&tree);
+            let version = read(root, "file.txt").unwrap().version;
+            let _ = save_inner(
+                &data,
+                root,
+                "file.txt",
+                &version,
+                "unpublished draft",
+                || {
+                    git(&path, &["add", "-A"]);
+                    fs::write(data.join("during-save"), git(&path, &["ls-files"])).unwrap();
+                    std::process::Command::new("/bin/kill")
+                        .args(["-KILL", &std::process::id().to_string()])
+                        .status()
+                        .unwrap();
+                },
+                || {},
+            );
+            panic!("the save did not stop at the exchange");
+        }
+
+        use std::os::unix::process::ExitStatusExt;
+        let checkout = tempfile::tempdir_in(volume).unwrap();
+        let data = tempfile::tempdir_in(app_volume).unwrap();
+        let path = checkout.path().canonicalize().unwrap();
+        let app = data.path().canonicalize().unwrap();
+        assert_ne!(
+            path.metadata().unwrap().dev(),
+            app.metadata().unwrap().dev()
+        );
+        git(&path, &["init", "-q"]);
+        fs::write(path.join("file.txt"), "original").unwrap();
+        git(&path, &["add", "file.txt"]);
+        git(
+            &path,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "base",
+            ],
+        );
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "editor::tests::an_interrupted_cross_volume_save_stays_out_of_git",
+            ])
+            .env("MOSSBAND_TEST_INTERRUPTED_CHECKOUT", &path)
+            .env("MOSSBAND_TEST_INTERRUPTED_DATA", &app)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.signal(), Some(libc::SIGKILL), "{output:?}");
+        assert_eq!(fs::read(app.join("during-save")).unwrap(), b"file.txt\n");
+        assert!(git(&path, &["status", "--porcelain"]).is_empty());
+        assert_eq!(
+            fs::read_to_string(path.join("file.txt")).unwrap(),
+            "original"
+        );
+        let history = Editor::default().recoveries(&app).unwrap();
+        let history = serde_json::to_value(history).unwrap();
+        assert!(history.as_array().unwrap().iter().any(|entry| {
+            entry["interrupted"] == true
+                && entry["path"].as_str().is_some_and(|path| {
+                    fs::read_to_string(path).is_ok_and(|text| text == "unpublished draft")
+                })
+        }));
     }
 
     #[test]
