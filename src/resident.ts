@@ -107,6 +107,7 @@ function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, slot: WorkS
   const [tipY, tipZ] = rodSpine.at(-1)!;
   const tip = new T.Vector3();
   const support = new T.Vector3();
+  const hold = new T.Vector3();
   const rodTilt = slot.seat === 3 ? 0.035 : -0.22;
   const lineShape = new T.BufferGeometry();
   const points = new T.BufferAttribute(new Float32Array(9), 3).setUsage(T.DynamicDrawUsage);
@@ -125,7 +126,7 @@ function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, slot: WorkS
   ]);
   const distance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
   return {
-    support,
+    support, hold,
     dispose: () => lineShape.dispose(),
     pose(visible: boolean, elapsed: number, steady: boolean) {
       line.visible = float.visible = visible;
@@ -134,7 +135,8 @@ function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, slot: WorkS
       upper.rotation.set(lean, 0, roll);
       tool.position.set(0.15, grip, 0.29);
       tool.rotation.set(pitch, 0, rodTilt);
-      support.set(-0.025, -0.065, -0.015).applyEuler(tool.rotation).add(tool.position);
+      support.set(-0.026, 0.12, -0.015).applyEuler(tool.rotation).add(tool.position);
+      hold.set(0.024, -0.15, 0.01).applyEuler(tool.rotation).add(tool.position);
       tip.set(0, tipY, tipZ).applyEuler(tool.rotation).add(tool.position).applyEuler(upper.rotation).add(upper.position);
       float.position.set(0.35 - reach * 0.29, 0.045 + rise, T.MathUtils.lerp(0.83, distance, reach));
       fish.visible = caught;
@@ -256,9 +258,9 @@ export function buildResident(slot: WorkSlot) {
           aim(right, 0.24, 0.145, 0.34);
         } else if (tackle) {
           head.rotation.x = 0.13 - upper.rotation.x * 0.50;
-          const { support } = tackle;
+          const { support, hold } = tackle;
           aim(left, support.x, support.y, support.z);
-          aim(right, tool.position.x, tool.position.y, tool.position.z);
+          aim(right, hold.x, hold.y, hold.z);
         } else {
           const pour = steady ? 0 : ease(phase * 6 - 0.6) * ease(4.6 - phase * 6);
           upper.rotation.x = 0.18 * pour;
