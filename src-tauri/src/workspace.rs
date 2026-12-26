@@ -341,6 +341,11 @@ impl Worktree {
         &self.project.id
     }
 
+    /// Names this very folder, also after it was moved. One made again at the same path has another.
+    pub fn checkout(&self) -> Result<String, Fault> {
+        key(&(&self.project.id, &self.identity, &self.admin_identity))
+    }
+
     pub fn same_checkout(&self, other: &Self) -> bool {
         self.identity == other.identity
     }
@@ -436,6 +441,10 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(data: PathBuf, known: Known) -> Self {
         Self { data, known }
+    }
+
+    pub fn data(&self) -> &Path {
+        &self.data
     }
 
     /// The worktrees of a project. Git is asked only when something it reads has changed, when that
@@ -913,7 +922,7 @@ pub mod tests {
         (result, RUNS.get() - before)
     }
 
-    fn fixture_git(cwd: &Path, args: &[&str]) {
+    pub fn fixture_git(cwd: &Path, args: &[&str]) {
         let result = Command::new(GIT)
             .current_dir(cwd)
             .env_clear()

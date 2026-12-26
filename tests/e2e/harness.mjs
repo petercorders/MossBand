@@ -62,6 +62,8 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
       // Sessions, files and worktrees per id, as terminal.rs and editor.rs keep them. `attach` answers
       // for a worktree with no session here; scenarios that start their own set it to null.
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
+      // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
+      offers: {}, asked: [], failsToResume: false,
       files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
       // What the page told the menu bar.
       menus: [],
@@ -179,10 +181,10 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
         const session = fake.sessions[id];
         // A page takes up what it finds running. `attach` only answers for a panel that is opened.
         if (cmd === "terminal_attach" && !session && !fake.found) return null;
-        fake.log.push(cmd);
+        if (cmd !== "conversation_offer") fake.log.push(cmd);
         // Like output.rs: what was written stays, and a page asks from a position. A scenario puts text
         // into `queue`. `sent` is what a page was given, and `start` where the kept output begins.
-        const opened = (one) => ({ id: one.id, state: one.state, cols: one.cols ?? 80, rows: one.rows ?? 24, sent: one.sent ?? 0 });
+        const opened = (one) => ({ id: one.id, state: one.state, cols: one.cols ?? 80, rows: one.rows ?? 24, sent: one.sent ?? 0, failed: !!one.failed });
         if (cmd === "terminal_attach") {
           // The answer is what was true when the request arrived, however late it leaves.
           const answer = session ? opened(session) : fake.attach;
@@ -190,14 +192,31 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           await fake.held["attach " + id];
           return answer;
         }
+        if (cmd === "conversation_offer") {
+          fake.asked.push(id);
+          const known = fake.offers[id] ?? "none";
+          const next = Array.isArray(known) ? (known.length > 1 ? known.shift() : known[0]) : known;
+          const answer = session && session.state !== "exited" ? "none" : next;
+          await fake.held["offer " + id + " " + fake.asked.filter((one) => one === id).length];
+          if (fake.offerFails) throw "lost";
+          return answer;
+        }
         if (cmd === "terminal_start") {
+          if (typeof args.resume !== "boolean") throw "resume";
           if (fake.shuttingDown) throw { code: "quitting" };
           if (fake.startErrors.length) throw fake.startErrors.shift();
           let one = session;
           // A running session is kept: only the exited one the caller names is replaced.
           if (!session || (session.id === args.previousId && session.state === "exited")) {
-            one = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: ["SESSION " + id], input: "" };
-            fake.starts.push({ worktreeId: id, previousId: args.previousId, id: one.id });
+            if (args.resume && fake.offers[id] !== "ready") throw { code: "conversationUnsure" };
+            one = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
+            // It is started before it fails.
+            if (args.resume && fake.failsToResume) {
+              one.queue = ["Error: no rollout found"];
+              const started = one;
+              setTimeout(() => Object.assign(started, { state: "exited", failed: true }), 100);
+            }
+            fake.starts.push({ worktreeId: id, previousId: args.previousId, id: one.id, resume: args.resume });
           }
           const answer = opened(one);
           await fake.held["start " + id];
@@ -223,7 +242,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           const next = Math.min(one.out.length, begin + (fake.packet ?? Infinity));
           const data = [...cut ? [0x18, 0x1b, 0x5b, 0x6d] : [], ...one.out.slice(begin, next)];
           const packet = new Uint8Array(9 + data.length);
-          packet[0] = (one.state === "exited" && !data.length ? 1 : 0) | (begin > Math.max(args.from, one.sent ?? 0) ? 2 : 0) | (cut ? 4 : 0);
+          packet[0] = (one.state === "exited" && !data.length ? 1 | (one.failed ? 8 : 0) : 0) | (begin > Math.max(args.from, one.sent ?? 0) ? 2 : 0) | (cut ? 4 : 0);
           new DataView(packet.buffer).setBigUint64(1, BigInt(next), true);
           packet.set(data, 9);
           one.sent = Math.max(one.sent ?? 0, next);
@@ -285,6 +304,42 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
     shot: (name) => page.screenshot({ path: path.join(shots, `${name}.png`) }),
   };
   return p;
+}
+
+// A forest where nothing has been started yet, so that every session is one the scenario starts.
+export async function forest(options) {
+  const p = await open(options);
+  const { page } = p;
+  await page.evaluate(() => { fake.attach = null; fake.states.fill("idle"); });
+  await page.click("#refresh");
+  await page.waitForFunction(() => document.querySelector("#waiting-title").textContent === "ì‹œìž‘ ì „ 12");
+  const desk = (i) => page.locator(`#waiting-list [data-desk=w${i}], .worksite[data-desk=w${i}]`);
+  const look = async (i) => {
+    await page.selectOption("#room-select", "w" + i);
+    await desk(i).click();
+  };
+  const show = async (i) => {
+    await look(i);
+    await page.click("#robot-open");
+  };
+  const title = () => page.locator("#terminal-title").textContent();
+  const output = () => page.locator("#terminal-output").textContent();
+  const has = (what) => p.ok(`output has ${what}`, async () => (await output()).includes(what));
+  const inTerminal = () => page.evaluate(() => !!document.activeElement?.classList.contains("xterm-helper-textarea"));
+  const type = async (entry) => {
+    await p.ok("typing goes to the terminal", inTerminal);
+    await page.keyboard.type(entry);
+    await page.keyboard.press("Enter");
+    await has("ECHO " + entry);
+  };
+  const run = async (i) => {
+    await show(i);
+    await page.click("#terminal-start");
+    await has("SESSION w" + i);
+  };
+  const written = () => page.evaluate(() => fake.writes.map((one) => one.worktreeId + ":" + new TextDecoder().decode(Uint8Array.from(one.bytes))));
+  const starts = () => page.evaluate(() => fake.starts.map((one) => one.worktreeId));
+  return Object.assign(p, { desk, look, show, run, title, output, has, type, inTerminal, written, starts });
 }
 
 export async function close() {

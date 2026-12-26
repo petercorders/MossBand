@@ -12,6 +12,7 @@ fn main() {
             "editor_save",
             "terminal_attach",
             "terminal_start",
+            "conversation_offer",
             "terminal_read",
             "terminal_activity",
             "terminal_write",

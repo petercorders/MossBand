@@ -17,6 +17,7 @@
     "core:window:allow-destroy",
     "allow-terminal-attach",
     "allow-terminal-start",
+    "allow-conversation-offer",
     "allow-terminal-read",
     "allow-terminal-activity",
     "allow-terminal-write",

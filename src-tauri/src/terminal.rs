@@ -1,6 +1,7 @@
 use crate::{
     activity::{Activity, Report},
     attention::Waiting,
+    conversation::{self, Conversations, Follower, Offer, Thread},
     fault::{Code, Fault},
     output::Output,
     setup,
@@ -14,12 +15,16 @@ use std::{
     os::{fd::RawFd, unix::fs::PermissionsExt},
     path::{Path, PathBuf},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tauri::ipc::Response;
 
+/// A hook names the conversation within moments of the request. After this it is not coming.
+const HOOK_TAKES: Duration = Duration::from_secs(5);
+
 #[derive(Default)]
 pub struct Terminals {
+    conversations: Conversations,
     next_id: u32,
     sessions: HashMap<String, Session>,
     shutting_down: bool,
@@ -31,6 +36,9 @@ struct Session {
     pty: Pty,
     // Absent when its socket could not be opened. The session runs all the same.
     activity: Option<Activity>,
+    follower: Option<Follower>,
+    /// Started to go on with an earlier conversation.
+    resumed: bool,
 }
 
 #[derive(Serialize)]
@@ -52,6 +60,8 @@ pub struct Opened {
     rows: u16,
     /// The output before this was in a window already, which answered what it asked the terminal.
     sent: u64,
+    /// Codex ended before the earlier conversation was open.
+    failed: bool,
 }
 
 /// What the window may know about a session: fixed names and a number of seconds.
@@ -72,10 +82,10 @@ pub struct Ending {
 
 impl Session {
     fn opened(&mut self) -> Opened {
-        let state = match self.pty.child.try_wait() {
-            Ok(Some(_)) => Status::Exited,
-            Ok(None) => Status::Running,
-            Err(_) => Status::Unknown,
+        let (state, failed) = match self.pty.child.try_wait() {
+            Ok(Some(status)) => (Status::Exited, !status.success()),
+            Ok(None) => (Status::Running, false),
+            Err(_) => (Status::Unknown, false),
         };
         let master = self.pty.master.as_ref().unwrap();
         let size = master.get_size().unwrap_or_default();
@@ -85,6 +95,18 @@ impl Session {
             cols: size.cols,
             rows: size.rows,
             sent: self.pty.output.sent(),
+            failed: failed && self.resumed && !self.pty.output.progress().0,
+        }
+    }
+
+    /// Notes work that no hook has told about, once `patience` has passed since it began.
+    fn follow(&self, patience: Duration) {
+        let worked = self.pty.output.progress().1;
+        let since = |time| SystemTime::now().duration_since(time).unwrap_or(HOOK_TAKES);
+        if let Some(follower) = &self.follower {
+            if worked.is_some_and(|time| since(time) >= patience) {
+                follower.worked();
+            }
         }
     }
 }
@@ -122,14 +144,49 @@ impl Terminals {
         workspace: &Workspace,
         tree: Worktree,
         previous_id: Option<u32>,
+        resume: bool,
         cols: u16,
         rows: u16,
     ) -> Result<Opened, Fault> {
         // Unregistering holds these terminals too, so the answer stays true until the session is counted.
         workspace.check_registered(&tree)?;
-        self.start_with(tree, previous_id, cols, rows, codex_command)
+        let data = Some(workspace.data());
+        self.start_in(
+            data,
+            tree,
+            previous_id,
+            resume,
+            cols,
+            rows,
+            |cwd, thread| {
+                if thread.is_some_and(|thread| {
+                    codex_home().is_some_and(|home| conversation::in_use(&home, thread))
+                }) {
+                    return Err(Code::ConversationInUse.into());
+                }
+                command_from_paths(cwd, &codex_paths(), thread)
+            },
+        )
     }
 
+    /// What can go on in a worktree. Nothing while a session is there.
+    pub fn offer(&mut self, workspace: &Workspace, tree: &Worktree) -> Result<Offer, Fault> {
+        if let Some(session) = self.sessions.get_mut(&tree.id) {
+            session.follow(Duration::ZERO);
+            if !matches!(session.opened().state, Status::Exited) {
+                return Ok(Offer::None);
+            }
+        }
+        Ok(
+            match self.conversations.of(workspace.data(), &tree.checkout()?) {
+                Ok(None) => Offer::None,
+                Ok(Some(_)) => Offer::Ready,
+                Err(()) => Offer::Unsure,
+            },
+        )
+    }
+
+    #[cfg(test)]
     fn start_with(
         &mut self,
         tree: Worktree,
@@ -137,6 +194,23 @@ impl Terminals {
         cols: u16,
         rows: u16,
         command: impl FnOnce(&Path) -> Result<CommandBuilder, Fault>,
+    ) -> Result<Opened, Fault> {
+        self.start_in(None, tree, previous_id, false, cols, rows, |cwd, _| {
+            command(cwd)
+        })
+    }
+
+    /// `command` gets the conversation to go on with. `data` is where conversations are remembered.
+    #[allow(clippy::too_many_arguments)]
+    fn start_in(
+        &mut self,
+        data: Option<&Path>,
+        tree: Worktree,
+        previous_id: Option<u32>,
+        resume: bool,
+        cols: u16,
+        rows: u16,
+        command: impl FnOnce(&Path, Option<Thread>) -> Result<CommandBuilder, Fault>,
     ) -> Result<Opened, Fault> {
         if self.shutting_down {
             return Err(Code::Quitting.into());
@@ -147,6 +221,7 @@ impl Terminals {
             if previous_id != Some(opened.id) || !matches!(opened.state, Status::Exited) {
                 return Ok(opened);
             }
+            session.follow(Duration::ZERO);
         }
         if self.sessions.iter_mut().any(|(id, session)| {
             id != &tree.id
@@ -157,8 +232,33 @@ impl Terminals {
         }
         let next_id = self.next_id.checked_add(1).ok_or(Code::Terminal)?;
         let size = grid(cols, rows)?;
-        let mut command = command(&tree.path)?;
-        let activity = Activity::listen().ok();
+        let key = tree.checkout()?;
+        // Looked up again here: what the window was told may be old by now.
+        let thread = match data.filter(|_| resume) {
+            Some(data) => self.conversations.of(data, &key).ok().flatten(),
+            None => None,
+        };
+        if resume && thread.is_none() {
+            return Err(Code::ConversationUnsure.into());
+        }
+        let mut command = command(&tree.path, thread)?;
+        let starting = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .and_then(|since| u64::try_from(since.as_millis()).ok());
+        let follower = data.map(|data| self.conversations.follow(data, key, &tree.path, starting));
+        let hearing = follower.clone();
+        let checkout = tree.clone();
+        let activity = Activity::listen(move |talk| {
+            if let Some(follower) = &hearing {
+                if checkout.verify().is_ok() {
+                    follower.heard(talk);
+                } else {
+                    follower.unsure();
+                }
+            }
+        })
+        .ok();
         if let (Some(activity), Ok(program)) = (&activity, std::env::current_exe()) {
             activity.attach(&mut command, &program);
         }
@@ -171,6 +271,8 @@ impl Terminals {
             pty,
             tree,
             activity,
+            follower,
+            resumed: resume,
         };
         let opened = session.opened();
         self.sessions.insert(session.tree.id.clone(), session);
@@ -181,6 +283,7 @@ impl Terminals {
         self.sessions
             .iter_mut()
             .map(|(id, session)| {
+                session.follow(HOOK_TAKES);
                 // Codex cannot take back its last status when it is killed.
                 let running = matches!(session.opened().state, Status::Running);
                 let condition = Condition {
@@ -222,7 +325,8 @@ impl Terminals {
 
     /// What the window needs next: flags, the position to ask from after this, and the output.
     /// Flag 1 says the session ended and this was all, flag 2 that no window ever had some output
-    /// before this, and flag 4 that some is missing here.
+    /// before this, flag 4 that some is missing here, and flag 8 that an earlier conversation
+    /// could not be opened.
     pub fn read(
         &mut self,
         worktree_id: &str,
@@ -254,8 +358,14 @@ impl Terminals {
                 .try_wait()
                 .map_err(terminal_error)?
                 .is_some();
+        let failed = ended && session.opened().failed;
         let mut packet = Vec::with_capacity(9 + taken.bytes.len());
-        packet.push(u8::from(ended) | u8::from(taken.skipped) << 1 | u8::from(taken.cut) << 2);
+        packet.push(
+            u8::from(ended)
+                | u8::from(taken.skipped) << 1
+                | u8::from(taken.cut) << 2
+                | u8::from(failed) << 3,
+        );
         packet.extend(taken.next.to_le_bytes());
         packet.extend(taken.bytes);
         Ok(packet)
@@ -289,6 +399,9 @@ impl Terminals {
 
     pub fn shutdown(&mut self) {
         self.shutting_down = true;
+        for session in self.sessions.values() {
+            session.follow(Duration::ZERO);
+        }
         self.sessions.clear();
     }
 
@@ -309,8 +422,11 @@ pub fn codex_readiness() -> setup::Tool {
     setup::codex(find_codex(&paths), &paths)
 }
 
-fn codex_command(cwd: &Path) -> Result<CommandBuilder, Fault> {
-    command_from_paths(cwd, &codex_paths())
+/// Where the Codex of a session keeps its conversations.
+fn codex_home() -> Option<PathBuf> {
+    let set = std::env::var_os("CODEX_HOME").filter(|path| !path.is_empty());
+    set.map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))
 }
 
 fn codex_paths() -> Vec<PathBuf> {
@@ -331,9 +447,17 @@ fn codex_paths() -> Vec<PathBuf> {
     paths
 }
 
-fn command_from_paths(cwd: &Path, paths: &[PathBuf]) -> Result<CommandBuilder, Fault> {
+fn command_from_paths(
+    cwd: &Path,
+    paths: &[PathBuf],
+    thread: Option<Thread>,
+) -> Result<CommandBuilder, Fault> {
     let executable = find_codex(paths).ok_or(Code::CodexMissing)?;
     let mut command = CommandBuilder::new(executable);
+    if let Some(thread) = thread {
+        command.arg("resume");
+        command.arg(thread.to_string());
+    }
     command.arg("--cd");
     command.arg(cwd);
     command.env("PATH", std::env::join_paths(paths).map_err(terminal_error)?);
@@ -875,7 +999,7 @@ mod tests {
         let late = office
             .terminal()
             .unwrap()
-            .start(&workspace, tree, None, 0, 0);
+            .start(&workspace, tree, None, false, 0, 0);
         assert_eq!(late.err().unwrap().code, Code::ProjectUnregistered);
     }
 
@@ -894,7 +1018,7 @@ mod tests {
         let bin = f.dir.path().join("test bin");
         fs::create_dir(&bin).unwrap();
         let mut terminals = Terminals::default();
-        let launch = |cwd: &Path| command_from_paths(cwd, std::slice::from_ref(&bin));
+        let launch = |cwd: &Path| command_from_paths(cwd, std::slice::from_ref(&bin), None);
         let resolve = |id: &str| workspace.resolve(id).unwrap();
         assert!(terminals.attach(&resolve(&room.id)).unwrap().is_none());
         assert!(terminals
@@ -1075,5 +1199,243 @@ done
         assert!(terminals
             .start_with(resolve(&room.id), None, 80, 24, |_| panic!("shutdown"))
             .is_err());
+    }
+
+    #[test]
+    fn a_conversation_goes_on_only_in_the_folder_it_belongs_to() {
+        use crate::{
+            activity::tests::{deliver, event},
+            workspace::tests::{fixture_git, Fixture},
+        };
+        use std::{cell::Cell, fs};
+
+        // An id says when its conversation began.
+        let begun = || {
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap();
+            let digits = format!("{:012x}", now.as_millis() + 1);
+            format!("{}-{}-7a92-a615-7a479eff6fb1", &digits[..8], &digits[8..])
+        };
+        let f = Fixture::new(true);
+        let main = f.register();
+        let workspace = f.workspace();
+        let data = workspace.data().to_owned();
+        let made = workspace.create(&main.id, "made").unwrap();
+        let neighbor = workspace.create(&main.id, "neighbor").unwrap();
+        // An id lost from the old worktree's record, but newer than both folders.
+        let old = begun();
+        let bin = f.dir.path().join("test bin");
+        fs::create_dir(&bin).unwrap();
+        let codex = bin.join("codex");
+        // Says how it was started and where its hooks report, and does as it is told.
+        let script = r#"#!/bin/sh
+case "$1" in resume) echo "resumed $2 $3"; shift 2 ;; --cd) echo "new $1" ;; esac
+test "$1" = --cd && test "$2" = "$(pwd -P)" && test "$3" = -c || exit 9
+echo "socket=$MOSSBAND_ACTIVITY;"
+while IFS= read -r line; do
+  case "$line" in
+    ready) printf '\033]7501;state=idle:app=codex\033\\is ready\n' ;;
+    startup) printf '\033]7501;state=blocked:app=codex:kind=permission:id=startup/hooks\033\\is asking\n' ;;
+    work) printf '\033]7501;state=working:app=codex\033\\at work\n' ;;
+    *) exit "$line" ;;
+  esac
+done
+"#;
+        fs::write(&codex, script).unwrap();
+        fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut terminals = Terminals::default();
+        let resolve = |id: &str| workspace.resolve(id).unwrap();
+        let ran = Cell::new(0);
+        let start = |terminals: &mut Terminals, room: &str, previous, resume| {
+            terminals.start_in(
+                Some(&data),
+                resolve(room),
+                previous,
+                resume,
+                80,
+                24,
+                |cwd, thread| {
+                    ran.set(ran.get() + 1);
+                    command_from_paths(cwd, std::slice::from_ref(&bin), thread)
+                },
+            )
+        };
+        let offer = |terminals: &mut Terminals, room: &str| {
+            terminals.offer(&workspace, &resolve(room)).unwrap()
+        };
+        let remembered = |terminals: &Terminals, room: &str, expected| {
+            let key = resolve(room).checkout().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let got = terminals.conversations.of(&data, &key);
+                if got == expected {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected {expected:?}, got {got:?}"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let socket = |said: &str| {
+            let path = said.split("socket=").nth(1).unwrap();
+            PathBuf::from(path.split(';').next().unwrap())
+        };
+        let say = |terminals: &mut Terminals, room: &str, id, line: &str, answer: Option<&str>| {
+            let line = format!("{line}\r");
+            terminals.write(room, id, line.as_bytes()).unwrap();
+            if let Some(answer) = answer {
+                wait_for_packet(terminals, room, id, Some(answer));
+            }
+        };
+        // The answer to the last question for output, which says how the session ended.
+        let end = |terminals: &mut Terminals, room: &str, id, code: &str| {
+            say(terminals, room, id, code, None);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let from = terminals.sessions[room].pty.output.sent();
+                let packet = terminals.packet(room, id, from, false).unwrap();
+                if packet[0] & 1 == 1 {
+                    let opened = terminals.attach(&resolve(room)).unwrap().unwrap();
+                    assert_eq!(opened.failed, packet[0] & 8 == 8);
+                    return opened.failed;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let record = f.dir.path().join("record.jsonl");
+        let hook = |socket: &Path, thread: &str, turn: &str, now: &Path, born: &Path| {
+            let line = serde_json::json!({ "type": "session_meta", "payload": { "id": thread, "cwd": born } });
+            fs::write(&record, format!("{line}\n")).unwrap();
+            let mut event = event("UserPromptSubmit", turn, "", "hunter2");
+            event["session_id"] = thread.into();
+            event["cwd"] = now.to_str().unwrap().into();
+            event["transcript_path"] = record.to_str().unwrap().into();
+            deliver(socket, event);
+        };
+
+        // Nothing is known, so nothing goes on and nothing is started.
+        assert_eq!(offer(&mut terminals, &made.id), Offer::None);
+        let refused = start(&mut terminals, &made.id, None, true);
+        assert_eq!(refused.err().unwrap().code, Code::ConversationUnsure);
+        assert_eq!(ran.get(), 0);
+
+        let one = start(&mut terminals, &made.id, None, false).unwrap().id;
+        let said = wait_for_packet(&mut terminals, &made.id, one, Some(";"));
+        let first = begun();
+        assert!(said.contains("new --cd"), "{said}");
+        hook(&socket(&said), &first, "1", &made.path, &made.path);
+        remembered(&terminals, &made.id, Ok(Thread::parse(&first)));
+        // A session is there, so the question does not arise.
+        assert_eq!(offer(&mut terminals, &made.id), Offer::None);
+        say(&mut terminals, &made.id, one, "work", Some("at work"));
+        assert!(!end(&mut terminals, &made.id, one, "1"), "it was a new one");
+        assert_eq!(offer(&mut terminals, &made.id), Offer::Ready);
+        assert_eq!(offer(&mut terminals, &main.id), Offer::None);
+        let kept = fs::read_to_string(data.join("conversations.json")).unwrap();
+        assert!(kept.contains(&first) && !kept.contains("hunter2") && !kept.contains("made"));
+
+        // Another run of the app. Two presses start one Codex, with the id and the folder.
+        terminals = Terminals::default();
+        assert_eq!(offer(&mut terminals, &made.id), Offer::Ready);
+        let before = ran.get();
+        let two = start(&mut terminals, &made.id, None, true).unwrap().id;
+        for resume in [true, false] {
+            let again = start(&mut terminals, &made.id, None, resume).unwrap();
+            assert_eq!((again.id, ran.get()), (two, before + 1));
+        }
+        let said = wait_for_packet(&mut terminals, &made.id, two, Some(";"));
+        assert!(said.contains(&format!("resumed {first} --cd")), "{said}");
+        // It ends before the conversation is open. A question of the start is not the session.
+        say(&mut terminals, &made.id, two, "startup", Some("is asking"));
+        assert!(end(&mut terminals, &made.id, two, "1"));
+        assert_eq!(offer(&mut terminals, &made.id), Offer::Ready);
+        for (first, code) in [(Some("ready"), "1"), (None, "0")] {
+            let previous = terminals.sessions[&made.id].id;
+            let id = start(&mut terminals, &made.id, Some(previous), true)
+                .unwrap()
+                .id;
+            if let Some(first) = first {
+                say(&mut terminals, &made.id, id, first, Some("is ready"));
+            }
+            assert!(!end(&mut terminals, &made.id, id, code), "{first:?} {code}");
+        }
+        // A new one that fails as early had nothing to open.
+        let previous = terminals.sessions[&made.id].id;
+        let id = start(&mut terminals, &made.id, Some(previous), false)
+            .unwrap()
+            .id;
+        assert!(!end(&mut terminals, &made.id, id, "1"));
+        assert_eq!(offer(&mut terminals, &made.id), Offer::Ready);
+
+        // The same folder at another path keeps its conversation.
+        let away = made.path.with_file_name("away");
+        let [from, to] = [&made.path, &away].map(|path| path.to_str().unwrap());
+        fixture_git(&f.repo, &["worktree", "move", from, to]);
+        let find = |path: &Path| {
+            let rooms = workspace.snapshot(true).unwrap().rooms;
+            rooms.into_iter().find(|room| room.path == path).unwrap().id
+        };
+        let moved = find(&away);
+        assert_ne!(moved, made.id);
+        assert_eq!(offer(&mut terminals, &moved), Offer::Ready);
+        // Another folder at the path it had does not get it, whatever Codex would open there.
+        fixture_git(&f.repo, &["worktree", "add", "-q", "-b", "again", from]);
+        let again = find(&made.path);
+        assert_eq!(offer(&mut terminals, &again), Offer::None);
+        assert!(start(&mut terminals, &again, None, true).is_err());
+        // Not even when the user opened it there inside Codex.
+        let id = start(&mut terminals, &again, None, false).unwrap().id;
+        let said = wait_for_packet(&mut terminals, &again, id, Some(";"));
+        hook(&socket(&said), &first, "1", &made.path, &made.path);
+        remembered(&terminals, &again, Err(()));
+        end(&mut terminals, &again, id, "0");
+        assert_eq!(offer(&mut terminals, &again), Offer::Unsure);
+        assert!(start(&mut terminals, &again, Some(id), true).is_err());
+        // The folders already existed when this id began, before the session here started.
+        fixture_git(&f.repo, &["worktree", "remove", from]);
+        let neighbor = neighbor.path.to_str().unwrap();
+        fixture_git(&f.repo, &["worktree", "move", neighbor, from]);
+        let swapped = find(&made.path);
+        let id = start(&mut terminals, &swapped, None, false).unwrap().id;
+        let said = wait_for_packet(&mut terminals, &swapped, id, Some(";"));
+        hook(&socket(&said), &old, "1", &made.path, &made.path);
+        remembered(&terminals, &swapped, Err(()));
+        end(&mut terminals, &swapped, id, "0");
+        assert_eq!(offer(&mut terminals, &swapped), Offer::Unsure);
+        assert_eq!(offer(&mut terminals, &moved), Offer::Ready);
+
+        // Work that no hook tells about: the last conversation is not the one that is known. That
+        // stays so when the app ends with the session.
+        let id = start(&mut terminals, &moved, None, false).unwrap().id;
+        wait_for_packet(&mut terminals, &moved, id, Some(";"));
+        say(&mut terminals, &moved, id, "work", Some("at work"));
+        terminals.activity();
+        let key = resolve(&moved).checkout().unwrap();
+        assert!(terminals.conversations.of(&data, &key).is_ok(), "too early");
+        terminals.shutdown();
+        terminals = Terminals::default();
+        assert_eq!(offer(&mut terminals, &moved), Offer::Unsure);
+        // A new one that is told about is certain again.
+        let id = start(&mut terminals, &moved, None, false).unwrap().id;
+        let said = wait_for_packet(&mut terminals, &moved, id, Some(";"));
+        let later = begun();
+        hook(&socket(&said), &later, "1", &away, &away);
+        remembered(&terminals, &moved, Ok(Thread::parse(&later)));
+        end(&mut terminals, &moved, id, "0");
+        assert_eq!(offer(&mut terminals, &moved), Offer::Ready);
+
+        // If this tree moves while Codex runs, a hook at its old path cannot claim a new id.
+        let id = start(&mut terminals, &moved, Some(id), true).unwrap().id;
+        let said = wait_for_packet(&mut terminals, &moved, id, Some(";"));
+        let off = away.with_file_name("off");
+        let off_path = off.to_str().unwrap();
+        fixture_git(&f.repo, &["worktree", "move", to, off_path]);
+        fixture_git(&f.repo, &["worktree", "move", from, to]);
+        hook(&socket(&said), &begun(), "2", &away, &away);
+        remembered(&terminals, &find(&off), Err(()));
     }
 }

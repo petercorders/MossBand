@@ -43,6 +43,8 @@ pub enum Code {
     SessionGone,
     Quitting,
     CodexMissing,
+    ConversationUnsure,
+    ConversationInUse,
     InputTooLarge,
     Terminal,
     // Files.

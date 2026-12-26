@@ -143,12 +143,13 @@ open src-tauri/target/release/bundle/macos/Mossband.app
 
 1. Mossband checks that Git and Codex are ready. Press **Add a Git project** and choose the top folder of a repository.
 2. Pick a worktree in the **Not started** row, then **Open session** and **Start Codex**.
-3. The first time, Codex shows **Hooks need review**. Mossband adds five hooks to the sessions it starts, so that a bubble can say "editing files" or "running tests". They pass on only the kind of activity, never your prompts, commands or file names. If you do not trust them, sessions and raised hands still work, but bubbles cannot say what Codex is doing and residents only rest once their session ends.
+3. The first time, Codex shows **Hooks need review**. Mossband adds five hooks to the sessions it starts, so that a bubble can say "editing files" or "running tests". They pass on only the kind of activity and which conversation it is, never your prompts, commands or file names. If you do not trust them, sessions and raised hands still work, but bubbles cannot say what Codex is doing, residents only rest once their session ends, and Mossband cannot resume the conversation later.
 
 Good to know:
 
 - Each worktree runs one Codex session at a time. Mossband itself also runs once: opening it again brings the window you have to the front.
 - Sessions end when you quit Mossband, which asks first. Your files and branches stay.
+- If Mossband knows your last conversation, you can choose **Resume conversation** or **Start new**. Resuming a long conversation may use more of your Codex plan. Mossband remembers the conversation id for that worktree and resumes the main conversation after a `/side` question.
 - Removing a project from the list leaves its repository untouched.
 - Mossband does not edit your Codex configuration files.
 - Mossband follows the language of macOS: Korean, or English for every other language. To choose one yourself, open **Mossband › Language** in the menu bar. Sessions and unsaved edits stay as they are.

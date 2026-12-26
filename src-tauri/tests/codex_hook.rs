@@ -47,7 +47,10 @@ fn only_fixed_names_and_numbers_leave_the_hook() {
             .set_read_timeout(Some(Duration::from_secs(4)))
             .unwrap();
         let length = socket.recv(&mut buffer).unwrap();
-        let mut signal: Value = serde_json::from_slice(&buffer[..length]).unwrap();
+        let mut message: Value = serde_json::from_slice(&buffer[..length]).unwrap();
+        // The secret is no id of a conversation, so nothing is said about one.
+        assert!(message["talk"].is_null() && message.as_object().unwrap().len() == 2);
+        let mut signal = message["signal"].take();
         for id in ["turn", "id"] {
             if let Some(value) = signal.as_object_mut().unwrap().remove(id) {
                 assert!(value.is_u64());
@@ -98,6 +101,61 @@ fn only_fixed_names_and_numbers_leave_the_hook() {
         sent("Interrupt", "", json!(null)),
         json!({ "event": "interrupt" })
     );
+
+    // The conversation is a number, and so are the folders it is in and began in.
+    let record = folder.path().join("record.jsonl");
+    let mut talk = |id: &str, cwd: &str, lines: &str| {
+        std::fs::write(&record, lines).unwrap();
+        let event = json!({
+            "hook_event_name": "UserPromptSubmit", "session_id": id, "turn_id": SECRET, "prompt": SECRET,
+            "cwd": cwd, "transcript_path": record,
+        });
+        hook(Some(&path), event.to_string().as_bytes());
+        let length = socket.recv(&mut buffer).unwrap();
+        assert!(!String::from_utf8_lossy(&buffer[..length]).contains(SECRET));
+        serde_json::from_slice::<Value>(&buffer[..length]).unwrap()["talk"].take()
+    };
+    let id = "01a2af88-0bf3-7a92-a615-7a479eff6fb1";
+    let first = |kind: &str, cwd: &str| {
+        let line = json!({ "type": kind, "payload": { "id": id, "cwd": cwd, "base_instructions": SECRET } });
+        format!(
+            "{line}\n{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"/later\"}}}}\n{SECRET}\n"
+        )
+    };
+    let here = talk(id, SECRET, &first("session_meta", SECRET));
+    assert_eq!(
+        here["thread"],
+        json!([0x01a2af880bf37a92_u64, 0xa6157a479eff6fb1_u64])
+    );
+    assert!(here["folder"].is_u64() && here["folder"] == here["born"]);
+    assert_eq!(here["side"], false);
+    let moved = talk(id, "/new", &first("session_meta", SECRET));
+    assert!(moved["born"] == here["born"] && moved["folder"] != here["folder"]);
+    assert!(moved["parent"].is_null());
+    // One that was split off from another names it, or at least says so.
+    let forked = |from: &str| {
+        let payload = json!({ "id": id, "cwd": SECRET, "forked_from_id": from });
+        json!({ "type": "session_meta", "payload": payload }).to_string() + "\n"
+    };
+    let other = "01a2af88-0bf3-7a92-a615-7a479eff6fb2";
+    assert_eq!(
+        talk(id, SECRET, &forked(other))["parent"][1],
+        json!(0xa6157a479eff6fb2_u64)
+    );
+    assert_eq!(talk(id, SECRET, &forked(SECRET))["parent"], here["thread"]);
+    let side = json!({ "type": "session_meta", "payload": {
+        "id": id, "cwd": SECRET, "forked_from_id": other, "thread_source": "tui_side_chat",
+    }})
+    .to_string()
+        + "\n";
+    let side = talk(id, SECRET, &side);
+    assert_eq!(side["side"], true);
+    assert_eq!(side["parent"], talk(id, SECRET, &forked(other))["parent"]);
+    assert!(talk(other, SECRET, &first("session_meta", SECRET))["born"].is_null());
+    for unreadable in ["", SECRET, &first("response_item", SECRET)] {
+        assert!(talk(id, SECRET, unreadable)["born"].is_null());
+    }
+    assert!(talk("--last", SECRET, &first("session_meta", SECRET)).is_null());
 
     let event = json!({ "hook_event_name": "Stop", "turn_id": "t" }).to_string();
     hook(Some(&path), SECRET.as_bytes());

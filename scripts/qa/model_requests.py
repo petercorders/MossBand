@@ -11,6 +11,8 @@ Both run the installed Codex CLI with its own temporary HOME, a throwaway reposi
 scripts/qa/fake_model.py, inside a sandbox that only reaches this machine. No account is used.
 CONTROL=1 with "plain" adds hooks of our own that the count has to catch: one puts a marked line into
 the conversation and one asks for one more turn.
+RESUME=1 with both arms also ends the session, goes on with its conversation (`codex resume <id>` in the
+terminal, the button in Mossband) and sends more requests, as often as the other steps (M-16).
 "plain" drives `codex --cd <repository>` in a pseudo terminal; "mossband" drives the real app, built
 with background-window.patch, through `orca computer`. result.json has the requests of every step.
 """
@@ -127,7 +129,7 @@ printf '%s\\n' "$*" >> '{root}/argv.log'
 exec /usr/bin/sandbox-exec -p '{profile}' {codex} "$@"
 """)
 (tools / "codex").chmod(0o755)
-env = {"HOME": str(home), "PATH": f"{tools}:/opt/homebrew/bin:/usr/bin:/bin", "LANG": "ko_KR.UTF-8",
+env = {"HOME": str(home), "CODEX_HOME": str(home / ".codex"), "PATH": f"{tools}:/opt/homebrew/bin:/usr/bin:/bin", "LANG": "ko_KR.UTF-8",
        "PROBE_KEY": "not-a-real-key", "TMPDIR": os.environ["TMPDIR"]}
 steps = []
 activity = {}
@@ -169,12 +171,12 @@ def step(name, action, expected, settle=4):
 class Plain:
     """`codex --cd <repository>`, as typed in a terminal."""
 
-    def start(self):
+    def start(self, *going_on):
         self.output = b""
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(repo)
-            os.execve(tools / "codex", ["codex", "--cd", str(repo)],
+            os.execve(tools / "codex", ["codex", *going_on, "--cd", str(repo)],
                       {**env, "CODEX_HOME": str(home / ".codex"), "TERM": "xterm-256color", "COLORTERM": "truecolor"})
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         self.reading = True
@@ -222,7 +224,7 @@ class Plain:
         os.waitpid(self.pid, 0)
         os.close(self.fd)
 
-    def restart(self):
+    def restart(self, *going_on):
         # The same way out as in the app, so both arms give Codex the same chance to say goodbye.
         self.type("/quit")
         end = time.time() + 20
@@ -232,7 +234,12 @@ class Plain:
         self.reading = False
         self.reader.join()
         os.close(self.fd)
-        self.start()
+        self.start(*going_on)
+
+    def resume(self):
+        # The record of the conversation is named after its id.
+        record = max((home / ".codex/sessions").rglob("*.jsonl"), key=lambda path: path.stat().st_mtime)
+        self.restart("resume", record.stem[-36:])
 
     def screen(self):
         return self.text()
@@ -312,6 +319,10 @@ class Mossband:
     def restart(self):
         self.type("/quit")
         self.click("button", "Codex 다시 시작")
+
+    def resume(self):
+        self.type("/quit")
+        self.click("button", "이전 대화 이어서")
 
     def panel(self):
         self.click("button", "세션 패널 닫기")
@@ -411,6 +422,10 @@ try:
             step("panel close and open", session.panel, 0, settle=1)
         for number in range(reps):
             step("hide and show", session.hide, 0, settle=1)
+    if os.environ.get("RESUME") == "1":
+        for number in range(reps):
+            step("resume", lambda: (session.resume(), ready()), 0)
+            step("request after resume", lambda: session.type(f"again {number}"), 1)
     print(screen().splitlines()[0] if arm == "mossband" else "", flush=True)
     step(f"idle {idle}s", lambda: time.sleep(idle), 0)
 finally:

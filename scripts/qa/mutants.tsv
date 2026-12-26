@@ -29,15 +29,15 @@ attention	src/attention.ts	else if (active.isConnected) active.focus({ preventSc
 attention	src/attention.ts	if (this.root.hidden) this.leave();	if (this.root.hidden) return;	목록이 사라질 때 포커스를 잃음
 attention	src/focus.ts	elsewhere(held);	void elsewhere;	목록이 사라질 때 포커스를 잃음
 attention	src/main.ts	!(selectedFromList && attention.focus())	true	Esc 가 목록으로 돌아가지 않음
-rust	src-tauri/src/activity.rs	        if self.past.contains(&turn) {\n            return;\n        }\n		지난 turn 되살아남
+rust	src-tauri/src/activity.rs	        if self.past.contains(&turn) {\n            return false;\n        }\n		지난 turn 되살아남
 rust	src-tauri/src/activity.rs	                self.tool = None;\n                self.past.insert(turn);\n	                self.tool = None;\n	중단 뒤 Stop 이 완료로
 rust	src-tauri/src/activity.rs	            self.past.insert(self.turn);\n		밀린 turn 을 잊음
 rust	src-tauri/src/activity.rs	Signal::Tool { .. } if ended => {}	Signal::Tool { .. } => {}	진행 중 낯선 turn 이 가로챔
 rust	src-tauri/src/activity.rs	Signal::Tool { .. } if ended => {}	Signal::Tool { .. } if ended && turn == 0 => {}	스스로 시작한 turn 무시
-rust	src-tauri/src/activity.rs	                _ => return,\n            }\n            self.past	                _ => {}\n            }\n            self.past	다른 turn 의 Stop 을 완료로
+rust	src-tauri/src/activity.rs	                _ => return false,\n            }\n            self.past	                _ => {}\n            }\n            self.past	다른 turn 의 Stop 을 완료로
 rust	src-tauri/src/attention.rs	"id" => return,	"id" => {}	시작 대화상자를 대기로 봄
 rust	src-tauri/src/attention.rs	("blocked", "codex", "permission")	("blocked", _, "permission")	다른 프로그램의 신호
-rust	src-tauri/src/attention.rs	            _ => return,\n        };\n        self.waiting	            _ => None,\n        };\n        self.waiting	모르는 상태가 대기를 지움
+rust	src-tauri/src/attention.rs	            _ => return,\n        };\n        if app	            _ => None,\n        };\n        if app	모르는 상태가 대기를 지움
 rust	src-tauri/src/attention.rs	                    self.waiting = None;\n		터미널 초기화 무시
 rust	src-tauri/src/attention.rs	byte >= 0x20 && command.len()	command.len()	제어 문자로 끊긴 신호
 rust	src-tauri/src/attention.rs	(Scan::Escape | Scan::CommandEscape(_), b']')	(Scan::Escape, b']')	끊긴 신호 뒤의 새 신호를 놓침
@@ -67,7 +67,7 @@ terminal	src/terminal.ts	if (opened) this.show(this.accept(selection.room.id, op
 terminal	src/terminal.ts	event.preventDefault();\n      this.close();	event.preventDefault();	Escape 가 패널을 닫지 않음
 terminal	src/terminal.ts	this.panel.hidden = true;\n    this.restoreFocus(selection.desk);	this.panel.hidden = true;	닫은 뒤 포커스를 돌려주지 않음
 terminal	src/terminal.ts	this.startButton.focus({ preventScroll: true });		시작 버튼에 포커스가 가지 않음
-terminal	src/terminal.ts	if (this.selection?.room.id === worktreeId) this.selection.error = () => errorText(error);		시작 실패를 알리지 않음
+terminal	src/terminal.ts	        this.selection.error = () => errorText(error);\n		시작 실패를 알리지 않음
 terminal	src/terminal.ts	this.starts.delete(worktreeId);		실패 뒤 다시 시작할 수 없음
 terminal	src/terminal.ts	terminal.onData((data) => this.queue(session, new TextEncoder().encode(data)));		입력을 보내지 않음
 terminal	src/terminal.ts	session.terminal.focus();		시작 뒤 터미널에 포커스가 가지 않음
@@ -88,7 +88,7 @@ keyboard	src/main.ts	element("terminal-panel").contains(event.target as Node) &&
 keyboard	src/office.ts	button.tabIndex = outing ? 0 : -1;	button.tabIndex = -1;	앉은 주민에게 Tab 이 가지 않음
 keyboard	src/office.ts	button.toggleAttribute("data-log-seat", seated);		앉은 표시가 없음
 keyboard	src/terminal.ts	worktreeId, previousId: previous?.id ?? null,	worktreeId, previousId: null,	끝난 세션을 바꾸지 못함
-keyboard	src/terminal.ts	this.startButton.textContent = session || selection.error ? t.restartCodex : t.startCodex;	this.startButton.textContent = t.startCodex;	다시 시작이라고 말하지 않음
+keyboard	src/terminal.ts	: session || selection.error ? t.restartCodex : t.startCodex;	: t.startCodex;	다시 시작이라고 말하지 않음
 keyboard	src/terminal.ts	this.report(session, error);\n      this.suspend(session);	this.suspend(session);	읽기 오류를 알리지 않음
 keyboard	src/activity.ts	state === "exited" || 	state === "exited" || state === "unknown" || 	상태를 모르는 주민도 앉힘
 hidden	src/main.ts	() => document.hidden,\n);	() => false,\n);	숨은 창에서도 활동을 물음
@@ -357,3 +357,47 @@ activity	src/activity.ts	if (!this.watched.size) return tell();	if (!this.watche
 rust	src-tauri/src/stuck.rs	    file.persist(data.join(FILE))?;\n		멈췄을 때 할 말을 남기지 않음
 rust	src-tauri/src/stuck.rs	if read(data).as_ref() == Some(notice) {	if read(data).is_some() {	언어를 바꿔도 멈췄을 때의 말은 그대로임
 text	src-tauri/src/stuck.rs	title: "Mossband is not responding"	title: "Mossband is stuck"	화면이 뜨기 전에 멈춘 앱의 말이 문장표와 다름
+rust	src-tauri/src/conversation.rs	(here && own && !elsewhere)	(own && !elsewhere)	다른 폴더로 옮겨 간 대화를 이 자리의 것으로 앎
+rust	src-tauri/src/conversation.rs	talk.born == self.folder && alive	alive	다른 폴더에서 시작한 대화를 이 자리의 것으로 앎
+rust	src-tauri/src/conversation.rs	(here && own && !elsewhere)	(here && own)	다른 워크트리의 것으로 아는 대화를 이 자리에도 줌
+rust	src-tauri/src/conversation.rs	talk.born == self.folder && alive	false && alive	이 자리에서 시작한 대화도 모름
+rust	src-tauri/src/conversation.rs	if sessions.get(&self.key) != Some(&self.session) {	if false {	지난 세션의 늦은 신호가 새 기록을 덮음
+rust	src-tauri/src/conversation.rs	            self.unsure();		hook 없이 일한 뒤에도 옛 대화를 권함
+rust	src-tauri/src/conversation.rs	    length > 0	    false && length > 0	다른 곳에서 쓰는 대화를 알아보지 못함
+rust	src-tauri/src/conversation.rs	lengths != [8, 4, 4, 4, 12] ||		UUID가 아닌 것도 대화 id로 받음
+rust	src-tauri/src/workspace.rs	key(&(&self.project.id, &self.identity, &self.admin_identity))	key(&(&self.project.id, &self.path))	대화를 폴더가 아닌 경로로 기억함
+rust	src-tauri/src/terminal.rs	        if resume && thread.is_none() {\n            return Err(Code::ConversationUnsure.into());\n        }\n		이을 대화를 모르면 새 대화를 시작함
+rust	src-tauri/src/terminal.rs	            Some(data) => self.conversations.of(data, &key).ok().flatten(),	            Some(_) => None,	고른 대화를 잇지 않음
+rust	src-tauri/src/terminal.rs	        command.arg(thread.to_string());	        command.arg("--last");	대화를 id로 가리키지 않고 --last로 엶
+rust	src-tauri/src/terminal.rs	failed: failed && self.resumed && !self.pty.output.progress().0	failed: failed && !self.pty.output.progress().0	새 대화의 끝도 재개 실패로 알림
+rust	src-tauri/src/terminal.rs	failed: failed && self.resumed && !self.pty.output.progress().0	failed: failed && self.resumed	이어진 뒤의 끝도 재개 실패로 알림
+rust	src-tauri/src/terminal.rs	                | u8::from(failed) << 3,	                | u8::from(failed && ended && false) << 3,	재개 실패를 화면에 알리지 않음
+rust	src-tauri/src/terminal.rs	            if !matches!(session.opened().state, Status::Exited) {\n                return Ok(Offer::None);\n            }\n		세션이 있는데도 이전 대화를 권함
+rust	src-tauri/src/terminal.rs	        for session in self.sessions.values() {\n            session.follow(Duration::ZERO);\n        }\n		앱이 끝날 때 모르는 대화를 적어 두지 않음
+rust	src-tauri/src/terminal.rs	                session.follow(HOOK_TAKES);\n	                session.follow(Duration::ZERO);\n	hook이 올 틈을 주지 않고 모른다고 적음
+rust	src-tauri/src/attention.rs	            self.ready = true;\n		열린 대화의 끝을 재개 실패로 봄
+rust	src-tauri/src/activity.rs	                    if let Some(talk) = talk.filter(|_| current) {	                    if let Some(talk) = talk.filter(|_| !current) {	hook이 알린 대화를 듣지 않음
+rust	src-tauri/src/activity.rs	(first.r#type == "session_meta").then_some(first.payload)	Some(first.payload)	기록의 첫 줄이 아닌 것도 시작한 곳으로 읽음
+resume	src/terminal.ts	this.resumeButton.hidden = !startable || offer !== "ready";	this.resumeButton.hidden = !startable;	이을 대화가 없어도 단추가 보임
+resume	src/terminal.ts	this.resumeButton.hidden = !startable || offer !== "ready";	this.resumeButton.hidden = true;	이전 대화를 이을 단추가 없음
+resume	src/terminal.ts	this.resumeButton.addEventListener("click", () => this.start(true));	this.resumeButton.addEventListener("click", () => this.start(false));	이어서를 눌러도 새로 시작함
+resume	src/terminal.ts	!selection?.verified || this.starts.has(selection.room.id)	!selection?.verified	두 번 누르면 두 번 시작함
+resume	src/terminal.ts	if (this.selection !== selection || asked !== this.asked) return;\n    selection.offer	if (this.selection !== selection) return;\n    selection.offer	앞선 질문의 답이 나중 답을 덮음
+resume	src/terminal.ts	    selection.offer = offer;\n    this.render();\n	    selection.offer = offer;\n    this.render();\n    if (offer === "ready") this.start(true);\n	이전 대화를 묻지 않고 이음
+resume	src/terminal.ts	    selection.offer = offer;\n    this.render();\n	    selection.offer = offer;\n    this.render();\n    if (this.visibleSession()?.failed) this.start(false);\n	잇지 못하면 새 대화를 스스로 시작함
+resume	src/terminal.ts	exited: session.failed ? t.resumeFailed : t.codexExited,	exited: t.codexExited,	잇지 못한 까닭을 말하지 않음
+resume	src/terminal.ts	session.failed = !!(bytes[0] & 8);		방금 끝난 재개의 실패를 모름
+resume	src/terminal.ts	        await this.ask(this.selection);\n		시작을 거절당한 뒤 다시 묻지 않음
+resume	src/terminal.ts	|| choice || t.codexReady	|| t.codexReady	이으면 사용량이 든다는 말이 없음
+resume	src/terminal.ts	catch { /* A new conversation can start all the same. */ }	catch { return; }	물음이 실패하면 시작할 수 없음
+rust	src-tauri/src/conversation.rs	is_some_and(|(began, starting)| began > starting)	is_some_and(|_| true)	이 세션 전에 같은 경로에서 시작한 옛 대화를 이 자리의 것으로 앎
+rust	src-tauri/src/conversation.rs	let whole = talk.parent.is_none() || talk.parent == last;	let whole = true;	다른 워크트리의 대화에서 갈라진 것을 이 자리의 것으로 앎
+rust	src-tauri/src/conversation.rs	let whole = talk.parent.is_none() || talk.parent == last;	let whole = talk.parent.is_none();	이 자리의 대화에서 갈라진 것도 모름
+rust	src-tauri/src/conversation.rs	match read(data).map_err(drop)?.get(key) {	match read(data).unwrap_or_default().get(key) {	읽지 못한 기록을 대화가 없는 것으로 앎
+rust	src-tauri/src/conversation.rs	began > starting	began >= starting	세션 시작 시각과 같은 밀리초의 대화를 새 대화로 봄
+rust	src-tauri/src/conversation.rs	if talk.side {	if false {	곁 대화가 본 대화를 덮음
+rust	src-tauri/src/conversation.rs	talk.parent == Some(main) && 		원본을 확인하지 못한 곁 대화의 본 대화를 권함
+rust	src-tauri/src/activity.rs	Some("tui_side_chat")	Some("user")	곁 대화 신호를 본 대화로 읽음
+rust	src-tauri/src/activity.rs	const MAX_SIGNAL: usize = 320;	const MAX_SIGNAL: usize = 256;	갈라진 대화의 긴 도구 신호를 잃음
+rust	src-tauri/src/terminal.rs	if checkout.verify().is_ok() {	if checkout.path.is_absolute() {	경로를 빼앗긴 채 일한 세션의 대화를 기억함
+rust	src-tauri/src/activity.rs	            .filter(|one| Thread::parse(&one.id) == Some(thread));	            .filter(|one| !one.id.is_empty());	다른 대화 기록을 현재 대화의 시작 정보로 씀

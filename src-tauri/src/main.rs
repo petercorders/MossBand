@@ -1,5 +1,6 @@
 mod activity;
 mod attention;
+mod conversation;
 mod editor;
 mod fault;
 mod menu;
@@ -250,6 +251,7 @@ async fn terminal_start(
     app: tauri::AppHandle,
     worktree_id: String,
     previous_id: Option<u32>,
+    resume: bool,
     cols: u16,
     rows: u16,
 ) -> Result<Opened, Fault> {
@@ -258,7 +260,21 @@ async fn terminal_start(
         let tree = workspace.resolve(&worktree_id)?;
         app.state::<Office>()
             .terminal()?
-            .start(&workspace, tree, previous_id, cols, rows)
+            .start(&workspace, tree, previous_id, resume, cols, rows)
+    })
+    .await
+}
+
+/// Whether a conversation can go on in a worktree where no session runs.
+#[tauri::command]
+async fn conversation_offer(
+    app: tauri::AppHandle,
+    worktree_id: String,
+) -> Result<conversation::Offer, Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
+        app.state::<Office>().terminal()?.offer(&workspace, &tree)
     })
     .await
 }
@@ -505,6 +521,7 @@ fn main() {
             editor_save,
             terminal_attach,
             terminal_start,
+            conversation_offer,
             terminal_read,
             terminal_activity,
             terminal_write,
