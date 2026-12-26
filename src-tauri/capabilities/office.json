@@ -3,6 +3,7 @@
   "description": "Register local Git projects, edit worktree files, and control local Codex PTYs",
   "windows": ["office"],
   "permissions": [
+    "allow-display-preferences",
     "allow-office-snapshot",
     "allow-project-register",
     "allow-project-unregister",

@@ -15,6 +15,8 @@
         <span id="connection" role="status"></span>
         <button id="register" type="button" data-t="register"></button>
         <button id="projects" type="button" data-t="projects" hidden></button>
+        <button id="large-text" class="icon-button" type="button" data-t-label="largeText" data-t-title="largeText"
+          aria-pressed="false"><span aria-hidden="true"></span><span aria-hidden="true"></span></button>
         <button id="refresh" class="icon-button" type="button" data-t-label="refreshWorkspace" data-t-title="refresh">↻</button>
       </div>
     </header>
@@ -28,6 +30,8 @@
           <label class="room-picker"><span data-t="worktree"></span>
             <select id="room-select" data-t-label="goToWorktree" disabled></select>
           </label>
+          <button id="search-worktrees" class="icon-button" type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+F"
+            data-t-label="searchWorktrees" data-t-title="searchShortcut" disabled><span aria-hidden="true"></span></button>
           <button id="add-desk" type="button" data-t="addSpot" disabled></button>
         </div>
       </div>
@@ -78,10 +82,12 @@
         </section>
         <div id="robot-bubble" class="robot-bubble" tabindex="-1" role="group" aria-labelledby="robot-title" hidden>
           <div class="robot-card">
-            <h3 id="robot-title"></h3>
-            <p id="robot-place" class="robot-place"></p>
-            <p class="robot-status"><i id="robot-dot" class="status-dot" aria-hidden="true"></i><span id="robot-status"></span></p>
-            <p id="robot-task" class="robot-task" hidden><span id="robot-task-label"></span><span id="robot-task-text"></span></p>
+            <div id="robot-details">
+              <h3 id="robot-title"></h3>
+              <p id="robot-place" class="robot-place"></p>
+              <p class="robot-status"><i id="robot-dot" class="status-dot" aria-hidden="true"></i><span id="robot-status"></span></p>
+              <p id="robot-task" class="robot-task" hidden><span id="robot-task-label"></span><span id="robot-task-text"></span></p>
+            </div>
             <div class="robot-actions">
               <button id="robot-open" type="button" aria-controls="terminal-panel"><span data-t="openSession"></span> <span aria-hidden="true">↗</span></button>
               <button id="robot-lower" type="button" hidden></button>
@@ -124,6 +130,16 @@
       </div>
       <div id="terminal-output" role="group" data-t-label="worktreeTerminal"></div>
     </aside>
+    <dialog id="search-dialog" aria-labelledby="search-title">
+      <div class="search-heading">
+        <h2 id="search-title" data-t="searchWorktrees"></h2>
+        <button id="search-close" class="icon-button" type="button" data-t-label="searchClose" data-t-title="searchClose">×</button>
+      </div>
+      <input id="search-query" type="text" role="combobox" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list"
+        data-t-label="searchQuery" data-t-placeholder="searchQuery" autocomplete="off" spellcheck="false" autofocus />
+      <p id="search-status" role="status"></p>
+      <ul id="search-results" role="listbox" aria-labelledby="search-title" hidden></ul>
+    </dialog>
     <dialog id="create-dialog" aria-labelledby="create-title">
       <form id="create-form">
         <h2 id="create-title" data-t="addSpot"></h2>

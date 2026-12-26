@@ -27,9 +27,11 @@ S1-05·06·07은 팀 없이 Claude 한 명이 했다. S1-01의 뒷부분과 S1-0
 | M-08 접근성 트리 누락 | 완료 | 팀장 · Opus 5.6, 검증 팀원 · Opus | `modal.ts`, `quit.ts`, `projects.ts`, `editor.ts`, `main.ts`, `tests/e2e/access.mjs`, `scripts/qa/dialog_tree.py` | M-08 | 아래 "완료 근거: 접근성 트리 누락" | 1 | 실제 VoiceOver 확인 | 이 줄을 담은 커밋 |
 | M-09 | 완료 | 팀장 · Opus 5.6, 검증 팀원 · Opus | `text.ts`, `language.ts`, `index.html`, `src/*.ts`, `style.css`, `fault.rs`, `menu.rs`, `src-tauri/src/*.rs`, `Info.plist`, `tests/text.test.mjs`, `tests/e2e/language.mjs`, README 두 개 | M-03, M-06, M-07 | 아래 "완료 근거: M-09" | 1 | 영어 사용자가 문장을 읽어 보기, 실제 VoiceOver 확인 | 이 줄을 담은 커밋 |
 | M-18 | 완료 | 팀장 · Opus 5.6, 검증 팀원 · Opus | `single.rs`, `main.rs`, `quit_native.py`, `background-window.patch` | 없음 | 아래 "완료 근거: M-18" | 2 (첫 검증에서 결함 1건) | 없음 | `61e6c39` |
-| M-29 | 완료(R2), R1 미확인 | 팀장 · Opus 5.6, 검증 팀원 · Opus | `office.ts`, `activity.ts`, `main.ts`, `perf.ts`, `tests/e2e/hidden.mjs`, `many.mjs`, `scripts/qa/forest_native.py`, `forest_native.sh`, `forest-window.patch`, `other_window.swift` | M-02, M-04 | 아래 "완료 근거: M-29", [측정 기록](mossband-performance-baseline.md) | 2 (측정 스크립트를 고쳐 전환을 다시 쟀다) | R1에서 다시 재기. 최소화에서 돌아오는 시간을 어디부터 셀지 소유자가 정하기 | 이 줄을 담은 커밋 |
+| M-29 | 완료(R2), R1 미확인 | 팀장 · Opus 5.6, 검증 팀원 · Opus | `office.ts`, `activity.ts`, `main.ts`, `perf.ts`, `tests/e2e/hidden.mjs`, `many.mjs`, `scripts/qa/forest_native.py`, `forest_native.sh`, `forest-window.patch`, `other_window.swift` | M-02, M-04 | 창이 보인 뒤 L100 최소화 복귀 p95 35ms로 R2 목표 안. 아래 "완료 근거: M-29", [측정 기록](mossband-performance-baseline.md) | 2 (측정 스크립트를 고쳐 전환을 다시 쟀다) | R1에서 다시 재기 | 이 줄을 담은 커밋 |
 | M-18 멈춘 앱 안내 | 완료 | 팀장 · Opus 5.6, 검증 팀원 · Opus | `stuck.rs`, `main.rs`, `menu.rs`, `text.ts`, `quit_native.py` | M-18 | 아래 "완료 근거: 멈춘 앱 안내" | 1 | 없음 | `5a1dc93` |
 | M-16 | 완료(가짜 모델), 실제 계정 미확인 | Claude Opus 팀 → Codex 구현·통합, Codex 회귀 시험 작성과 독립 코드 검토 | `conversation.rs`, `activity.rs`, `terminal.rs`, `attention.rs`, `workspace.rs`, `terminal.ts`, `text.ts`, `index.html`, `tests/e2e/resume.mjs`, `scripts/qa/resume_native.py`, `model_requests.py`, README 두 개 | M-05 | 아래 "완료 근거: M-16", [조사](mossband-codex-resume.md) | 2 (인계 뒤 경로 교체·곁 대화 수정) | 실제 계정에서 재개 사용량 재기 | 이 줄을 담은 커밋 |
+| M-21 | 완료(로컬), 사람 시험 미확인 | Codex | `search.ts`, `main.ts`, `style.css`, `text.ts`, `tests/e2e/search.mjs` | M-08 | 아래 "완료 근거: M-21" | 1 | 사람이 주민을 찾는 시간, VoiceOver 확인 | `b823d4b` |
+| M-22 | 완료(모의 화면 설정), 실제 macOS 전환 미확인 | Codex | `display.ts`, `display.css`, `display.rs`, `terminal.ts`, `tests/e2e/display.mjs` | M-08 | 아래 "완료 근거: M-22" | 1 | 실제 macOS 설정 전환, VoiceOver 확인 | `db77d5f` |
 | 그 밖의 스프린트 1 | 준비 | | | D13 | | 0 | 인계서 5절 | |
 
 ## 설계: M-04 PTY 읽기와 대기 감지를 화면에서 분리
@@ -69,6 +71,18 @@ S1-05·06·07은 팀 없이 Claude 한 명이 했다. S1-01의 뒷부분과 S1-0
 - 한계: hook을 신뢰하지 않은 세션과 Mossband에서 본 적 없는 대화는 따로 찾아 이어갈 수 없다. 이미 기억한 대화보다 옛 대화를 직접 열거나 요청 없이 `/fork`를 두 번 하면 **새로 시작**만 보일 수 있다. 옮긴 워크트리에서 재개한 직후 `/compact`로 시작하는 경우는 실행 시험을 하지 않았다. hook을 없애기로 정하면 id를 얻을 다른 방법이 필요하다.
 - 미확인: 실제 계정의 재개 사용량, 자동 압축된 긴 대화, 다른 Codex 버전, 실제 앱의 영어 화면과 VoiceOver. 브라우저 시험에서 한국어와 영어의 재개 화면을 확인했다.
 
+## 완료 근거: M-21 주민·워크트리 찾기
+
+- 숲에서 이름, 브랜치, 프로젝트로 워크트리를 찾는다. 검색 결과를 고르면 아직 그 워크트리가 있는지 다시 확인하고 해당 주민을 보여 준다.
+- 주민 24명에서 키 입력 24회로 잰 결과 표시 지연은 p50 25.6ms였다. 사람이 주민을 찾는 시간과 실제 VoiceOver는 미확인이다.
+- `b823d4b`에서 Node 52개, Rust 60개, 화면 시나리오 115개를 통과했다. 검색 변이 8개를 모두 시험이 잡아냈다.
+
+## 완료 근거: M-22 대비 설정과 글자 크게
+
+- macOS의 대비·투명도 설정을 반영하고, **글자 크게**로 앱 글자를 125%로 키운다.
+- `db77d5f`에서 Node 52개, Rust 60개, 화면 시나리오 120개를 통과했다. 화면 설정 변이 8개를 모두 시험이 잡아냈다.
+- 합친 화면에서는 재개와 새로 시작 버튼 및 사용량 안내도 125% 글자 크기와 대비 증가에서 확인했다. 720×560, 840×600, 1280×840, 1728×1117 모두 한국어와 영어로 통과했다. 구현에 참여하지 않은 Codex 검토자가 재개·검색·화면 설정 연결을 검토했다. 실제 macOS 설정 전환과 VoiceOver는 미확인이다.
+
 ## 완료 근거: 멈춘 앱 안내
 
 - 앞선 확인: M-29 뒤 돌리지 않았던 실제 앱 종료 시나리오 10개를 `2116083`으로 만든 앱에서 돌려 모두 통과했다.
@@ -83,7 +97,7 @@ S1-05·06·07은 팀 없이 Claude 한 명이 했다. S1-01의 뒷부분과 S1-0
 - 조건: 이 기기는 R2다. **R1 판정은 미확인.** 주민 상태만 합성했고 전환마다 50회, Unity 등 다른 앱의 부하가 섞였다. 값과 조건은 [측정 기록](mossband-performance-baseline.md)의 M-29.
 - 고치기 전: L100·L200 모두 앞에서 보기와 고르기는 목표 안이었다(간격 p95 35ms, 50ms). 그러나 가림과 Space에서는 돌아올 때 보인다는 알림 전에 한 장을 그렸고, 가림·최소화·Space에서 돌아온 첫 장면에 끝난 대기의 손이 300회 중 299회 남아 있어 실패였다.
 - 고친 뒤: 옛 손 500회 중 0회, 가려진 동안 그리기 400회에서 0회, 간격 p95 34ms(L100)와 35ms(L200), 고르기 p95 33ms. 몰아서 걷기 0.
-- 목표 판정(R2): L200은 모두 목표 안이다. L100은 한 칸만 해석이 필요하다. **최소화에서 돌아오기는 창을 부른 때부터 p95 695ms로 500ms를 넘는다.** 그중 p95 670ms는 macOS가 창을 펴고 보인다고 알리기까지다. 알림부터는 35ms다. 나머지 전환은 부른 때부터 재도 304ms 이하다.
+- 목표 판정(R2): L100과 L200 모두 목표 안이다. 최소화 복귀는 2026-12-26 소유자가 정한 대로 macOS가 창이 보인다고 알린 때부터 잰다. L100 최소화 복귀는 그 기준으로 p95 35ms, 창을 부른 때부터는 p95 695ms, macOS가 창을 펴고 보인다고 알리기까지는 p95 670ms다. 나머지 전환은 부른 때부터 304ms 이하다. R1 판정은 미확인이다.
 - 고친 것: 돌아올 때 macOS의 보인다는 알림을 기다리고, 활동 답이 올 때까지 최대 300ms 새로 그리지 않는다. 30fps 기준의 여유를 1ms에서 4ms로 늘려 WebKit의 정수 시각 때문에 프레임을 건너뛰지 않는다. 그리기 호출은 원인이 아니어서 묶어 그리기는 넣지 않았다.
 - 사라지는 주민 0, 대기 누락 0: `manyEdges`가 100명 숲을 12px씩 옮기며 양쪽 가장자리의 그림을 비교하고, `manyWait`가 100명·200명 숲을 끝까지 훑어 모든 주민과 대기 10명·20명을 센다. 화면도 직접 열어 봤다.
 - L4·L12: 전후를 번갈아 2번 쟀다. 간격 p95는 34~50ms에서 34ms가 됐고 고르기는 같다. L12의 CPU는 25.2%에서 26.8%로 늘었다(장수가 4% 늘었고 다른 앱의 부하도 달랐다).

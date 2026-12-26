@@ -235,7 +235,7 @@ rust	src-tauri/src/workspace.rs	const MAX_CONFIG: u64 = 1024 * 1024;	const MAX_C
 rust	src-tauri/src/workspace.rs	            read(folder.join("reftable/tables.list"), MAX_CONFIG)?;\n		reftable의 브랜치를 놓침
 rust	src-tauri/src/workspace.rs	if seen.look > begun {	if false {	겹친 요청이 저마다 Git을 부름
 hidden	src/main.ts	void update(), 4000)	void update(), 6000)	외부 변경이 5초 넘게 늦음
-hidden	src/main.ts	  fresh = true;\n		새로고침이 평소처럼 물음
+hidden	src/main.ts	  fresh = true;\n  void update();	  void update();	새로고침이 평소처럼 물음
 hidden	src/main.ts	      fresh = false;\n		한 번 누른 뒤 늘 Git에 물음
 rust	src-tauri/src/workspace.rs	metadata.ok().map(|of| (of.ctime(), of.ctime_nsec()))	metadata.ok().map(|_| (0, 0))	바뀌었다 돌아온 브랜치의 옛 목록을 씀
 rust	src-tauri/src/workspace.rs	            folder(&self.git_dir.join("objects")),\n		깨진 저장소를 기억으로 보여 줌
@@ -329,7 +329,7 @@ language	src/style.css	  max-width: 100%;\n  padding: 4px 8px;	  flex: none;\n  
 language	src/projects.ts	      setText(this.text, this.question?.() ?? "");\n		해제를 보내는 동안 질문이 두 언어로 섞임
 language	src/style.css	  .connection { gap: 8px; }		긴 상태 문구가 위쪽 막대를 넘침
 language	src/style.css	.robot-task[data-waiting] #robot-task-text { font-weight: 650; white-space: normal; }	.robot-task[data-waiting] #robot-task-text { font-weight: 650; }	기다리는 까닭이 잘림
-language	src/style.css	min(340px, calc(100% - 16px))	min(290px, calc(100% - 16px))	영어 말풍선이 좁음
+language	src/style.css	--bubble-width: 340px;	--bubble-width: 290px;	영어 말풍선이 좁음
 language	src/main.ts	isFault(error) && error.code !== "noAnswer" ?	isFault(error) ?	새로고침하라는 말이 두 번 나옴
 rust	src-tauri/src/single.rs	FlockOperation::NonBlockingLockExclusive	FlockOperation::NonBlockingLockShared	앱이 여럿 첫 앱이 됨
 rust	src-tauri/src/single.rs	(Some(at), None) if at.elapsed() >= SETTLE => settled = Some(now),	(Some(at), None) if at.elapsed() >= SETTLE => settled = Some(before),	끝나는 앱의 답을 믿고 끝남
@@ -401,3 +401,20 @@ rust	src-tauri/src/activity.rs	Some("tui_side_chat")	Some("user")	곁 대화 신
 rust	src-tauri/src/activity.rs	const MAX_SIGNAL: usize = 320;	const MAX_SIGNAL: usize = 256;	갈라진 대화의 긴 도구 신호를 잃음
 rust	src-tauri/src/terminal.rs	if checkout.verify().is_ok() {	if checkout.path.is_absolute() {	경로를 빼앗긴 채 일한 세션의 대화를 기억함
 rust	src-tauri/src/activity.rs	            .filter(|one| Thread::parse(&one.id) == Some(thread));	            .filter(|one| !one.id.is_empty());	다른 대화 기록을 현재 대화의 시작 정보로 씀
+search	src/search.ts	return value.normalize("NFC").toLowerCase();	return value.toLowerCase();	한글 이름 정규화 없음
+search	src/search.ts	const fields = [room.name, branchName(room), room.project];	const fields = [room.name];	브랜치와 프로젝트 제외
+search	src/search.ts	this.status.textContent = message;	this.status.textContent = "";	검색 결과 수와 없음 안내 누락
+search	src/search.ts	if (event.isComposing || this.composing || event.keyCode === 229) return;	if (event.key === "") return;	한글을 조합 중에 선택
+search	src/search.ts	(event.target as Element | null)?.closest?.("#terminal-panel") || !this.canOpen()	!this.canOpen()	터미널에서 검색 열기
+search	src/search.ts	kept ?? (newQuery ? options[0] : undefined)	kept ?? options[0]	사라진 결과를 첫 줄로 바꿈
+search	src/search.ts	const target = this.find(id);	const target = this.find(id) ?? this.rooms.find(({ id }) => id === "replacement");	사라진 대상을 다른 워크트리로 바꿈
+search	src/search.ts	if (request.signal.aborted) return;	if (request.signal.aborted && !this.dialog.open) return;	다시 연 검색으로 취소한 응답이 들어옴
+display	src/display.css	:root[data-large-text] { font-size: 125%; }	:root[data-large-text] { font-size: 100%; }	앱 글자 크기 그대로
+display	src/display.ts	localStorage.setItem(sizeKey, String(large));	localStorage.removeItem(sizeKey);	글자 크기를 다음 실행에 잊음
+display	src/terminal.ts	for (const session of this.sessions.values()) session.terminal.options = appearance;	void appearance;	열린 터미널 글자 크기 그대로
+display	src/display.css	@media (prefers-contrast: more) {	@media (prefers-contrast: less) {	대비 증가 규칙 누락
+display	src/display.css	[data-reduce-transparency] { --dialog-backdrop: #26382f; }	[data-reduce-transparency] { --dialog-backdrop: #26382f80; }	투명도 줄이기에서 창 뒤가 비침
+display	src/display.ts	latest++;\n      fromMac(payload);	void payload;	macOS 투명도 변경 알림 누락
+display	src/display.ts	}).then(read, read);	});	열 때 macOS 투명도 설정을 읽지 않음
+display	src/main.ts	if (scrolls) robotDetails.tabIndex = 0;	if (scrolls) robotDetails.removeAttribute("tabindex");	긴 말풍선의 키보드 스크롤 누락
+display	src/display.css	#terminal-panel button:focus-visible	#terminal-panel .icon-button:focus-visible	재개와 새로 시작의 고대비 포커스가 어두움

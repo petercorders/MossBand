@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { terminalAppearance } from "./display";
 import "@xterm/xterm/css/xterm.css";
 import { recordOutput } from "./perf";
 import { onLanguage } from "./language";
@@ -128,6 +129,13 @@ export class WorktreeTerminal {
     Terminal.strings.tooMuchOutput = t.terminalTooMuch;
     for (const { terminal } of this.sessions.values()) terminal.textarea?.setAttribute("aria-label", t.terminalInput);
     this.render();
+  }
+
+  displayChanged() {
+    const appearance = terminalAppearance();
+    for (const session of this.sessions.values()) session.terminal.options = appearance;
+    const shown = this.visibleSession();
+    if (shown) this.fit(shown);
   }
 
   hasRoom(room: Room) {
@@ -334,13 +342,12 @@ export class WorktreeTerminal {
       cols: opened.cols,
       rows: opened.rows,
       fontFamily: "Menlo, Monaco, monospace",
-      fontSize: 13,
+      ...terminalAppearance(),
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 3000,
       disableStdin: true,
       linkHandler: { activate: () => undefined },
-      theme: { background: "#15251d", foreground: "#e8e5d7", cursor: "#f6cf92", selectionBackground: "#526f5d" },
     });
     const fit = new FitAddon();
     const host = document.createElement("div");

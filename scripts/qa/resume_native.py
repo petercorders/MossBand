@@ -152,9 +152,9 @@ exec /usr/bin/sandbox-exec -p '{profile}' {codex} "$@"
     def key(self, name):
         self.call("press-key", "--key", name)
 
-    def type(self, line):
-        state = self.wait_for("터미널 입력")
-        index = next(re.match(r"\s*(\d+)", line)[1] for line in state.splitlines() if "터미널 입력" in line)
+    def type(self, line, label="터미널 입력"):
+        state = self.wait_for(label)
+        index = next(re.match(r"\s*(\d+)", row)[1] for row in state.splitlines() if label in row)
         self.call("type-text", "--element-index", index, "--text", line)
         time.sleep(.5)
         self.key("Return")
@@ -187,7 +187,11 @@ exec /usr/bin/sandbox-exec -p '{profile}' {codex} "$@"
 
     def go_on(self, tree, mark, *, thread=None):
         """Resumes in a worktree and counts whose conversation came."""
-        assert self.panel(tree) == [RESUME, NEW], tree
+        self.panel(tree)
+        self.resume(mark, thread=thread)
+
+    def resume(self, mark, *, thread=None):
+        assert self.choices() == [RESUME, NEW], mark
         self.click("button", RESUME)
         self.ready()
         tally["resumed"] += 1
@@ -196,7 +200,7 @@ exec /usr/bin/sandbox-exec -p '{profile}' {codex} "$@"
             assert opened == ["resume", thread], opened
         marks = self.request("next")
         tally["foreign"] += marks != [mark]
-        assert marks == [mark], (tree, mark, marks)
+        assert marks == [mark], (mark, marks)
 
     def again(self):
         """The app ends with its sessions and is opened again."""
@@ -564,9 +568,29 @@ def spoiled2():
         lab.close()
 
 
+def search_and_resume():
+    """Search finds the worktree and its previous conversation with larger text on."""
+    lab = Lab("search-and-resume", ["fern"])
+    try:
+        lab.begin("fern", "MARK-FERN")
+        lab.leave()
+        thread = lab.record("MARK-FERN").stem[-36:]
+        lab.again()
+        lab.click("button", "글자 크게")
+        lab.click("button", "주민·워크트리 찾기")
+        lab.wait_for("검색 닫기")
+        lab.type("fern", label="이름, 브랜치, 프로젝트")
+        lab.wait_for("창에서 보기", gone=("검색 닫기",))
+        lab.click("button", "창에서 보기")
+        lab.wait_for(f"text {os.path.realpath(lab.root / 'fern')}")
+        lab.resume("MARK-FERN", thread=thread)
+    finally:
+        lab.close()
+
+
 failed = 0
 every = {one.__name__: one for one in (own, moved, fails, alike, refused, new, fork, elsewhere, recreated, taken,
-                                    swapped, side, spoiled2)}
+                                    swapped, side, spoiled2, search_and_resume)}
 for part in [every[name] for name in sys.argv[3:]] or every.values():
     begun = time.time()
     try:
