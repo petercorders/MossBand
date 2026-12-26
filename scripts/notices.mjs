@@ -209,17 +209,23 @@ function generate() {
   return { entries, texts };
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const mode = process.argv[2];
+function main(mode) {
+  const inputs = noticeInputs();
+  const checked = mode === undefined ? null : json(index);
+  const fresh = checked !== null && JSON.stringify(checked.inputs) === JSON.stringify(inputs);
   if (mode === "--check-inputs") {
-    if (JSON.stringify(json(index).inputs) !== JSON.stringify(noticeInputs())) {
+    if (!fresh) {
       throw new Error("Notices are out of date. Run node scripts/notices.mjs");
     }
   } else if (mode === "--check" || mode === "--prepare" || mode === undefined) {
+    if (mode === "--prepare" && fresh && fs.existsSync(path.join(root, output)) &&
+        digest(read(output)) === checked.outputSha256) return;
+
     // Keep complete upstream texts in the build output, including upstream attribution, with
     // repeated texts stored once. The tracked index pins each exact document by its digest.
     const notices = generate();
-    const updated = JSON.stringify({ inputs: noticeInputs(), entries: notices.entries }, null, 2) + "\n";
+    const payload = JSON.stringify(notices) + "\n";
+    const updated = JSON.stringify({ inputs, outputSha256: digest(payload), entries: notices.entries }, null, 2) + "\n";
     if (mode === undefined) {
       fs.writeFileSync(path.join(root, index), updated);
       for (const { kind, name, version, license, missing } of notices.entries) {
@@ -228,8 +234,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     } else if (read(index).toString("utf8") !== updated) {
       throw new Error("Notices have changed. Run node scripts/notices.mjs");
     }
-    if (mode !== "--check") fs.writeFileSync(path.join(root, output), JSON.stringify(notices) + "\n");
+    if (mode !== "--check") fs.writeFileSync(path.join(root, output), payload);
   } else {
     throw new Error("Usage: node scripts/notices.mjs [--check | --check-inputs | --prepare]");
   }
 }
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) main(process.argv[2]);

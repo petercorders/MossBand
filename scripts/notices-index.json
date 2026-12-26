@@ -5,7 +5,7 @@
     "scripts/notice-sources/alloc-stdlib-0.3.0-LICENSE": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
     "scripts/notice-sources/index.json": "9daaf6d571f99815c35f047917ef71d3e538bb06a400796ede4c37d708ef4f0b",
     "scripts/notice-sources/objc2-LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
-    "scripts/notices.mjs": "0086b5951b7bba20447090624fde20a85e8abb2c624185bd3ae3f3dcfa550920",
+    "scripts/notices.mjs": "b8985fc3eb27f2358066780051049b276ff83e7de090ab54514564e77a2403cf",
     "src-tauri/Cargo.lock": "2b0d5bd8ae9b3418dcf68eb568b049d067a9421de4c8226b7b2fb107505a5580",
     "src-tauri/Cargo.toml": "fc3100b17b71dc9c2e1e66abec9308114b1c3aa48857d12941df0b2ecfd5f983",
     "src-tauri/icons/icon.icns": "24a5ac365ff37d43931cf9956adb04e7a765abd0af9e2b1375f5c6438fa36e2c",
@@ -13,6 +13,7 @@
     "src-tauri/tauri.conf.json": "52bbd0af6733df866776618174cd2c86463c27d20c1aea6b4b2fed937a156da7",
     "vite.config.ts": "603b6bc7d19924388e1eb57d835f10c6a3e8ec054b2d4a80c2ce55198b19dc93"
   },
+  "outputSha256": "fb951bcea88a60d9389ffb02658998928c1b8a11b8d17ff8571ea8689b824bf0",
   "entries": [
     {
       "kind": "cargo",
