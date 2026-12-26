@@ -33,6 +33,8 @@ export interface Room {
   // Null when no branch is checked out.
   branch: string | null;
   path: string;
+  // It holds the repository, so it cannot be removed.
+  main?: boolean;
   state: SessionState;
   sessionId: number | null;
 }

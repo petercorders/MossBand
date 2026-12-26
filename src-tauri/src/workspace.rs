@@ -1,7 +1,10 @@
+mod removal;
+
 use crate::{
     fault::{Code, Fault},
     record_file::{self, Record},
 };
+pub use removal::{counted, Removal};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(target_os = "macos")]
@@ -202,6 +205,7 @@ impl Project {
                 let mut head = None;
                 let mut available = true;
                 let mut bare = false;
+                let mut locked = None;
                 for field in fields {
                     if let Some(name) = field.strip_prefix("branch refs/heads/") {
                         branch = Some(name.into());
@@ -211,6 +215,8 @@ impl Project {
                         bare = true;
                     } else if field == "prunable" || field.starts_with("prunable ") {
                         available = false;
+                    } else if let Some(reason) = field.strip_prefix("locked") {
+                        locked = Some(reason.trim_start().into());
                     }
                 }
                 // Git reports the separate metadata directory as the primary checkout.
@@ -225,6 +231,7 @@ impl Project {
                     branch,
                     head,
                     available,
+                    locked,
                     primary_unlocated: separate && self.separate_primary.is_none(),
                 })
             })
@@ -273,6 +280,8 @@ struct Listed {
     branch: Option<String>,
     head: Option<String>,
     available: bool,
+    /// Why, as far as whoever locked it said.
+    locked: Option<String>,
     primary_unlocated: bool,
 }
 
@@ -391,6 +400,20 @@ impl Worktree {
         Identity::of(metadata) == self.project.identity
     }
 
+    /// Whether it is the checkout that holds the repository. Git never removes that one.
+    fn is_main(&self) -> bool {
+        self.admin == self.project.git_dir
+    }
+
+    fn is_listed_as(&self, entry: &Listed) -> bool {
+        entry.available
+            && (entry.path == self.path
+                || entry
+                    .path
+                    .canonicalize()
+                    .is_ok_and(|path| path == self.path))
+    }
+
     pub fn verify(&self) -> Result<(), Fault> {
         self.project.verify()?;
         if !directory(&self.path).is_ok_and(|(path, id)| path == self.path && id == self.identity)
@@ -413,6 +436,7 @@ impl Worktree {
             project: self.project.name.clone(),
             branch: self.branch.clone(),
             path: self.path.clone(),
+            main: self.is_main(),
             state: crate::terminal::Status::Idle,
             session_id: None,
         }
@@ -429,6 +453,8 @@ pub struct Room {
     /// Absent when no branch is checked out.
     pub branch: Option<String>,
     pub path: PathBuf,
+    /// It holds the repository, so it cannot be removed.
+    pub main: bool,
     pub state: crate::terminal::Status,
     pub session_id: Option<u32>,
 }
@@ -787,6 +813,16 @@ impl Workspace {
             .insert(tree.id.clone(), tree);
     }
 
+    /// Its folder is gone for good, so no PTY will ask about it again.
+    #[cfg(target_os = "macos")]
+    pub fn forget_session(&self, tree: &Worktree) {
+        self.known
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, one| !one.same_checkout(tree));
+    }
+
     /// Verify a PTY's worktree without waiting for another Git process or reusing a stale path.
     #[cfg(target_os = "macos")]
     pub fn confirmed_rooms(&self, wanted: &HashSet<&str>) -> Result<HashSet<String>, Fault> {
@@ -835,14 +871,7 @@ impl Workspace {
             .project
             .worktrees()?
             .into_iter()
-            .find(|entry| {
-                entry.available
-                    && (entry.path == tree.path
-                        || entry
-                            .path
-                            .canonicalize()
-                            .is_ok_and(|path| path == tree.path))
-            })
+            .find(|entry| tree.is_listed_as(entry))
             .ok_or(CHANGED)?;
         tree.verify()?;
         let commit = listed
@@ -1278,6 +1307,8 @@ pub mod tests {
             const { std::cell::RefCell::new(None) };
         static BEFORE_CHECKOUT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::RefCell::new(None) };
+        pub static BEFORE_REMOVAL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
     }
 
     pub fn git_ran(args: &[&str]) {
@@ -1287,6 +1318,11 @@ pub mod tests {
         }
         if args.windows(2).any(|pair| pair == ["worktree", "add"]) {
             if let Some(change) = BEFORE_CHECKOUT.take() {
+                change();
+            }
+        }
+        if args.windows(2).any(|pair| pair == ["worktree", "remove"]) {
+            if let Some(change) = BEFORE_REMOVAL.take() {
                 change();
             }
         }

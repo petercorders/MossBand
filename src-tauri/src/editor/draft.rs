@@ -546,6 +546,23 @@ impl Drafts {
         Ok(offers)
     }
 
+    /// The files of a checkout that have a draft. One that cannot be read could be of any checkout.
+    pub fn of_checkout(&self, data: &Path, checkout: &str) -> Result<Vec<String>, Fault> {
+        let _state = self.state()?;
+        let mut paths = Vec::new();
+        if let Some(store) = Store::open(data, false, None)? {
+            for id in store.ids()? {
+                let target = store.read(&id)?.map(|draft| draft.record.target);
+                paths.extend(
+                    target
+                        .filter(|target| target.checkout == checkout)
+                        .map(|target| target.path),
+                );
+            }
+        }
+        Ok(paths)
+    }
+
     pub fn load(&self, data: &Path, id: &str, revision: &str) -> Result<Record, Fault> {
         let _state = self.state()?;
         let store = Store::open(data, false, None)?.ok_or(Code::DraftChanged)?;

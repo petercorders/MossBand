@@ -247,7 +247,7 @@ rust	src-tauri/src/workspace.rs	const MAX_CONFIG: u64 = 1024 * 1024;	const MAX_C
 rust	src-tauri/src/workspace.rs	            read(folder.join("reftable/tables.list"), MAX_CONFIG)?;\n		reftable의 브랜치를 놓침
 rust	src-tauri/src/workspace.rs	if seen.look > begun {	if false {	겹친 요청이 저마다 Git을 부름
 hidden	src/main.ts	void update(), 4000)	void update(), 6000)	외부 변경이 5초 넘게 늦음
-hidden	src/main.ts	  fresh = true;\n  void update();	  void update();	새로고침이 평소처럼 물음
+hidden	src/main.ts	  eventMessage = undefined;\n  fresh = true;\n  void update();	  eventMessage = undefined;\n  void update();	새로고침이 평소처럼 물음
 hidden	src/main.ts	      fresh = false;\n		한 번 누른 뒤 늘 Git에 물음
 rust	src-tauri/src/workspace.rs	metadata.ok().map(|of| (of.ctime(), of.ctime_nsec()))	metadata.ok().map(|_| (0, 0))	바뀌었다 돌아온 브랜치의 옛 목록을 씀
 rust	src-tauri/src/workspace.rs	            folder(&self.git_dir.join("objects")),\n		깨진 저장소를 기억으로 보여 줌
@@ -565,3 +565,54 @@ restore	src/restore.ts	    this.dialog.focus();\n		되돌리는 동안 Esc가 �
 restore	src/restore.ts	    this.stay.focus();\n  }\n\n  private render	    this.agree.focus();\n  }\n\n  private render	Enter를 두 번 누르면 되돌림
 restore	src/restore.ts	    this.skipped.hidden = !skipped;	    this.skipped.hidden = true;	건너뛴 백업을 알리지 않음
 restore	src/style.css	#restore-dialog { width: min(560px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); }	#restore-dialog { width: min(560px, calc(100vw - 48px)); max-height: none; }	긴 백업 목록이 단추를 창 밖으로 밀어냄
+removal	src-tauri/src/workspace/removal.rs	if tree.is_main() {	if false {	기본 작업 폴더도 제거할 수 있다고 함
+removal	src-tauri/src/workspace/removal.rs	note(Ok(entry.locked.as_ref().map(|reason| {	note(Ok(None::<&String>.map(|reason| {	잠금을 보지 않음
+removal	src-tauri/src/workspace/removal.rs	note(tree.under_way());		진행 중인 Git 작업을 보지 않음
+removal	src-tauri/src/workspace/removal.rs	note(self.nested(tree, &listed));		안에 있는 워크트리를 보지 않음
+removal	src-tauri/src/workspace/removal.rs	.chain(known)	.chain(known.take(0))	안에 있는 등록한 저장소를 보지 않음
+removal	src-tauri/src/workspace/removal.rs	note(tree.submodules());		서브모듈을 보지 않음
+removal	src-tauri/src/workspace/removal.rs	note(tree.only_here(entry.branch.is_none()));		푸시하지 않은 커밋을 보지 않음
+removal	src-tauri/src/workspace/removal.rs	if detached {	if false {	브랜치에 없는 커밋을 따로 보지 않음
+removal	src-tauri/src/workspace/removal.rs	note(tree.hidden());		Git에 숨긴 변경을 보지 않음
+removal	src-tauri/src/workspace/removal.rs	 || tag[0] == b'S')	)	skip-worktree 파일을 보지 않음
+removal	src-tauri/src/workspace/removal.rs	note(Ok(counted(Code::WorktreeEdited, &files.edited)));		커밋하지 않은 변경을 보지 않음
+removal	src-tauri/src/workspace/removal.rs	note(Ok(counted(Code::WorktreeUntracked, &files.untracked)));		추적하지 않는 파일을 보지 않음
+removal	src-tauri/src/workspace/removal.rs	Err(error) => removal\n                .blocks\n                .push(Fault::because(Code::WorktreeUnchecked, error)),	Err(_) => {}	확인하지 못한 것을 넘어감
+removal	src-tauri/src/workspace/removal.rs	files.ignored.push(name);	drop(name);	무시된 파일을 알리지 않음
+removal	src-tauri/src/workspace/removal.rs	stamp.update(format!("{seen:?}"));	let _ = seen;	무시된 파일이 바뀐 것을 모름
+removal	src-tauri/src/workspace/removal.rs	if now.stamp != expected {	if false {	확인한 뒤 바뀐 상태로 제거함
+removal	src-tauri/src/workspace/removal.rs	if let Some(reason) = now.blocks.into_iter().next() {	if let Some(reason) = now.blocks.into_iter().next().filter(|_| false) {	제거 직전에 막는 이유를 보지 않음
+removal	src-tauri/src/workspace/removal.rs	&["worktree", "remove", "--", path],	&["worktree", "remove", "--force", "--", path],	강제로 제거함
+removal	src-tauri/src/workspace/removal.rs	"status.showUntrackedFiles=all",	"mossband.none=all",	Git의 마지막 검사가 설정을 따름
+removal	src-tauri/src/workspace/removal.rs	Some((true, false)) => Code::WorktreeFolderLeft,	Some((true, false)) => return Ok(()),	폴더가 남아도 성공이라고 함
+removal	src-tauri/src/workspace/removal.rs	Some((false, true)) => Code::WorktreeRecordLeft,	Some((false, true)) => return Ok(()),	Git 기록이 남아도 성공이라고 함
+removal	src-tauri/src/workspace/removal.rs	_ if self.is_whole(before, error.as_ref()) => {	_ if error.is_some() => {	일부가 지워져도 그대로라고 함
+removal	src-tauri/src/terminal.rs	if self.removing(&tree) {	if false {	제거하는 동안 세션이 시작됨
+removal	src-tauri/src/terminal.rs	if live || self.starting(|one| tree.same_checkout(one)) != 0 {	if self.starting(|one| tree.same_checkout(one)) != 0 {	실행 중인 세션을 보지 않음
+removal	src-tauri/src/terminal.rs	if live || self.starting(|one| tree.same_checkout(one)) != 0 {	if live {	시작하는 중인 세션을 보지 않음
+removal	src-tauri/src/terminal.rs	        let live = self.sessions.values_mut().any(|session| {\n            tree.same_checkout(&session.tree) && !matches!(session.opened().state, Status::Exited)	        let live = self.sessions.values_mut().any(|session| {\n            tree.same_checkout(&session.tree) && matches!(session.opened().state, Status::Running)	상태를 모르는 세션을 끝난 것으로 봄
+removal	src-tauri/src/terminal.rs	if self.hooks_finishing(tree) {\n            return Some(	if false {\n            return Some(	마지막 hook을 기다리지 않음
+removal	src-tauri/src/terminal.rs	if let Some(reason) = self.keeps(tree) {	if let Some(reason) = self.keeps(tree).filter(|_| false) {	제거 직전에 세션을 보지 않음
+removal	src-tauri/src/main.rs	let _no_session = self.terminal()?.begin_removal(&tree)?;	let _ = self.terminal()?.begin_removal(&tree)?;	제거하는 동안 예약을 쥐고 있지 않음
+removal	src-tauri/src/main.rs	found.push(Code::WorktreeUnsaved.into());		저장하지 않은 내용을 보지 않음
+removal	src-tauri/src/main.rs	Ok(paths) => found.extend(workspace::counted(Code::WorktreeDrafts, &paths)),	Ok(_) => {}	남은 초안을 보지 않음
+removal	src-tauri/src/main.rs	Err(error) => found.push(Fault::because(Code::WorktreeUnchecked, error)),	Err(_) => {}	읽지 못한 초안을 넘어감
+removal	src-tauri/src/editor/draft.rs	.filter(|target| target.checkout == checkout)	.filter(|_| !checkout.is_empty())	다른 워크트리의 초안 때문에 막음
+removal	src-tauri/src/main.rs	if let Some(reason) = self.edits(workspace, &tree).into_iter().next() {	if let Some(reason) = self.edits(workspace, &tree).into_iter().next().filter(|_| false) {	제거 직전에 편집기를 보지 않음
+removal	src-tauri/src/terminal.rs	        for id in ids {\n            self.remove(&id);\n        }\n        self.conversations.clone()	        drop(ids);\n        self.conversations.clone()	제거한 워크트리의 끝난 세션이 남음
+removal	src-tauri/src/conversation.rs	        *shared.sessions.entry(key.to_owned()).or_default() += 1;\n        shared.pending.remove(key);	        shared.pending.remove(key);	늦은 hook이 잊은 대화를 되살림
+removal	src-tauri/src/conversation.rs	        shared.marks.remove(key);\n        clear_mark(data, key)?;\n        let path	        shared.marks.remove(key);\n        let path	제거한 워크트리의 진행 표시가 남음
+removal	src-tauri/src/main.rs	                    .map_err(Fault::from)\n            })\n            .is_ok())	                    .map_err(Fault::from)\n            })\n            .is_ok() || true)	대화 기록을 못 지운 것을 숨김
+remove	src/remove.ts	 || (ignored.length > 0 && !this.consent.checked)		무시된 파일의 확인을 따로 받지 않음
+remove	src/remove.ts	    this.consent.checked = false;\n		새 목록에 옛 확인이 남음
+remove	src/remove.ts	      if (look !== this.looks) return;\n      this.shown = found;	      this.shown = found;	다른 워크트리의 늦은 답을 보임
+remove	src/remove.ts	const free = !!shown && !blocks.length;	const free = !!shown;	막는 이유가 있어도 제거 단추가 켜짐
+remove	src/remove.ts	if (this.sending && event.key === "Escape") event.preventDefault();		제거하는 중에 Escape로 닫힘
+remove	src/remove.ts	if (gone && this.failure) this.report(this.failure);		도중에 멈춘 결과가 창과 함께 사라짐
+remove	src/remove.ts	const looked = this.look();	const looked = undefined;	실패한 뒤 지금 상태를 다시 보지 않음
+remove	src/main.ts	  focusForest(room.id);\n		제거한 뒤 초점이 다음 자리로 가지 않음
+remove	src/main.ts	  reservations = reservations.filter(({ id }) => id !== room.id);\n		제거한 워크트리의 자리가 남음
+remove	src/terminal.ts	 || !!selection.room.main		기본 작업 폴더에도 제거 단추가 있음
+remove	src/terminal.ts	    const session = this.sessions.get(id);\n    if (session) this.release(session);\n  }\n\n  close()	  }\n\n  close()	제거한 워크트리의 끝난 출력이 남음
+remove	src/remove.ts	      if (this.looking && this.failure) this.report(this.failure);\n		다시 보는 동안 닫으면 멈춘 결과가 사라짐
+remove	src/main.ts	  fresh = true;\n  void update();\n}, (text) => {	  void update();\n}, (text) => {	제거한 뒤 Git에 다시 묻지 않음

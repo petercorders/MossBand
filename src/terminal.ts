@@ -72,6 +72,7 @@ export class WorktreeTerminal {
   private readonly closeButton = byId<HTMLButtonElement>("terminal-close");
   private readonly filesButton = byId<HTMLButtonElement>("terminal-files");
   private readonly createButton = byId<HTMLButtonElement>("terminal-create");
+  private readonly removeButton = byId<HTMLButtonElement>("terminal-remove");
   private readonly startButton = byId<HTMLButtonElement>("terminal-start");
   private readonly resumeButton = byId<HTMLButtonElement>("terminal-resume");
   private readonly checkButton = byId<HTMLButtonElement>("terminal-check");
@@ -89,6 +90,7 @@ export class WorktreeTerminal {
     private readonly restoreFocus: (desk: Desk) => void,
     openFiles: (room: Room, isCurrent: () => boolean) => Promise<void>,
     openCreate: (room: Room) => void,
+    openRemove: (room: Room) => void,
     private readonly changed: (fresh?: boolean) => void,
   ) {
     this.closeButton.addEventListener("click", () => this.close());
@@ -123,6 +125,12 @@ export class WorktreeTerminal {
     });
     this.createButton.addEventListener("click", () => {
       if (this.selection?.verified) openCreate(this.selection.room);
+    });
+    this.removeButton.addEventListener("click", () => {
+      if (!this.selection?.verified) return;
+      // Where the focus returns to. WebKit does not focus a button that is clicked.
+      this.removeButton.focus();
+      openRemove(this.selection.room);
     });
     new ResizeObserver(() => {
       const session = this.visibleSession();
@@ -252,6 +260,13 @@ export class WorktreeTerminal {
     }
   }
 
+  forgetWorktree(id: string) {
+    if (this.selection?.room.id === id) this.close();
+    this.worktrees.delete(id);
+    const session = this.sessions.get(id);
+    if (session) this.release(session);
+  }
+
   close() {
     const selection = this.selection;
     if (!selection) return;
@@ -278,6 +293,7 @@ export class WorktreeTerminal {
     const session = this.visibleSession();
     const busy = selection.checking || (selection.verified && this.starts.has(selection.room.id));
     this.filesButton.hidden = this.createButton.hidden = !selection.verified;
+    this.removeButton.hidden = !selection.verified || !!selection.room.main;
     this.filesButton.ariaBusy = String(selection.openingFiles);
     this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");
     const { offer } = selection;

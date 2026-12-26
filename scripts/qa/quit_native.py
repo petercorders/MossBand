@@ -1,6 +1,6 @@
 """Checks on a real macOS build that quitting never ends a session or drops an edit unasked, that a page
 that loads again finds its session, that taking a project off the list leaves its files alone, that a
-damaged list goes back to its backup, that the list of waiting residents closes on Tab, that another language, chosen in the menu bar, changes nothing but the words, and that a second start of the
+damaged list goes back to its backup, that only a finished worktree is removed, that the list of waiting residents closes on Tab, that another language, chosen in the menu bar, changes nothing but the words, and that a second start of the
 app shows the window of the first one instead of its own.
 
   python3 scripts/qa/quit_native.py <Mossband.app built with background-window.patch> <new empty folder> [scenario ...]
@@ -619,6 +619,58 @@ def callers_close_on_tab():
     call("get-app-state", shot="callers-closed")
 
 
+def remove_worktree():
+    """A worktree with something to lose stays as it is, and a finished one goes without its branch."""
+    git = lambda folder, *args: subprocess.run(["git", "-C", str(folder), "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", *args],
+                                               check=True, capture_output=True, text=True).stdout.strip()
+    done, origin = root / "끝난 일", root / "origin.git"
+    (repo / ".gitignore").write_text(".env\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Ignore")
+    git(root, "init", "-q", "--bare", str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "worktree", "add", "-q", "-b", "finished", str(done))
+    (done / "work.txt").write_text("work\n")
+    git(done, "add", ".")
+    git(done, "commit", "-qm", "Work")
+    commit = git(done, "rev-parse", "HEAD")
+    (done / ".env").write_text("KEY=1\n")
+    (done / "memo.txt").write_text("only here\n")
+    files = lambda folder: {str(path): path.is_file() and path.read_bytes() for path in folder.rglob("*")}
+    before, main = files(done), on_disk()
+    launch()
+    click("button", "끝난 일,", "선택")
+    click("button", "창에서 보기")
+    click("button", "Codex 시작")
+    until = time.time() + 8
+    while not sessions():
+        assert time.time() < until, call("get-app-state")
+        time.sleep(.2)
+    click("button", "워크트리 제거")
+    wait_for("아래 이유로 제거하지 않습니다", "세션이 실행 중이거나", "추적하지 않는 파일이 1개", "memo.txt", "어느 원격에도 없는 커밋이 1개")
+    call("get-app-state", shot="remove-blocked")
+    assert files(done) == before and sessions()
+    click("button", "취소")
+    for pid in sessions():
+        os.kill(pid, signal.SIGKILL)
+    (done / "memo.txt").unlink()
+    git(done, "push", "-q", "origin", "finished")
+    wait_for("Codex 다시 시작")
+    click("button", "워크트리 제거")
+    # What Git ignores needs an agreement of its own.
+    wait_for("브랜치 finished", "Git이 무시하는 항목 1개", "text .env", "button (disabled) 제거", gone=("아래 이유로",))
+    click("이 항목들이 지워져도 됩니다")
+    call("get-app-state", shot="remove-question")
+    click("button 제거")
+    wait_for("끝난 일 워크트리를 제거했습니다", gone=("끝난 일,", "워크트리를 제거할까요?"))
+    call("get-app-state", shot="remove-done")
+    assert not done.exists() and git(repo, "rev-parse", "finished") == commit
+    assert "끝난 일" not in git(repo, "-c", "core.quotePath=false", "worktree", "list")
+    changed = {path for path, was in main.items() if "/.git" not in path and on_disk().get(path) != was}
+    assert not changed, changed
+
+
 def unregister():
     """Last: the project is off the list afterwards."""
     launch()
@@ -658,7 +710,7 @@ def unregister():
 failed = 0
 every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, language, second_start,
                                           starts_together, start_after_kill, start_while_quitting,
-                                          stuck_first, damaged_list, callers_close_on_tab, unregister)}
+                                          stuck_first, damaged_list, callers_close_on_tab, remove_worktree, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
         scenario()

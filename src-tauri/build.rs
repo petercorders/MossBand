@@ -14,6 +14,8 @@ fn main() {
             "projects_restore",
             "readiness",
             "worktree_create",
+            "worktree_removal",
+            "worktree_remove",
             "worktree_start",
             "editor_list",
             "editor_read",

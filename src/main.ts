@@ -23,6 +23,7 @@ import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
 import { openModal } from "./modal";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
+import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
 import { parseReservations, reserveSeats } from "./seats";
@@ -230,7 +231,7 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
     editor.showRecoveries(recovery.entries, recovery.fault);
     editor.open(room);
   }
-}, openCreate, (recheck = false) => {
+}, openCreate, (room) => removal.open(room), (recheck = false) => {
   fresh ||= recheck;
   void update();
 });
@@ -464,8 +465,7 @@ function placeBubble(): SignBox | undefined {
 }
 
 // ⌘1 leaves a session for the resident it belongs to, or the seat after it when they are gone.
-function focusForest() {
-  const target = terminal.roomId ?? locationId;
+function focusForest(target = terminal.roomId ?? locationId) {
   let index = sections.findIndex(({ room }) => room.id === target);
   if (index < 0) {
     // The first worktree after theirs that is still here, else the last one.
@@ -1060,6 +1060,25 @@ for (const button of [projectsButton, noticeProjects]) {
     projects.open();
   });
 }
+const removal = new RemoveQuestion(update, (room, forgotten) => {
+  if (snapshot) {
+    snapshot = { ...snapshot, rooms: snapshot.rooms.filter(({ id }) => id !== room.id) };
+    renderSnapshot(snapshot);
+  }
+  // Warnings about others keep the seats of what is missing, and this one is known to be gone.
+  reservations = reservations.filter(({ id }) => id !== room.id);
+  writeSeats();
+  eventMessage = () => [t.removed(room.name), forgotten ? "" : t.removedRemembered].filter(Boolean).join(" ");
+  renderNotice();
+  terminal.forgetWorktree(room.id);
+  focusForest(room.id);
+  // An answer from before may still be on its way, and the next one asks Git.
+  fresh = true;
+  void update();
+}, (text) => {
+  eventMessage = text;
+  renderNotice();
+});
 const restore = new RestoreQuestion(update, (kept) => {
   // An answer about the damaged list may still be on its way, and the next one asks Git.
   problem = damage = undefined;

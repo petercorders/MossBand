@@ -27,6 +27,7 @@ pub enum Action {
     WorkspaceRefresh,
     ProjectRegister,
     WorktreeCreate,
+    WorktreeRemove,
     TerminalStart,
     ConversationOffer,
     EditorSave,

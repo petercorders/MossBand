@@ -4,7 +4,7 @@ at a time, in a copy of the sources, and expects a named test to fail.
   MOSSBAND_PLAYWRIGHT=... python3 scripts/qa/mutants.py <new empty folder> [check ...]
 
 A line is: check, file, old text, new text, name. In the texts \\n and \\t stand for a newline and a
-tab. Lines that share a check and a name are one change made in several places. The checks are activity, commons and text (node), rust, nudge-rust, locks, crash and records (cargo, offline) and each module of tests/e2e
+tab. Lines that share a check and a name are one change made in several places. The checks are activity, commons and text (node), rust, nudge-rust, locks, crash, records and removal (cargo, offline) and each module of tests/e2e
 by its name.
 """
 import os, pathlib, sys
@@ -23,7 +23,8 @@ rows = [row for row in rows if row[0] in checks]
 rust = {"rust": [], "nudge-rust": ["nudge::tests"],
         "locks": ["starts_a_process", "a_read_misses"],
         "crash": ["a_killed_app", "goes_on_only_in_the_folder"],
-        "records": ["record_file::", "public_version", "newer", "damaged", "change_of_format", "backup", "cannot_be_written", "unsaved_hook"]}
+        "records": ["record_file::", "public_version", "newer", "damaged", "change_of_format", "backup", "cannot_be_written", "unsaved_hook"],
+        "removal": ["removal::", "is_not_removed", "while_it_is_removed", "removed_worktree", "is_forgotten"]}
 
 
 def test(check, folder):

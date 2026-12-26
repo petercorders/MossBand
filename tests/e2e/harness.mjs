@@ -76,6 +76,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
       offers: {}, asked: [], failsToResume: false,
       files: {}, versions: {}, saves: [], recoveries: [], added: [], bases: {}, createErrors: [], creates: [],
+      // What removal.rs finds per worktree, and what the removal ends with.
+      removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: null, editorMissing: false,
       // What the page told the menu bar.
       menus: [],
@@ -232,7 +234,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
           return { text, version: version(id), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
         };
-        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
+        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i, path: "/x/" + i, main: i === 0, state: fake.states[i] });
         const offer = ({ id, revision, original, expired }) => ({ id, revision, original, expired });
         const openFile = (id, path, taken = null) => {
           const key = `${id}/${path}`;
@@ -362,6 +364,26 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const added = { id, projectId: "p0", name: args.name, project, branch: args.name, path: "/x/" + args.name, state: "idle" };
           fake.added.push(added);
           return added;
+        }
+        const removal = (id) => structuredClone({ branch: "b" + id.slice(1), commit: "abcdef0123456789".repeat(3).slice(0, 40), blocks: [], ignored: [], stamp: "s1", ...fake.removals[id] });
+        if (cmd === "worktree_removal") {
+          const answer = removal(args.worktreeId);
+          const error = fake.lookErrors.shift();
+          await fake.held["look " + fake.looks.push(args.worktreeId)];
+          if (error) throw error;
+          return answer;
+        }
+        // Like workspace.rs: only what was shown is removed, and nothing that something keeps.
+        if (cmd === "worktree_remove") {
+          fake.removes.push([args.worktreeId, args.expected]);
+          await fake.held["remove"];
+          if (fake.removeErrors.length) throw fake.removeErrors.shift();
+          const now = removal(args.worktreeId);
+          if (now.stamp !== args.expected) throw { code: "worktreeRemovalChanged" };
+          if (now.blocks.length) throw now.blocks[0];
+          fake.missingRooms = [...fake.missingRooms ?? [], args.worktreeId];
+          delete fake.sessions[args.worktreeId];
+          return !fake.keepsRecord;
         }
         if (cmd === "terminal_activity") {
           fake.calls++;

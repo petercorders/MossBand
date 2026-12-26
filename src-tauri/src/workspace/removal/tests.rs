@@ -1,0 +1,470 @@
+use super::*;
+use crate::workspace::tests::{fixture_git, Fixture, BEFORE_REMOVAL};
+use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
+
+/// A project with a remote that has everything, and a worktree made from it that is finished.
+struct Lab {
+    fixture: Fixture,
+    workspace: Workspace,
+    main: String,
+    tree: Worktree,
+}
+
+/// Every file and folder below, with what is in it.
+fn content(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::symlink_metadata(&path).unwrap().is_dir() {
+            found.append(&mut content(&path));
+            found.insert(path, Vec::new());
+        } else {
+            let bytes = fs::read(&path).unwrap();
+            found.insert(path, bytes);
+        }
+    }
+    found
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+impl Lab {
+    fn new() -> Self {
+        let fixture = Fixture::new(true);
+        fs::write(fixture.repo.join(".gitignore"), ".env\nbuild/\n").unwrap();
+        fixture_git(&fixture.repo, &["add", "."]);
+        fixture_git(&fixture.repo, &["commit", "-qm", "ignore"]);
+        let origin = fixture.repo.with_file_name("origin.git");
+        let origin = origin.to_str().unwrap();
+        fixture_git(&fixture.repo, &["init", "-q", "--bare", origin]);
+        fixture_git(&fixture.repo, &["remote", "add", "origin", origin]);
+        fixture_git(&fixture.repo, &["push", "-q", "origin", "main"]);
+        let main = fixture.register().id;
+        let workspace = fixture.workspace();
+        let room = workspace.create(&main, "finished").unwrap();
+        let tree = workspace.resolve(&room.id).unwrap();
+        Self {
+            fixture,
+            workspace,
+            main,
+            tree,
+        }
+    }
+
+    fn git(&self, args: &[&str]) {
+        fixture_git(&self.tree.path, args);
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.tree.path.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn commit(&self) {
+        self.write("work.txt", "work\n");
+        self.git(&["add", "--", "work.txt"]);
+        self.git(&["commit", "-qm", "work"]);
+    }
+
+    fn look(&self) -> Removal {
+        self.workspace.removal(&self.tree).unwrap()
+    }
+
+    fn codes(&self) -> Vec<Code> {
+        self.look().blocks.iter().map(|block| block.code).collect()
+    }
+
+    /// Neither shown as removable nor removed by one who agrees all the same. Nothing is touched.
+    fn keeps(&self, code: Code) -> Fault {
+        let before = content(&self.tree.path);
+        let look = self.look();
+        assert_eq!(self.codes(), [code]);
+        let refused = self.workspace.remove(&self.tree, &look.stamp).unwrap_err();
+        assert_eq!(refused, look.blocks[0]);
+        self.is_there(&before);
+        refused
+    }
+
+    fn is_there(&self, before: &BTreeMap<PathBuf, Vec<u8>>) {
+        assert!(*before == content(&self.tree.path), "something was touched");
+        self.tree.verify().unwrap();
+    }
+
+    fn is_gone(&self) {
+        assert!(!self.tree.path.exists() && !self.tree.admin.exists());
+        let rooms = self.workspace.snapshot(false).unwrap().rooms;
+        assert!(rooms.iter().all(|room| room.id != self.tree.id));
+    }
+}
+
+#[test]
+fn a_finished_worktree_goes_and_its_branch_and_commits_stay() {
+    let lab = Lab::new();
+    let other = lab.workspace.create(&lab.main, "other").unwrap();
+    lab.commit();
+    lab.git(&["push", "-q", "origin", "finished"]);
+    lab.write(".env", "KEY=1\n");
+    lab.write("build/deep/out.bin", "made\n");
+    let around = [
+        content(&lab.fixture.repo.join(".git/refs")),
+        content(&other.path),
+    ];
+
+    let look = lab.look();
+    assert_eq!(look.blocks, []);
+    assert_eq!(look.branch.as_deref(), Some("finished"));
+    // What Git would delete without a word is named, single files first.
+    assert_eq!(look.ignored, [".env", "build/"]);
+    lab.workspace.remove(&lab.tree, &look.stamp).unwrap();
+
+    lab.is_gone();
+    assert!(
+        around
+            == [
+                content(&lab.fixture.repo.join(".git/refs")),
+                content(&other.path)
+            ]
+    );
+    fixture_git(&lab.fixture.repo, &["cat-file", "-e", "finished:work.txt"]);
+    let commit = fs::read_to_string(lab.fixture.repo.join(".git/refs/heads/finished")).unwrap();
+    assert_eq!(commit.trim(), look.commit);
+}
+
+#[test]
+fn keeps_edited_staged_and_deleted_files() {
+    let lab = Lab::new();
+    lab.write("readme.txt", "edited\n");
+    let fault = lab.keeps(Code::WorktreeEdited);
+    assert_eq!(
+        fault,
+        counted(Code::WorktreeEdited, &["readme.txt".into()]).unwrap()
+    );
+    lab.git(&["add", "."]);
+    lab.keeps(Code::WorktreeEdited);
+    lab.git(&["reset", "-q", "--hard"]);
+    fs::remove_file(lab.tree.path.join("readme.txt")).unwrap();
+    lab.keeps(Code::WorktreeEdited);
+    lab.git(&["reset", "-q", "--hard"]);
+    assert_eq!(lab.codes(), []);
+}
+
+#[test]
+fn keeps_new_files_also_where_the_settings_leave_them_out() {
+    let lab = Lab::new();
+    lab.write("notes/新 しい.txt", "only here\n");
+    let fault = lab.keeps(Code::WorktreeUntracked);
+    assert_eq!(fault.value.as_deref(), Some("1"));
+    assert!(format!("{fault:?}").contains("notes/新 しい.txt"));
+    lab.git(&["config", "status.showUntrackedFiles", "no"]);
+    lab.keeps(Code::WorktreeUntracked);
+}
+
+#[test]
+fn keeps_changes_that_git_was_told_not_to_see() {
+    for mark in ["assume-unchanged", "skip-worktree"] {
+        let lab = Lab::new();
+        lab.git(&["update-index", &format!("--{mark}"), "readme.txt"]);
+        lab.write("readme.txt", "mine\n");
+        lab.keeps(Code::WorktreeHidden);
+    }
+    // What a sparse checkout leaves out is not there to lose.
+    let lab = Lab::new();
+    lab.git(&["sparse-checkout", "set", "--no-cone", "/.gitignore"]);
+    assert!(!lab.tree.path.join("readme.txt").exists());
+    assert_eq!(lab.codes(), []);
+}
+
+#[test]
+fn keeps_commits_that_no_remote_has() {
+    let lab = Lab::new();
+    lab.commit();
+    let fault = lab.keeps(Code::WorktreeUnpushed);
+    assert_eq!(fault.value.as_deref(), Some("1"));
+    // Another branch here is no remote.
+    lab.git(&["branch", "copy"]);
+    lab.keeps(Code::WorktreeUnpushed);
+    lab.git(&["push", "-q", "origin", "finished"]);
+    assert_eq!(lab.codes(), []);
+    // Without any remote nothing was pushed.
+    lab.git(&["remote", "remove", "origin"]);
+    let fault = lab.keeps(Code::WorktreeUnpushed);
+    assert_eq!(fault.value.as_deref(), Some("3"));
+}
+
+#[test]
+fn keeps_commits_that_no_branch_has() {
+    let lab = Lab::new();
+    lab.git(&["switch", "-q", "--detach"]);
+    let look = lab.look();
+    assert_eq!((look.blocks, look.branch), (vec![], None));
+    lab.commit();
+    let fault = lab.keeps(Code::WorktreeLoose);
+    assert_eq!(fault.value.as_deref(), Some("1"));
+    // A tag is no branch, and with a branch it still has to be pushed.
+    lab.git(&["tag", "mark"]);
+    lab.keeps(Code::WorktreeLoose);
+    lab.git(&["branch", "rescue"]);
+    lab.keeps(Code::WorktreeUnpushed);
+}
+
+#[test]
+fn keeps_a_worktree_with_a_git_operation_under_way() {
+    let lab = Lab::new();
+    lab.commit();
+    lab.git(&["push", "-q", "origin", "finished"]);
+    // Stopped with nothing changed, which Git itself removes.
+    lab.git(&[
+        "-c",
+        "sequence.editor=sed -i '' s/^pick/edit/",
+        "rebase",
+        "-q",
+        "-i",
+        "HEAD~1",
+    ]);
+    let fault = lab.keeps(Code::WorktreeBusy);
+    assert_eq!(fault.value.as_deref(), Some("rebase"));
+    lab.git(&["rebase", "--abort"]);
+    lab.git(&["bisect", "start"]);
+    assert_eq!(
+        lab.keeps(Code::WorktreeBusy).value.as_deref(),
+        Some("bisect")
+    );
+    lab.git(&["bisect", "reset"]);
+    for (file, name) in UNDER_WAY {
+        let path = lab.tree.admin.join(file);
+        fs::write(&path, "").unwrap();
+        assert_eq!(lab.keeps(Code::WorktreeBusy).value.as_deref(), Some(name));
+        fs::remove_file(path).unwrap();
+    }
+    assert_eq!(lab.codes(), []);
+}
+
+#[test]
+fn keeps_a_locked_worktree_and_the_main_one() {
+    let lab = Lab::new();
+    let path = lab.tree.path.to_str().unwrap();
+    lab.git(&["worktree", "lock", path]);
+    assert_eq!(lab.keeps(Code::WorktreeLocked), Code::WorktreeLocked.into());
+    lab.git(&["worktree", "unlock", path]);
+    let reason = "on a disk";
+    lab.git(&["worktree", "lock", "--reason", reason, path]);
+    let said = Fault::said(Code::WorktreeLocked, reason);
+    assert_eq!(lab.keeps(Code::WorktreeLocked), said);
+
+    let main = lab.workspace.resolve(&lab.main).unwrap();
+    let before = content(&main.path);
+    let look = lab.workspace.removal(&main).unwrap();
+    assert_eq!(look.blocks, [Code::WorktreeMain.into()]);
+    lab.workspace.remove(&main, &look.stamp).unwrap_err();
+    assert!(before == content(&main.path));
+    let rooms = lab.workspace.snapshot(false).unwrap().rooms;
+    let mains: Vec<_> = rooms.iter().filter(|room| room.main).collect();
+    assert_eq!((mains.len(), &mains[0].id), (1, &lab.main));
+}
+
+#[test]
+fn keeps_submodules() {
+    let lab = Lab::new();
+    let library = Fixture::new(true);
+    lab.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+        library.repo.to_str().unwrap(),
+        "library",
+    ]);
+    lab.git(&["commit", "-qm", "library"]);
+    lab.git(&["push", "-q", "origin", "finished"]);
+    lab.keeps(Code::WorktreeSubmodules);
+    // Taken out again, its repository is still in the worktree's Git folder.
+    lab.git(&["rm", "-qf", "library"]);
+    lab.git(&["commit", "-qm", "no library"]);
+    lab.git(&["push", "-q", "origin", "finished"]);
+    lab.keeps(Code::WorktreeSubmodules);
+}
+
+#[test]
+fn keeps_what_is_inside_an_ignored_folder_and_known() {
+    let lab = Lab::new();
+    let inner = lab.tree.path.join("build/inner");
+    lab.git(&["worktree", "add", "-q", "--detach", inner.to_str().unwrap()]);
+    fs::write(inner.join("unsaved.txt"), "work\n").unwrap();
+    let fault = lab.keeps(Code::WorktreeNested);
+    assert_eq!(fault.value.as_deref(), inner.to_str());
+    lab.git(&["worktree", "remove", "--force", inner.to_str().unwrap()]);
+    assert_eq!(lab.codes(), []);
+
+    // Another project on the list.
+    let other = lab.tree.path.join("build/other");
+    fs::create_dir_all(&other).unwrap();
+    fixture_git(&other, &["init", "-q", "-b", "main"]);
+    Fixture::commit(&other);
+    lab.workspace.register(&other).unwrap();
+    let fault = lab.keeps(Code::WorktreeNested);
+    assert_eq!(fault.value.as_deref(), other.to_str());
+}
+
+#[test]
+fn keeps_what_cannot_be_checked() {
+    let lab = Lab::new();
+    let index = lab.tree.admin.join("index");
+    let healthy = fs::read(&index).unwrap();
+    fs::write(&index, "damaged").unwrap();
+    let before = content(&lab.tree.path);
+    let look = lab.look();
+    // Each question that Git could not answer.
+    assert_eq!(look.blocks.len(), 3);
+    assert!(look
+        .blocks
+        .iter()
+        .all(|one| one.code == Code::WorktreeUnchecked));
+    let refused = lab.workspace.remove(&lab.tree, &look.stamp).unwrap_err();
+    assert_eq!(refused.code, Code::WorktreeUnchecked);
+    lab.is_there(&before);
+    fs::write(&index, healthy).unwrap();
+    assert_eq!(lab.codes(), []);
+
+    // A branch without a commit has nothing to compare with a remote.
+    lab.git(&["switch", "-q", "--orphan", "empty"]);
+    lab.keeps(Code::WorktreeUnchecked);
+}
+
+#[test]
+fn keeps_what_changed_after_it_was_shown() {
+    let lab = Lab::new();
+    lab.write(".env", "KEY=1\n");
+    let changes: [(&str, &dyn Fn()); 6] = [
+        ("an ignored file came", &|| lab.write("build/out.bin", "1")),
+        ("one was written again", &|| lab.write(".env", "KEY=2\n")),
+        ("a new file came", &|| lab.write("new.txt", "1")),
+        ("it was edited", &|| lab.write("readme.txt", "edited\n")),
+        ("it was committed and pushed", &|| {
+            lab.git(&["add", "."]);
+            lab.git(&["commit", "-qm", "all"]);
+            lab.git(&["push", "-q", "origin", "finished"]);
+        }),
+        ("another branch was checked out", &|| {
+            lab.git(&["switch", "-q", "-c", "next"])
+        }),
+    ];
+    for (name, change) in changes {
+        let shown = lab.look().stamp;
+        assert_eq!(shown, lab.look().stamp, "looking changes nothing");
+        change();
+        let before = content(&lab.tree.path);
+        let refused = lab.workspace.remove(&lab.tree, &shown).unwrap_err();
+        assert_eq!(refused, Code::WorktreeRemovalChanged.into(), "{name}");
+        lab.is_there(&before);
+    }
+    // The branch of the same stamp is not on its remote any more.
+    let shown = lab.look().stamp;
+    lab.git(&["update-ref", "-d", "refs/remotes/origin/finished"]);
+    let before = content(&lab.tree.path);
+    let refused = lab.workspace.remove(&lab.tree, &shown).unwrap_err();
+    assert_eq!(refused.code, Code::WorktreeUnpushed);
+    lab.is_there(&before);
+}
+
+#[test]
+fn keeps_a_file_that_comes_between_the_last_look_and_git() {
+    for settings in ["normal", "no"] {
+        for name in ["late.txt", "readme.txt"] {
+            let lab = Lab::new();
+            lab.write(".env", "KEY=1\n");
+            lab.git(&["config", "status.showUntrackedFiles", settings]);
+            let shown = lab.look();
+            assert_eq!(shown.blocks, []);
+            let late = lab.tree.path.join(name);
+            let path = late.clone();
+            BEFORE_REMOVAL.set(Some(Box::new(move || fs::write(path, "late\n").unwrap())));
+            let refused = lab.workspace.remove(&lab.tree, &shown.stamp).unwrap_err();
+            assert!(BEFORE_REMOVAL.take().is_none());
+            // Git's own words are handed on, and nothing is said to be gone.
+            assert_eq!(refused.code, Code::WorktreeNotRemoved);
+            assert!(format!("{refused:?}").contains("use --force"));
+            assert_eq!(fs::read_to_string(late).unwrap(), "late\n");
+            let left = content(&lab.tree.path);
+            assert_eq!(left[&lab.tree.path.join(".env")], b"KEY=1\n");
+            assert!(left.contains_key(&lab.tree.path.join(".gitignore")));
+            lab.tree.verify().unwrap();
+        }
+    }
+}
+
+#[test]
+fn says_what_is_left_when_git_stops_halfway() {
+    // A folder that nothing can be deleted from.
+    let lab = Lab::new();
+    lab.write("build/kept.bin", "1");
+    let folder = lab.tree.path.join("build");
+    set_mode(&folder, 0o555);
+    let left = lab
+        .workspace
+        .remove(&lab.tree, &lab.look().stamp)
+        .unwrap_err();
+    set_mode(&folder, 0o755);
+    assert_eq!(left.code, Code::WorktreeFolderLeft);
+    assert_eq!(left.value.as_deref(), lab.tree.path.to_str());
+    assert!(folder.join("kept.bin").exists() && !lab.tree.admin.exists());
+    fixture_git(
+        &lab.fixture.repo,
+        &["cat-file", "-e", "finished:readme.txt"],
+    );
+
+    // Only Git's record is left.
+    let lab = Lab::new();
+    let records = lab.tree.admin.parent().unwrap();
+    let stamp = lab.look().stamp;
+    set_mode(records, 0o555);
+    let left = lab.workspace.remove(&lab.tree, &stamp).unwrap_err();
+    set_mode(records, 0o755);
+    assert_eq!(left.code, Code::WorktreeRecordLeft);
+    assert!(!lab.tree.path.exists() && lab.tree.admin.exists());
+}
+
+#[test]
+fn claims_that_nothing_is_gone_only_when_that_is_certain() {
+    let lab = Lab::new();
+    lab.write(".env", "KEY=1\n");
+    let before = lab.look().files;
+    let code = |error: Code| {
+        lab.tree
+            .outcome(&before, Some(error.into()))
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(code(Code::GitFailed), Code::WorktreeNotRemoved);
+    // Git was stopped, or its end was not seen.
+    assert_eq!(code(Code::GitTimeout), Code::WorktreePartlyRemoved);
+    for name in [".env", "readme.txt"] {
+        let path = lab.tree.path.join(name);
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(code(Code::GitFailed), Code::WorktreePartlyRemoved, "{name}");
+        fs::write(path, bytes).unwrap();
+    }
+    assert_eq!(code(Code::GitFailed), Code::WorktreeNotRemoved);
+    // The disk that has both was unplugged.
+    let base = lab.fixture.repo.parent().unwrap();
+    let away = base.with_extension("away");
+    fs::rename(base, &away).unwrap();
+    let said = code(Code::GitFailed);
+    fs::rename(&away, base).unwrap();
+    assert_eq!(said, Code::WorktreePartlyRemoved);
+}
+
+#[test]
+fn names_stay_on_one_line_and_say_what_they_are() {
+    assert_eq!(readable("文字 a.txt".as_bytes()), "文字 a.txt");
+    assert_eq!(readable("a\nb\u{202e}c".as_bytes()), "a\\u{a}b\\u{202e}c");
+    let names: Vec<_> = (1..=7).map(|name| name.to_string()).collect();
+    let mut shown = Fault::said(Code::WorktreeEdited, "1, 2, 3, 4, 5, …");
+    shown.value = Some("7".into());
+    assert_eq!(counted(Code::WorktreeEdited, &names), Some(shown));
+    assert_eq!(counted(Code::WorktreeEdited, &[]), None);
+}

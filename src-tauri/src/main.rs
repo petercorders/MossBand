@@ -246,6 +246,63 @@ impl Office {
             }
         }
     }
+
+    /// What the editor holds that would be lost with a worktree. It says only for which project it
+    /// holds changes, and its drafts say the rest.
+    fn edits(&self, workspace: &Workspace, tree: &workspace::Worktree) -> Vec<Fault> {
+        let mut found = Vec::new();
+        if self.unsaved.lock().map_or(true, |unsaved| {
+            unsaved.as_deref() == Some(tree.project_id())
+        }) {
+            found.push(Code::WorktreeUnsaved.into());
+        }
+        let drafts = tree
+            .checkout()
+            .and_then(|checkout| self.drafts.of_checkout(workspace.data(), &checkout));
+        match drafts {
+            Ok(paths) => found.extend(workspace::counted(Code::WorktreeDrafts, &paths)),
+            Err(error) => found.push(Fault::because(Code::WorktreeUnchecked, error)),
+        }
+        found
+    }
+
+    fn removal(&self, workspace: &Workspace, id: &str) -> Result<workspace::Removal, Fault> {
+        let tree = workspace.resolve(id)?;
+        let mut removal = workspace.removal(&tree)?;
+        let session = self.terminal()?.keeps(&tree);
+        let held = session.into_iter().chain(self.edits(workspace, &tree));
+        removal.blocks.splice(0..0, held);
+        Ok(removal)
+    }
+
+    /// Everything is looked at again, and `expected` names what the user agreed to lose. Answers
+    /// whether what Mossband remembered of the worktree is gone too.
+    fn remove_worktree(
+        &self,
+        workspace: &Workspace,
+        id: &str,
+        expected: &str,
+    ) -> Result<bool, Fault> {
+        let tree = workspace.resolve(id)?;
+        let _no_session = self.terminal()?.begin_removal(&tree)?;
+        if let Some(reason) = self.edits(workspace, &tree).into_iter().next() {
+            return Err(reason);
+        }
+        workspace.remove(&tree, expected)?;
+        // The worktree is gone by now, whatever becomes of the rest.
+        #[cfg(target_os = "macos")]
+        workspace.forget_session(&tree);
+        let conversations = self
+            .terminal()
+            .map(|mut terminals| terminals.forget_worktree(&tree));
+        Ok(conversations
+            .and_then(|known| {
+                known
+                    .forget(workspace.data(), &tree.checkout()?)
+                    .map_err(Fault::from)
+            })
+            .is_ok())
+    }
 }
 
 #[tauri::command]
@@ -414,6 +471,33 @@ async fn worktree_create(
     let created =
         blocking(move || workspace(&app)?.create_confirmed(&worktree_id, &name, &expected));
     diagnostics.measure(Action::WorktreeCreate, created).await
+}
+
+/// What removing a worktree would take away, and why it cannot be removed now.
+#[tauri::command]
+async fn worktree_removal(
+    app: tauri::AppHandle,
+    worktree_id: String,
+) -> Result<workspace::Removal, Fault> {
+    blocking(move || {
+        app.state::<Office>()
+            .removal(&workspace(&app)?, &worktree_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn worktree_remove(
+    app: tauri::AppHandle,
+    diagnostics: State<'_, Diagnostics>,
+    worktree_id: String,
+    expected: String,
+) -> Result<bool, Fault> {
+    let removed = blocking(move || {
+        app.state::<Office>()
+            .remove_worktree(&workspace(&app)?, &worktree_id, &expected)
+    });
+    diagnostics.measure(Action::WorktreeRemove, removed).await
 }
 
 #[tauri::command]
@@ -819,6 +903,8 @@ fn main() {
             projects_restore,
             readiness,
             worktree_create,
+            worktree_removal,
+            worktree_remove,
             worktree_start,
             editor_list,
             editor_read,

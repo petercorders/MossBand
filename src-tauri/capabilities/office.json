@@ -16,6 +16,8 @@
     "allow-projects-restore",
     "allow-readiness",
     "allow-worktree-create",
+    "allow-worktree-removal",
+    "allow-worktree-remove",
     "allow-worktree-start",
     "allow-editor-list",
     "allow-editor-read",

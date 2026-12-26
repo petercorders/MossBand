@@ -125,6 +125,7 @@
         <div class="terminal-actions">
           <button id="terminal-create" type="button" data-t="newWorktree" hidden></button>
           <button id="terminal-files" type="button" data-t="editFiles" hidden></button>
+          <button id="terminal-remove" type="button" data-t="removeShort" data-t-label="removeOpen" data-t-title="removeOpen" hidden></button>
         </div>
         <button id="terminal-close" class="icon-button" type="button" data-t-label="closePanel">×</button>
       </header>
@@ -249,6 +250,26 @@
       <div class="create-actions">
         <button id="unregister-agree" type="button" data-t="unregister"></button>
         <button id="unregister-stay" type="button" data-t="cancel"></button>
+      </div>
+    </dialog>
+    <dialog id="remove-dialog" class="projects-dialog" role="alertdialog" aria-labelledby="remove-title" aria-describedby="remove-target">
+      <h2 id="remove-title" data-t="removeTitle"></h2>
+      <p id="remove-target"></p>
+      <p id="remove-error" role="status"></p>
+      <div id="remove-found" role="status">
+        <p id="remove-text"></p>
+        <p id="remove-status"></p>
+        <ul id="remove-reasons" hidden></ul>
+        <p id="remove-ignored-count"></p>
+      </div>
+      <div id="remove-ignored" hidden>
+        <pre id="remove-ignored-names" tabindex="0" data-t-label="removeIgnoredList"></pre>
+        <label><input id="remove-consent" type="checkbox" /><span data-t="removeIgnoredAgree"></span></label>
+      </div>
+      <div class="create-actions">
+        <button id="remove-again" type="button" data-t="setupCheck" hidden></button>
+        <button id="remove-agree" type="button" data-t="remove"></button>
+        <button id="remove-stay" type="button" data-t="cancel"></button>
       </div>
     </dialog>
     <dialog id="restore-dialog" class="projects-dialog" role="alertdialog" aria-labelledby="restore-title" aria-describedby="restore-text restore-saved">

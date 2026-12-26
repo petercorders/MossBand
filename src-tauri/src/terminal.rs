@@ -34,6 +34,7 @@ pub struct Terminals {
     sessions: HashMap<String, Session>,
     retired: Vec<(Option<Worktree>, thread::JoinHandle<()>)>,
     starting: HashMap<u32, (Worktree, mpsc::Receiver<()>)>,
+    removing: Vec<(Worktree, mpsc::Receiver<()>)>,
     shutting_down: bool,
 }
 
@@ -289,6 +290,56 @@ impl Terminals {
         })
     }
 
+    fn removing(&mut self, tree: &Worktree) -> bool {
+        self.removing
+            .retain(|(_, done)| matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        self.removing.iter().any(|(one, _)| tree.same_checkout(one))
+    }
+
+    /// Why a worktree cannot be removed now, as far as its sessions go. One whose process could not
+    /// be checked counts as running.
+    pub fn keeps(&mut self, tree: &Worktree) -> Option<Fault> {
+        let live = self.sessions.values_mut().any(|session| {
+            tree.same_checkout(&session.tree) && !matches!(session.opened().state, Status::Exited)
+        });
+        if live || self.starting(|one| tree.same_checkout(one)) != 0 {
+            return Some(Code::WorktreeSession.into());
+        }
+        if self.hooks_finishing(tree) {
+            return Some(Code::ConversationChecking.into());
+        }
+        self.removing(tree).then(|| Code::WorktreeRemoving.into())
+    }
+
+    /// No session starts in the worktree until the answer is dropped. The lock is free meanwhile, so
+    /// that the other sessions go on.
+    pub fn begin_removal(&mut self, tree: &Worktree) -> Result<mpsc::Sender<()>, Fault> {
+        if self.shutting_down {
+            return Err(Code::Quitting.into());
+        }
+        if let Some(reason) = self.keeps(tree) {
+            return Err(reason);
+        }
+        let (send, done) = mpsc::channel();
+        self.removing.push((tree.clone(), done));
+        Ok(send)
+    }
+
+    /// Lets go of the ended sessions of a worktree that was removed. Its conversation is on disk, so
+    /// the caller releases the terminal lock before forgetting that.
+    pub fn forget_worktree(&mut self, tree: &Worktree) -> Conversations {
+        let ids: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| tree.same_checkout(&session.tree))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.remove(&id);
+        }
+        self.conversations.clone()
+    }
+
     pub fn check_room(&mut self, room: &mut crate::workspace::Room) {
         if let Some(session) = self.sessions.get_mut(&room.id) {
             room.session_id = Some(session.id);
@@ -443,6 +494,10 @@ impl Terminals {
     ) -> Result<StartCheck, Fault> {
         if self.shutting_down {
             return Err(Code::Quitting.into());
+        }
+        // A removal that ends after this look leaves no folder for the next one.
+        if self.removing(&tree) {
+            return Err(Code::WorktreeRemoving.into());
         }
         tree.verify()?;
         if let Some(session) = self.sessions.get_mut(&tree.id) {
@@ -1556,6 +1611,254 @@ mod tests {
         // A start that found its worktree before that. The empty size starts nothing by itself.
         let late = office.start_terminal(&workspace, tree, None, false, 0, 0);
         assert_eq!(late.err().unwrap().code, Code::ProjectUnregistered);
+    }
+
+    /// Two worktrees that nothing keeps, as far as Git goes.
+    struct Finished {
+        fixture: crate::workspace::tests::Fixture,
+        workspace: Workspace,
+        office: crate::Office,
+        tree: Worktree,
+        other: Worktree,
+    }
+
+    impl Finished {
+        fn new() -> Self {
+            use crate::workspace::tests::{fixture_git, Fixture};
+            let fixture = Fixture::new(true);
+            let origin = fixture.repo.with_file_name("origin.git");
+            let origin = origin.to_str().unwrap();
+            fixture_git(&fixture.repo, &["init", "-q", "--bare", origin]);
+            fixture_git(&fixture.repo, &["remote", "add", "origin", origin]);
+            fixture_git(&fixture.repo, &["push", "-q", "origin", "main"]);
+            let main = fixture.register();
+            let workspace = fixture.workspace();
+            let [tree, other] = ["finished", "other"].map(|name| {
+                let room = workspace.create(&main.id, name).unwrap();
+                workspace.resolve(&room.id).unwrap()
+            });
+            Self {
+                fixture,
+                workspace,
+                office: crate::Office::default(),
+                tree,
+                other,
+            }
+        }
+
+        fn run(&self, tree: &Worktree, script: &str) -> u32 {
+            let command = |_: &Path| {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args(["-c", script]);
+                Ok(command)
+            };
+            let mut terminals = self.office.terminal().unwrap();
+            let opened = terminals.start_with(tree.clone(), None, 80, 24, command);
+            opened.unwrap().id
+        }
+
+        fn wait(&self, tree: &Worktree, id: u32) {
+            wait_for_packet(&mut self.office.terminal().unwrap(), &tree.id, id, None);
+        }
+
+        fn look(&self) -> crate::workspace::Removal {
+            self.office.removal(&self.workspace, &self.tree.id).unwrap()
+        }
+
+        fn remove(&self) -> Result<bool, Fault> {
+            let stamp = self.look().stamp;
+            self.office
+                .remove_worktree(&self.workspace, &self.tree.id, &stamp)
+        }
+
+        /// Shown as the reason, and refused also when it is asked for all the same.
+        fn keeps(&self, reason: impl Into<Fault>) {
+            let reason = reason.into();
+            assert_eq!(self.look().blocks, std::slice::from_ref(&reason));
+            assert_eq!(self.remove().unwrap_err(), reason);
+            self.tree.verify().unwrap();
+            let kept = std::fs::read_to_string(self.tree.path.join("readme.txt"));
+            assert!(!kept.unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_worktree_with_a_session_is_not_removed() {
+        let lab = Finished::new();
+        // One next to it is no reason.
+        lab.run(&lab.other, "read -r line");
+        assert_eq!(lab.look().blocks, []);
+
+        let id = lab.run(&lab.tree, "read -r line");
+        lab.keeps(Code::WorktreeSession);
+        // Not knowing whether it runs is no permission.
+        let swap = |child| {
+            let mut terminals = lab.office.terminal().unwrap();
+            let session = terminals.sessions.get_mut(&lab.tree.id).unwrap();
+            std::mem::replace(&mut session.pty.child, child)
+        };
+        let child = swap(Box::new(Unreadable));
+        lab.keeps(Code::WorktreeSession);
+        swap(child);
+        let mut terminals = lab.office.terminal().unwrap();
+        terminals.write(&lab.tree.id, id, b"\r").unwrap();
+        drop(terminals);
+        lab.wait(&lab.tree, id);
+
+        // Its last hook may still write which conversation it was.
+        let (release, paused) = mpsc::channel::<()>();
+        let mut terminals = lab.office.terminal().unwrap();
+        let session = terminals.sessions.get_mut(&lab.tree.id).unwrap();
+        let hooks = session.finishing.replace(thread::spawn(move || {
+            let _ = paused.recv();
+        }));
+        drop(terminals);
+        lab.keeps(Code::ConversationChecking);
+        drop(release);
+        let mut terminals = lab.office.terminal().unwrap();
+        terminals.sessions.get_mut(&lab.tree.id).unwrap().finishing = hooks;
+
+        // One that is being prepared has no process yet.
+        let start = terminals.begin_start(lab.tree.clone(), Some(id), false, 80, 24);
+        let Ok(StartCheck::New(start)) = start else {
+            panic!("expected a preparation reservation");
+        };
+        drop(terminals);
+        lab.keeps(Code::WorktreeSession);
+        drop(start);
+
+        let mut terminals = lab.office.terminal().unwrap();
+        terminals.shutting_down = true;
+        let refused = terminals.begin_removal(&lab.tree).err().unwrap();
+        assert_eq!(refused.code, Code::Quitting);
+        terminals.shutting_down = false;
+    }
+
+    #[test]
+    fn no_session_starts_in_a_worktree_while_it_is_removed() {
+        use crate::workspace::tests::BEFORE_REMOVAL;
+        let lab = Finished::new();
+        let office = std::sync::Arc::new(crate::Office::default());
+        let start = |office: &crate::Office, tree: &Worktree| {
+            let mut terminals = office.terminal().unwrap();
+            terminals
+                .begin_start(tree.clone(), None, false, 80, 24)
+                .map(|_| ())
+                .map_err(|fault| fault.code)
+        };
+        for late in [true, false] {
+            let stamp = office.removal(&lab.workspace, &lab.tree.id).unwrap().stamp;
+            let (inside, tree, other) = (office.clone(), lab.tree.clone(), lab.other.clone());
+            BEFORE_REMOVAL.set(Some(Box::new(move || {
+                assert_eq!(start(&inside, &tree), Err(Code::WorktreeRemoving));
+                let again = inside.terminal().unwrap().keeps(&tree).unwrap();
+                assert_eq!(again.code, Code::WorktreeRemoving);
+                // The others go on.
+                assert_eq!(start(&inside, &other), Ok(()));
+                if late {
+                    std::fs::write(tree.path.join("late.txt"), "late").unwrap();
+                }
+            })));
+            let removed = office.remove_worktree(&lab.workspace, &lab.tree.id, &stamp);
+            assert!(BEFORE_REMOVAL.take().is_none());
+            if late {
+                // It stayed, so it can be used again.
+                assert_eq!(removed.unwrap_err().code, Code::WorktreeNotRemoved);
+                assert_eq!(start(&office, &lab.tree), Ok(()));
+                std::fs::remove_file(lab.tree.path.join("late.txt")).unwrap();
+            } else {
+                assert_eq!(removed, Ok(true));
+                assert!(start(&office, &lab.tree).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_worktree_with_unsaved_text_or_a_draft_is_not_removed() {
+        use crate::editor::Root;
+        let lab = Finished::new();
+        *lab.office.unsaved.lock().unwrap() = Some("another".into());
+        assert_eq!(lab.look().blocks, []);
+        *lab.office.unsaved.lock().unwrap() = Some(lab.tree.project_id().into());
+        lab.keeps(Code::WorktreeUnsaved);
+        *lab.office.unsaved.lock().unwrap() = None;
+
+        let data = lab.workspace.data();
+        let write = |tree: &Worktree| {
+            let drafts = &lab.office.drafts;
+            let opened = drafts.open(data, Root::worktree(tree), "readme.txt", None);
+            let opened = serde_json::to_value(opened.unwrap()).unwrap();
+            let stamp = serde_json::json!({ "ticket": opened["ticket"], "sequence": 1 });
+            let version = opened["disk"]["version"].as_str().unwrap();
+            let stamp = serde_json::from_value(stamp).unwrap();
+            drafts.write(data, stamp, version, "draft\n").unwrap();
+        };
+        let folder = data.join("editor-drafts");
+        let files = || {
+            let entries = std::fs::read_dir(&folder).unwrap();
+            let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+            paths.sort();
+            paths
+        };
+        // That of another worktree is no reason.
+        write(&lab.other);
+        let others = files();
+        assert_eq!(lab.look().blocks, []);
+        write(&lab.tree);
+        let counted = crate::workspace::counted(Code::WorktreeDrafts, &["readme.txt".into()]);
+        lab.keeps(counted.unwrap());
+
+        // One that cannot be read may be of this worktree.
+        let own = files().into_iter().find(|path| !others.contains(path));
+        std::fs::write(own.unwrap(), "{").unwrap();
+        let blocks = lab.look().blocks;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].code, Code::WorktreeUnchecked);
+        lab.keeps(blocks[0].clone());
+    }
+
+    #[test]
+    fn what_was_remembered_of_a_removed_worktree_goes_with_it() {
+        const ID: &str = "00000000-0005-7a92-a615-7a479eff6fb1";
+        for readable in [true, false] {
+            let lab = Finished::new();
+            let data = lab.workspace.data();
+            let keys = [&lab.tree, &lab.other].map(|tree| tree.checkout().unwrap());
+            let record = data.join("conversations.json");
+            if readable {
+                let known: HashMap<_, _> = keys.iter().map(|key| (key, ID)).collect();
+                std::fs::write(&record, serde_json::to_string(&known).unwrap()).unwrap();
+            } else {
+                std::fs::create_dir(&record).unwrap();
+            }
+            for tree in [&lab.tree, &lab.other] {
+                let id = lab.run(tree, "printf done");
+                lab.wait(tree, id);
+            }
+            let marks = data.join("conversations-in-progress");
+            std::fs::create_dir_all(&marks).unwrap();
+            for key in &keys {
+                std::fs::write(marks.join(key), ID).unwrap();
+            }
+
+            // The worktree is gone either way, and what could not be cleared is not kept quiet.
+            assert_eq!(lab.remove(), Ok(readable));
+            assert!(!lab.tree.path.exists());
+            let sessions = &lab.office.terminal().unwrap().sessions;
+            assert_eq!(sessions.keys().collect::<Vec<_>>(), [&lab.other.id]);
+            assert_eq!(
+                keys.each_ref().map(|key| marks.join(key).exists()),
+                [false, true]
+            );
+            if readable {
+                let left = std::fs::read_to_string(&record).unwrap();
+                assert_eq!(
+                    keys.each_ref().map(|key| left.contains(key.as_str())),
+                    [false, true]
+                );
+            }
+            assert!(lab.fixture.repo.exists());
+        }
     }
 
     #[test]

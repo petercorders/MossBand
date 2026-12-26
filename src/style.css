@@ -599,7 +599,7 @@ kbd {
 .terminal-shortcut { flex: none; color: #ced8ca; font-size: 0.6875rem; }
 .terminal-shortcut kbd { margin-left: 0; color: #253a30; }
 .terminal-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; align-items: center; }
-#terminal-files, #terminal-create {
+#terminal-files, #terminal-create, #terminal-remove {
   min-height: 34px;
   padding: 0 12px;
   border: 1px solid #90a390;
@@ -608,7 +608,7 @@ kbd {
   color: #f4ecdd;
   font-size: 0.75rem;
 }
-#terminal-files:hover:not(:disabled), #terminal-create:hover:not(:disabled) { background: #3a5748; }
+#terminal-files:hover:not(:disabled), #terminal-create:hover:not(:disabled), #terminal-remove:hover { background: #3a5748; }
 .terminal-toolbar { padding: 7px 16px; min-height: 43px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .terminal-toolbar p { min-width: 0; color: #c3cec0; font-size: 0.75rem; margin: 0; overflow-wrap: anywhere; }
 .terminal-toolbar button {
@@ -770,6 +770,23 @@ kbd {
 #restore-dialog #restore-list { flex: 0 1 auto; min-height: 84px; overflow-wrap: anywhere; font-size: 0.875rem; }
 #restore-status:empty { display: none; }
 #restore-dialog #restore-agree { border-color: var(--green); color: var(--green); }
+#remove-dialog { width: min(560px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); }
+#remove-dialog[open] { display: flex; flex-direction: column; }
+#remove-dialog > * { flex: none; }
+#remove-found { display: grid; gap: 10px; }
+#remove-dialog p { white-space: pre-line; line-height: 1.5; }
+#remove-dialog p:empty { display: none; }
+#remove-dialog :is(#remove-error, #remove-reasons) { color: #854431; }
+#remove-reasons { display: grid; gap: 6px; margin: 0; padding-inline-start: 18px; overflow-wrap: anywhere; font-size: 0.8125rem; line-height: 1.5; }
+#remove-reasons[hidden], #remove-ignored[hidden] { display: none; }
+/* The names give way first, and the whole dialog scrolls when even that is not enough. */
+#remove-dialog #remove-ignored { flex: 0 1 auto; min-height: 90px; display: flex; flex-direction: column; gap: 8px; }
+#remove-ignored-names { flex: 0 1 auto; min-height: 44px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid #cbd0c2; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.75rem Menlo, monospace; }
+#remove-ignored label { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 0.8125rem; font-weight: 650; }
+#remove-dialog #remove-agree { border-color: #a5614b; color: #854431; }
+#remove-dialog #remove-agree:disabled { opacity: .55; }
+#remove-dialog #remove-stay { border-color: var(--green); background: var(--green); color: #fffdf4; }
+#remove-dialog #remove-stay:hover { background: #35634d; }
 @media (max-height: 640px) {
   #waiting-list { padding-block: 4px; scrollbar-width: none; }
 }

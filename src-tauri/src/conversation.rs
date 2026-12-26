@@ -329,6 +329,21 @@ impl Conversations {
         }
     }
 
+    /// For a folder that was removed. What its last session may still say has no say any more.
+    pub fn forget(&self, data: &Path, key: &str) -> io::Result<()> {
+        let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *shared.sessions.entry(key.to_owned()).or_default() += 1;
+        shared.pending.remove(key);
+        shared.marks.remove(key);
+        clear_mark(data, key)?;
+        let path = data.join(FILE);
+        let mut known = record_file::read::<Known>(&path)?.content;
+        match known.remove(key) {
+            Some(_) => record_file::store(&path, &known),
+            None => Ok(()),
+        }
+    }
+
     #[cfg(test)]
     pub fn of(&self, data: &Path, key: &str) -> Result<Option<Thread>, ()> {
         self.lookup(data, key)
@@ -696,6 +711,35 @@ mod tests {
             ("ready".into(), two)
         );
         assert!(!mark_path(data, "a").exists());
+    }
+
+    #[test]
+    fn what_is_forgotten_does_not_come_back_from_its_last_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path();
+        let all = Conversations::default();
+        let [forgotten, kept] = [("a", ONE), ("b", TWO)].map(|(key, id)| {
+            let folder = PathBuf::from("/").join(key);
+            let follower = all
+                .follow_guarded(data, key.into(), &folder, STARTING)
+                .unwrap();
+            let folder = folder.to_str().unwrap();
+            follower.heard(talk(id, folder, Some(folder)));
+            follower
+        });
+        all.forget(data, "a").unwrap();
+        // A hook that was under way, and the end of the session.
+        let third = "00000000-0007-7000-8000-000000000003";
+        forgotten.heard(talk(third, "/a", Some("/a")));
+        drop(forgotten);
+        for all in [&all, &Conversations::default()] {
+            assert_eq!(all.of(data, "a"), Ok(None));
+            assert_eq!(all.of(data, "b"), Ok(Thread::parse(TWO)));
+        }
+        assert!(!mark_path(data, "a").exists() && mark_path(data, "b").exists());
+        drop(kept);
+        // Forgetting what nobody remembers is no failure.
+        all.forget(data, "a").unwrap();
     }
 
     #[test]
