@@ -46,10 +46,11 @@ MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
 
 실제 Codex CLI를 모델과 계정 없이 시험할 때는 `python3 scripts/qa/fake_model.py <로그 파일>`이 이 기기 안에서만 응답하는 가짜 모델을 엽니다. 쓰는 법은 파일 첫머리에 있습니다.
 
-종료 확인은 실제 macOS 앱에서도 시험합니다. 저장소를 다른 폴더에 복사해 `scripts/qa/background-window.patch`를 적용하고 빌드하면, 앞으로 나오지 않는 시험용 앱(`local.agentoffice.qa`)이 됩니다. 이 시험은 `orca computer`를 쓰고, 별도 홈 폴더와 가짜 Codex(`scripts/qa/codex`)로만 돕니다.
+종료 확인은 실제 macOS 앱에서도 시험합니다. 저장소를 다른 폴더에 복사해 `scripts/qa/background-window.patch`를 적용하고 빌드하면, 앞으로 나오지 않는 시험용 앱(`local.agentoffice.qa`)이 됩니다. 패치가 바꾸는 `tauri.conf.json`도 고지의 입력이므로 복사본에서 고지를 다시 만듭니다. 이 시험은 `orca computer`를 쓰고, 별도 홈 폴더와 가짜 Codex(`scripts/qa/codex`)로만 돕니다.
 
 ```sh
-patch -p1 < scripts/qa/background-window.patch && npx tauri build --bundles app
+patch -p1 < scripts/qa/background-window.patch && node scripts/notices.mjs
+npx tauri build --bundles app --no-sign
 python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
 python3 scripts/qa/dialog_tree.py <시험용 Mossband.app> "$(mktemp -d)"
 python3 scripts/qa/resume_native.py <시험용 Mossband.app> "$(mktemp -d)"

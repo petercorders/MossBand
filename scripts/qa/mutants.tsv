@@ -116,7 +116,7 @@ layout	src/office.ts	new ResizeObserver(() => this.invalidate()).observe(canvas)
 layout	src/style.css	@container (max-width: 550px) {\n  .tip { display: none; }	@container (max-width: 550px) {\n  .tip { display: block; }	중간 너비에서 도움말이 남음
 layout	src/main.ts	bubble.style.setProperty("--tail-x", `${x - left}px`);	bubble.style.setProperty("--tail-x", `${width / 2 + 12}px`);	꼬리가 주민을 가리키지 않음
 layout	src/main.ts	const tip = below ? bottom : y;	const tip = below ? y : y + 60;	말풍선이 주민을 덮음
-layout	src/style.css	body:has(#terminal-panel:not([hidden])) .notice { bottom: 51px; }	body:has(#terminal-panel:not([hidden])) .notice { bottom: 190px; }	알림이 자리 이름표를 덮음
+layout	src/style.css	bottom: calc(var(--below, 57px) + 5px);	bottom: 190px;	알림이 자리 이름표를 덮음
 layout	src/main.ts	bubble.style.setProperty("--tail-y", `${centerY - top}px`);	bubble.style.setProperty("--tail-y", "12px");	옆에 놓인 말풍선의 꼬리가 빗나감
 # Far models and sites alone cost no draw calls, because the renderer skips what is outside the view.
 many	src/office.ts	if (Math.abs(position.x - this.offset) > halfWidth + 3) {	if (false as boolean) {	먼 주민까지 그림
@@ -482,3 +482,6 @@ records	src-tauri/src/nudge.rs	    record_file::store(path, &settings)\n	    fs:
 resume	src/terminal.ts	offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure	t.faults.conversationUnsure	새 형식의 대화 기록을 불확실한 대화로 안내
 nudge	src/nudge.ts	isFault(error) && error.code === "notificationsNewer" ? errorText(error) : t.nudgeFailed	t.nudgeFailed	새 형식의 알림 설정에 다시 시도하라고 함
 editor	src/main.ts	["noAnswer", "projectsNewer"]	["noAnswer"]	새 형식의 목록에 새로고침하라고 함
+locks	src-tauri/src/editor/recovery.rs	        let _ = fs::flock(&self.0, FlockOperation::Unlock);\n		옛 구조: 잠금을 닫기만 하고 풀지 않아 시작 중인 자식에게 남음
+layout	src/main.ts	${floorBar.offsetHeight + waiting.offsetHeight}px	57px	옛 구조: 안내의 자리가 고정되어 큰 글자에서 조작 단추를 덮음
+layout	src/main.ts	floorBar.offsetHeight + waiting.offsetHeight	floorBar.offsetHeight	안내가 시작 전 주민의 줄을 덮음

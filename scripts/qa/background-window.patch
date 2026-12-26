@@ -1,73 +1,25 @@
---- a/src-tauri/Cargo.toml
-+++ b/src-tauri/Cargo.toml
-@@ -18,6 +18,7 @@
- sha2 = "0.11"
- tauri-plugin-dialog = "2"
- tempfile = "3"
-+objc2 = "0.6"
-
- [profile.release]
- strip = true
---- a/src-tauri/Cargo.lock
-+++ b/src-tauri/Cargo.lock
-@@ -13,6 +13,7 @@
- version = "0.1.0"
- dependencies = [
-  "libc",
-+ "objc2",
-  "portable-pty",
-  "rustix",
-  "serde",
---- a/src-tauri/tauri.conf.json
-+++ b/src-tauri/tauri.conf.json
-@@ -2,7 +2,7 @@
-   "$schema": "https://schema.tauri.app/config/2",
-   "productName": "Mossband",
-   "version": "0.1.0",
--  "identifier": "local.agentoffice.desktop",
-+  "identifier": "local.agentoffice.qa",
-   "build": {
-     "beforeDevCommand": "npm run dev",
-     "devUrl": "http://127.0.0.1:1420",
-@@ -10,7 +10,7 @@
-     "frontendDist": "../dist"
-   },
-   "app": {
--    "windows": [{ "label": "office", "create": false, "title": "Mossband", "width": 1280, "height": 840, "minWidth": 720, "minHeight": 560 }],
-+    "windows": [{ "label": "office", "create": false, "title": "Mossband", "width": 1280, "height": 840, "minWidth": 720, "minHeight": 560, "focus": false, "visible": false }],
-     "security": {
-       "capabilities": ["office"],
-       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
 --- a/src-tauri/src/main.rs
 +++ b/src-tauri/src/main.rs
-@@ -364,7 +364,6 @@
- fn request_quit(app: &tauri::AppHandle) {
-     if let Some(window) = app.get_webview_window("office") {
-         let _ = window.unminimize();
--        let _ = window.set_focus();
-         let _ = window.close();
-     }
- }
-@@ -378,7 +377,9 @@
-     let _ = app.show();
+@@ -659,7 +659,9 @@ fn show_window(window: &tauri::WebviewWindow) {
+     let _ = window.app_handle().show();
      let _ = window.show();
      let _ = window.unminimize();
 -    let _ = window.set_focus();
 +    if std::env::var_os("MOSSBAND_QA_FRONT").is_some() {
 +        let _ = window.set_focus();
 +    }
-     true
  }
-
-@@ -424,6 +425,7 @@
+ 
+ /// Whether this is the only app on its data folder. Otherwise the other one has come forward.
+@@ -712,6 +714,7 @@ fn main() {
          return activity::run_hook();
      }
      let app = tauri::Builder::default()
 +        .activate_ignoring_other_apps(false)
          .manage(Office::default())
+         .manage(Diagnostics::default())
          .plugin(tauri_plugin_dialog::init())
-         .menu(|app| {
-@@ -455,10 +457,11 @@
+@@ -753,10 +756,11 @@ fn main() {
              }
          })
          .setup(|app| {
@@ -80,7 +32,7 @@
                  .on_navigation(|url| {
                      (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
                          || (cfg!(debug_assertions)
-@@ -476,6 +479,111 @@
+@@ -779,6 +783,112 @@ fn main() {
                      }
                  })
                  .build()?;
@@ -163,7 +115,7 @@
 +            let home = app.path().home_dir()?;
 +            std::thread::spawn(move || loop {
 +                std::thread::sleep(std::time::Duration::from_millis(100));
-+                for name in ["hide-window", "show-window", "minimize-window", "hide-app", "reload-page", "open-projects"] {
++                for name in ["hide-window", "show-window", "minimize-window", "hide-app", "reload-page", "open-projects", "open-settings"] {
 +                    if std::fs::remove_file(home.join(name)).is_err() {
 +                        continue;
 +                    }
@@ -174,6 +126,7 @@
 +                        "hide-app" => handle.hide(),
 +                        "reload-page" => window.eval("location.reload()"),
 +                        "open-projects" => window.eval("document.getElementById('projects').click()"),
++                        "open-settings" => window.eval("document.getElementById('nudge-settings').click()"),
 +                        _ => window.with_webview(|view| unsafe {
 +                            let view = &*(view.inner() as *const objc2::runtime::AnyObject);
 +                            let window: *mut objc2::runtime::AnyObject = objc2::msg_send![view, window];
@@ -192,3 +145,23 @@
              #[cfg(target_os = "macos")]
              quit::guard_termination(app.handle());
              Ok(())
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -2,7 +2,7 @@
+   "$schema": "https://schema.tauri.app/config/2",
+   "productName": "Mossband",
+   "version": "0.1.0",
+-  "identifier": "local.agentoffice.desktop",
++  "identifier": "local.agentoffice.qa",
+   "build": {
+     "beforeDevCommand": "npm run dev",
+     "devUrl": "http://127.0.0.1:1420",
+@@ -10,7 +10,7 @@
+     "frontendDist": "../dist"
+   },
+   "app": {
+-    "windows": [{ "label": "office", "create": false, "title": "Mossband", "width": 1280, "height": 840, "minWidth": 720, "minHeight": 560 }],
++    "windows": [{ "label": "office", "create": false, "title": "Mossband", "width": 1280, "height": 840, "minWidth": 720, "minHeight": 560, "focus": false, "visible": false }],
+     "security": {
+       "capabilities": ["office"],
+       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",

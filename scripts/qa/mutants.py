@@ -4,7 +4,7 @@ at a time, in a copy of the sources, and expects a named test to fail.
   MOSSBAND_PLAYWRIGHT=... python3 scripts/qa/mutants.py <new empty folder> [check ...]
 
 A line is: check, file, old text, new text, name. In the texts \\n and \\t stand for a newline and a
-tab. Lines that share a check and a name are one change made in several places. The checks are activity, commons and text (node), rust, nudge-rust and records (cargo, offline) and each module of tests/e2e
+tab. Lines that share a check and a name are one change made in several places. The checks are activity, commons and text (node), rust, nudge-rust, locks and records (cargo, offline) and each module of tests/e2e
 by its name.
 """
 import os, pathlib, sys
@@ -21,6 +21,7 @@ assert set(checks) <= {row[0] for row in rows}, checks
 rows = [row for row in rows if row[0] in checks]
 # Which tests of the app a check runs. An empty list is all of them.
 rust = {"rust": [], "nudge-rust": ["nudge::tests"],
+        "locks": ["starts_a_process"],
         "records": ["record_file::", "public_version", "newer", "damaged", "change_of_format", "cannot_be_written", "unsaved_hook"]}
 
 

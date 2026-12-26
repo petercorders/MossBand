@@ -61,26 +61,30 @@ exec /usr/bin/sandbox-exec -p '{profile}' {codex} "$@"
         self.env = {"HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex"),
                     "PATH": f"{self.tools}:/opt/homebrew/bin:/usr/bin:/bin", "LANG": "ko_KR.UTF-8",
                     "PROBE_KEY": "not-a-real-key", "TMPDIR": os.environ["TMPDIR"]}
-        git_dir = self.repo / ".git"
-        seconds, nanos = subprocess.check_output(["stat", "-f", "%FB", str(git_dir)], text=True).strip().split(".")
-        info = git_dir.stat()
         self.data = self.home / "Library/Application Support/local.agentoffice.qa"
         self.data.mkdir(parents=True)
-        (self.data / "projects.json").write_text(json.dumps([{
-            "id": hashlib.sha256(str(git_dir).encode()).hexdigest(), "name": "이끼", "git_dir": str(git_dir),
-            "identity": {"device": info.st_dev, "inode": info.st_ino, "created": int(seconds) * 10**9 + int(nanos)},
-            "separate_primary": None}]))
+        (self.data / "projects.json").write_text(json.dumps([self.project(self.repo)]))
         self.app, self.trusted = None, False
         self.launch()
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
 
-    def launch(self):
+    @staticmethod
+    def project(repo):
+        """An entry as the versions before formats had numbers wrote it."""
+        git_dir = repo / ".git"
+        seconds, nanos = subprocess.check_output(["stat", "-f", "%FB", str(git_dir)], text=True).strip().split(".")
+        info = git_dir.stat()
+        return {"id": hashlib.sha256(str(git_dir).encode()).hexdigest(), "name": repo.name, "git_dir": str(git_dir),
+                "identity": {"device": info.st_dev, "inode": info.st_ino, "created": int(seconds) * 10**9 + int(nanos)},
+                "separate_primary": None}
+
+    def launch(self, shows="이끼"):
         with open(self.root / "app.log", "a") as log:
             self.app = subprocess.Popen([app / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES",
                                          "-AppleLanguages", "(ko)"], env=self.env, stdout=log, stderr=log)
-        self.wait_for("이끼")
+        self.wait_for(shows)
 
     def call(self, *args, shot=None):
         for attempt in range(4):
@@ -202,11 +206,24 @@ exec /usr/bin/sandbox-exec -p '{profile}' {codex} "$@"
         tally["foreign"] += marks != [mark]
         assert marks == [mark], (mark, marks)
 
-    def again(self):
-        """The app ends with its sessions and is opened again."""
-        self.app.terminate()
-        self.app.wait()
+    def quit(self):
+        """What a user does: the menu item, and yes to the question about sessions that run."""
+        (self.home / "press-quit").touch()
+        end = time.time() + 30
+        while self.app.poll() is None:
+            assert time.time() < end, "the app does not quit"
+            try:
+                line = next((line for line in self.call("get-app-state").splitlines() if "button 세션 끝내고 종료" in line), None)
+                if line:
+                    self.call("click", "--element-index", re.match(r"\s*(\d+)", line)[1])
+            except RuntimeError:  # the window may be gone by now
+                pass
+            time.sleep(.3)
         self.end_codex()
+
+    def again(self):
+        """The user quits the app with its sessions and opens it again."""
+        self.quit()
         self.launch()
 
     def processes(self):
@@ -353,7 +370,7 @@ def alike():
 
 def refused():
     """Without trust in the hooks a session runs as before, and nobody claims to know its conversation. That stays so
-    when the app is killed."""
+    when the app is killed: the mark of the session that ran is still there, and says the last id was not saved."""
     lab = Lab("refused")
     try:
         lab.panel("이끼")
@@ -370,7 +387,7 @@ def refused():
         lab.end_codex()
         lab.launch()
         assert lab.panel("이끼") == [NEW]
-        lab.wait_for("확인할 수 없어 이어가지 않습니다")
+        lab.wait_for("최신 대화 ID를 저장하지 못했습니다")
         lab.call("get-app-state", shot="unsure")
     finally:
         lab.close()
@@ -562,8 +579,162 @@ def spoiled2():
         assert lab.request("hello MARK-RECOVERED") == ["MARK-RECOVERED"]
         lab.leave()
         recovered = lab.record("MARK-RECOVERED").stem[-36:]
-        assert json.loads(path.read_text()) == {main_key: recovered}
+        assert json.loads(path.read_text()) == {main_key: recovered, "format": 1}
         assert lab.panel("fern") == ["Codex 시작"]
+    finally:
+        lab.close()
+
+
+RECORDS = ("projects", "conversations", "notifications")
+
+
+def records(lab):
+    return {name: (lab.data / f"{name}.json").read_bytes() for name in RECORDS}
+
+
+def others(lab):
+    """What was kept beside the records."""
+    return sorted(path.name for path in lab.data.iterdir() if re.search("-(backup|damaged)-", path.name))
+
+
+def second_project(lab):
+    other = lab.root / "고사리"
+    other.mkdir()
+    for args in (["init", "-q", "-b", "main"], ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                                               "commit", "-q", "--allow-empty", "-m", "Fixture"]):
+        subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
+    return lab.project(other)
+
+
+def restart_with(lab, change):
+    """The app ends, its records are changed, and it starts again."""
+    lab.quit()
+    change()
+    lab.launch()
+
+
+def open_settings(lab, *words):
+    # Behind other windows orca does not press the button before it, which could open a menu.
+    (lab.home / "open-settings").touch()
+    return lab.wait_for("Dock 배지", *words)
+
+
+def close_settings(lab):
+    lab.click("button", "닫기")
+    lab.wait_for("숲 사무실", gone=("Dock 배지",))
+
+
+def unregister_second(lab):
+    lab.click("button", "프로젝트 관리")
+    lab.click("button", "고사리 등록 해제")
+    lab.wait_for("프로젝트 등록을 해제할까요?")
+    lab.click("button 등록 해제")
+
+
+def unnumbered():
+    """Records from before formats had numbers: all in use, and kept as they were when each is first written."""
+    lab = Lab("unnumbered")
+    path = {name: lab.data / f"{name}.json" for name in RECORDS}
+    try:
+        lab.begin("이끼", "MARK-MAIN")
+        lab.leave()
+
+        def older():
+            known = json.loads(path["conversations"].read_text())
+            assert known.pop("format") == 1 and len(known) == 1, known
+            path["conversations"].write_text(json.dumps(known))
+            path["projects"].write_text(json.dumps([lab.project(lab.repo), second_project(lab)]))
+            path["notifications"].write_text(json.dumps({"badge": False, "alerts": False, "quietUntil": 0}))
+        restart_with(lab, older)
+        before = records(lab)
+        assert b"format" not in b"".join(before.values())
+        lab.wait_for("고사리", "이끼")
+        lab.go_on("이끼", "MARK-MAIN")
+        lab.leave()
+        state = open_settings(lab, "한 시간 끄기")
+        assert re.search(r"Dock 배지, Value: 0", state), state[-1500:]
+        lab.click("button", "한 시간 끄기")
+        lab.wait_for("다시 켜기")
+        lab.call("get-app-state", shot="settings")
+        close_settings(lab)
+        unregister_second(lab)
+        lab.wait_for("고사리 등록을 해제했습니다")
+        lab.call("get-app-state", shot="unregistered")
+        lab.click("button", "닫기")
+        after = {name: json.loads(text) for name, text in records(lab).items()}
+        assert [(one["name"], one["format"]) for one in after["projects"]] == [("이끼", 1)], after["projects"]
+        assert after["notifications"]["format"] == 1 and after["notifications"]["badge"] is False
+        assert after["notifications"]["quietUntil"] > time.time(), after["notifications"]
+        kept = {name: lab.data / f"{name}-backup-1.json" for name in RECORDS}
+        for name in ("projects", "notifications"):
+            assert kept[name].read_bytes() == before[name], name
+        # Going on with a conversation does not have to write it down again. A new one does.
+        lab.panel("이끼")
+        lab.click("button", NEW)
+        lab.ready()
+        assert lab.request("hello MARK-NEW") == ["MARK-NEW"]
+        lab.leave()
+        assert kept["conversations"].read_bytes() == before["conversations"]
+        assert json.loads(path["conversations"].read_text())["format"] == 1
+        assert others(lab) == sorted(one.name for one in kept.values()), others(lab)
+        lab.again()
+        open_settings(lab, "다시 켜기")
+        close_settings(lab)
+        lab.go_on("이끼", "MARK-NEW")
+        assert others(lab) == sorted(one.name for one in kept.values()), others(lab)
+    finally:
+        lab.close()
+
+
+def later():
+    """Records of a later version: used, a word on why nothing changes, and every byte stays."""
+    lab = Lab("later")
+    path = {name: lab.data / f"{name}.json" for name in RECORDS}
+    try:
+        lab.begin("이끼", "MARK-MAIN")
+        lab.leave()
+
+        def newer():
+            entries = [lab.project(lab.repo), second_project(lab)]
+            path["projects"].write_text(json.dumps([{**one, "format": 2, "later": "unknown here"} for one in entries]))
+            known = json.loads(path["conversations"].read_text())
+            path["conversations"].write_text(json.dumps({**known, "format": 2}))
+            path["notifications"].write_text(json.dumps({"badge": False, "alerts": False, "quietUntil": 0, "format": 2}))
+        restart_with(lab, newer)
+        before = records(lab)
+        lab.wait_for("고사리", "projects.json은 더 새로운 버전의 Mossband가 저장했으므로")
+        lab.call("get-app-state", shot="projects")
+        state = open_settings(lab, "한 시간 끄기")
+        assert re.search(r"Dock 배지, Value: 0", state), state[-1500:]
+        lab.click("button", "한 시간 끄기")
+        lab.wait_for("notifications.json은 더 새로운 버전의 Mossband가 저장했으므로")
+        lab.call("get-app-state", shot="settings")
+        close_settings(lab)
+        unregister_second(lab)
+        lab.wait_for("프로젝트를 등록하거나 해제하려면 Mossband를 업데이트하세요")
+        lab.call("get-app-state", shot="unregister")
+        lab.click("button", "취소")
+        lab.click("button", "닫기")
+        lab.go_on("이끼", "MARK-MAIN")
+        lab.leave()
+        lab.panel("이끼")
+        lab.click("button", NEW)
+        lab.ready()
+        assert lab.request("hello MARK-NEW") == ["MARK-NEW"]
+        lab.leave()
+        lab.wait_for("conversations.json은 더 새로운 버전의 Mossband가 저장했으므로")
+        lab.call("get-app-state", shot="conversations")
+        assert records(lab) == before
+        assert not others(lab), others(lab)
+
+        # A list this version cannot read at all is no damage either.
+        restart = json.dumps({"format": 2, "projects": {}})
+        lab.quit()
+        path["projects"].write_text(restart)
+        lab.launch("projects.json은 더 새로운 버전의 Mossband가 저장했으므로")
+        lab.call("get-app-state", shot="unreadable")
+        assert path["projects"].read_text() == restart
+        assert not others(lab), others(lab)
     finally:
         lab.close()
 
@@ -596,7 +767,7 @@ def search_and_resume():
 
 failed = 0
 every = {one.__name__: one for one in (own, moved, fails, alike, refused, new, fork, elsewhere, recreated, taken,
-                                    swapped, side, spoiled2, search_and_resume)}
+                                    swapped, side, spoiled2, unnumbered, later, search_and_resume)}
 for part in [every[name] for name in sys.argv[3:]] or every.values():
     begun = time.time()
     try:

@@ -95,6 +95,29 @@ export async function layoutNotice() {
   assert((await box(p, "#add-desk")).width > 72);
 }
 
+// Larger text gives the bar below the forest a second row, and the residents before their start have a row above it.
+export async function layoutNoticeAboveBar() {
+  for (const states of [["running", "running"], ["idle", "idle"]]) {
+    const p = await open({ reducedMotion: "reduce", names: ["숲", "이끼"], states });
+    const { page } = p;
+    await page.evaluate(() => { fake.warnings = [{ fault: { code: "projectsNewer" } }]; });
+    await page.click("#refresh");
+    await p.ok("warned", () => page.locator("#notice").isVisible());
+    const below = states[0] === "idle" ? "#waiting" : ".floor-footer";
+    for (const text of ["normal", "large"]) {
+      if (text === "large") await page.click("#large-text");
+      for (const [width, height] of [[1280, 840], [720, 560]]) {
+        await page.setViewportSize({ width, height });
+        await p.ok(`${text} ${width} ${below}`, async () => {
+          const room = (await box(p, below)).top - (await box(p, "#notice")).bottom;
+          return room >= 0 && room < 12;
+        });
+      }
+    }
+    await page.close();
+  }
+}
+
 // A seated resident opens their session in the narrow window too.
 export async function layoutSeated() {
   const p = await open({ reducedMotion: "reduce", viewport: { width: 720, height: 560 } });

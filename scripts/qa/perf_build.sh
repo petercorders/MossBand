@@ -17,5 +17,7 @@ rsync -a --exclude node_modules --exclude src-tauri/target --exclude dist --excl
 ln -s "$here/node_modules" "$out/source/node_modules"
 cd "$out/source"
 patch -s -p1 < scripts/qa/background-window.patch
+# The patch changes an input of the notices.
+node scripts/notices.mjs > /dev/null
 VITE_MOSSBAND_PERF=1 VITE_MOSSBAND_PERF_WARMUP=$warmup CARGO_TARGET_DIR="$out/target" npx tauri build --bundles app
 mv "$out/build.json.part" "$out/build.json"

@@ -535,6 +535,11 @@ deskList.addEventListener("scroll", renderSelection);
 waitingList.addEventListener("scroll", renderSelection);
 new ResizeObserver(renderSelection).observe(stage);
 new ResizeObserver(renderSelection).observe(bubble);
+// The notice stands above what is below the forest. Those rows grow with larger text and narrow windows.
+const floorBar = document.querySelector<HTMLElement>(".floor-footer")!;
+const aboveBar = new ResizeObserver(() =>
+  notice.style.setProperty("--below", `${floorBar.offsetHeight + waiting.offsetHeight}px`));
+for (const row of [floorBar, waiting]) aboveBar.observe(row, { box: "border-box" });
 
 function setFallback(enabled: boolean) {
   const focused = bubble.contains(document.activeElement) || !!(document.activeElement as HTMLElement | null)?.dataset.desk;
