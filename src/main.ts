@@ -20,6 +20,7 @@ import { Lowered } from "./lowered";
 import { openModal } from "./modal";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
+import { WorktreeSearch } from "./search";
 import { parseReservations, reserveSeats } from "./seats";
 import { WorktreeTerminal } from "./terminal";
 import { language, t } from "./text";
@@ -84,6 +85,7 @@ let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
 let selectedResident: HTMLButtonElement | undefined;
+let searchFocus: { id: string; from: Element | null } | undefined;
 // The bubble was opened from the list, so closing it leads back there.
 let selectedFromList = false;
 // The order while the panel's worktree was last in it, for leaving its session after it is gone.
@@ -220,11 +222,31 @@ const attention = new AttentionList(element("attention"), element<HTMLButtonElem
   // The list and the bubble would share the top of the forest.
   () => clearSelection());
 
-function findResident(id: string) {
-  if (!findSection(id)) return;
+const search = new WorktreeSearch(element<HTMLButtonElement>("search-worktrees"),
+  () => (picker.disabled ? register : picker).focus({ preventScroll: true }),
+  async () => {
+    fresh = true;
+    await update();
+    return workspaceState !== "failed";
+  },
+  (id) => findSection(id)?.room,
+  (id) => {
+    findResident(id, false);
+    if (bubble.hidden) searchFocus = { id, from: document.activeElement };
+  },
+  () => {
+    eventMessage = () => t.searchGone;
+    renderNotice(false);
+    announcer.say(() => t.searchGone);
+  });
+
+function findResident(id: string, fromAttention = true) {
+  const section = findSection(id);
+  if (!section) return;
   if (gridFallback) fallbackDesks.get(id)?.group.scrollIntoView({ block: "nearest" });
+  else if (!section.slot) waitingDesks.get(id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   selectDesk(id, gridFallback ? undefined : scene?.find(id));
-  selectedFromList = true;
+  selectedFromList = fromAttention;
 }
 
 function selectDesk(id: string, anchor?: HTMLButtonElement) {
@@ -255,6 +277,13 @@ function renderSelection() {
   checkFocus();
   placeBubble();
   placeCallers();
+  if (!searchFocus) return;
+  if (searchFocus.id !== selectedId || searchFocus.from !== document.activeElement || document.querySelector("dialog[open]")) {
+    searchFocus = undefined;
+  } else if (!bubble.hidden) {
+    searchFocus = undefined;
+    robotOpen.focus({ preventScroll: true });
+  }
 }
 
 // The button of the waiting residents moves to the other corner while the bubble needs its own.
@@ -703,6 +732,7 @@ function renderSnapshot(data: Snapshot) {
   );
   renderPicker(options.length ? options : [["", t.chooseWorktree]]);
   picker.disabled = sections.length === 0;
+  search.show(data.rooms);
   const count = data.rooms.reduce((total, room) => total + Number(room.state === "running" || room.state === "unknown"), 0);
   element("counts").textContent = t.counts(data.projectCount, data.rooms.length, count);
   // A forest without a project shows what is needed to get one instead.

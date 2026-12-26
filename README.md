@@ -160,10 +160,12 @@ Good to know:
 | <kbd>Tab</kbd>, <kbd>Enter</kbd> | Move between signs and residents, and select one |
 | <kbd>⌘1</kbd> | Go from a session back to its resident |
 | <kbd>⌘2</kbd> | Go to the session of the selected resident |
-| <kbd>Esc</kbd> | Close the bubble or the list. Inside the terminal it goes to Codex |
+| <kbd>⌘F</kbd> | Find a resident or worktree by name, branch, or project. Use the arrow keys and Enter to select one |
+| <kbd>Esc</kbd> | Close search, the bubble, or the list. Inside the terminal it goes to Codex |
 | <kbd>⌘S</kbd> | Save the open file in the editor |
 
 The button with two bars below the forest stops all movement. Mossband also follows the Reduce Motion setting of macOS.
+The magnifying glass next to the worktree picker also opens search. Results include worktrees you have yet to start.
 
 ## Development
 
