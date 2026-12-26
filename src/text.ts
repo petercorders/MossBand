@@ -153,7 +153,7 @@ const ko = {
   resumeReady: "이전 대화를 이어가면 Codex가 긴 대화를 다시 읽어 사용량이 들 수 있습니다.",
   resumeFailed: "이전 대화를 열지 못했습니다. Codex가 알린 이유는 아래에 있습니다. 새로 시작할 수 있습니다.",
   outputSkipped: "밀린 출력이 너무 많아 오래된 일부를 건너뛰었습니다.",
-  worktreeGoneSession: "워크트리 경로 또는 Git 정보가 변경되었습니다. 열린 파일의 편집 내용은 파일 편집기에서 계속 볼 수 있습니다.",
+  worktreeGoneSession: "워크트리 경로 또는 Git 정보가 변경되었습니다. 워크트리를 복구한 뒤 다시 확인해 주세요.",
 
   // A new worktree.
   createBase: (name: string, branch: string) => `${name} · ${branch}의 현재 HEAD`,
@@ -463,7 +463,7 @@ const en: Sentences = {
   resumeReady: "Resuming may use more of your Codex plan, because Codex reads a long conversation again.",
   resumeFailed: "The last conversation could not be opened. What Codex said is below. You can start a new one.",
   outputSkipped: "Too much output piled up, so some older output was skipped.",
-  worktreeGoneSession: "The worktree's path or Git data has changed. Your open file is still in the file editor.",
+  worktreeGoneSession: "The worktree’s path or Git data has changed. Restore the worktree and check it again.",
 
   createBase: (name, branch) => `From the current HEAD of ${branch} in ${name}`,
   createName: "New branch name",
