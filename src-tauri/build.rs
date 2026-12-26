@@ -2,6 +2,8 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "display_preferences",
+            "diagnostics_preview",
+            "diagnostics_save",
             "office_snapshot",
             "project_register",
             "project_unregister",

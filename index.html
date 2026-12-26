@@ -17,6 +17,8 @@
         <button id="projects" type="button" data-t="projects" hidden></button>
         <button id="large-text" class="icon-button" type="button" data-t-label="largeText" data-t-title="largeText"
           aria-pressed="false"><span aria-hidden="true"></span><span aria-hidden="true"></span></button>
+        <button id="information" class="icon-button" type="button" data-t-label="information" data-t-title="information"
+          aria-haspopup="dialog">ⓘ</button>
         <button id="refresh" class="icon-button" type="button" data-t-label="refreshWorkspace" data-t-title="refresh">↻</button>
       </div>
     </header>
@@ -130,6 +132,50 @@
       </div>
       <div id="terminal-output" role="group" data-t-label="worktreeTerminal"></div>
     </aside>
+    <dialog id="information-dialog" aria-labelledby="information-title">
+      <h2 id="information-title" tabindex="-1"></h2>
+      <div class="information-body" tabindex="0" aria-labelledby="information-title">
+        <section id="information-about">
+          <p data-t="informationLocal"></p>
+          <p data-t="informationCodex"></p>
+          <h3 data-t="informationStorage"></h3>
+          <p data-t="informationAppData"></p>
+          <ul>
+            <li data-t="informationProjects"></li>
+            <li data-t="informationConversations"></li>
+            <li data-t="informationRecovery"></li>
+            <li data-t="informationInstance"></li>
+          </ul>
+          <p data-t="informationWebkit"></p>
+          <p data-t="informationEditor"></p>
+          <p data-t="informationHooks"></p>
+        </section>
+        <section id="information-preview" hidden>
+          <p data-t="diagnosticsAbout"></p>
+          <pre id="diagnostics-contents" tabindex="0" data-t-label="diagnosticsPreview" hidden></pre>
+        </section>
+        <section id="information-licenses" hidden>
+          <p data-t="noticesScope"></p>
+          <label for="notice-entry" data-t="noticesComponent"></label>
+          <select id="notice-entry" disabled>
+            <optgroup id="notice-available"></optgroup>
+            <optgroup id="notice-unverified"></optgroup>
+          </select>
+          <p id="notice-license"></p>
+          <p id="notice-missing"></p>
+          <pre id="notice-contents" tabindex="0" data-t-label="noticesText" hidden></pre>
+        </section>
+      </div>
+      <p id="information-status" role="status"></p>
+      <div class="information-actions information-footer">
+        <button id="information-diagnostics" type="button" data-t="diagnostics"></button>
+        <button id="information-notices" type="button" data-t="openSourceNotices"></button>
+        <button id="information-back" type="button" data-t="informationBack" hidden></button>
+        <button id="diagnostics-retry" type="button" data-t="informationRetry" hidden></button>
+        <button id="diagnostics-save" type="button" data-t="diagnosticsChoose" hidden></button>
+        <button id="information-close" type="button" data-t="close"></button>
+      </div>
+    </dialog>
     <dialog id="search-dialog" aria-labelledby="search-title">
       <div class="search-heading">
         <h2 id="search-title" data-t="searchWorktrees"></h2>

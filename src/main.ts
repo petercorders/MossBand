@@ -17,6 +17,7 @@ import {
 } from "./model";
 import { workSlot } from "./commons";
 import { keepFocus } from "./focus";
+import "./information";
 import { Lowered } from "./lowered";
 import { openModal } from "./modal";
 import { ProjectList } from "./projects";

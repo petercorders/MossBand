@@ -137,6 +137,7 @@ Codex가 응답을 마치면 주민은 일터 앞이나 나무 아래 통나무 
 git clone https://github.com/petercorders/MossBand.git
 cd MossBand
 npm ci
+cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
 npm run tauri build -- --bundles app
 open src-tauri/target/release/bundle/macos/Mossband.app
 ```
@@ -180,10 +181,15 @@ open src-tauri/target/release/bundle/macos/Mossband.app
 
 창 위의 **글자 크게** 버튼(Aa)을 누르면 숲, 터미널, 편집기의 글자가 커집니다. 선택은 다음 실행에도 유지되며 macOS의 대비 증가와 투명도 줄이기 설정도 따릅니다.
 
+### 정보와 진단 저장
+
+**정보**(ⓘ)에서 이 Mac에 저장하는 항목과 오픈소스 고지를 볼 수 있습니다. **진단 저장**을 누르면 버전, 횟수, 지연 시간, 오류 코드가 들어 있는 JSON을 먼저 보여 줍니다. 저장 위치를 고르면 그대로 저장하며, Mossband가 전송하는 일은 없습니다. Codex는 OpenAI의 제품이며 통신도 별개입니다.
+
 ## 개발하기
 
 ```sh
 npm ci
+cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
 npm run tauri dev
 ```
 

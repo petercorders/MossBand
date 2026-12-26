@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import { open, shots } from "./harness.mjs";
+
+const contents = JSON.stringify({
+  versions: { mossband: "0.1.0", macos: "26.2", codex: null },
+  codexVersionError: "toolFailed",
+  operations: { worktreeCreate: { count: 3, latestMs: 7, longestMs: 16, errors: { gitFailed: 1 } } },
+}, null, 2) + "\n";
+const privateName = "fixture-봄&🌱-sk-fake-42";
+
+async function start(locale = "ko-KR") {
+  const app = await open({ locale, reducedMotion: "reduce", project: privateName, names: [privateName] });
+  await app.page.evaluate((contents) => {
+    const ipc = window.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    fake.diagnostics = { requests: [], saves: [], contents, outcome: true };
+    ipc.invoke = async (command, args) => {
+      if (command === "diagnostics_preview") {
+        const id = fake.diagnostics.requests.push(command);
+        const answer = { id, contents: fake.diagnostics.contents };
+        await fake.held[command];
+        if (fake.diagnostics.failPreview) throw "unavailable";
+        return answer;
+      }
+      if (command === "diagnostics_save") {
+        fake.diagnostics.saves.push(args);
+        await fake.held[command];
+        const { outcome } = fake.diagnostics;
+        if (typeof outcome === "object") throw outcome;
+        return outcome;
+      }
+      return invoke(command, args);
+    };
+  }, contents);
+  return app;
+}
+
+export async function diagnosticsPreviewAndSave() {
+  const p = await start();
+  const { page } = p;
+  const state = () => page.evaluate(() => window.fake.diagnostics);
+  const status = () => page.locator("#information-status").textContent();
+  const preview = () => page.locator("#diagnostics-contents").textContent();
+  assert.deepEqual((await state()).requests, []);
+  await page.click("#information");
+  assert.deepEqual((await state()).requests, []);
+  await page.evaluate(() => { gate("diagnostics_preview"); fake.diagnostics.failPreview = true; });
+  await page.click("#information-diagnostics");
+  await page.click("#information-back");
+  await page.click("#information-diagnostics");
+  assert.deepEqual((await state()).requests, ["diagnostics_preview"], "reuse the pending report after going back");
+  assert.equal(await page.locator("#diagnostics-save").isVisible(), false);
+  assert.deepEqual((await state()).saves, []);
+  await page.evaluate(() => fake.release.diagnostics_preview());
+  await p.ok("preview failed", status, "진단을 준비하지 못했습니다. 다시 시도해 주세요.");
+  await page.evaluate(() => { fake.diagnostics.failPreview = false; });
+  await page.click("#diagnostics-retry");
+  await p.ok("preview appears", preview, contents);
+  assert(!(await preview()).includes(privateName));
+  await page.evaluate(() => {
+    fake.diagnostics.contents += "A later report";
+    fake.diagnostics.outcome = false;
+    gate("diagnostics_save");
+  });
+  await page.click("#diagnostics-save");
+  await page.locator("#diagnostics-save").evaluate((button) => button.click());
+  assert.equal(await page.locator("#information-back").isDisabled(), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#information-dialog").isVisible(), true);
+  assert.deepEqual((await state()).saves, [{ id: 2 }]);
+  await page.evaluate(() => fake.release.diagnostics_save());
+  await p.ok("cancelled", status, "저장을 취소했습니다.");
+  assert.equal(await preview(), contents);
+  await page.evaluate(() => { fake.diagnostics.outcome = { code: "disk", detail: "fixture-secret" }; });
+  await page.click("#diagnostics-save");
+  await p.ok("write error", status, "이 위치에 진단을 저장하지 못했습니다. 위치를 다시 선택해 주세요.");
+  await page.evaluate(() => { fake.diagnostics.outcome = true; window.chooseLanguage("en"); });
+  await page.click("#diagnostics-save");
+  await p.ok("saved", status, "Diagnostics saved.");
+  assert.deepEqual((await state()).saves, [{ id: 2 }, { id: 2 }, { id: 2 }]);
+  await page.keyboard.press("Escape");
+  await p.ok("focus restored", () => p.focus(), "information");
+}
+
+export async function diagnosticsLanguageAndSizes() {
+  for (const locale of ["ko-KR", "en-US"]) {
+    const p = await start(locale);
+    const { page } = p;
+    await page.click("#large-text");
+    assert.equal(await page.locator("html").evaluate((node) => getComputedStyle(node).fontSize), "20px");
+    const frame = async (width, height, view) => {
+      assert(await page.locator("#information-dialog").evaluate((node) => {
+        const bounds = node.getBoundingClientRect();
+        const action = node.querySelector("#information-close").getBoundingClientRect();
+        return bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight
+          && action.bottom <= bounds.bottom && node.scrollWidth <= node.clientWidth + 1;
+      }), [locale, width, height, view].join(" "));
+      await page.screenshot({ path: path.join(shots, ["information", locale, width, height, view].join("-") + ".png") });
+    };
+    for (const [width, height] of [[720, 560], [840, 600], [1024, 720], [1280, 840]]) {
+      await page.setViewportSize({ width, height });
+      assert(await page.locator("#information").evaluate((node) => node.getBoundingClientRect().right <= innerWidth));
+      await page.click("#information");
+      await frame(width, height, "about");
+      await page.click("#information-diagnostics");
+      await p.ok("preview content", () => page.locator("#diagnostics-contents").textContent(), contents);
+      await frame(width, height, "diagnostics");
+      await page.click("#information-back");
+      await page.click("#information-notices");
+      await p.ok("component choices loaded", () => page.locator("#notice-entry").isEnabled());
+      const choose = async (name) => {
+        const option = page.locator("#notice-entry option").filter({ hasText: name });
+        await page.locator("#notice-entry").selectOption(await option.getAttribute("value"));
+      };
+      await choose("npm · @tauri-apps/api ·");
+      assert.match(await page.locator("#notice-contents").textContent(), /END OF TERMS AND CONDITIONS/);
+      assert.match(await page.locator("#notice-contents").textContent(), /THE SOFTWARE IS PROVIDED "AS IS"/);
+      await frame(width, height, "notices");
+      await choose("image · src-tauri/icons/icon.icns ·");
+      assert.match(await page.locator("#notice-license").textContent(), locale === "ko-KR" ? /확인하지 못했습니다/ : /could not be verified/);
+      assert.equal(await page.locator("#notice-contents").isVisible(), false);
+      await page.click("#information-close");
+    }
+  }
+}

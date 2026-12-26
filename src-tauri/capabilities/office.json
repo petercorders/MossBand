@@ -4,6 +4,8 @@
   "windows": ["office"],
   "permissions": [
     "allow-display-preferences",
+    "allow-diagnostics-preview",
+    "allow-diagnostics-save",
     "allow-office-snapshot",
     "allow-project-register",
     "allow-project-unregister",

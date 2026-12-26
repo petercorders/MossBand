@@ -137,6 +137,7 @@ You need:
 git clone https://github.com/petercorders/MossBand.git
 cd MossBand
 npm ci
+cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
 npm run tauri build -- --bundles app
 open src-tauri/target/release/bundle/macos/Mossband.app
 ```
@@ -178,10 +179,15 @@ The magnifying glass next to the worktree picker also opens search. Results incl
 
 The **Larger text** button (Aa) enlarges text in the forest, terminal, and editor. Mossband remembers your choice and follows the Increase Contrast and Reduce Transparency settings in macOS.
 
+### About and diagnostics
+
+Open **About** (ⓘ) to see what Mossband stores on this Mac and read the open-source notices. **Save diagnostics** shows the JSON before you choose where to save it. The report contains versions, counts, elapsed times, and error codes. Mossband does not send it anywhere. Codex is an OpenAI product that manages its own communications separately.
+
 ## Development
 
 ```sh
 npm ci
+cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
 npm run tauri dev
 ```
 
