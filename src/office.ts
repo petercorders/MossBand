@@ -638,8 +638,8 @@ export class OfficeScene {
       const feet = model.feet.getWorldPosition(this.point).project(this.camera);
       const bottom = (1 - feet.y) * height / 2;
       const targetWidth = Math.max(minTarget, (seated ? 0.88 : 1.02) * this.pixelsPerUnit);
-      const targetHeight = Math.max(minTarget, bottom - y);
-      if (x < targetWidth / 2 || x > width - targetWidth / 2 || y < 0 || y + targetHeight > height) {
+      const targetHeight = Math.min(height, Math.max(minTarget, bottom - y));
+      if (x < targetWidth / 2 || x > width - targetWidth / 2 || y < 0 || y > height - 12) {
         this.hideResident(parcel);
         continue;
       }
@@ -648,12 +648,13 @@ export class OfficeScene {
         this.nearby.add(parcel);
         button.hidden = false;
       }
-      button.style.transform = `translate3d(${x}px, ${y}px, 0) translateX(-50%)`;
+      const top = Math.min(y, height - targetHeight);
+      button.style.transform = `translate3d(${x}px, ${top}px, 0) translateX(-50%)`;
       button.style.width = `${targetWidth}px`;
       button.style.height = `${targetHeight}px`;
       button.style.zIndex = String(Math.round(1000 * (1 - feet.z)));
       // An oversize invisible hit box has no bearing on the stationary worksite sign.
-      const foot = y + targetHeight;
+      const foot = top + targetHeight;
       if (Math.abs(x - (parcel.resident?.x ?? -1)) >= 0.5 || Math.abs(foot - (parcel.resident?.bottom ?? -1)) >= 0.5) {
         parcel.resident = { x, bottom: foot };
         if (showOuting || mark || button === this.hovered || button === this.signFocus) this.signsDirty = true;
