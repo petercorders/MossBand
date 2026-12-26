@@ -17,6 +17,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("app", type=Path)
 parser.add_argument("out", type=Path)
 parser.add_argument("--occluder", type=Path, help="optional test window built from other_window.swift")
+parser.add_argument("--information", action="store_true", help="also check the integrated Information dialog")
 args = parser.parse_args()
 out = args.out.resolve()
 out.mkdir()
@@ -141,6 +142,21 @@ with (out / "app.log").open("w") as log:
                 shot(app.pid, f"{name}-{width}")
         order("document.querySelector('#still').click(); true")
         result = {"pictures": 8, "hiddenDraws": check_hidden(lambda: order("hide")), "residents": 24}
+        if args.information:
+            assert order("""(() => {
+              const sun = document.querySelector('#always-day');
+              return sun.ariaLabel === 'Always show daylight' && sun.title === 'Keep the forest in daylight at any local time';
+            })()"""), "the sun's name or help was missing"
+            order("document.querySelector('#information').click(); true")
+            assert order("""document.querySelector('#information-dialog').open &&
+              document.querySelector('#information-about [data-t=informationWebkit]').textContent.includes('Always show daylight')"""), "Information did not list the daylight setting"
+            shot(app.pid, "information-720")
+            order("document.querySelector('#information-diagnostics').click(); true")
+            until(lambda: order("document.querySelector('#diagnostics-contents').textContent.includes('mossband')"),
+                  "the real backend's diagnostics preview was missing")
+            shot(app.pid, "diagnostics-720")
+            order("document.querySelector('#information-close').click(); true")
+            result["information"] = True
         if args.occluder:
             until(input_idle, "the Mac is in use")
             with subprocess.Popen([args.occluder.resolve()], stdin=subprocess.PIPE, text=True) as other:

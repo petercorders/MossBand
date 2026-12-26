@@ -438,3 +438,4 @@ commons	src/motion.ts	if (steady) return { pour: 0, flow: 0, sway: 0 };	if (fals
 wildlife	src/office.ts	focused && !this.reduced && !caller	focused && !this.reduced	대기 주민 옆에서도 나비가 날아다님
 wildlife	src/office.ts	focused && !this.reduced && !caller	focused && !caller	동작 줄이기에서도 작은 생물이 움직임
 wildlife	src/wildlife-motion.ts	opacity: Math.min(1, t * 5, (1 - t) * 6) * (0.13 + 0.48 * Math.sin(t * Math.PI * 2) ** 2),	opacity: 0.62,	반딧불이 갑자기 켜지고 꺼짐
+information	index.html	data-t-title="alwaysDayHelp"	data-t-title="alwaysDay"	해 모양 버튼의 도움말이 사라짐

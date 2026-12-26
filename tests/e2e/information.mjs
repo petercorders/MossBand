@@ -143,3 +143,19 @@ export async function diagnosticsLanguageAndSizes() {
     }
   }
 }
+
+export async function daylightSettingInInformation() {
+  for (const [locale, name, help] of [
+    ["ko-KR", "늘 낮으로 보기", "Mac의 시각에 관계없이 숲의 낮빛을 유지합니다."],
+    ["en-US", "Always show daylight", "Keep the forest in daylight at any local time"],
+  ]) {
+    const { page } = await start(locale);
+    const sun = page.getByRole("button", { name, exact: true });
+    assert.equal(await sun.getAttribute("title"), help);
+    await sun.click();
+    assert.equal(await sun.getAttribute("aria-pressed"), "true");
+    await page.click("#information");
+    const storage = await page.locator("#information-about [data-t=informationWebkit]").textContent();
+    assert(storage.includes(name), `${locale} lists the setting in WebKit storage`);
+  }
+}
