@@ -431,3 +431,9 @@ display	src/main.ts	if (scrolls) robotDetails.tabIndex = 0;	if (scrolls) robotDe
 display	src/display.css	#terminal-panel button:focus-visible	#terminal-panel .icon-button:focus-visible	재개와 새로 시작의 고대비 포커스가 어두움
 commons	src/motion.ts	const fishingCycle = 12;	const fishingCycle = 13;	낚싯대 동작 주기가 어긋남
 commons	src/commons.ts	if (bench === 1 || bench === 2) return treePlace	if (bench === -1) return treePlace	동작 줄이기에서 나무 의자를 쓰지 않음
+daylight	src/daylight.ts	const hour = date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;	const hour = 12;	지역 시각과 관계없이 낮을 그림
+daylight	src/main.ts	localStorage.setItem(daylightKey, String(day));	localStorage.setItem(daylightKey, "false");	다시 열 때 늘 낮 설정을 잊음
+commons	src/motion.ts	return gap >= clearance && gap <= 2.9;	return false;	가까이 멈춘 주민들이 마주 보지 않음
+commons	src/motion.ts	if (steady) return { pour: 0, flow: 0, sway: 0 };	if (false) return { pour: 0, flow: 0, sway: 0 };	동작 줄이기에서도 물방울과 꽃이 움직임
+wildlife	src/office.ts	focused && !this.reduced && !caller	focused && !this.reduced	대기 주민 옆에서도 나비가 날아다님
+wildlife	src/office.ts	focused && !this.reduced && !caller	focused && !caller	동작 줄이기에서도 작은 생물이 움직임

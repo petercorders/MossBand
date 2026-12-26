@@ -12,7 +12,7 @@ const [residents, seconds] = process.argv.slice(2).map(Number);
 assert(residents >= 12 && seconds > 0, "usage: perf_forest.mjs <residents, 12 or more> <seconds>");
 const { open, close } = await import("../../tests/e2e/harness.mjs");
 
-const p = await open();
+const p = await open({ forestTime: new Date("2026-12-26T00:00:00Z"), timezoneId: "UTC" });
 const { page } = p;
 const cdp = await page.context().newCDPSession(page);
 await cdp.send("Performance.enable");

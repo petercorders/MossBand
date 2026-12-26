@@ -157,6 +157,8 @@ export async function open({ first, sessions, slow, states, seats, names = korea
         if (cmd === "editor_list") return fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
         const version = () => fake.versions[args.worktreeId] ?? "1";
         if (cmd === "editor_read") {
+          // The native PTY measurement has its own control file. Browser fixtures only simulate the forest.
+          if (args.path === "control.json" && !(args.worktreeId in fake.files)) throw { code: "fileMissing" };
           const text = fake.files[args.worktreeId] ?? "hello\n";
           const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
           return { text, version: version(), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
