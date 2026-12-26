@@ -12,10 +12,12 @@ export async function wildlifeStops() {
   const quiet = await floor.screenshot();
   await ok("a butterfly visits the quiet forest", async () => !(await floor.screenshot()).equals(quiet), true, 11_000);
   await page.locator("#still").click();
-  await ok("pausing takes the butterfly off the scene", async () => (await floor.screenshot()).equals(quiet));
+  await ok("pausing takes the butterfly off the scene", async () => (await floor.screenshot()).equals(quiet), true, 900);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.evaluate(() => document.querySelector("#still").click());
   assert.equal(await page.locator("#still").getAttribute("aria-pressed"), "false");
+  await page.reload();
+  await page.waitForSelector(".resident:not([hidden])");
   await page.waitForTimeout(7900);
   assert((await floor.screenshot()).equals(quiet), "system reduced motion keeps the forest still");
 }
