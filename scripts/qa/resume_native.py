@@ -152,9 +152,9 @@ exec /usr/bin/sandbox-exec -p '{profile}' {codex} "$@"
     def key(self, name):
         self.call("press-key", "--key", name)
 
-    def type(self, line, label="터미널 입력"):
-        state = self.wait_for(label)
-        index = next(re.match(r"\s*(\d+)", row)[1] for row in state.splitlines() if label in row)
+    def type(self, line):
+        state = self.wait_for("터미널 입력")
+        index = next(re.match(r"\s*(\d+)", row)[1] for row in state.splitlines() if "터미널 입력" in row)
         self.call("type-text", "--element-index", index, "--text", line)
         time.sleep(.5)
         self.key("Return")
@@ -576,10 +576,16 @@ def search_and_resume():
         lab.leave()
         thread = lab.record("MARK-FERN").stem[-36:]
         lab.again()
-        lab.click("button", "글자 크게")
-        lab.click("button", "주민·워크트리 찾기")
-        lab.wait_for("검색 닫기")
-        lab.type("fern", label="이름, 브랜치, 프로젝트")
+        if "글자 크게, Value: 1" not in lab.wait_for("글자 크게"):
+            lab.click("button", "글자 크게")
+        lab.wait_for("글자 크게, Value: 1")
+        lab.call("hotkey", "--key", "CmdOrCtrl+F")
+        label = "이름, 브랜치, 프로젝트"
+        state = lab.wait_for(label, "검색 닫기")
+        index = next(re.match(r"\s*(\d+)", row)[1] for row in state.splitlines() if label in row)
+        lab.call("type-text", "--element-index", index, "--text", "fern")
+        lab.wait_for("검색 결과 1개")
+        lab.key("Return")
         lab.wait_for("창에서 보기", gone=("검색 닫기",))
         lab.click("button", "창에서 보기")
         lab.wait_for(f"text {os.path.realpath(lab.root / 'fern')}")

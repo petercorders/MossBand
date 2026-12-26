@@ -1,12 +1,13 @@
 import {
-  benchSpot, bridgeLift, bridgeX, logBench, logPlace, restPlaces, shelterPlaces, siteLength, walkZ, workPlace,
+  benchSpot, bridgeLift, bridgeX, logBench, logPlace, restPlaces, shelterYard,
+  siteLength, stillRestPlace, treeBench, walkZ, workPlace,
   type Place, type Step, type WorkSlot,
 } from "./commons.ts";
 import type { SessionState } from "./model";
 
 export type ResidentPosition = {
   x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" | "stand" | "wave";
-  stride?: number; carrying?: boolean;
+  stride?: number; carrying?: boolean; look?: Place["look"];
 };
 
 export interface Resident {
@@ -24,6 +25,30 @@ export function waveSwing(time: number, index: number) {
   return phase < 0.6 ? Math.sin(phase / 0.6 * Math.PI * 6) : 0;
 }
 
+const fishingCycle = 12;
+const smooth = (value: number) => {
+  const t = Math.min(1, Math.max(0, value));
+  return t * t * (3 - 2 * t);
+};
+
+// Raise the tip, follow the cast and let the float settle. After a long wait, lift the
+// catch to hand height and lower the rod again before the next cast.
+export function fishingPose(elapsed: number, index: number, steady: boolean) {
+  const time = steady ? 5 : (Math.max(0, elapsed) + index * 2.13) % fishingCycle;
+  const windup = smooth(time / 0.76) * (1 - smooth((time - 0.76) / 0.52));
+  const cast = smooth((time - 0.76) / 0.5) * (1 - smooth((time - 1.26) / 0.7));
+  const lift = smooth((time - 8.8) / 1.32) * (1 - smooth((time - 10.55) / 1.45));
+  const reach = smooth((time - 0.76) / 0.72) * (1 - smooth((time - 8.8) / 1.32));
+  const arc = 4 * reach * (1 - reach) * (time < 3 ? 0.42 : 0.11);
+  return {
+    pitch: 0.73 - windup * 0.41 + cast * 0.38 - lift * 0.45,
+    grip: 0.18 + windup * 0.12 + cast * 0.06 + lift * 0.20,
+    lean: 0.04 - windup * 0.14 + cast * 0.17 - lift * 0.18,
+    roll: windup * 0.06 - cast * 0.08 - lift * 0.10,
+    reach, rise: arc + (1 - reach) * 0.36 + lift * 0.89, catch: time >= 9.4 && time < 11.4,
+  };
+}
+
 // Closest that two residents may come, including while one passes in front of a log seat.
 export const clearance = 0.95;
 const sampleSeconds = 0.1;
@@ -31,7 +56,7 @@ const gridStep = 0.6;
 const wanderReach = siteLength * 2 + 1;
 const haulCycle = 6;
 const outingSpeed = 1.4;
-const outingRest = 3.5;
+const outingPause = 3.5;
 const returnSpeeds = [2.2, 1.7, 1.25, 0.9];
 const settleSpeeds = [1.8, 1.4, 1];
 
@@ -51,7 +76,7 @@ interface Walker extends Resident {
 }
 
 const same = (a: Step, b: Step) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.z - b.z) < 1e-6;
-const isSeat = ({ kind }: Place) => kind === "log" || kind === "shelter";
+const isSeat = ({ kind }: Place) => kind === "log" || kind === "tree" || kind === "shelter";
 // Someone standing here is in the way of the shared trail or the bridge.
 const blocksWay = ({ kind }: Place) => kind === "trail" || kind === "bridge" || kind === "bank";
 const between = (low: number, high: number, random: number) => low + (high - low) * random;
@@ -163,11 +188,13 @@ function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: n
   };
 }
 
-function atPlace({ kind, face }: Place, { x, z }: Step): ResidentPosition {
-  if (kind === "log" || kind === "shelter") {
-    return { x, z, face, y: (kind === "log" ? logBench : benchSpot).height - 0.66, action: "rest" };
+function atPlace({ kind, face, look }: Place, { x, z }: Step, waiting = false): ResidentPosition {
+  const angle = waiting ? 0 : face;
+  if (kind === "tree" || kind === "log" || kind === "shelter") {
+    const seat = kind === "tree" ? treeBench : kind === "log" ? logBench : benchSpot;
+    return { x, z, face: angle, y: seat.height - 0.66, action: "rest" };
   }
-  return { x, z, face, y: kind === "bridge" ? bridgeLift(z) : 0, action: "stand" };
+  return { x, z, face: angle, y: kind === "bridge" ? bridgeLift(z) : 0, action: "stand", look: waiting ? undefined : look };
 }
 
 // Every resident's walk is settled here. A walk starts only if it stays clear of all walks
@@ -206,7 +233,7 @@ export class Grove {
       const last = walker.frames.at(-1)!;
       if (last.place!.kind !== "work" && !open.has(last.place!.key)) {
         // The bench went away with its worksite.
-        last.place = { ...last.place!, kind: "trail" };
+        last.place = { ...last.place!, kind: "trail", look: undefined };
         walker.next = Math.min(walker.next, Math.max(time, last.at));
       }
     }
@@ -214,10 +241,10 @@ export class Grove {
     else for (const walker of this.walkers.values()) this.pursue(walker, time);
   }
 
-  // Reduced motion keeps each resident at their own work spot or log seat.
+  // Reduced motion keeps each resident at their own work spot or bench seat.
   settle(time: number) {
     for (const walker of this.walkers.values()) {
-      const place = walker.resting ? logPlace(walker.slot.site, walker.slot.bench) : walker.work;
+      const place = walker.resting ? stillRestPlace(walker.slot) : walker.work;
       if (walker.frames.length > 1 || walker.frames[0].place!.key !== place.key) this.stop(walker, place, time);
       walker.goal = undefined;
       walker.next = time + between(1, 7, this.random());
@@ -250,11 +277,11 @@ export class Grove {
     const from = frames[leg];
     const to = frames[leg + 1];
     if (!to) {
-      if (from.place!.kind !== "work") return atPlace(from.place!, from);
+      if (from.place!.kind !== "work") return atPlace(from.place!, from, walker.waiting);
       if (!walker.resting) return atWork(walker, time, steady);
       return { x: from.x, z: from.z, y: 0, face: walker.work.face, action: "stand" };
     }
-    if (from.place) return atPlace(from.place, from);
+    if (from.place) return atPlace(from.place, from, walker.waiting);
     const { x, z } = pointAt(frames, leg, time);
     const y = Math.abs(x - bridgeX) < 0.55 ? bridgeLift(z) : 0;
     return { x, z, y, face: Math.atan2(to.x - from.x, to.z - from.z), action: "walk" };
@@ -342,7 +369,7 @@ export class Grove {
 
   private arrive(walker: Walker, place: Place) {
     const seated = isSeat(place);
-    const [low, high] = seated ? [5, 14] : place.kind === "side" ? [2.5, 7] : [1.5, 4];
+    const [low, high] = seated ? [5, 14] : [1.5, 4];
     walker.next = arrival(walker.frames) + between(low, high, this.random());
     walker.strolls = seated ? 0 : walker.strolls + 1;
     walker.recent = [place.key, ...walker.recent].slice(0, 3);
@@ -354,7 +381,7 @@ export class Grove {
     const options = this.places.flatMap((place) => {
       const distance = Math.abs(place.approach[0].x - walker.slot.origin);
       if (distance > wanderReach || walker.recent.includes(place.key)) return [];
-      let weight = { log: 1, shelter: 2, side: 2, trail: 2, bridge: 3, bank: 2, work: 0 }[place.kind];
+      let weight = { log: 1, tree: 1.7, shelter: 2, side: 2, trail: 2, bridge: 3, bank: 2, work: 0 }[place.kind];
       if (isSeat(place)) weight *= seated ? 0.1 : walker.strolls > 2 ? 6 : 1;
       weight /= 1 + Math.abs(place.approach[0].x - here.x) / siteLength;
       return [{ place, order: Math.log(1 - this.random()) / weight }];
@@ -378,15 +405,12 @@ export class Grove {
     const turn = ready.findIndex(({ slot }) => slot.seat > this.lastVisitor);
     const walker = ready[Math.max(0, turn)];
     if (!walker) return;
-    for (const shelter of shelterPlaces) {
-      const out = walk(this.route(walker, shelter, time), time, outingSpeed, shelter);
-      const back = walk(pathBetween(shelter, walker.work), arrival(out) + outingRest, outingSpeed, walker.work);
-      const frames = [...out, ...back];
-      if (!this.isClear(walker, frames, time)) continue;
-      walker.frames = frames;
-      this.lastVisitor = walker.slot.seat;
-      this.nextOuting = arrival(frames) + 3;
-      return;
-    }
+    const out = walk(this.route(walker, shelterYard, time), time, outingSpeed, shelterYard);
+    const back = walk(pathBetween(shelterYard, walker.work), arrival(out) + outingPause, outingSpeed, walker.work);
+    const frames = [...out, ...back];
+    if (!this.isClear(walker, frames, time)) return;
+    walker.frames = frames;
+    this.lastVisitor = walker.slot.seat;
+    this.nextOuting = arrival(frames) + 3;
   }
 }

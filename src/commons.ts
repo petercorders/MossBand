@@ -6,7 +6,9 @@ export const departmentColors = [0xb64d46, 0xeab750, 0x657296, 0x4e8a7f];
 export const bridgeX = -0.35;
 export const benchSpot = { x: 2.15, z: 6.46, height: 0.49, length: 2.03 };
 export const logBench = { x: 0, z: 0.03, height: 0.53, length: 5.1 };
+export const treeBench = { x: 0, z: -6.01, height: 0.355, length: 2.24 };
 export const siteCenter = { x: 0, z: -3.33 };
+export const waysideFlowers = { x: 3.30, z: -0.91, stopX: 3.05, stopZ: -0.35 };
 
 type Point = readonly [x: number, z: number];
 // Distances from the middle of the worksite and from each row. The two columns mirror each other.
@@ -14,7 +16,20 @@ export const workSites = {
   chop: { worker: [2.86, 0], target: [1.93, 0.42] },
   haul: { worker: [3.02, 0], target: [0.98, 0] },
   water: { worker: [2.36, 0], target: [1.05, 0] },
-} as const satisfies Record<WorkKind, { worker: Point; target: Point }>;
+} as const satisfies Record<Exclude<WorkKind, "fish">, { worker: Point; target: Point }>;
+
+export const fishingSpots = [-3.24, -1.08, 1.08, 3.24];
+
+export function foregroundTreeX(x: number, crown: number, fishingSites: ReadonlySet<number>) {
+  const site = Math.round(x / siteLength);
+  if (fishingSites.has(site)) return undefined;
+  const origin = site * siteLength;
+  const reach = siteLength / 2 - crown;
+  // A neighboring tree can keep its height if the crown stays on its side of the seam.
+  const left = fishingSites.has(site - 1) ? origin - reach : -Infinity;
+  const right = fishingSites.has(site + 1) ? origin + reach : Infinity;
+  return Math.min(right, Math.max(left, x));
+}
 
 // The row beside the trail fills first. Bench places keep the two columns from crossing.
 const seats = [
@@ -24,13 +39,34 @@ const seats = [
   { side: 1, z: -4.40, bench: 2 },
 ];
 const aisle = 4.1;
+const treeAisle = aisle + 0.24;
+export const treeWalkFront = treeBench.z + 0.47;
+
+// Keep scenery clear of the bench and the two approaches from the trail.
+export function nearTreeWalk(x: number, z: number, radius: number, hasBench = true) {
+  const margin = radius + 0.38;
+  const near = (at: number) =>
+    (Math.abs(at) < treeAisle + margin && Math.abs(z - treeWalkFront) < margin) ||
+    (Math.abs(Math.abs(at) - treeAisle) < margin && z > treeWalkFront - margin) ||
+    (Math.abs(at - treeBench.x) < treeBench.length / 2 + margin && Math.abs(z - treeBench.z) < margin);
+  // A decoration generated in this chunk can extend into a neighboring worksite.
+  return (hasBench && near(x)) ||
+    (Math.abs(x) + margin > siteLength / 2 && near(x - Math.sign(x) * siteLength));
+}
 
 export function workSlot({ kind, site, seat }: Seat) {
   const { side, z, bench } = seats[seat];
+  const origin = site * siteLength;
+  const common = { kind, site, seat, bench, origin, index: site * seats.length + seat, shade: (site + seat) % departmentColors.length };
+  if (kind === "fish") {
+    const x = fishingSpots[seat];
+    const worker = { x, z: walkZ(origin + x) + 1.15 };
+    const targetX = x + 0.54;
+    return { ...common, x, z: worker.z, lane: x, worker, target: { x: targetX, z: fishingCreekZ(origin + targetX, origin) - 0.26 } };
+  }
   const { worker, target } = workSites[kind];
   return {
-    kind, site, seat, bench, z, x: side * 2.28, lane: side * aisle,
-    index: site * seats.length + seat, origin: site * siteLength, shade: (site + seat) % departmentColors.length,
+    ...common, z, x: side * 2.28, lane: side * aisle,
     worker: { x: side * worker[0], z: z + worker[1] },
     target: { x: side * target[0], z: z + target[1] },
   };
@@ -64,6 +100,13 @@ export function walkZ(x: number) {
   return Math.max(trailZ(x), logBench.z + 1);
 }
 
+// The channel bends away from the trail to leave a dry shelf, tapering at both chunk seams.
+export function fishingCreekZ(x: number, origin: number) {
+  const blend = Math.min(1, Math.max(0, (siteLength / 2 - Math.abs(x - origin)) / 1.42));
+  const room = Math.max(0, walkZ(x) + 1.65 + creekWidth(x) - creekZ(x));
+  return creekZ(x) + room * blend * blend * (3 - 2 * blend);
+}
+
 export interface Step {
   x: number;
   z: number;
@@ -72,8 +115,9 @@ export interface Step {
 
 export interface Place {
   key: string;
-  kind: "work" | "log" | "shelter" | "side" | "trail" | "bridge" | "bank";
+  kind: "work" | "log" | "tree" | "shelter" | "side" | "trail" | "bridge" | "bank";
   face: number;
+  look?: "flowers" | "creek";
   // The way in from the shared trail. The first step is on the trail and the last is the place itself.
   approach: Step[];
 }
@@ -92,8 +136,29 @@ export function logPlace(site: number, bench: number): Place {
   return { key: `log/${site}/${bench}`, kind: "log", face: 0, approach: [onTrail(x), { x, z: logBench.z }] };
 }
 
+export function treePlace(site: number, side: number): Place {
+  const origin = site * siteLength;
+  const lane = origin + side * treeAisle;
+  const x = origin + side * 0.59;
+  return {
+    key: `tree/${site}/${side}`, kind: "tree", face: 0,
+    approach: [onTrail(lane), { x: lane, z: treeWalkFront }, { x, z: treeWalkFront }, { x, z: treeBench.z }],
+  };
+}
+
+// In a still forest each resident has an assigned seat, including the two under the tree.
+export function stillRestPlace({ site, bench }: WorkSlot) {
+  if (bench === 1 || bench === 2) return treePlace(site, bench === 1 ? -1 : 1);
+  return logPlace(site, bench);
+}
+
 const bridgeSteps = [onTrail(bridgeX), { x: bridgeX, z: creekZ(bridgeX) }];
 const southSteps = [...bridgeSteps, { x: bridgeX, z: southTrailZ(bridgeX) }];
+const shelterYardX = 0.46;
+export const shelterYard: Place = {
+  key: "shelter-yard", kind: "side", face: 0.64,
+  approach: [...southSteps, { x: shelterYardX, z: southTrailZ(shelterYardX) + 0.60 }],
+};
 const bankStep = 0.68;
 
 function bankPlace(steps: number, face: number): Place {
@@ -101,7 +166,7 @@ function bankPlace(steps: number, face: number): Place {
     const x = bridgeX - (index + 1) * bankStep;
     return { x, z: southTrailZ(x) };
   });
-  return { key: `bank/${steps}`, kind: "bank", face, approach: [...southSteps, ...walk] };
+  return { key: `bank/${steps}`, kind: "bank", face, look: "creek", approach: [...southSteps, ...walk] };
 }
 
 // The shelter bench faces away from the creek, so go around its end and sit down from the front.
@@ -117,8 +182,8 @@ function shelterPlace(side: number): Place {
 
 export const shelterPlaces = [shelterPlace(-1), shelterPlace(1)];
 const sharedPlaces: Place[] = [
-  { key: "bridge", kind: "bridge", face: 0.5, approach: bridgeSteps },
-  bankPlace(3, 2.7), bankPlace(6, 0.4), bankPlace(8, -2.6), ...shelterPlaces,
+  { key: "bridge", kind: "bridge", face: 1.4, look: "creek", approach: bridgeSteps },
+  bankPlace(3, 2.7), bankPlace(6, 3.0), bankPlace(8, -2.8), ...shelterPlaces,
 ];
 
 // Every spot a resting resident can choose. Log seats belong to worksites that are in use.
@@ -129,8 +194,14 @@ export function restPlaces(sites: Iterable<number>): Place[] {
   for (const site of used) {
     for (let bench = 0; bench < seats.length; bench++) places.push(logPlace(site, bench));
     for (const side of [-1, 1]) {
-      const x = site * siteLength + side * 3.05;
-      places.push({ key: `side/${site}/${side}`, kind: "side", face: side * -0.5, approach: [onTrail(x), { x, z: -0.35 }] });
+      places.push(treePlace(site, side));
+      const { x: flowerX, z: flowerZ, stopX, stopZ } = waysideFlowers;
+      const x = site * siteLength + side * stopX;
+      places.push({
+        key: `side/${site}/${side}`, kind: "side", look: "flowers",
+        face: Math.atan2(side * (flowerX - stopX), flowerZ - stopZ),
+        approach: [onTrail(x), { x, z: stopZ }],
+      });
     }
   }
   for (let gap = 0; gap <= Math.max(...used) + 1; gap++) {
