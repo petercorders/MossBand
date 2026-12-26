@@ -208,14 +208,14 @@ async function getEditor() {
 
 noticeDrafts.addEventListener("click", async () => {
   const editor = await getEditor();
-  editor.showRecoveries(snapshot?.recoveries ?? []);
+  editor.showRecoveries(snapshot?.recoveries ?? [], snapshot?.recoveryFault);
   await editor.openDrafts();
 });
 
 const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) => {
   const editor = await getEditor();
   if (isCurrent()) {
-    editor.showRecoveries(snapshot?.recoveries ?? []);
+    editor.showRecoveries(snapshot?.recoveries ?? [], snapshot?.recoveryFault);
     editor.open(room);
   }
 }, openCreate, (recheck = false) => {
@@ -584,8 +584,10 @@ function renderNotice(news = true) {
   const lines: Said[] = [
     ...(problem ? [problem] : []), ...(eventMessage ? [eventMessage] : []),
     ...(snapshot?.warnings ?? []).map((warning) => () => warningText(warning)),
-    ...(snapshot?.recoveries ?? []).filter(({ changed, interrupted }) => changed || interrupted)
-      .map(({ original, path, interrupted }) => () => path === null ? t.editorRecoveryExceeded(original)
+    ...(snapshot?.recoveries ?? []).filter(({ changed, interrupted, remove }) => changed || interrupted || remove)
+      .map(({ original, path, interrupted, removed }) => () => !original ? t.editorRecoveryUnknown
+        : removed ? t.editorRecoveryRemoved(original)
+        : path === null ? t.editorRecoveryExceeded(original)
         : interrupted ? t.editorRecoveryDraft(original, path) : t.editorLateWrite(original, path)),
     ...(snapshot?.recoveryFault ? [() => errorText(snapshot?.recoveryFault)] : []),
     ...(snapshot?.draftNotice ? [() => t.editorDraftNotice] : []),
@@ -771,7 +773,7 @@ function renderSnapshot(data: Snapshot) {
   projectsButton.hidden = !data.projects.length;
   if (managing && projectsButton.hidden) register.focus({ preventScroll: true });
   projects.show(data.projects);
-  editor?.showRecoveries(data.recoveries ?? []);
+  editor?.showRecoveries(data.recoveries ?? [], data.recoveryFault);
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
   if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
   const wasSeated = !!findSection(locationId)?.slot;

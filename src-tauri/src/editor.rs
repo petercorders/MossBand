@@ -5,8 +5,8 @@ use crate::{
     fault::{Code, Fault},
     workspace::Worktree,
 };
-pub use recovery::Recovery;
 use recovery::{copy_version, fingerprint, Stage, Store, Watch, WATCH_LIMIT};
+pub use recovery::{History, Recovery};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -388,7 +388,15 @@ impl Editor {
             .lock()
             .map_err(|_| Fault::from(Code::SaveUnknown))?;
         let mut watch = None;
-        let result = save_inner(data, root, path, expected, text, (|| {}, || {}), &mut watch);
+        let result = save_inner(
+            data,
+            root,
+            path,
+            expected,
+            text,
+            (|| {}, || {}, || {}),
+            &mut watch,
+        );
         if let Some(mut watch) = watch {
             let mut watches = self
                 .watches
@@ -418,12 +426,20 @@ impl Editor {
         result
     }
 
-    pub fn recoveries(&self, data: &Path) -> Result<Vec<Recovery>, Fault> {
+    pub fn recoveries(&self, data: &Path) -> Result<History, Fault> {
         self.watches
             .lock()
             .map_err(|_| Fault::from(Code::SaveUnknown))?
             .refresh();
         Store::read(data)
+    }
+
+    pub fn remove_recovery(&self, data: &Path, id: &str) -> Result<(), Fault> {
+        let _saving = self
+            .saving
+            .lock()
+            .map_err(|_| Fault::from(Code::RecoveryUnavailable))?;
+        Store::remove_damaged(data, id)
     }
 }
 
@@ -492,7 +508,7 @@ fn save_inner(
     path: &str,
     expected: &str,
     text: &str,
-    (before_swap, after_swap): (impl FnOnce(), impl FnOnce()),
+    (before_swap, after_swap, before_rollback): (impl FnOnce(), impl FnOnce(), impl FnOnce()),
     watch: &mut Option<Watch>,
 ) -> Result<String, Fault> {
     validate_text(text)?;
@@ -569,15 +585,15 @@ fn save_inner(
     let parent_is_current = file_target(root, path)
         .and_then(|(directory, _)| Ok(directory.metadata()?))
         .is_ok_and(|metadata| identity(&metadata) == parent_identity);
+    let still_installed = || {
+        file_target(root, path)
+            .and_then(|(directory, _)| Ok(directory.metadata()?))
+            .is_ok_and(|metadata| identity(&metadata) == parent_identity)
+            && snapshot(&parent, name, OFlags::RDONLY).is_ok_and(|file| is_replacement(&file))
+    };
 
     if let Some(mut stage) = local {
         let installed = snapshot(&parent, name, OFlags::RDONLY);
-        let still_installed = || {
-            file_target(root, path)
-                .and_then(|(directory, _)| Ok(directory.metadata()?))
-                .is_ok_and(|metadata| identity(&metadata) == parent_identity)
-                && snapshot(&parent, name, OFlags::RDONLY).is_ok_and(|file| is_replacement(&file))
-        };
         let mut archive = |stage: &Stage, expected: Option<&str>, interrupted: bool| {
             let displaced = snapshot(&stage.dir, "previous", OFlags::RDONLY)?;
             let baseline = fingerprint(&displaced)?;
@@ -637,33 +653,20 @@ fn save_inner(
                     }
                     Err(error) => error,
                 };
-                let staged = fs::statat(&stage.dir, "previous", AtFlags::SYMLINK_NOFOLLOW);
-                if still_installed() && stage.swap(&parent, &name_c).is_ok() {
-                    if !snapshot(&stage.dir, "previous", OFlags::RDONLY)
-                        .is_ok_and(|file| is_replacement(&file))
-                    {
-                        // A new outside version raced the rollback. Put it back
-                        // if the path still holds the inode we just restored.
-                        if staged.is_ok_and(|prior| {
-                            fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|live| {
-                                (prior.st_dev, prior.st_ino) == (live.st_dev, live.st_ino)
-                            })
-                        }) {
-                            let _ = stage.swap(&parent, &name_c);
-                            let _ = parent.sync_all();
-                        }
-                        return Err(stage.recovery());
-                    }
-                    if parent.sync_all().is_err()
-                        || archive(&stage, Some(&replacement_fingerprint), true).is_err()
-                    {
-                        return Err(stage.recovery());
-                    }
-
-                    stage.discard().map_err(|_| backup.recovery())?;
-                    return Err(error);
+                stage.rollback(
+                    &parent,
+                    &name_c,
+                    still_installed,
+                    is_replacement,
+                    before_rollback,
+                )?;
+                if parent.sync_all().is_err()
+                    || archive(&stage, Some(&replacement_fingerprint), true).is_err()
+                {
+                    return Err(stage.recovery());
                 }
-                return Err(stage.recovery());
+                stage.discard().map_err(|_| backup.recovery())?;
+                return Err(error);
             }
         }
         // The checkout moved or the installed file was replaced. Preserve what was displaced.
@@ -686,14 +689,14 @@ fn save_inner(
         {
             return Ok(installed.document.version);
         }
-        // Put a racing external write back at its original path. During rollback
-        // another writer may take our place. Keep that inode if we get it back.
-        if backup.swap(&parent, &name_c).is_ok()
-            && snapshot(&backup.dir, "previous", OFlags::RDONLY)
-                .is_ok_and(|file| is_replacement(&file))
-        {
-            return Err(Code::FileChanged.into());
-        }
+        backup.rollback(
+            &parent,
+            &name_c,
+            still_installed,
+            is_replacement,
+            before_rollback,
+        )?;
+        return Err(Code::FileChanged.into());
     }
     Err(backup.recovery())
 }
@@ -726,7 +729,7 @@ mod tests {
             path,
             expected,
             text,
-            (before_swap, after_swap),
+            (before_swap, after_swap, || {}),
             &mut None,
         )
     }
@@ -801,13 +804,14 @@ mod tests {
             assert_eq!(result.unwrap_err().code, Code::FileExchangeUnsupported);
             assert_eq!(fs::read_to_string(source).unwrap(), "original");
             assert_eq!(entries(), original_entries);
-            assert!(editor.recoveries(data.path()).unwrap().is_empty());
+            assert!(editor.recoveries(data.path()).unwrap().entries.is_empty());
             return;
         }
         result.unwrap();
         assert_eq!(fs::read_to_string(&source).unwrap(), "draft");
         assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
-        let history = || serde_json::to_value(editor.recoveries(data.path()).unwrap()).unwrap();
+        let history =
+            || serde_json::to_value(editor.recoveries(data.path()).unwrap().entries).unwrap();
         let entry = &history()[0];
         assert_eq!(entry["changed"], false);
         let backup = Path::new(entry["path"].as_str().unwrap());
@@ -929,7 +933,7 @@ mod tests {
             fs::read_to_string(path.join("file.txt")).unwrap(),
             "original"
         );
-        let history = Editor::default().recoveries(&app).unwrap();
+        let history = Editor::default().recoveries(&app).unwrap().entries;
         let history = serde_json::to_value(history).unwrap();
         assert!(history.as_array().unwrap().iter().any(|entry| {
             entry["interrupted"] == true
@@ -937,6 +941,35 @@ mod tests {
                     fs::read_to_string(path).is_ok_and(|text| text == "unpublished draft")
                 })
         }));
+    }
+
+    #[test]
+    fn restores_the_external_file_that_arrived_during_rollback() {
+        let checkout = Fixture::new();
+        let data = Fixture::new();
+        checkout.put("file.txt", "first");
+        checkout.put("external.txt", "latest");
+        let target = checkout.0.join("file.txt");
+        let root = Root::fixture(&checkout.0);
+        let initial = read(root, "file.txt").unwrap();
+        let late = fs::OpenOptions::new().write(true).open(&target).unwrap();
+        let fault = super::save_inner(
+            &data.0,
+            root,
+            "file.txt",
+            &initial.version,
+            "draft",
+            (
+                || {},
+                || (&late).write_all(b"later").unwrap(),
+                || fs::rename(checkout.0.join("external.txt"), &target).unwrap(),
+            ),
+            &mut None,
+        )
+        .unwrap_err();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "latest");
+        assert_eq!(fault.code, Code::SaveOverlapped);
+        assert_eq!(fs::read_to_string(fault.value.unwrap()).unwrap(), "later");
     }
 
     #[test]
@@ -1043,6 +1076,7 @@ mod tests {
             (
                 || fs::write(&source, "external edit before exchange").unwrap(),
                 || replacement = Some(fs::OpenOptions::new().write(true).open(&source).unwrap()),
+                || {},
             ),
             &mut watch,
         )
@@ -1061,7 +1095,7 @@ mod tests {
             .unwrap();
         replacement.sync_all().unwrap();
         assert!(watch.as_mut().unwrap().refresh());
-        let history = serde_json::to_value(Store::read(data.path()).unwrap()).unwrap();
+        let history = serde_json::to_value(Store::read(data.path()).unwrap().entries).unwrap();
         let entry = &history[0];
         assert_eq!(entry["changed"], true);
         assert_eq!(
@@ -1086,7 +1120,7 @@ mod tests {
             editor
                 .save(data, root, "file.txt", &prior.version, &draft)
                 .unwrap();
-            let history = serde_json::to_value(editor.recoveries(data).unwrap()).unwrap();
+            let history = serde_json::to_value(editor.recoveries(data).unwrap().entries).unwrap();
             let saved = Path::new(history[0]["path"].as_str().unwrap());
             assert!(!saved.starts_with(&checkout.0));
             assert_eq!(fs::read_to_string(saved).unwrap(), prior.text);
@@ -1148,7 +1182,8 @@ mod tests {
             .save(&image_path, root, "file.txt", &version, "host draft")
             .unwrap();
         assert_eq!(read(root, "file.txt").unwrap().text, "host draft");
-        let history = serde_json::to_value(editor.recoveries(&image_path).unwrap()).unwrap();
+        let history =
+            serde_json::to_value(editor.recoveries(&image_path).unwrap().entries).unwrap();
         let saved = Path::new(history[0]["path"].as_str().unwrap());
         assert!(!saved.starts_with(&image_path));
         assert_eq!(fs::read_to_string(saved).unwrap(), draft);
@@ -1171,7 +1206,7 @@ mod tests {
         editor
             .save(&data, Root::fixture(&tree), "file.txt", &version, "draft")
             .unwrap();
-        let history = || serde_json::to_value(editor.recoveries(&data).unwrap()).unwrap();
+        let history = || serde_json::to_value(editor.recoveries(&data).unwrap().entries).unwrap();
         assert_eq!(history()[0]["changed"], false);
         outside.set_len(0).unwrap();
         outside.write_all(b"late write").unwrap();
@@ -1492,7 +1527,8 @@ mod tests {
         opened.set_len(0).unwrap();
         opened.write_all(b"late replacement write").unwrap();
         let history =
-            serde_json::to_value(Editor::default().recoveries(data.path()).unwrap()).unwrap();
+            serde_json::to_value(Editor::default().recoveries(data.path()).unwrap().entries)
+                .unwrap();
         assert_eq!(history[0]["changed"], true);
         let recovery = history[0]["path"].as_str().unwrap();
         assert_eq!(

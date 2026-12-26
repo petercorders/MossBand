@@ -16,6 +16,7 @@ fn main() {
             "editor_version",
             "editor_save",
             "editor_draft",
+            "editor_recovery",
             "terminal_attach",
             "terminal_start",
             "conversation_offer",

@@ -31,12 +31,37 @@ pub(super) const WATCH_LIMIT: usize = COUNT_LIMIT;
 const WATCH_AGE: Duration = Duration::from_secs(30);
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Recovery {
-    original: PathBuf,
+    original: Option<PathBuf>,
     path: Option<PathBuf>,
+    removed_path: Option<PathBuf>,
+    removed: bool,
+    remove: Option<String>,
     changed: bool,
     interrupted: bool,
     unreadable: bool,
+}
+
+#[derive(Default, Serialize)]
+pub struct History {
+    pub entries: Vec<Recovery>,
+    pub fault: Option<Fault>,
+}
+
+impl Recovery {
+    fn removed(record: Record, path: PathBuf) -> Self {
+        Self {
+            original: Some(record.original),
+            path: None,
+            removed_path: Some(path),
+            removed: true,
+            remove: None,
+            changed: true,
+            interrupted: false,
+            unreadable: false,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -192,40 +217,51 @@ impl Store {
         Ok(())
     }
 
-    fn local_history(&self, seen: &mut HashSet<(u64, u64)>) -> Result<Vec<Recovery>, Fault> {
-        let mut recovery = Vec::new();
-        for entry in Dir::read_from(&self.dir)?.filter_map(Result::ok) {
+    fn local_history(
+        &self,
+        seen: &mut HashSet<(u64, u64)>,
+        history: &mut History,
+    ) -> Result<(), Fault> {
+        for entry in Dir::read_from(&self.dir)? {
+            let entry = entry?;
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
             if !name.starts_with("local-") {
                 continue;
             }
-            let Some(location) = read_json::<Location>(&self.dir, name)? else {
-                continue;
+            let mut read = || {
+                let Some(location) = read_json::<Location>(&self.dir, name)? else {
+                    return Ok(Vec::new());
+                };
+                let dir = match open_directory(&location.path).and_then(check_private) {
+                    Ok(dir) => dir,
+                    Err(error) if error.code == Code::FileMissing => return Ok(Vec::new()),
+                    Err(error) => return Err(error),
+                };
+                if identity(&dir.metadata()?) != location.identity {
+                    return Err(Code::RecoveryUnavailable.into());
+                }
+                if !seen.insert(location.identity) {
+                    return Ok(Vec::new());
+                }
+                Self {
+                    path: location.path,
+                    dir,
+                }
+                .sweep(SystemTime::now(), true)
             };
-            let dir = match open_directory(&location.path).and_then(check_private) {
-                Ok(dir) => dir,
-                Err(error) if error.code == Code::FileMissing => continue,
-                Err(error) => return Err(error),
-            };
-            if identity(&dir.metadata()?) == location.identity && seen.insert(location.identity) {
-                recovery.extend(
-                    Self {
-                        path: location.path,
-                        dir,
-                    }
-                    .sweep(SystemTime::now(), true)?,
-                );
+            match read() {
+                Ok(entries) => history.entries.extend(entries),
+                Err(error) => history.fault = Some(error),
             }
         }
-        Ok(recovery)
+        Ok(())
     }
 
-    pub fn read(data: &Path) -> Result<Vec<Recovery>, Fault> {
-        let mut recovery = Vec::new();
+    pub fn read(data: &Path) -> Result<History, Fault> {
+        let mut history = History::default();
         let mut seen = HashSet::new();
-        let mut trouble = None;
         let mut readable = false;
         for fallback in [false, true] {
             let path = Self::location(data, fallback);
@@ -243,23 +279,46 @@ impl Store {
                     match store.sweep(SystemTime::now(), true) {
                         Ok(entries) => {
                             readable = true;
-                            recovery.extend(entries);
+                            history.entries.extend(entries);
                         }
-                        Err(error) => trouble = Some(error),
+                        Err(error) => history.fault = Some(error),
                     }
-                    match store.local_history(&mut seen) {
-                        Ok(entries) => recovery.extend(entries),
-                        Err(error) => trouble = Some(error),
+                    if let Err(error) = store.local_history(&mut seen, &mut history) {
+                        history.fault = Some(error);
                     }
                 }
                 Err(error) if error.code == Code::FileMissing => (),
-                Err(error) => trouble = Some(error),
+                Err(error) => history.fault = Some(error),
             }
         }
-        match trouble {
-            Some(error) if !readable => Err(error),
-            _ => Ok(recovery),
+        if !readable && history.entries.is_empty() {
+            if let Some(error) = history.fault {
+                return Err(error);
+            }
         }
+        Ok(history)
+    }
+
+    pub fn remove_damaged(data: &Path, id: &str) -> Result<(), Fault> {
+        let path = Self::read(data)?
+            .entries
+            .into_iter()
+            .find(|entry| entry.remove.as_deref() == Some(id))
+            .and_then(|entry| entry.path)
+            .ok_or(Code::FileChanged)?;
+        let folder = path.parent().ok_or(Code::RecoveryUnavailable)?;
+        let dir = check_private(open_directory(folder)?)?;
+        fs::flock(&dir, FlockOperation::NonBlockingLockExclusive)?;
+        let stat = fs::statat(&dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || damaged_id(&dir, &stat)? != id
+            || matches!(read_record(&dir), Ok(Some(_)))
+        {
+            return Err(Code::FileChanged.into());
+        }
+        fs::unlinkat(&dir, PREVIOUS, AtFlags::empty())?;
+        dir.sync_all()?;
+        Ok(())
     }
 
     pub fn stage(&self) -> Result<Stage, Fault> {
@@ -268,9 +327,12 @@ impl Store {
 
     pub fn sweep(&self, now: SystemTime, report: bool) -> Result<Vec<Recovery>, Fault> {
         let mut entries = Vec::new();
-        for entry in Dir::read_from(&self.dir)?.filter_map(Result::ok) {
+        let mut notices = Vec::new();
+        for entry in Dir::read_from(&self.dir)? {
+            let entry = entry?;
             let name = entry.file_name();
-            if !name.to_bytes().starts_with(b"save-") {
+            let removed = name.to_bytes().starts_with(b"pruned-");
+            if !removed && !name.to_bytes().starts_with(b"save-") {
                 continue;
             }
             let Ok(dir) = fs::openat(&self.dir, name, DIRECTORY, Mode::empty()) else {
@@ -282,112 +344,138 @@ impl Store {
             if fs::flock(&dir, FlockOperation::NonBlockingLockExclusive).is_err() {
                 continue;
             }
-            let Ok(created) = dir.metadata().and_then(|metadata| metadata.created()) else {
-                continue;
-            };
-            entries.push((created, name.to_owned(), dir));
+            let metadata = dir.metadata()?;
+            if removed {
+                notices.push((metadata.modified()?, name.to_owned(), dir));
+            } else {
+                entries.push((metadata.created()?, name.to_owned(), dir));
+            }
         }
-        entries.sort_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
+        let newest =
+            |a: &(SystemTime, std::ffi::CString, File),
+             b: &(SystemTime, std::ffi::CString, File)| (&b.0, &b.1).cmp(&(&a.0, &a.1));
+        entries.sort_by(newest);
+        let too_old = |created| {
+            now.duration_since(created)
+                .is_ok_and(|age| age >= AGE_LIMIT)
+        };
         let mut used = 0;
         let mut count = 0;
         let mut recovery = Vec::new();
         for (created, name, dir) in entries {
-            // A concurrent process may have made the directory but not
-            // opened and locked it yet. Give unrecorded stages time to finish.
+            let record = read_record(&dir);
             if now.duration_since(created).unwrap_or_default() < STAGE_GRACE
-                && matches!(read_record(&dir), Ok(None))
+                && matches!(record, Ok(None))
             {
                 continue;
             }
-            if count == COUNT_LIMIT
-                || now
-                    .duration_since(created)
-                    .is_ok_and(|age| age >= AGE_LIMIT)
-            {
-                let _ = remove(&self.dir, &name, &dir);
-                continue;
-            }
+            let Ok(label) = name.to_str() else { continue };
+            let path = self.path.join(label).join(PREVIOUS);
             let stat = match fs::statat(&dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => stat,
-                Err(rustix::io::Errno::NOENT) => {
-                    let record = read_record(&dir);
-                    if let Ok(Some(record)) = record {
-                        count += 1;
+                Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
+                    Some(stat)
+                }
+                Err(rustix::io::Errno::NOENT) => None,
+                _ => continue,
+            };
+            let record = match record {
+                Ok(Some(record)) => record,
+                other => {
+                    if let Some(stat) = stat {
                         if report {
                             recovery.push(Recovery {
-                                original: record.original,
-                                path: None,
-                                changed: true,
+                                original: None,
+                                path: Some(path),
+                                removed_path: None,
+                                removed: false,
+                                remove: Some(damaged_id(&dir, &stat)?),
+                                changed: false,
                                 interrupted: false,
                                 unreadable: false,
                             });
                         }
-                    } else if matches!(record, Ok(None)) {
+                    } else if matches!(other, Ok(None)) {
                         let _ = remove(&self.dir, &name, &dir);
                     }
                     continue;
                 }
-                Err(_) => continue,
             };
-            // A path may have been replaced by a directory during an exchange. Leave it alone.
-            if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-                continue;
-            }
-            let bytes = payload_bytes(&stat);
-            if bytes > BYTE_LIMIT {
-                let record = read_record(&dir);
-                if let Ok(Some(record)) = record {
-                    if fs::unlinkat(&dir, PREVIOUS, AtFlags::empty()).is_err() {
-                        continue;
-                    }
+            let Some(stat) = stat else {
+                if too_old(created) || count == COUNT_LIMIT {
+                    let _ = remove(&self.dir, &name, &dir);
+                } else {
                     count += 1;
                     if report {
-                        recovery.push(Recovery {
-                            original: record.original,
-                            path: None,
-                            changed: true,
-                            interrupted: false,
-                            unreadable: false,
-                        });
+                        recovery.push(Recovery::removed(record, path));
                     }
-                } else if matches!(record, Ok(None)) {
-                    let _ = remove(&self.dir, &name, &dir);
                 }
                 continue;
+            };
+            let bytes = payload_bytes(&stat);
+            if too_old(created) || count == COUNT_LIMIT || bytes > BYTE_LIMIT - used {
+                let retired =
+                    std::ffi::CString::new(format!("pruned-{}", &label[5..])).expect("stage name");
+                if fs::renameat(&self.dir, &name, &self.dir, &retired).is_ok() {
+                    let _ = fs::unlinkat(&dir, PREVIOUS, AtFlags::empty());
+                    notices.push((now, retired, dir));
+                    continue;
+                }
             }
-            if bytes > BYTE_LIMIT - used {
-                let _ = remove(&self.dir, &name, &dir);
-                continue;
-            }
-            used += bytes;
-            count += 1;
+            used = used.saturating_add(bytes).min(BYTE_LIMIT);
+            count = (count + 1).min(COUNT_LIMIT);
             if report {
-                if let Ok(Some(record)) = read_record(&dir) {
-                    // The prepared file may be the only surviving draft if the app stopped
-                    // before the swap. Show it in history without calling it a late write.
-                    let prepared = record.replacement == (stat.st_dev as u64, stat.st_ino);
-                    let baseline = if prepared {
-                        record.prepared
-                    } else {
-                        record.fingerprint
-                    };
-                    let checked = snapshot(&dir, PREVIOUS, OFlags::RDONLY)
-                        .and_then(|file| fingerprint(&file));
-                    let unreadable = checked.is_err();
-                    let changed = checked.is_ok_and(|value| value != baseline);
-                    let Ok(name) = name.to_str() else { continue };
-                    recovery.push(Recovery {
-                        original: record.original,
-                        path: Some(self.path.join(name).join(PREVIOUS)),
-                        changed,
-                        interrupted: prepared && !changed && !unreadable,
-                        unreadable,
-                    });
+                // A crash before the exchange can leave the prepared file as the only copy.
+                let prepared = record.replacement == (stat.st_dev as u64, stat.st_ino);
+                let baseline = if prepared {
+                    record.prepared
+                } else {
+                    record.fingerprint
+                };
+                let checked =
+                    snapshot(&dir, PREVIOUS, OFlags::RDONLY).and_then(|file| fingerprint(&file));
+                let unreadable = checked.is_err();
+                let changed = checked.is_ok_and(|value| value != baseline);
+                recovery.push(Recovery {
+                    original: Some(record.original),
+                    path: Some(path),
+                    removed_path: None,
+                    removed: false,
+                    remove: None,
+                    changed,
+                    interrupted: prepared && !changed && !unreadable,
+                    unreadable,
+                });
+            }
+        }
+        notices.sort_by(newest);
+        for (index, (modified, name, dir)) in notices.into_iter().enumerate() {
+            if index >= COUNT_LIMIT || too_old(modified) {
+                let _ = remove(&self.dir, &name, &dir);
+            } else if let Ok(Some(record)) = read_record(&dir) {
+                match fs::unlinkat(&dir, PREVIOUS, AtFlags::empty()) {
+                    Ok(()) | Err(rustix::io::Errno::NOENT) => {
+                        if report {
+                            let label = name.to_string_lossy();
+                            let former = self
+                                .path
+                                .join(format!("save-{}", &label["pruned-".len()..]));
+                            recovery.push(Recovery::removed(record, former.join(PREVIOUS)));
+                        }
+                    }
+                    Err(error) => return Err(error.into()),
                 }
             }
         }
         Ok(recovery)
     }
+}
+
+fn damaged_id(dir: &File, stat: &fs::Stat) -> Result<String, Fault> {
+    let (device, inode) = identity(&dir.metadata()?);
+    Ok(format!(
+        "{device:x}-{inode:x}-{:x}-{:x}-{:x}",
+        stat.st_ino, stat.st_ctime, stat.st_ctime_nsec
+    ))
 }
 
 fn remove(parent: &File, name: &CStr, dir: &File) -> Result<(), Fault> {
@@ -571,6 +659,36 @@ impl Stage {
         }
         self.keep = true;
         Ok(())
+    }
+
+    pub fn rollback(
+        &mut self,
+        parent: &File,
+        name: &CStr,
+        still_installed: impl FnOnce() -> bool,
+        is_replacement: impl FnOnce(&Snapshot) -> bool,
+        before_swap: impl FnOnce(),
+    ) -> Result<(), Fault> {
+        let restored = fs::statat(&self.dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| self.recovery())?;
+        if !still_installed() {
+            return Err(self.recovery());
+        }
+        before_swap();
+        self.swap(parent, name).map_err(|_| self.recovery())?;
+        if snapshot(&self.dir, PREVIOUS, OFlags::RDONLY).is_ok_and(|file| is_replacement(&file)) {
+            return Ok(());
+        }
+
+        // The path changed between the check and the exchange. Return the
+        // outside writer's file if we can still recognize what we restored.
+        if fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|live| (restored.st_dev, restored.st_ino) == (live.st_dev, live.st_ino))
+        {
+            let _ = self.swap(parent, name);
+            let _ = parent.sync_all();
+        }
+        Err(self.recovery())
     }
 
     pub fn recovery(&self) -> Fault {
@@ -812,27 +930,42 @@ mod tests {
         for n in 0..COUNT_LIMIT + 2 {
             save(&format!("draft {n}"));
         }
-        let history = Store::read(data.path()).unwrap();
-        assert_eq!(history.len(), COUNT_LIMIT);
+        let history = Store::read(data.path()).unwrap().entries;
+        assert_eq!(
+            history.iter().filter(|entry| entry.path.is_some()).count(),
+            COUNT_LIMIT
+        );
+        assert!(
+            history
+                .iter()
+                .any(|entry| entry.path.is_none()
+                    && entry.original.as_deref() == Some(path.as_path()))
+        );
         let previous = history.first().unwrap().path.as_ref().unwrap();
         let outside = std::fs::OpenOptions::new()
             .write(true)
             .open(previous)
             .unwrap();
         outside.set_len(BYTE_LIMIT + 1).unwrap();
-        let history = Store::read(data.path()).unwrap();
-        assert!(history[0].changed && history[0].path.is_none());
+        let history = Store::read(data.path()).unwrap().entries;
+        assert!(history
+            .iter()
+            .any(|entry| entry.removed && entry.path.is_none()));
         assert!(!previous.exists());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft 17");
-        assert!(Store::read(data.path()).unwrap()[0].path.is_none());
+        assert!(Store::read(data.path())
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.removed));
 
         let base = File::open(data.path()).unwrap();
         let store = Store::open_at(data.path().join(FOLDER), &base, OsStr::new(FOLDER)).unwrap();
         assert!(store
             .sweep(SystemTime::now() + AGE_LIMIT, true)
             .unwrap()
-            .is_empty());
-        assert_eq!(Dir::read_from(&store.dir).unwrap().count(), 2); // "." and ".."
+            .iter()
+            .all(|entry| entry.path.is_none()));
     }
 
     #[test]
@@ -888,12 +1021,24 @@ mod tests {
         editor
             .save(data.path(), root, "file.txt", &version, "draft")
             .unwrap();
-        assert_eq!(editor.recoveries(data.path()).unwrap().len(), 1);
+        let history = store.sweep(SystemTime::now() + AGE_LIMIT, true).unwrap();
+        let rescued = history
+            .iter()
+            .find_map(|entry| entry.path.as_ref())
+            .unwrap();
+        assert_eq!(rescued, &folder.join(PREVIOUS));
         assert_eq!(
             std::fs::read_to_string(folder.join(PREVIOUS)).unwrap(),
             "unlisted recovery"
         );
         assert_eq!(std::fs::read_to_string(source).unwrap(), "draft");
+        let id = history
+            .iter()
+            .find_map(|entry| entry.remove.as_deref())
+            .unwrap();
+        assert!(Store::remove_damaged(data.path(), "unlisted").is_err());
+        Store::remove_damaged(data.path(), id).unwrap();
+        assert!(!folder.join(PREVIOUS).exists());
     }
 
     #[test]

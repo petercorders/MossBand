@@ -6,7 +6,7 @@ import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, 
 import { invoke } from "@tauri-apps/api/core";
 import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
-import { errorText, isFault, type Recovery, type Room, type Said } from "./model";
+import { errorText, isFault, type Fault, type Recovery, type RecoveryHistory, type Room, type Said } from "./model";
 import { t } from "./text";
 import "./editor.css";
 
@@ -134,7 +134,9 @@ export class WorktreeEditor {
     <form method="dialog">
       <h2 id="editor-recovery-title" data-t="editorRecovery"></h2>
       <p data-t="editorRecoveryHelp"></p>
+      <p role="status"></p>
       <textarea data-t-label="editorRecoveryPaths" readonly autofocus></textarea>
+      <ul class="editor-draft-list"></ul>
       <div class="editor-actions"><button data-t="close"></button></div>
     </form>`);
   private readonly draftsDialog = dialog("editor-prompt", "editor-drafts-title", `
@@ -195,6 +197,10 @@ export class WorktreeEditor {
   private draftPreview?: { offer: DraftOffer; preview: DraftPreview };
   private draftReviewBusy = false;
   private recoveries: Recovery[] = [];
+  private recoveryFault?: Fault | null;
+  private recoveryProblem?: Said;
+  private recoveryRemoving = false;
+  private recoveryButtons = "";
 
   constructor(private readonly restoreFocus: (room: Room) => void, private readonly draftsChanged: () => void) {
     onLanguage(() => this.relabel());
@@ -224,8 +230,7 @@ export class WorktreeEditor {
     });
     this.copy.addEventListener("click", () => this.copyBuffer());
     this.get("editor-recovery").addEventListener("click", () => {
-      this.renderRecoveries();
-      openModal(this.recoveryDialog);
+      this.openRecoveries();
     });
     this.get("editor-drafts").addEventListener("click", () => void this.openDrafts());
     this.draftDialog.querySelector("#editor-draft-resume")!.addEventListener("click", () => void this.resumeDraft());
@@ -406,9 +411,34 @@ export class WorktreeEditor {
     });
   }
 
-  showRecoveries(recoveries: Recovery[]) {
+  showRecoveries(recoveries: Recovery[], fault?: Fault | null) {
     this.recoveries = recoveries;
-    if (this.room) this.renderRecoveries();
+    this.recoveryFault = fault;
+    if (this.room || this.recoveryDialog.open) this.renderRecoveries();
+  }
+
+  openRecoveries() {
+    this.recoveryProblem = undefined;
+    this.renderRecoveries();
+    openModal(this.recoveryDialog);
+  }
+
+  private async removeRecovery(record: Recovery) {
+    if (this.recoveryRemoving || !record.remove || !record.path ||
+        !window.confirm(t.editorRecoveryConfirm(record.path))) return;
+    this.recoveryRemoving = true;
+    this.recoveryProblem = undefined;
+    try {
+      const { entries, fault } = await invoke<RecoveryHistory>("editor_recovery", { remove: record.remove });
+      this.showRecoveries(entries, fault);
+      this.draftsChanged();
+      this.recoveryDialog.querySelector("textarea")!.focus();
+    } catch (error) {
+      this.recoveryProblem = () => errorText(error);
+    } finally {
+      this.recoveryRemoving = false;
+      this.renderRecoveries();
+    }
   }
 
   private renderRecoveries() {
@@ -423,13 +453,30 @@ export class WorktreeEditor {
     if (!this.recoveries.length && document.activeElement === button) this.get("editor-close").focus();
     button.hidden = !this.recoveries.length;
     const text = this.recoveryDialog.querySelector("textarea")!;
-    const paths = this.recoveries.map(({ original, path, changed, interrupted, unreadable }) => {
+    const paths = this.recoveries.map(({ original, path, changed, interrupted, unreadable, removed, removedPath }) => {
+      if (!original) return `${t.editorRecoveryUnknown}\n${path ?? ""}`;
+      if (removed) return [t.editorRecoveryRemoved(original), removedPath].filter(Boolean).join("\n");
       const kind = unreadable ? t.editorRecoveryUnreadable
         : interrupted ? t.editorRecoveryInterrupted
         : changed ? t.editorRecoverySeparate : t.editorRecoveryPrevious;
       return path === null ? t.editorRecoveryExceeded(original) : t.editorRecoveryEntry(kind, original, path);
     }).join("\n\n");
     if (text.value !== paths) text.value = paths;
+    const status = this.recoveryDialog.querySelector("[role=status]")!;
+    status.textContent = this.recoveryProblem?.() ?? (this.recoveryFault ? errorText(this.recoveryFault) : "");
+    const removals = this.recoveries.filter(({ remove }) => remove);
+    const key = JSON.stringify([t.editorRecoveryRemove, removals]);
+    if (this.recoveryButtons === key) return;
+    this.recoveryButtons = key;
+    this.recoveryDialog.querySelector("ul")!.replaceChildren(...removals.map((record) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = `${t.editorRecoveryRemove} · ${record.path}`;
+      button.addEventListener("click", () => void this.removeRecovery(record));
+      item.append(button);
+      return item;
+    }));
   }
 
   verify(worktreeIds: ReadonlySet<string>) {
@@ -446,6 +493,7 @@ export class WorktreeEditor {
   private relabel() {
     if (this.draftsDialog.open) this.renderDraftList();
     if (this.draftDialog.open) this.renderDraftReview();
+    if (this.recoveryDialog.open) this.renderRecoveries();
     if (!this.room) return;
     this.buffer?.view.dispatch({ effects: this.wording.reconfigure(codeWords()) });
     this.confirm.querySelector("p")!.textContent = this.leaving?.() ?? "";

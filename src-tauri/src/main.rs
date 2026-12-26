@@ -206,6 +206,22 @@ impl Office {
     }
 }
 
+#[tauri::command]
+async fn editor_recovery(
+    app: tauri::AppHandle,
+    remove: Option<String>,
+) -> Result<editor::History, Fault> {
+    blocking(move || {
+        let data = workspace(&app)?.data().to_owned();
+        let office = app.state::<Office>();
+        if let Some(id) = remove {
+            office.editor.remove_recovery(&data, &id)?;
+        }
+        office.editor.recoveries(&data)
+    })
+    .await
+}
+
 /// `fresh` asks Git even if nothing seems to have changed.
 #[tauri::command]
 async fn office_snapshot(
@@ -224,7 +240,12 @@ async fn office_snapshot(
             .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))
             .and_then(|data| office.editor.recoveries(&data))
         {
-            Ok(recoveries) => snapshot.recoveries = recoveries,
+            Ok(history) => {
+                snapshot.recoveries = history.entries;
+                snapshot.recovery_fault = history
+                    .fault
+                    .map(|error| Fault::because(Code::RecoveryUnavailable, error));
+            }
             Err(error) => {
                 snapshot.recovery_fault = Some(Fault::because(Code::RecoveryUnavailable, error))
             }
@@ -655,6 +676,7 @@ fn main() {
             editor_version,
             editor_save,
             editor_draft,
+            editor_recovery,
             terminal_attach,
             terminal_start,
             conversation_offer,

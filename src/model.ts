@@ -78,11 +78,19 @@ export interface Warning {
 export type Said = () => string;
 
 export interface Recovery {
-  original: string;
+  original: string | null;
   path: string | null;
+  remove?: string | null;
+  removed?: boolean;
+  removedPath?: string | null;
   changed: boolean;
   interrupted: boolean;
   unreadable?: boolean;
+}
+
+export interface RecoveryHistory {
+  entries: Recovery[];
+  fault?: Fault | null;
 }
 
 export interface Snapshot {
