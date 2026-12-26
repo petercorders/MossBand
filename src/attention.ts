@@ -35,9 +35,11 @@ export class AttentionList {
       toggle.focus({ preventScroll: true });
       this.setOpen(!!list.hidden);
     });
-    // Tabbing on into the forest leaves the list behind.
+    // Tabbing out closes the list. A nameplate keeps its position until it has been activated:
+    // in a narrow window closing the list changes the forest's width.
     root.addEventListener("focusout", ({ relatedTarget }) => {
-      if (relatedTarget && !root.contains(relatedTarget as Node)) this.setOpen(false);
+      if (relatedTarget instanceof Element && relatedTarget.matches(":focus-visible") &&
+          !root.contains(relatedTarget) && !relatedTarget.closest("#placards")) this.setOpen(false);
     });
     root.addEventListener("keydown", (event) => this.key(event));
   }
@@ -104,9 +106,9 @@ export class AttentionList {
     this.list.hidden = !open;
     this.toggle.setAttribute("aria-expanded", String(open));
     if (open) {
-      document.addEventListener("pointerdown", this.outside);
+      document.addEventListener("click", this.outside);
       this.opened();
-    } else document.removeEventListener("pointerdown", this.outside);
+    } else document.removeEventListener("click", this.outside);
   }
 
   private key(event: KeyboardEvent) {

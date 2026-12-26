@@ -11,7 +11,7 @@
      "devUrl": "http://127.0.0.1:1420",
 --- a/src-tauri/src/main.rs
 +++ b/src-tauri/src/main.rs
-@@ -146,9 +146,53 @@
+@@ -146,9 +146,60 @@
      }
  }
 
@@ -45,6 +45,13 @@
 +                "front" => drop(bring_forward(&handle)),
 +                "minimize" => drop(window.minimize()),
 +                "hide" => drop(handle.hide()),
++                "size" => {
++                    let width = order["width"].as_f64().unwrap();
++                    let height = order["height"].as_f64().unwrap();
++                    let result = window.set_size(tauri::LogicalSize::new(width, height));
++                    done(result.is_ok().to_string());
++                    return;
++                }
 +                script => {
 +                    let _ = window.eval_with_callback(script, done);
 +                    return;
@@ -67,7 +74,7 @@
      blocking(move || {
          let mut snapshot = workspace(&app)?.snapshot(fresh)?;
          let office = app.state::<Office>();
-@@ -237,11 +281,8 @@
+@@ -237,11 +288,8 @@
      app: tauri::AppHandle,
      worktree_id: String,
  ) -> Result<Option<Opened>, Fault> {
@@ -81,7 +88,7 @@
  }
 
  #[tauri::command]
-@@ -274,7 +315,12 @@
+@@ -274,7 +322,12 @@
  }
 
  #[tauri::command]
@@ -95,7 +102,7 @@
      Ok(office.terminal()?.activity())
  }
 
-@@ -483,6 +529,11 @@
+@@ -483,6 +536,11 @@
                  .on_new_window(|_, _| NewWindowResponse::Deny)
                  // A page that loads again has no question open, no close under way and no file open.
                  .on_page_load(|window, payload| {
@@ -107,7 +114,7 @@
                      if payload.event() == PageLoadEvent::Started {
                          let office = window.state::<Office>();
                          if let Ok(mut terminal) = office.terminal() {
-@@ -496,6 +547,7 @@
+@@ -496,6 +554,7 @@
                  .build()?;
              #[cfg(target_os = "macos")]
              quit::guard_termination(app.handle());

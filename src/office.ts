@@ -10,6 +10,7 @@ import { Grove } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
+import { compactNames, fitSigns, namePreviewBox, type SignBox } from "./signs";
 
 // The bridge, shelter and tree line of the first site reach past its own chunk.
 const halfSiteBounds = siteLength / 2 + 8;
@@ -24,7 +25,12 @@ const patience = 300;
 interface Parcel {
   section: SeatedSection;
   button: HTMLButtonElement;
+  label: HTMLElement;
   residentButton: HTMLButtonElement;
+  residentLabel: HTMLElement;
+  worksite?: SignBox;
+  resident?: { x: number; bottom: number };
+  lift: number;
   model?: ReturnType<typeof buildResident>;
 }
 
@@ -65,6 +71,27 @@ export class OfficeScene {
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly point = new T.Vector3();
   private placed = new Set<Parcel>();
+  private readonly nearby = new Set<Parcel>();
+  private hovered?: HTMLButtonElement;
+  private readonly preview = document.createElement("span");
+  private previewResident?: HTMLButtonElement;
+  private previewSize?: { width: number; height: number; viewWidth: number; large: boolean };
+  private namesKey = "";
+  private shortNames = new Map<string, string>();
+  private signsDirty = true;
+  private signFocus?: Element | null;
+  private signSelection?: string;
+  private signResident?: HTMLButtonElement;
+  private signObstacle?: SignBox;
+  private hiddenSigns = 0;
+  private readonly residentSizes = new WeakMap<Element, ResizeObserverSize>();
+  private readonly signSizes = new ResizeObserver((entries) => {
+    for (const { target, borderBoxSize } of entries) {
+      if (borderBoxSize[0]) this.residentSizes.set(target, borderBoxSize[0]);
+    }
+    this.signsDirty = true;
+    this.moved();
+  });
   private layoutParcels: Parcel[] = [];
   private size?: ViewSize;
   private pixelsPerUnit = 1;
@@ -113,8 +140,15 @@ export class OfficeScene {
     this.sun.shadow.normalBias = 0.025;
     this.sun.shadow.bias = -0.0003;
     this.scene.add(this.sun, this.sun.target, this.meadow.group, this.residents);
+    this.preview.id = "sign-preview";
+    this.preview.hidden = true;
+    this.preview.ariaHidden = "true";
+    overlay.append(this.preview);
     this.meadow.group.rotation.y = this.residents.rotation.y = this.heading;
     new ResizeObserver(() => this.invalidate()).observe(canvas);
+    const updateSignFocus = () => queueMicrotask(() => this.moved());
+    overlay.addEventListener("focusin", updateSignFocus);
+    overlay.addEventListener("focusout", updateSignFocus);
     new IntersectionObserver(([entry]) => {
       this.inView = entry.isIntersecting;
       this.visibilityChanged();
@@ -160,6 +194,12 @@ export class OfficeScene {
   show(sections: SeatedSection[]) {
     const previous = this.layoutParcels;
     const focused = document.activeElement;
+    const names = sections.map(({ room }) => room.name);
+    const key = JSON.stringify(names);
+    if (key !== this.namesKey) {
+      this.namesKey = key;
+      this.shortNames = compactNames(names);
+    }
     for (const section of sections) {
       const { id } = section.room;
       let parcel = this.parcels.get(id);
@@ -171,7 +211,15 @@ export class OfficeScene {
         residentButton.tabIndex = -1;
         button.hidden = residentButton.hidden = true;
         this.overlay.append(button, residentButton);
-        parcel = { section, button, residentButton };
+        const label = button.querySelector<HTMLElement>(".desk-label")!;
+        const residentLabel = residentButton.querySelector<HTMLElement>(".desk-label")!;
+        residentLabel.setAttribute("data-sign-hidden", "");
+        this.signSizes.observe(residentLabel, { box: "border-box" });
+        for (const target of [button, residentButton]) {
+          target.addEventListener("pointerenter", () => this.hoverSign(target));
+          target.addEventListener("pointerleave", () => { if (this.hovered === target) this.hoverSign(); });
+        }
+        parcel = { section, button, label, residentButton, residentLabel, lift: 0 };
         this.parcels.set(id, parcel);
       } else if (parcel.section.slot.index !== section.slot.index || parcel.section.slot.kind !== section.slot.kind) {
         this.removeModel(parcel);
@@ -182,12 +230,23 @@ export class OfficeScene {
       parcel.residentButton.style.setProperty("--department-color", color);
       updateDeskButton(parcel.button, section, true);
       updateDeskButton(parcel.residentButton, section, true, true);
+      const { label } = parcel;
+      if (section.desk.waiting && !section.desk.lowered) label.dataset.waiting = describeWait(section.desk.waiting).mark;
+      else delete label.dataset.waiting;
+      const short = this.shortNames.get(section.room.name);
+      for (const nameplate of [label, parcel.residentLabel]) {
+        if (short) nameplate.dataset.compact = short;
+        else delete nameplate.dataset.compact;
+      }
     }
     const ids = new Set(sections.map(({ room }) => room.id));
     for (const [id, parcel] of this.parcels) {
       if (ids.has(id)) continue;
       parcel.button.remove();
       parcel.residentButton.remove();
+      this.signSizes.unobserve(parcel.residentLabel);
+      this.nearby.delete(parcel);
+      if (this.hovered === parcel.residentButton || this.hovered === parcel.button) this.hovered = undefined;
       this.removeModel(parcel);
       this.parcels.delete(id);
     }
@@ -361,8 +420,11 @@ export class OfficeScene {
     const lastVisible = Math.floor((this.offset + halfWidth + halfSiteBounds) / siteLength);
     const placed = new Set(this.layoutParcels.filter(({ section: { slot } }) =>
       slot.site >= firstVisible && slot.site <= lastVisible));
+    this.signsDirty = true;
     for (const parcel of this.placed) {
-      if (!placed.has(parcel)) parcel.button.hidden = true;
+      if (placed.has(parcel)) continue;
+      parcel.button.hidden = true;
+      parcel.worksite = undefined;
     }
     this.placed = placed;
     for (const [index, square] of this.squares) {
@@ -387,10 +449,11 @@ export class OfficeScene {
         this.squares.set(index, square);
       }
 
-      for (const { section: { slot }, button } of parcels) {
-        this.placeWorksite(button, square.group.localToWorld(this.point.set(...signPosition(slot))).project(this.camera), size);
+      for (const parcel of parcels) {
+        this.placeWorksite(parcel, square.group.localToWorld(this.point.set(...signPosition(parcel.section.slot))).project(this.camera), size);
       }
     }
+    this.size = size;
     this.positionResidents(size);
     return size;
   }
@@ -419,15 +482,109 @@ export class OfficeScene {
     return { key, group, paths };
   }
 
-  private placeWorksite(button: HTMLButtonElement, point: T.Vector3, size: { width: number; height: number }) {
+  private placeWorksite(parcel: Parcel, point: T.Vector3, size: { width: number; height: number }) {
+    const { button } = parcel;
     const x = (point.x + 1) * size.width / 2;
     const y = (1 - point.y) * size.height / 2;
     button.hidden = x < 0 || x > size.width || y < 0 || y > size.height;
+    parcel.worksite = undefined;
     if (button.hidden) return;
-    button.style.setProperty("--worksite-label-width", `${Math.max(72, this.pixelsPerUnit * 3.85)}px`);
+    button.style.setProperty("--worksite-label-width", `${this.pixelsPerUnit * 3.85}px`);
     const halfWidth = button.offsetWidth / 2;
-    button.style.left = `${T.MathUtils.clamp(x, halfWidth + 3, size.width - halfWidth - 3)}px`;
-    button.style.top = `${Math.max(y, button.offsetHeight + 3)}px`;
+    const height = button.offsetHeight;
+    const left = T.MathUtils.clamp(x, halfWidth + 3, size.width - halfWidth - 3);
+    const bottom = T.MathUtils.clamp(y, height + 3, size.height - 3);
+    parcel.worksite = { left: left - halfWidth, top: bottom - height, right: left + halfWidth, bottom };
+    if (bottom - height - parcel.lift < 3) parcel.lift = 0;
+    button.style.left = `${left}px`;
+    this.liftSign(parcel, parcel.lift);
+  }
+
+  private liftSign(parcel: Parcel, lift: number) {
+    parcel.lift = lift;
+    parcel.button.style.top = `${parcel.worksite!.bottom - lift}px`;
+    parcel.button.style.setProperty("--sign-lift", `${lift}px`);
+  }
+
+  private hoverSign(button?: HTMLButtonElement) {
+    this.hovered = button;
+    this.signsDirty = true;
+    this.moved();
+  }
+
+  private previewName(parcel: Parcel | undefined, box: SignBox | undefined, bubble?: SignBox) {
+    const resident = parcel?.residentButton;
+    if (resident !== this.previewResident) {
+      this.previewResident?.removeAttribute("data-highlighted");
+      resident?.setAttribute("data-highlighted", "");
+      this.previewResident = resident;
+    }
+    if (!parcel || !box || !this.size) { this.preview.hidden = true; return; }
+    const { name } = parcel.section.room;
+    const viewWidth = this.size.width;
+    const large = document.documentElement.hasAttribute("data-large-text");
+    this.preview.hidden = false;
+    if (this.preview.textContent !== name || this.previewSize?.viewWidth !== viewWidth || this.previewSize.large !== large) {
+      this.preview.textContent = name;
+      this.previewSize = { width: this.preview.offsetWidth, height: this.preview.offsetHeight, viewWidth, large };
+    }
+    const { width, height } = this.previewSize;
+    const area = namePreviewBox(box, width, height, this.size, bubble);
+    this.preview.hidden = !area;
+    if (area) this.preview.style.transform = `translate(${area.left}px, ${area.top}px)`;
+    return area;
+  }
+
+  arrangeSigns(selected: string | undefined, resident: HTMLButtonElement | undefined, bubble?: SignBox) {
+    if (!this.size || this.lost) return 0;
+    const focus = document.activeElement;
+    const old = this.signObstacle;
+    if (!this.signsDirty && focus === this.signFocus && selected === this.signSelection && resident === this.signResident &&
+        bubble?.left === old?.left && bubble?.top === old?.top && bubble?.right === old?.right && bubble?.bottom === old?.bottom) return this.hiddenSigns;
+    this.signsDirty = false;
+    this.signFocus = focus;
+    this.signSelection = selected;
+    this.signResident = resident;
+    this.signObstacle = bubble;
+    const candidates = [];
+    for (const parcel of this.placed) {
+      const { worksite: box, button, residentButton, section: { room: { id }, desk: { waiting } }, lift } = parcel;
+      if (!box) continue;
+      const priority = id === selected || button === focus || residentButton === focus ? 4
+        : id === this.focus?.id || button === this.hovered ? 3 : waiting ? 2 : 0;
+      candidates.push({ parcel, node: button, box, priority, lift, canLift: true, shown: !button.hasAttribute("data-sign-hidden") });
+    }
+    for (const parcel of this.nearby) {
+      const { residentButton: button, residentLabel: node, resident: anchor } = parcel;
+      const waits = !!button.dataset.waiting && (!parcel.worksite || button.hasAttribute("data-outing"));
+      if (!anchor || button === resident || !(button === focus || waits || button === this.hovered || button.hasAttribute("data-outing"))) {
+        node.toggleAttribute("data-sign-hidden", true);
+        continue;
+      }
+      const { x, bottom } = anchor;
+      const size = this.residentSizes.get(node);
+      const half = (size?.inlineSize || node.offsetWidth) / 2;
+      const box = { left: x - half, top: bottom, right: x + half, bottom: bottom + (size?.blockSize || node.offsetHeight) };
+      const priority = button === focus ? 4 : waits ? 3 : 0;
+      candidates.push({ parcel, node, box, priority, lift: 0, canLift: false, shown: !node.hasAttribute("data-sign-hidden") });
+    }
+    const pointed = candidates.find(({ parcel, node }) => this.hovered === node ||
+      (node === parcel.residentLabel && this.hovered === parcel.residentButton));
+    const focused = candidates.find(({ parcel, node }) => focus === node ||
+      (node === parcel.residentLabel && focus === parcel.residentButton));
+    const target = focused ?? pointed;
+    const preview = this.previewName(target?.parcel, target && {
+      ...target.box, top: target.box.top - target.lift, bottom: target.box.bottom - target.lift,
+    }, bubble);
+    const fit = fitSigns(candidates, this.size, bubble, preview);
+    let hidden = 0;
+    for (const sign of candidates) {
+      const lift = fit.get(sign);
+      sign.node.toggleAttribute("data-sign-hidden", lift === undefined);
+      if (lift === undefined) hidden++;
+      else if (sign.canLift && lift !== sign.parcel.lift) this.liftSign(sign.parcel, lift);
+    }
+    return this.hiddenSigns = hidden;
   }
 
   // Only residents near the view have a model. Walkers come and go without a new layout.
@@ -438,7 +595,7 @@ export class OfficeScene {
       const position = this.grove.position(id, this.time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
         this.removeModel(parcel);
-        button.hidden = true;
+        this.hideResident(parcel);
         continue;
       }
       if (!parcel.model) {
@@ -449,10 +606,21 @@ export class OfficeScene {
       model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
       const outing = position.action !== "work" && position.action !== "wave";
       const seated = resting && position.action === "rest";
-      button.toggleAttribute("data-outing", outing && !seated);
+      const showOuting = outing && !seated;
+      const mark = waiting && !lowered ? describeWait(waiting).mark : undefined;
+      if (showOuting !== button.hasAttribute("data-outing") || mark !== button.dataset.waiting) {
+        this.signsDirty = true;
+        button.toggleAttribute("data-outing", showOuting);
+        this.residentSizes.delete(parcel.residentLabel);
+        if (mark) {
+          button.dataset.waiting = mark;
+          parcel.residentLabel.dataset.waiting = mark;
+        } else {
+          delete button.dataset.waiting;
+          delete parcel.residentLabel.dataset.waiting;
+        }
+      }
       button.toggleAttribute("data-log-seat", seated);
-      if (waiting && !lowered) button.dataset.waiting = describeWait(waiting).mark;
-      else delete button.dataset.waiting;
       // The worksite already represents an on-duty resident in the tab order.
       button.tabIndex = outing ? 0 : -1;
       const crown = model.crown.getWorldPosition(this.point).project(this.camera);
@@ -460,14 +628,37 @@ export class OfficeScene {
       const y = (1 - crown.y) * height / 2;
       const feet = model.feet.getWorldPosition(this.point).project(this.camera);
       const bottom = (1 - feet.y) * height / 2;
-      button.hidden = x < 15 || x > width - 15 || y < 0 || y > height - 12;
-      if (button.hidden) continue;
+      const targetWidth = Math.max(minTarget, (seated ? 0.88 : 1.02) * this.pixelsPerUnit);
+      const targetHeight = Math.max(minTarget, bottom - y);
+      if (x < targetWidth / 2 || x > width - targetWidth / 2 || y < 0 || y + targetHeight > height) {
+        this.hideResident(parcel);
+        continue;
+      }
+      if (button.hidden) {
+        this.signsDirty = true;
+        this.nearby.add(parcel);
+        button.hidden = false;
+      }
       button.style.transform = `translate3d(${x}px, ${y}px, 0) translateX(-50%)`;
-      button.style.width = `${Math.max(minTarget, (seated ? 0.88 : 1.02) * this.pixelsPerUnit)}px`;
-      button.style.height = `${Math.max(minTarget, bottom - y)}px`;
+      button.style.width = `${targetWidth}px`;
+      button.style.height = `${targetHeight}px`;
       button.style.zIndex = String(Math.round(1000 * (1 - feet.z)));
+      // An oversize invisible hit box has no bearing on the stationary worksite sign.
+      const foot = y + targetHeight;
+      if (Math.abs(x - (parcel.resident?.x ?? -1)) >= 0.5 || Math.abs(foot - (parcel.resident?.bottom ?? -1)) >= 0.5) {
+        parcel.resident = { x, bottom: foot };
+        if (showOuting || mark || button === this.hovered || button === this.signFocus) this.signsDirty = true;
+      }
     }
     this.moved();
+  }
+
+  private hideResident(parcel: Parcel) {
+    if (parcel.residentButton.hidden) return;
+    parcel.residentButton.hidden = true;
+    parcel.resident = undefined;
+    this.nearby.delete(parcel);
+    this.signsDirty = true;
   }
 
   private isNear({ section: { room: { id }, slot } }: Parcel, reach: number) {

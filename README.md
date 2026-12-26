@@ -65,7 +65,7 @@ Not now? Lower the hand for ten minutes from the speech bubble. Mossband never a
 
 ### See who has waited longest
 
-**Needs you** counts everyone who is waiting. Open it for their names, reasons and waiting times, longest first, then pick one to go straight to that resident.
+**Needs you** counts everyone who is waiting. Open it for their names, reasons and waiting times, longest first, then pick one to go straight to that resident. In a narrow window with a session open, the list has its own space beside the forest.
 
 </td>
 <td width="50%">
@@ -171,6 +171,8 @@ The magnifying glass next to the worktree picker also opens search. Results incl
 ### Display
 
 The **Larger text** button (Aa) enlarges text in the forest, terminal, and editor. Mossband remembers your choice and follows the Increase Contrast and Reduce Transparency settings in macOS.
+
+When the forest gets crowded, selected, focused and waiting residents get room for their nameplates first. A line points back to a spot when its nameplate moves up. Nameplates keep the part that distinguishes similar names. Hover, focus or select a nameplate to read the full name. Search shows how many nameplates are hidden and finds any resident by their full name.
 
 ## Development
 
