@@ -148,6 +148,7 @@ open src-tauri/target/release/bundle/macos/Mossband.app
 Good to know:
 
 - Each worktree runs one Codex session at a time. Mossband itself also runs once: opening it again brings the window you have to the front.
+- If Git keeps its data separately and Mossband cannot find the primary checkout from a linked worktree, register the primary checkout's top-level folder.
 - Sessions end when you quit Mossband, which asks first. Your files and branches stay.
 - Removing a project from the list leaves its repository untouched.
 - Mossband does not edit your Codex configuration files.

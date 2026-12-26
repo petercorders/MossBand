@@ -25,6 +25,7 @@ pub enum Code {
     RepositoryReplaced,
     RepositoryUnreadable,
     RepositoryStillThere,
+    SeparatePrimaryUnknown,
     ProjectGone,
     ProjectUnregistered,
     NotGitFolder,

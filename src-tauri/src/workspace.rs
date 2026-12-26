@@ -156,6 +156,12 @@ impl Project {
         let mut listing = Listing::default();
         let mut settled = true;
         for entry in self.worktrees()? {
+            if entry.primary_unlocated {
+                listing
+                    .warnings
+                    .push(self.warning(None, Code::SeparatePrimaryUnknown.into()));
+                continue;
+            }
             let name = label(&entry.path);
             let missing = matches!(fs::symlink_metadata(&entry.path),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound);
@@ -203,7 +209,8 @@ impl Project {
                     }
                 }
                 // Git reports the separate metadata directory as the primary checkout.
-                if path == self.git_dir && !bare {
+                let separate = path == self.git_dir && !bare;
+                if separate {
                     if let Some(root) = &self.separate_primary {
                         path = root.clone();
                     }
@@ -213,6 +220,7 @@ impl Project {
                     branch,
                     head,
                     available,
+                    primary_unlocated: separate && self.separate_primary.is_none(),
                 })
             })
             .collect())
@@ -257,6 +265,7 @@ struct Listed {
     branch: Option<String>,
     head: Option<String>,
     available: bool,
+    primary_unlocated: bool,
 }
 
 /// The branch and commit shown when the user confirms worktree creation.
@@ -302,7 +311,7 @@ pub struct Worktree {
 
 impl Worktree {
     fn inspect(project: &Project, listed: Listed) -> Result<Self, Fault> {
-        if !listed.available {
+        if !listed.available || listed.primary_unlocated {
             return Err(CHANGED.into());
         }
         let (path, identity) = directory(&listed.path)?;
@@ -524,7 +533,7 @@ impl Workspace {
             separate_primary,
         };
         let listed = project.worktrees()?;
-        if let Some(main) = listed.first() {
+        if let Some(main) = listed.first().filter(|entry| !entry.primary_unlocated) {
             project.name = label(&main.path);
         }
         let entry = listed
@@ -1104,6 +1113,52 @@ pub mod tests {
         assert_eq!(f.workspace().resolve(&linked.id).unwrap().path, sibling);
         assert!(workspace.resolve(sibling.to_str().unwrap()).is_err());
         assert!(workspace.resolve(&"a".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn linked_checkout_with_separate_metadata_explains_how_to_add_the_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("checkout");
+        let admin = dir.path().join("metadata");
+        let linked = dir.path().join("linked");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        fixture_git(
+            &root,
+            &[
+                "init",
+                "-q",
+                "-b",
+                "main",
+                "--template=",
+                "--separate-git-dir",
+                admin.to_str().unwrap(),
+            ],
+        );
+        Fixture::commit(&root);
+        fixture_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "side",
+                "--",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let linked = linked.canonicalize().unwrap();
+        let workspace = Workspace::new(dir.path().join("app"), Known::default());
+        let id = workspace.register(&linked).unwrap();
+        let snapshot = workspace.snapshot(false).unwrap();
+        assert_eq!(snapshot.rooms.len(), 1);
+        assert_eq!(snapshot.rooms[0].path, linked);
+        let warnings = serde_json::to_value(&snapshot.warnings).unwrap();
+        assert_eq!(warnings[0]["fault"]["code"], "separatePrimaryUnknown");
+        assert_eq!(workspace.register(&root).unwrap(), id);
+        let fixed = workspace.snapshot(false).unwrap();
+        assert_eq!(fixed.rooms.len(), 2);
+        assert!(fixed.warnings.is_empty());
     }
 
     #[test]
