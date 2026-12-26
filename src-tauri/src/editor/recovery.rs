@@ -15,7 +15,10 @@ use std::{
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard, PoisonError,
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -80,6 +83,13 @@ struct Record {
 struct Location {
     path: PathBuf,
     identity: (u64, u64),
+}
+
+/// Whoever locks finished entries for a moment takes turns: a read passes over an entry that is
+/// locked, which only the stage of a running save should be.
+fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A folder nobody else may use until this is dropped.
@@ -367,6 +377,7 @@ impl Store {
     }
 
     pub fn sweep(&self, now: SystemTime, report: bool) -> Result<Vec<Recovery>, Fault> {
+        let _turn = turn();
         let mut entries = Vec::new();
         let mut notices = Vec::new();
         for entry in Dir::read_from(&self.dir)? {
@@ -928,12 +939,11 @@ impl Watch {
     }
 
     pub fn refresh(&mut self) -> bool {
-        if fs::flock(&self.backup, FlockOperation::NonBlockingLockExclusive).is_err() {
+        let _turn = turn();
+        let Ok(Ok(_locked)) = self.backup.try_clone().map(Locked::now) else {
             return Instant::now() < self.deadline;
-        }
-        let retain = self.refresh_locked();
-        let _ = fs::flock(&self.backup, FlockOperation::Unlock);
-        retain
+        };
+        self.refresh_locked()
     }
 
     fn refresh_locked(&mut self) -> bool {
@@ -1146,6 +1156,62 @@ pub mod tests {
         assert!(started.borrow().is_some());
         editor.remove_recovery(data.path(), &id).unwrap();
         assert!(!kept.exists());
+    }
+
+    /// Reads the history on another thread while this one holds the next folder it locks.
+    fn read_at_next_lock(data: &Path) -> Rc<RefCell<Option<thread::JoinHandle<usize>>>> {
+        let reading = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&reading);
+        let data = data.to_owned();
+        WHILE_LOCKED.set(Some(Box::new(move || {
+            let (done, finished) = std::sync::mpsc::channel();
+            slot.replace(Some(thread::spawn(move || {
+                let found = Store::read(&data).unwrap().entries.len();
+                let _ = done.send(());
+                found
+            })));
+            // Either it does not wait and has finished, or it waits for this folder.
+            let _ = finished.recv_timeout(Duration::from_millis(500));
+        })));
+        reading
+    }
+
+    #[test]
+    fn a_read_misses_nothing_while_another_goes_through_the_history() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        std::fs::write(root.join("file.txt"), "first").unwrap();
+        let editor = Editor::default();
+        let place = Root::fixture(&root);
+        let save = |text| {
+            let version = crate::editor::read(place, "file.txt").unwrap().version;
+            editor
+                .save(data.path(), place, "file.txt", &version, text)
+                .unwrap()
+        };
+        let found = |reading: Rc<RefCell<Option<thread::JoinHandle<usize>>>>| {
+            reading.take().expect("nothing was locked").join().unwrap()
+        };
+        save("second");
+        let kept = editor.recoveries(data.path()).unwrap().entries.remove(0);
+        let kept = kept.path.unwrap();
+
+        // The next save looks through the history first.
+        let reading = read_at_next_lock(data.path());
+        save("third");
+        assert!(found(reading) >= 1, "the save hides a file");
+
+        let reading = read_at_next_lock(data.path());
+        editor.recoveries(data.path()).unwrap();
+        assert_eq!(found(reading), 2, "another read hides a file");
+
+        // A late write to a file that was replaced on another volume is copied every second.
+        let folder = File::open(kept.parent().unwrap()).unwrap();
+        let mut watch = Watch::new(File::open(&kept).unwrap(), folder, String::new());
+        let reading = read_at_next_lock(data.path());
+        watch.refresh();
+        assert_eq!(found(reading), 2, "the watch hides a file");
     }
 
     #[test]
