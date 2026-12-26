@@ -12,6 +12,7 @@ import { describeWait } from "./activity";
 import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
 import { compactNames, fitSigns, namePreviewBox, type SignBox } from "./signs";
+import { buildWildlife } from "./wildlife";
 
 // The bridge, shelter and tree line of the first site reach past its own chunk.
 const halfSiteBounds = siteLength / 2 + 8;
@@ -40,6 +41,7 @@ interface Square {
   group: T.Group;
   paths: T.BufferGeometry[];
   sway: (slot: number, angle: number) => void;
+  fishing: boolean;
 }
 
 interface ViewSize {
@@ -73,6 +75,7 @@ export class OfficeScene {
   private readonly parcels = new Map<string, Parcel>();
   private readonly grove = new Grove();
   private readonly residents = new T.Group();
+  private readonly wildlife = buildWildlife();
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly point = new T.Vector3();
   private placed = new Set<Parcel>();
@@ -119,6 +122,9 @@ export class OfficeScene {
   private lightCheck = true;
   private lightPending = true;
   private lightTimer = 0;
+  private wildlifeTimer = 0;
+  private wildlifeDue = false;
+  private sightings = 0;
 
   constructor(
     private readonly viewport: HTMLElement,
@@ -152,12 +158,12 @@ export class OfficeScene {
     Object.assign(this.sun.shadow.camera, { left: -17, right: 17, top: 13, bottom: -13, far: 44 });
     this.sun.shadow.normalBias = 0.025;
     this.sun.shadow.bias = -0.0003;
-    this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents);
+    this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents, this.wildlife.group);
     this.preview.id = "sign-preview";
     this.preview.hidden = true;
     this.preview.ariaHidden = "true";
     overlay.append(this.preview);
-    this.meadow.group.rotation.y = this.residents.rotation.y = this.heading;
+    this.meadow.group.rotation.y = this.residents.rotation.y = this.wildlife.group.rotation.y = this.heading;
     new ResizeObserver(() => this.invalidate()).observe(canvas);
     const updateSignFocus = () => queueMicrotask(() => this.moved());
     overlay.addEventListener("focusin", () => { this.previewPointer = false; updateSignFocus(); });
@@ -395,6 +401,7 @@ export class OfficeScene {
     this.frame = 0;
     this.lastDraw = undefined;
     window.clearTimeout(this.lightTimer);
+    this.stopWildlife();
   }
 
   private visibilityChanged() {
@@ -439,6 +446,35 @@ export class OfficeScene {
       this.lightCheck = !fading;
       this.requestFrame();
     }, fading ? 100 : 15_000);
+    return changed;
+  }
+
+  private stopWildlife() {
+    if (this.wildlifeTimer) window.clearTimeout(this.wildlifeTimer);
+    this.wildlifeTimer = 0;
+    this.wildlifeDue = false;
+    return this.wildlife.stop();
+  }
+
+  private updateWildlife(now: number, halfWidth: number, allowed: boolean) {
+    if (!allowed) return this.stopWildlife();
+    const index = Math.round(this.offset / siteLength);
+    if (this.wildlifeDue) {
+      this.wildlifeDue = false;
+      const square = this.squares.get(index);
+      if (square) {
+        const kind = this.sightings++ % 2 === 0 && this.light.colors.lamp < 0.5 ? "butterfly" : "ripple";
+        this.wildlife.start(kind, now, index, square.fishing);
+      }
+    }
+    const changed = this.wildlife.update(now, this.offset - halfWidth, this.offset + halfWidth);
+    if (!this.wildlife.active && !this.wildlifeTimer) {
+      this.wildlifeTimer = window.setTimeout(() => {
+        this.wildlifeTimer = 0;
+        this.wildlifeDue = true;
+        this.requestFrame();
+      }, this.sightings ? 14_000 + this.sightings % 4 * 1700 : 7000);
+    }
     return changed;
   }
 
@@ -558,7 +594,7 @@ export class OfficeScene {
     group.position.copy(this.right).multiplyScalar(distance);
     group.rotation.y = this.heading;
     this.scene.add(group);
-    return { key, group, paths, sway: batch.sway };
+    return { key, group, paths, sway: batch.sway, fishing };
   }
 
   private placeWorksite(parcel: Parcel, point: T.Vector3, size: { width: number; height: number }) {
@@ -756,15 +792,17 @@ export class OfficeScene {
     if (!this.size || !this.inView || document.hidden || this.lost || this.held) return;
     this.checkMotion();
     const reach = this.size.halfWidth + 3;
-    const near = this.reduced || !document.hasFocus() ? []
+    const focused = document.hasFocus();
+    const near = this.reduced || !focused ? []
       : this.motionParcels.filter((parcel) => this.isNear(parcel, reach));
     const active = ({ section: { room: { id }, desk: { state, resting } } }: Parcel) =>
       (state === "running" && !resting) || this.grove.moving(id, this.time);
-    const animate = near.some((parcel) => parcel.section.desk.resting || active(parcel));
+    const animateResidents = near.some((parcel) => parcel.section.desk.resting || active(parcel));
+    const animate = animateResidents || this.wildlife.active || this.wildlifeDue;
     const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
     if (this.dirty || (animate && elapsed >= frameInterval - early) || (!animate && this.lightPending)) {
       const lightChanged = this.updateLight(now);
-      if (animate) {
+      if (animateResidents) {
         this.time += Math.min(elapsed, 100) / 1000;
         const ids = new Set(near.map(({ section }) => section.room.id));
         this.grove.advance(this.time, (id) => ids.has(id));
@@ -772,15 +810,18 @@ export class OfficeScene {
       // While everyone in view sits or stands still, the last picture stays on screen.
       const wasBusy = this.busy;
       this.busy = near.some(active);
-      if (animate && (this.busy || wasBusy || this.dirty)) this.followResident(this.size);
+      if (animateResidents && (this.busy || wasBusy || this.dirty)) this.followResident(this.size);
+      const caller = near.some(({ section: { desk }, residentButton, button }) =>
+        desk.waiting && !desk.lowered && (!residentButton.hidden || !button.hidden));
+      const wildlifeChanged = this.updateWildlife(now, this.size.halfWidth, focused && !this.reduced && !caller);
       this.lastDraw = now;
-      if (this.dirty || this.busy || wasBusy || lightChanged) {
+      if (this.dirty || this.busy || wasBusy || lightChanged || wildlifeChanged) {
         if (import.meta.env.VITE_MOSSBAND_PERF) recordInterval(elapsed);
         this.draw(this.size);
       }
       this.dirty = false;
     }
-    if (animate) this.requestFrame();
+    if (animateResidents || this.wildlife.active || this.wildlifeDue) this.requestFrame();
     else this.lastDraw = undefined;
   };
 

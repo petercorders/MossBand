@@ -1,0 +1,39 @@
+import assert from "node:assert/strict";
+import { open } from "./harness.mjs";
+
+const names = Array.from({ length: 24 }, (_, i) => `Grove ${i + 1}`);
+const noon = new Date("2026-12-26T12:00:00Z");
+const options = { names, timezoneId: "UTC", forestTime: noon, locale: "en-US" };
+
+export async function wildlifeStops() {
+  const { page, ok } = await open({ ...options, states: names.map(() => "unknown") });
+  const floor = page.locator("#floor");
+  // No resident in this fixture can work or rest. A changing picture came from wildlife alone.
+  const quiet = await floor.screenshot();
+  await ok("a butterfly visits the quiet forest", async () => !(await floor.screenshot()).equals(quiet), true, 11_000);
+  await page.locator("#still").click();
+  await ok("pausing takes the butterfly off the scene", async () => (await floor.screenshot()).equals(quiet));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => document.querySelector("#still").click());
+  assert.equal(await page.locator("#still").getAttribute("aria-pressed"), "false");
+  await page.waitForTimeout(7900);
+  assert((await floor.screenshot()).equals(quiet), "system reduced motion keeps the forest still");
+}
+
+export async function wildlifeYieldsToWait() {
+  const { page, wait, see, ok } = await open({ ...options, states: names.map((_, i) => i ? "unknown" : "running") });
+  await wait(0, "permission");
+  await ok("one resident asks for attention", async () => (await see(0)).mark, "Needs approval");
+  const area = await page.locator("#floor").boundingBox();
+  const clip = { x: area.x + area.width * 0.55, y: area.y + area.height * 0.24,
+    width: area.width * 0.16, height: area.height * 0.30 };
+  const flowers = await page.screenshot({ clip });
+  const caller = await page.locator("#floor").screenshot();
+  await ok("waiting resident continues to move", async () => !(await page.locator("#floor").screenshot()).equals(caller));
+  await page.waitForTimeout(7600);
+  assert((await page.screenshot({ clip })).equals(flowers), "nothing flutters at the flowers while a resident waits");
+  await wait(0, null);
+  await ok("the resident returns to work", async () => (await see(0)).mark, undefined);
+  const quiet = await page.screenshot({ clip });
+  await ok("the butterfly visits after the wait", async () => !(await page.screenshot({ clip })).equals(quiet), true, 11_000);
+}
