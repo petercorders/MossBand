@@ -514,7 +514,7 @@ export class OfficeScene {
     this.moved();
   }
 
-  private previewName(parcel: Parcel | undefined, box: SignBox | undefined, bubble?: SignBox) {
+  private previewName(parcel: Parcel | undefined, box: SignBox | undefined, reserved: SignBox[]) {
     const resident = parcel?.residentButton;
     if (resident !== this.previewResident) {
       this.previewResident?.removeAttribute("data-highlighted");
@@ -531,7 +531,7 @@ export class OfficeScene {
       this.previewSize = { width: this.preview.offsetWidth, height: this.preview.offsetHeight, viewWidth, large };
     }
     const { width, height } = this.previewSize;
-    const area = namePreviewBox(box, width, height, this.size, bubble);
+    const area = namePreviewBox(box, width, height, this.size, reserved);
     this.preview.hidden = !area;
     if (area) this.preview.style.transform = `translate(${area.left}px, ${area.top}px)`;
     return area;
@@ -575,9 +575,12 @@ export class OfficeScene {
     const focused = candidates.find(({ parcel, node }) => focus === node ||
       (node === parcel.residentLabel && focus === parcel.residentButton));
     const target = this.previewPointer ? pointed ?? focused : focused ?? pointed;
-    const preview = this.previewName(target?.parcel, target && {
-      ...target.box, top: target.box.top - target.lift, bottom: target.box.bottom - target.lift,
-    }, bubble);
+    const currentBox = ({ box, lift }: { box: SignBox; lift: number }) => ({
+      ...box, top: box.top - lift, bottom: box.bottom - lift,
+    });
+    const reserved = bubble ? [bubble] : [];
+    if (focused && focused !== target) reserved.push(currentBox(focused));
+    const preview = this.previewName(target?.parcel, target && currentBox(target), reserved);
     const fit = fitSigns(candidates, this.size, bubble, preview);
     let hidden = 0;
     for (const sign of candidates) {

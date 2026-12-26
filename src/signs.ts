@@ -59,7 +59,7 @@ export function compactNames(names: string[]) {
   return labels;
 }
 
-export function namePreviewBox(anchor: SignBox, width: number, height: number, bounds: { width: number; height: number }, bubble?: SignBox) {
+export function namePreviewBox(anchor: SignBox, width: number, height: number, bounds: { width: number; height: number }, reserved: SignBox[]) {
   const left = Math.max(edge, Math.min((anchor.left + anchor.right - width) / 2, bounds.width - width - edge));
   const clampTop = Math.max(edge, Math.min(anchor.top, bounds.height - height - edge));
   const choices = [
@@ -69,7 +69,7 @@ export function namePreviewBox(anchor: SignBox, width: number, height: number, b
   for (const [x, y] of choices) {
     const box = { left: x, top: y, right: x + width, bottom: y + height };
     if (box.left >= edge && box.top >= edge && box.right <= bounds.width - edge && box.bottom <= bounds.height - edge &&
-        (!bubble || !touches(box, bubble, gutter))) return box;
+        !reserved.some((other) => touches(box, other, gutter))) return box;
   }
 }
 

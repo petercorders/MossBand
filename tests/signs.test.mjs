@@ -26,7 +26,8 @@ test("independent worktree families with the same suffix retain a family cue", (
 
 test("the full name can stay next to its sign without covering a bubble", () => {
   const anchor = area(82, 64, 116, 88);
-  assert.deepEqual(namePreviewBox(anchor, 120, 28, bounds, area(32, 15, 165, 56)), area(39, 96, 159, 124));
+  assert.deepEqual(namePreviewBox(anchor, 120, 28, bounds, [area(32, 15, 165, 56)]), area(39, 96, 159, 124));
+  assert.equal(namePreviewBox(anchor, 120, 28, bounds, [area(32, 15, 165, 56), area(20, 92, 100, 120)]), undefined);
 });
 
 test("the focused and waiting signs keep their anchors before ordinary signs", () => {
