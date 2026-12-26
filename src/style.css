@@ -480,6 +480,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   min-height: 0;
   overflow: auto;
 }
+:root #robot-bubble[data-short] #robot-details > h3 { grid-column: 1 / -1; }
 :root #robot-bubble[data-short] .robot-card > .robot-actions {
   grid-column: 1;
   flex-direction: row;
