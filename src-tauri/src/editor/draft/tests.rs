@@ -30,6 +30,30 @@ fn a_failed_discard_after_destroy_is_listed_on_the_next_launch() {
 }
 
 #[test]
+fn drafts_stay_within_reach_while_the_app_starts_a_process() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "first").unwrap();
+
+    let started = recovery::tests::Starting::at_next_lock();
+    lab.write(&opened, 2, "second").unwrap();
+    assert!(started.borrow().is_some());
+    lab.write(&opened, 3, "third").unwrap();
+    assert!(!lab.drafts.waiting(&lab.data));
+    let offer = lab.offer();
+    assert_eq!(lab.record(&offer).text, "third");
+    lab.drafts
+        .saved(&lab.data, stamp(&opened, 4), &opened.disk.version, "next")
+        .unwrap();
+    assert!(lab
+        .drafts
+        .list(&lab.data, false)
+        .unwrap()
+        .entries
+        .is_empty());
+}
+
+#[test]
 fn resolving_a_failed_discard_keeps_the_other_draft() {
     let lab = Lab::new();
     let other = lab.open();

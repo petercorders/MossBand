@@ -6,7 +6,7 @@ use super::{
 };
 use crate::fault::{Code, Fault};
 use crate::workspace::{Room, Workspace};
-use rustix::fs::{self, AtFlags, Dir, FlockOperation, Mode, OFlags};
+use rustix::fs::{self, AtFlags, Dir, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -782,7 +782,7 @@ impl Active {
 }
 
 struct Store {
-    dir: File,
+    dir: recovery::Locked,
 }
 
 impl Store {
@@ -813,8 +813,9 @@ impl Store {
         };
         outside(&dir)?;
         outside_git(&dir)?;
-        fs::flock(&dir, FlockOperation::NonBlockingLockExclusive).map_err(disk_fault)?;
-        let store = Self { dir };
+        let store = Self {
+            dir: recovery::Locked::now(dir).map_err(disk_fault)?,
+        };
         store.recover_pending();
         Ok(Some(store))
     }

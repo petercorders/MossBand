@@ -11,7 +11,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::{
-        fd::AsRawFd,
+        fd::{AsFd, AsRawFd, BorrowedFd},
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Path, PathBuf},
@@ -80,6 +80,44 @@ struct Record {
 struct Location {
     path: PathBuf,
     identity: (u64, u64),
+}
+
+/// A folder nobody else may use until this is dropped.
+///
+/// Closing the folder is not enough to let go of it. A process the app starts has a copy of every
+/// open file until its exec, and the lock would last until that copy is closed too.
+pub(super) struct Locked(File);
+
+impl Locked {
+    pub fn now(dir: File) -> rustix::io::Result<Self> {
+        fs::flock(&dir, FlockOperation::NonBlockingLockExclusive)?;
+        let locked = Self(dir);
+        #[cfg(test)]
+        if let Some(meanwhile) = tests::WHILE_LOCKED.take() {
+            meanwhile();
+        }
+        Ok(locked)
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = fs::flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
+impl std::ops::Deref for Locked {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl AsFd for Locked {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
 }
 
 pub(super) struct Store {
@@ -311,8 +349,7 @@ impl Store {
             .and_then(|entry| entry.path)
             .ok_or(Code::FileChanged)?;
         let folder = path.parent().ok_or(Code::RecoveryUnavailable)?;
-        let dir = check_private(open_directory(folder)?)?;
-        fs::flock(&dir, FlockOperation::NonBlockingLockExclusive)?;
+        let dir = Locked::now(check_private(open_directory(folder)?)?)?;
         let stat = fs::statat(&dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
             || damaged_id(&dir, &stat)? != id
@@ -345,9 +382,9 @@ impl Store {
             let Ok(dir) = check_private(File::from(dir)) else {
                 continue;
             };
-            if fs::flock(&dir, FlockOperation::NonBlockingLockExclusive).is_err() {
+            let Ok(dir) = Locked::now(dir) else {
                 continue;
-            }
+            };
             let metadata = dir.metadata()?;
             if removed {
                 notices.push((metadata.modified()?, name.to_owned(), dir));
@@ -355,9 +392,10 @@ impl Store {
                 entries.push((metadata.created()?, name.to_owned(), dir));
             }
         }
-        let newest =
-            |a: &(SystemTime, std::ffi::CString, File),
-             b: &(SystemTime, std::ffi::CString, File)| (&b.0, &b.1).cmp(&(&a.0, &a.1));
+        let newest = |a: &(SystemTime, std::ffi::CString, Locked),
+                      b: &(SystemTime, std::ffi::CString, Locked)| {
+            (&b.0, &b.1).cmp(&(&a.0, &a.1))
+        };
         entries.sort_by(newest);
         let too_old = |created| {
             now.duration_since(created)
@@ -1023,9 +1061,92 @@ pub(super) fn fingerprint(file: &Snapshot) -> Result<String, Fault> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::editor::{Editor, Root};
+    use std::{cell::RefCell, os::unix::process::CommandExt, process::Command, rc::Rc, thread};
+
+    thread_local! {
+        /// Runs once, right after this thread locks a folder.
+        pub static WHILE_LOCKED: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+    }
+
+    /// A process the app is starting, stopped between fork and exec.
+    pub struct Starting {
+        go: io::PipeWriter,
+        process: Option<thread::JoinHandle<()>>,
+    }
+
+    impl Starting {
+        pub fn new() -> Self {
+            let (mut forked, tell) = io::pipe().unwrap();
+            let (wait, go) = io::pipe().unwrap();
+            // Starting a process only returns after the exec.
+            let process = thread::spawn(move || {
+                let mut command = Command::new("/usr/bin/true");
+                unsafe {
+                    command.pre_exec(move || {
+                        rustix::io::write(&tell, b".")?;
+                        rustix::io::read(&wait, &mut [0])?;
+                        Ok(())
+                    });
+                }
+                assert!(command.status().unwrap().success());
+            });
+            forked.read_exact(&mut [0]).unwrap();
+            Self {
+                go,
+                process: Some(process),
+            }
+        }
+
+        /// Starts one while this thread holds the next folder it locks.
+        pub fn at_next_lock() -> Rc<RefCell<Option<Self>>> {
+            let started = Rc::new(RefCell::new(None));
+            let slot = Rc::clone(&started);
+            WHILE_LOCKED.set(Some(Box::new(move || {
+                slot.replace(Some(Self::new()));
+            })));
+            started
+        }
+    }
+
+    impl Drop for Starting {
+        fn drop(&mut self) {
+            let _ = self.go.write_all(b".");
+            let _ = self.process.take().unwrap().join();
+        }
+    }
+
+    #[test]
+    fn the_history_stays_complete_while_the_app_starts_a_process() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        std::fs::write(root.join("file.txt"), "first").unwrap();
+        let editor = Editor::default();
+        let place = Root::fixture(&root);
+        let version = crate::editor::read(place, "file.txt").unwrap().version;
+        editor
+            .save(data.path(), place, "file.txt", &version, "second")
+            .unwrap();
+        let listed = || editor.recoveries(data.path()).unwrap().entries;
+
+        let started = Starting::at_next_lock();
+        let kept = listed().remove(0).path.unwrap();
+        assert!(started.borrow().is_some());
+        assert_eq!(listed().len(), 1, "the file is missing from the history");
+        drop(started);
+
+        // A damaged one can be removed right after it was listed.
+        std::fs::write(kept.with_file_name(RECORD), "{").unwrap();
+        let started = Starting::at_next_lock();
+        let id = listed().remove(0).remove.unwrap();
+        assert!(started.borrow().is_some());
+        editor.remove_recovery(data.path(), &id).unwrap();
+        assert!(!kept.exists());
+    }
 
     #[test]
     fn enforces_recovery_limits_and_reports_a_late_write_that_outgrows_them() {
