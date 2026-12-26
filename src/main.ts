@@ -695,6 +695,7 @@ function condition({ id, state }: Room) {
   return {
     resting: isResting(state, activity.answered(id), !!waiting),
     waiting: waiting?.kind,
+    waitNumber: waiting?.number,
     lowered: !!waiting && lowered.has(id, waiting),
   };
 }

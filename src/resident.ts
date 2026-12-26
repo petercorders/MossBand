@@ -2,7 +2,7 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight, piece } from "./forest";
 import { departmentColors, wateringFlower, type WorkSlot } from "./commons";
-import { fishingPose, wateringPose, waveSwing, type ResidentPosition } from "./motion";
+import { fishingPose, wateringPose, type ResidentPosition } from "./motion";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
@@ -234,11 +234,12 @@ export function buildResident(slot: WorkSlot) {
       tackle?.dispose();
       drops?.dispose();
     },
-    pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false) {
+    pose(position: ResidentPosition, time: number, started: number, steady: boolean, raised?: number) {
       const { x, y, z, face, action, stride: localStride, carrying, lift = 0, stoop = 0, seat, look } = position;
       const walking = action === "walk";
       const resting = action === "rest";
       const working = action === "work";
+      const waiting = raised !== undefined;
       const underTree = seat === "tree";
       const stride = walking ? Math.sin(time * 8.7 + offset) * 0.54 : localStride ?? 0;
       const phase = ((time - started) / 1.78 + slot.index * 0.27) % 1;
@@ -248,15 +249,15 @@ export function buildResident(slot: WorkSlot) {
       root.position.set(x, forestFloor + y + Math.abs(stride) * 0.088 - stoop * 0.094, z);
       root.rotation.y = face;
       upper.rotation.set(underTree ? -0.13 : resting ? 0.11 : stoop * 0.35, 0, underTree ? 0.07 : 0);
-      head.rotation.set(underTree ? 0.13 : resting ? 0.18 : stoop * 0.18, underTree && !waving ? -0.19 : 0, 0);
-      if (!waving && look) {
+      head.rotation.set(underTree ? 0.13 : resting ? 0.18 : stoop * 0.18, underTree && !waiting ? -0.19 : 0, 0);
+      if (!waiting && look) {
         upper.rotation.x = look === "flowers" ? 0.11 : 0.04;
         head.rotation.x = look === "flowers" ? 0.29 : look === "creek" ? 0.14 : 0.025;
       }
       left.scale.y = right.scale.y = 1;
       left.rotation.set(underTree ? -0.36 : resting ? -0.60 : stride, 0, -0.11);
       right.rotation.set(underTree ? -0.22 : resting ? -0.65 : -stride, 0, 0.11);
-      tool.visible = working && !waving && (slot.kind !== "haul" || !!carrying);
+      tool.visible = working && !waiting && (slot.kind !== "haul" || !!carrying);
       tackle?.pose(tool.visible, time - started, steady);
       if (drops) drops.visible = false;
       if (tool.visible) {
@@ -310,9 +311,9 @@ export function buildResident(slot: WorkSlot) {
           }
         }
       }
-      if (waving) {
-        // Also on the way back to work, so nobody has to arrive before they are noticed.
-        right.rotation.set(0, 0, 2.5 + (steady ? 0 : waveSwing(time, slot.index) * 0.42));
+      if (raised !== undefined) {
+        // The raised hand stays visible after the short wave, even on the way back to work.
+        right.rotation.set(0, 0, 2.5 + raised * 0.42);
         right.scale.y = 1.4;
         head.rotation.y = 0;
       }

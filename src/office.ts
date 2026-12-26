@@ -7,7 +7,7 @@ import {
 } from "./forest";
 import { ForestLight } from "./forest-light";
 import { departmentColors, siteLength } from "./commons";
-import { Grove, residentReach } from "./motion";
+import { Grove, residentReach, waveSwing } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
@@ -34,6 +34,7 @@ interface Parcel {
   resident?: { x: number; bottom: number };
   lift: number;
   model?: ReturnType<typeof buildResident>;
+  wave?: { number: number; since?: number; lowered: boolean };
 }
 
 interface Square {
@@ -42,6 +43,7 @@ interface Square {
   paths: T.BufferGeometry[];
   sway: (slot: number, angle: number) => void;
   fishing: boolean;
+  flowers: boolean;
 }
 
 interface ViewSize {
@@ -179,7 +181,12 @@ export class OfficeScene {
       this.wakeLight();
       this.invalidate();
     });
-    window.addEventListener("blur", () => this.stopFrames());
+    window.addEventListener("blur", () => {
+      if (this.stopFrames() && !document.hidden) {
+        this.dirty = true;
+        this.requestFrame();
+      }
+    });
     viewport.addEventListener("scroll", () => {
       // Programmatic navigation and resize already set the camera.
       const left = viewport.scrollLeft;
@@ -248,6 +255,10 @@ export class OfficeScene {
         this.removeModel(parcel);
       }
       parcel.section = section;
+      const { waitNumber, lowered } = section.desk;
+      if (waitNumber !== undefined && (parcel.wave?.number !== waitNumber || parcel.wave.lowered !== !!lowered)) {
+        parcel.wave = { number: waitNumber, lowered: !!lowered };
+      }
       const color = `#${departmentColors[section.slot.shade].toString(16).padStart(6, "0")}`;
       parcel.button.style.setProperty("--department-color", color);
       parcel.residentButton.style.setProperty("--department-color", color);
@@ -393,6 +404,7 @@ export class OfficeScene {
     if (reduced === this.reduced) return;
     this.reduced = reduced;
     if (reduced) this.grove.settle(this.time);
+    this.wakeLight();
     this.invalidate();
   }
 
@@ -401,7 +413,7 @@ export class OfficeScene {
     this.frame = 0;
     this.lastDraw = undefined;
     window.clearTimeout(this.lightTimer);
-    this.stopWildlife();
+    return this.stopWildlife();
   }
 
   private visibilityChanged() {
@@ -437,7 +449,7 @@ export class OfficeScene {
     if (!this.lightPending || !document.hasFocus()) return false;
     this.lightPending = false;
     if (this.lightCheck) this.light.retarget(now, this.alwaysDay);
-    const changed = this.light.advance(now);
+    const changed = this.light.advance(now, this.reduced);
     if (changed) this.paintLight();
     const fading = this.light.fading;
     if (!fading && this.alwaysDay) return changed;
@@ -463,7 +475,7 @@ export class OfficeScene {
       this.wildlifeDue = false;
       const square = this.squares.get(index);
       if (square) {
-        const kind = this.sightings++ % 2 === 0 && this.light.colors.lamp < 0.5 ? "butterfly" : "ripple";
+        const kind = this.sightings++ % 2 === 0 && square.flowers && this.light.colors.lamp < 0.5 ? "butterfly" : "ripple";
         this.wildlife.start(kind, now, index, square.fishing);
       }
     }
@@ -594,7 +606,7 @@ export class OfficeScene {
     group.position.copy(this.right).multiplyScalar(distance);
     group.rotation.y = this.heading;
     this.scene.add(group);
-    return { key, group, paths, sway: batch.sway, fishing };
+    return { key, group, paths, sway: batch.sway, fishing, flowers: parcels.length > 0 };
   }
 
   private placeWorksite(parcel: Parcel, point: T.Vector3, size: { width: number; height: number }) {
@@ -722,7 +734,16 @@ export class OfficeScene {
         this.residents.add(parcel.model.group);
       }
       const { model } = parcel;
-      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
+      const attending = !!waiting && !lowered;
+      let raised: number | undefined;
+      if (attending) {
+        raised = 0;
+        if (!steady && position.action !== "walk" && parcel.wave && state === "running") {
+          parcel.wave.since ??= this.time;
+          raised = waveSwing(this.time - parcel.wave.since, slot.index);
+        }
+      }
+      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", raised);
       if (slot.kind === "water") this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave";
       const seated = resting && position.action === "rest";
@@ -795,12 +816,13 @@ export class OfficeScene {
     const focused = document.hasFocus();
     const near = this.reduced || !focused ? []
       : this.motionParcels.filter((parcel) => this.isNear(parcel, reach));
-    const active = ({ section: { room: { id }, desk: { state, resting } } }: Parcel) =>
-      (state === "running" && !resting) || this.grove.moving(id, this.time);
+    const active = ({ section: { room: { id }, desk: { state, resting, waiting, lowered } }, wave }: Parcel) =>
+      this.grove.moving(id, this.time) || (state === "running" && !resting &&
+        (!waiting || (!lowered && (wave?.since === undefined || this.time - wave.since < 5))));
     const animateResidents = near.some((parcel) => parcel.section.desk.resting || active(parcel));
     const animate = animateResidents || this.wildlife.active || this.wildlifeDue;
     const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
-    if (this.dirty || (animate && elapsed >= frameInterval - early) || (!animate && this.lightPending)) {
+    if (this.dirty || (animate && (this.lastDraw === undefined || elapsed >= frameInterval - early)) || (!animate && this.lightPending)) {
       const lightChanged = this.updateLight(now);
       if (animateResidents) {
         this.time += Math.min(elapsed, 100) / 1000;

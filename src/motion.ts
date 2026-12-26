@@ -23,8 +23,10 @@ export interface Resident {
 // How far the raised arm swings, from -1 to 1. Residents who wait together have their own pace
 // and take their pauses at different moments.
 export function waveSwing(time: number, index: number) {
+  if (time < 0 || time >= 5) return 0;
   const phase = (time / (2.6 + (index % 5) * 0.23) + index * 0.618) % 1;
-  return phase < 0.6 ? Math.sin(phase / 0.6 * Math.PI * 6) : 0;
+  const strength = smooth(time / 0.16) * smooth((5 - time) / 0.4);
+  return phase < 0.6 ? Math.sin(phase / 0.6 * Math.PI * 6) * strength : 0;
 }
 
 const fishingCycle = 12;

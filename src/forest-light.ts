@@ -59,9 +59,9 @@ export class ForestLight {
     }
   }
 
-  advance(now: number) {
+  advance(now: number, steady: boolean) {
     if (this.began === undefined) return false;
-    const progress = T.MathUtils.smoothstep(now - this.began, 0, 1800);
+    const progress = steady ? 1 : T.MathUtils.smoothstep(now - this.began, 0, 1800);
     blend(this.colors, this.before, this.target, progress);
     if (progress === 1) this.began = undefined;
     return true;

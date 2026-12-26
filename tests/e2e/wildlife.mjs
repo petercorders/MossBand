@@ -32,6 +32,9 @@ export async function wildlifeYieldsToWait() {
   await ok("waiting resident continues to move", async () => !(await page.locator("#floor").screenshot()).equals(caller));
   await page.waitForTimeout(7600);
   assert((await page.screenshot({ clip })).equals(flowers), "nothing flutters at the flowers while a resident waits");
+  const raised = await page.locator("#floor").screenshot();
+  await page.waitForTimeout(450);
+  assert((await page.locator("#floor").screenshot()).equals(raised), "the raised hand holds still after the wave");
   await wait(0, null);
   await ok("the resident returns to work", async () => !(await see(0)).mark);
   const quiet = await page.screenshot({ clip });
