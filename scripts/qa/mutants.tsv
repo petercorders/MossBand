@@ -633,7 +633,7 @@ seats	src/seats.ts	if (entry.site === site) entry.kind = kind;	if (entry.id === 
 seats	src/seats.ts	return workKinds.reduce((least, kind) => {	return workKinds.slice(0, 4).reduce((least, kind) => {	새 주민도 옛 네 가지 일만 맡음
 walking	src/main.ts	parseReservations(saved, storage.getItem(seatNotesKey))	parseReservations(saved)	다시 열면 새 일을 잊음
 walking	src/resident.ts	gatheringPose(time - started, slot.index, steady)	gatheringPose(0, slot.index, steady)	베리를 따는 몸이 움직이지 않음
-walking	src/resident.ts	stirringPose(time - started, time, slot.index, face, steady)	stirringPose(0, 0, slot.index, face, true)	냄비를 젓는 몸이 움직이지 않음
+resident	src/resident.ts	stirringPose(time - started, time, slot.index, face, steady)	stirringPose(0, 0, slot.index, face, true)	냄비를 젓는 몸이 움직이지 않음
 resident	src/resident.ts	          sway = shake;\n          upper.rotation.set(lean, 0, 0);	          return 0;	베리와 바구니가 손을 따르지 않음
 resident	src/resident.ts	.applyQuaternion(turned.copy(upper.quaternion).conjugate())		몸을 숙이면 손이 도구에서 떨어짐
 resident	src/resident.ts	tool.position.set(end.x, end.y, potDistance + end.z);	tool.position.set(end.x, end.y, 1 + end.z);	국자 끝이 냄비 밖을 저음
