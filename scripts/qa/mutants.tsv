@@ -616,3 +616,25 @@ remove	src/terminal.ts	 || !!selection.room.main		기본 작업 폴더에도 제
 remove	src/terminal.ts	    const session = this.sessions.get(id);\n    if (session) this.release(session);\n  }\n\n  close()	  }\n\n  close()	제거한 워크트리의 끝난 출력이 남음
 remove	src/remove.ts	      if (this.looking && this.failure) this.report(this.failure);\n		다시 보는 동안 닫으면 멈춘 결과가 사라짐
 remove	src/main.ts	  fresh = true;\n  void update();\n}, (text) => {	  void update();\n}, (text) => {	제거한 뒤 Git에 다시 묻지 않음
+commons	src/commons.ts	x: side * 2.4, lane: side * aisle, entry: siteCenter.z,	x: side * 2.4, lane: side * aisle,	베리 덤불을 뚫고 자리로 감
+commons	src/commons.ts	rear: 1.12, bush: 2.2 }	rear: 1.12, bush: 2.0 }	따는 손이 덤불 속에 파묻힘
+commons	src/commons.ts	worker: [1.16, 0.92], rim	worker: [0.92, 0.72], rim	냄비 앞 주민이 서로와 냄비에 겹침
+commons	src/motion.ts	const angle = clock / stirTurn * Math.PI * 2 + face;	const angle = elapsed / stirTurn * Math.PI * 2;	국자가 저마다 돌아 서로 부딪침
+commons	src/motion.ts	y: 1.12 + lift * 0.02 - depth * 0.05,	y: 1.00 + lift * 0.02 - depth * 0.05,	국자가 냄비 테두리를 뚫음
+commons	src/motion.ts	[7.5, 1, 0, 0.02], [9.3, 1, 0, 0.02],\n];	[7.5, 0, 0, 0.13], [8.4, 0, 0, 0.13], [9.3, 1, 0, 0.02],\n];	국자를 들어 쉬는 박자가 없음
+commons	src/motion.ts	[0.08, 1.00, 0.69, 0.40, 0]]	[0.08, 1.45, 0.50, 0.30, 0]]	베리를 따는 팔이 손 흔들기처럼 올라감
+commons	src/motion.ts	[0.20, 0.66, 0.68, 0.74, 0.62]	[0.20, 0.66, 0.68, 0.74, 0]	낮은 베리를 무릎을 펴고 땀
+commons	src/motion.ts	time < at + 1.72)	time < at + 0.8)	딴 베리가 바구니에 닿기 전에 사라짐
+commons	src/motion.ts	const time = steady ? 0 : inCycle(elapsed, index, gatheringCycle);	const time = inCycle(elapsed, index, gatheringCycle);	동작 줄이기에서도 덤불과 베리가 움직임
+commons	src/motion.ts	steady ? [0, 0, 0.11] : along(stirringKeys	along(stirringKeys	동작 줄이기에서도 냄비를 저음
+seats	src/seats.ts	    return { ...entry, kind: standIn };	    return entry;	옛 버전이 새 일의 자리를 버림
+seats	src/seats.ts	 && entry.kind === standIns[kind])	)	낡은 메모가 다른 일터의 일을 바꿈
+seats	src/seats.ts	if (entry.site === site) entry.kind = kind;	if (entry.id === id) entry.kind = kind;	옛 버전이 앉힌 주민과 일이 섞임
+seats	src/seats.ts	return workKinds.reduce((least, kind) => {	return workKinds.slice(0, 4).reduce((least, kind) => {	새 주민도 옛 네 가지 일만 맡음
+walking	src/main.ts	parseReservations(saved, storage.getItem(seatNotesKey))	parseReservations(saved)	다시 열면 새 일을 잊음
+walking	src/resident.ts	gatheringPose(time - started, slot.index, steady)	gatheringPose(0, slot.index, steady)	베리를 따는 몸이 움직이지 않음
+walking	src/resident.ts	stirringPose(time - started, time, slot.index, face, steady)	stirringPose(0, 0, slot.index, face, true)	냄비를 젓는 몸이 움직이지 않음
+resident	src/resident.ts	          sway = shake;\n          upper.rotation.set(lean, 0, 0);	          return 0;	베리와 바구니가 손을 따르지 않음
+resident	src/resident.ts	.applyQuaternion(turned.copy(upper.quaternion).conjugate())		몸을 숙이면 손이 도구에서 떨어짐
+resident	src/resident.ts	tool.position.set(end.x, end.y, potDistance + end.z);	tool.position.set(end.x, end.y, 1 + end.z);	국자 끝이 냄비 밖을 저음
+resident	src/resident.ts	      tool.visible = working && !waving && 	      tool.visible = working && 	손을 흔들면서도 바구니와 국자를 들고 있음

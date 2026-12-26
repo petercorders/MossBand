@@ -81,7 +81,7 @@ const ko = {
   refreshWorkspace: "워크스페이스 새로고침",
   refresh: "새로고침",
   tryRefresh: "새로고침으로 다시 시도해 주세요.",
-  forest: "숲 사무실",
+  forest: "숲 마을",
   counts: (projects: number, worktrees: number, sessions: number) =>
     `프로젝트 ${projects}개 · 워크트리 ${worktrees}개 · 연결 세션 ${sessions}개`,
   worktree: "워크트리",
@@ -574,7 +574,7 @@ const en: Sentences = {
   refreshWorkspace: "Refresh workspace",
   refresh: "Refresh",
   tryRefresh: "Refresh to try again.",
-  forest: "Forest office",
+  forest: "Forest village",
   counts: (projects, worktrees, sessions) =>
     [several(projects, "project"), several(worktrees, "worktree"), several(sessions, "session")].join(" · "),
   worktree: "Worktree",

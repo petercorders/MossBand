@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseReservations, reserveSeats, seatsPerSite, workKinds } from "../src/seats.ts";
+import { describeReservations, parseReservations, reserveSeats, seatsPerSite, workKinds } from "../src/seats.ts";
 
 const worktrees = (count, project = "app", first = 0, state = "running") =>
   Array.from({ length: count }, (_, index) => ({ id: `${project}-${first + index}`, project, state }));
@@ -27,7 +27,7 @@ test("worktrees without a PTY take no seat, however many were registered first",
   assert.deepEqual(seats.get("app-12"), ["fish", 1, 0]);
 });
 
-test("the four kinds stay even inside one project and across projects", () => {
+test("the kinds stay even inside one project and across projects", () => {
   let saved = [];
   for (let count = 1; count <= 24; count++) {
     saved = reserveSeats(saved, worktrees(count), true);
@@ -35,20 +35,21 @@ test("the four kinds stay even inside one project and across projects", () => {
     assert(Math.max(...counts) - Math.min(...counts) <= 1);
   }
   const single = reserveSeats([], ["a", "b", "c"].flatMap((project) => worktrees(1, project)), true);
-  assert.deepEqual(spread(single), [1, 1, 1, 0]);
+  assert.deepEqual(spread(single), [1, 1, 1, 0, 0, 0]);
 });
 
 test("the fifth resident of each kind opens the clearing next door and leaves the first four in place", () => {
-  const sixteen = reserveSeats([], worktrees(16), true);
-  assert.deepEqual(spread(sixteen), [4, 4, 4, 4]);
-  assert.equal(new Set(sixteen.map(({ site }) => site)).size, 4);
-  let saved = sixteen;
+  const count = workKinds.length * seatsPerSite;
+  const full = reserveSeats([], worktrees(count), true);
+  assert.deepEqual(spread(full), workKinds.map(() => seatsPerSite));
+  assert.equal(new Set(full.map(({ site }) => site)).size, workKinds.length);
+  let saved = full;
   for (const [index, kind] of workKinds.entries()) {
-    const next = reserveSeats(saved, worktrees(17 + index), true);
+    const next = reserveSeats(saved, worktrees(count + 1 + index), true);
     for (const [id, seat] of byId(saved)) assert.deepEqual(byId(next).get(id), seat);
-    const [, site] = byId(sixteen).get(`app-${index}`);
+    const [, site] = byId(full).get(`app-${index}`);
     const taken = new Set(saved.map((entry) => entry.site));
-    const [actualKind, nextSite, nextSeat] = byId(next).get(`app-${16 + index}`);
+    const [actualKind, nextSite, nextSeat] = byId(next).get(`app-${count + index}`);
     assert.deepEqual([actualKind, nextSeat], [kind, 0]);
     for (let near = kind === "fish" ? 1 : 0; near < site + Math.abs(nextSite - site); near++) {
       if (Math.abs(near - site) < Math.abs(nextSite - site)) assert(taken.has(near));
@@ -81,8 +82,7 @@ test("an exited resident keeps its seat, still counts, and restarts in the same 
   // The newcomer comes first, so it would take the seat if an exit gave it up.
   const seventeen = [...worktrees(1, "app", 16), ...withState(rooms, "app-4", "exited")];
   const grown = reserveSeats(saved, seventeen, true);
-  assert.equal(byId(grown).get("app-16")[2], 0);
-  assert.notEqual(byId(grown).get("app-16")[1], byId(grown).get("app-4")[1]);
+  assert.notDeepEqual(byId(grown).get("app-16"), byId(grown).get("app-4"));
   assert.deepEqual(reserveSeats(grown, withState(seventeen, "app-4", "running"), true), grown);
 });
 
@@ -108,8 +108,66 @@ test("new fishing seats never move a reservation from the three original activit
   assert.deepEqual(byId(next).get("app-3"), ["fish", 1, 0]);
 });
 
+const known = ["chop", "haul", "water", "fish"];
+
+// Sixteen residents of a forest that only knew four kinds of work.
+const oldForest = () => known.flatMap((kind, place) => Array.from({ length: seatsPerSite }, (_, seat) => ({
+  id: `app-${place + 4 * seat}`, project: "app", kind, site: [0, 2, 4, 1][place], seat,
+}))).sort((a, b) => a.site - b.site || a.seat - b.seat);
+
+test("newcomers to an older forest pick berries and cook, and nobody there moves or changes work", () => {
+  const old = oldForest();
+  const json = JSON.stringify(old);
+  const reloaded = parseReservations(json);
+  assert.equal(describeReservations(reserveSeats(reloaded, worktrees(16), true)).seats, json);
+  const next = reserveSeats(reloaded, worktrees(24), true);
+  for (const [id, seat] of byId(old)) assert.deepEqual(byId(next).get(id), seat);
+  assert.deepEqual(spread(next), [4, 4, 4, 4, 4, 4]);
+  assert.deepEqual([byId(next).get("app-16"), byId(next).get("app-17")], [["gather", 6, 0], ["cook", 8, 0]]);
+  assertSites(next);
+});
+
+test("an older version finds every seat, and the new work is still there after it", () => {
+  const rooms = worktrees(30);
+  const reservations = reserveSeats([], rooms, true);
+  const { seats, notes } = describeReservations(reservations);
+  // That version drops every entry of a kind it does not know.
+  const older = JSON.parse(seats).filter(({ kind }) => known.includes(kind));
+  assert.deepEqual(older.map(({ id, site, seat }) => [id, site, seat]), reservations.map(({ id, site, seat }) => [id, site, seat]));
+  assert.deepEqual(parseReservations(seats, notes), reservations);
+  // Without the notes nobody moves either, only the work differs.
+  assertSites(parseReservations(seats));
+  assert.equal(parseReservations(seats).length, 30);
+
+  // Meanwhile it seats somebody beside the cooks, and one of the cooks leaves.
+  const cooks = reservations.filter(({ kind }) => kind === "cook");
+  const open = Map.groupBy(cooks, ({ site }) => site).values().find((entries) => entries.length < seatsPerSite);
+  const { site, project } = open[0];
+  const kind = older.find((entry) => entry.site === site).kind;
+  const left = cooks.find((entry) => entry.site !== site);
+  const changed = [...older.filter(({ id }) => id !== left.id), { id: "late", project, kind, site, seat: 3 }];
+  const back = parseReservations(JSON.stringify(changed), notes);
+  assertSites(back);
+  assert.deepEqual(byId(back).get("late"), ["cook", site, 3]);
+  for (const [id, seat] of byId(back)) if (id !== "late") assert.deepEqual(seat, byId(reservations).get(id));
+
+  // A site it gave to somebody else belongs to them.
+  const other = [{ id: "new", project, kind, site, seat: 0 }];
+  assert.deepEqual(parseReservations(JSON.stringify(other), notes), other);
+});
+
+test("damaged notes change nothing", () => {
+  const { seats } = describeReservations(reserveSeats([], worktrees(12), true));
+  const plain = parseReservations(seats);
+  const [{ id, site }] = plain.filter(({ kind }) => kind === "chop");
+  for (const broken of [null, "", "{", "{}", "[null, 3, {}]", JSON.stringify([
+    { id, site, kind: "dance" }, { id, site, kind: "toString" }, { id, site, kind: "haul" }, { id, site, kind: "gather" },
+    { id, site: site + 1, kind: "cook" }, { id: "nobody", site, kind: "cook" },
+  ])]) assert.deepEqual(parseReservations(seats, broken), plain);
+});
+
 test("a removed worktree frees only its own seat, and the next resident of that kind uses it", () => {
-  const rooms = worktrees(6);
+  const rooms = worktrees(8);
   const saved = reserveSeats([], rooms, true);
   const left = rooms.filter(({ id }) => id !== "app-1");
   const after = reserveSeats(saved, left, true);

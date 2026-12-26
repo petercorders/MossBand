@@ -1,8 +1,11 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight, piece } from "./forest";
-import { departmentColors, wateringFlower, type WorkSlot } from "./commons";
-import { fishingPose, wateringPose, waveSwing, type ResidentPosition } from "./motion";
+import { departmentColors, potRing, wateringFlower, type WorkSlot } from "./commons";
+import {
+  armLength, crouched, fishingPose, gatheringPose, hips, ladle, shoulders, stirringPose, thighLength, wateringPose, waveSwing,
+  type Reach, type ResidentPosition,
+} from "./motion";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 fabric.emissive.setHex(0xffffff);
@@ -31,8 +34,9 @@ const canPaint = matte(0x40899b);
 const water = matte(0x9ed9df);
 const canHandle = new T.TorusGeometry(0.135, 0.028, 5, 9, Math.PI);
 const down = new T.Vector3(0, -1, 0);
-const thighLength = 0.288;
-const shinLength = 0.35;
+const up = new T.Vector3(0, 1, 0);
+const basketHandle = new T.TorusGeometry(0.135, 0.017, 5, 10, Math.PI);
+const steamCloud = new T.MeshStandardMaterial({ color: 0xfffaf0, roughness: 1, transparent: true, opacity: 0.30, depthWrite: false });
 const fishingLine = new T.LineBasicMaterial({ color: 0xe1d6ba, transparent: true, opacity: 0.78, depthWrite: false });
 
 function axe(group: T.Group) {
@@ -57,6 +61,30 @@ function wateringCan(group: T.Group) {
   piece(group, canHandle, canPaint, [0.9, 0.77, 1], [0, -0.108, 0.075]).rotation.y = Math.PI / 2;
   piece(group, cylinder, canPaint, [0.045, 0.33, 0.048], [0, -0.13, 0.27]).rotation.x = 1.14;
   piece(group, cylinder, axeEdge, [0.076, 0.045, 0.068], [0, -0.062, 0.43]).rotation.x = 1.14;
+}
+
+const berry = 0xc23f45;
+
+function berryBasket(group: T.Group) {
+  part(group, "basket", [
+    [basketHandle, 0x8a5c3d, [1.42, 1.62, 1.3], [0, -0.22, 0]],
+    [cylinder, 0xc08d58, [0.17, 0.15, 0.145], [0, -0.315, 0]],
+    [cylinder, 0x8a5c3d, [0.205, 0.038, 0.18], [0, -0.235, 0]],
+    [cylinder, 0x8a5c3d, [0.18, 0.026, 0.155], [0, -0.325, 0]],
+    [oval, berry, [0.178, 0.075, 0.152], [0, -0.215, 0]],
+    ...[[-0.09, 0.03], [0.02, -0.07], [0.10, 0.03], [0.01, 0.08], [-0.02, 0.01]].map(([x, z], index): Piece =>
+      [oval, index % 2 ? 0xd9605a : berry, [0.05, 0.047, 0.05], [x, -0.165 + index % 2 * 0.012, z]]),
+  ]);
+}
+
+// Its lower end is the origin.
+function soupLadle(group: T.Group) {
+  part(group, "ladle", [
+    [cylinder, 0xa9794c, [0.026, ladle.length - 0.06, 0.026], [0, ladle.length / 2 + 0.03, 0]],
+    [cylinder, 0x8a5c3d, [0.031, 0.10, 0.031], [0, ladle.length - 0.04, 0]],
+    [oval, 0x8a5c3d, [0.085, 0.10, 0.045], [0, 0.05, 0]],
+    [oval, 0xd8964c, [0.062, 0.074, 0.022], [0, 0.05, 0.032]],
+  ]);
 }
 
 function ease(t: number) {
@@ -173,7 +201,7 @@ export function buildResident(slot: WorkSlot) {
   contact.position.y = forestFloor + 0.042;
   group.add(contact);
   const root = joint(group, 0, forestFloor, 0);
-  const upper = joint(root, 0, 0.69, 0);
+  const upper = joint(root, 0, hips, 0);
   part(upper, `coat${shade}`, [
     [oval, coat, [0.36, 0.39, 0.23], [0, 0.29, 0]],
     [box, coat, [0.45, 0.17, 0.29], [0, 0.015, 0]],
@@ -198,8 +226,8 @@ export function buildResident(slot: WorkSlot) {
   ]);
   const crown = joint(head, 0, 0.70, 0);
   const feet = joint(group, 0, forestFloor + 0.03, 0);
-  const left = joint(upper, -0.31, 0.47, 0.025);
-  const right = joint(upper, 0.31, 0.47, 0.025);
+  const left = joint(upper, -shoulders.x, shoulders.y, shoulders.z);
+  const right = joint(upper, shoulders.x, shoulders.y, shoulders.z);
   for (const arm of [left, right]) {
     part(arm, `arm${shade}`, [
       [oval, coat, [0.123, 0.256, 0.119], [0, -0.16, 0]],
@@ -217,10 +245,22 @@ export function buildResident(slot: WorkSlot) {
     ]);
     return { hip, shin };
   });
-  const tool = joint(upper, 0, 0, 0);
+  // What stays level or rests in the pot does not lean with the body.
+  const tool = joint(slot.kind === "gather" || slot.kind === "cook" ? root : upper, 0, 0, 0);
   if (slot.kind === "chop") axe(tool);
   else if (slot.kind === "haul") armful(tool);
   else if (slot.kind === "water") wateringCan(tool);
+  else if (slot.kind === "gather") berryBasket(tool);
+  else if (slot.kind === "cook") soupLadle(tool);
+  const handful = slot.kind === "gather" ? part(root, "handful", [
+    [oval, berry, [0.055, 0.052, 0.055], [-0.035, 0, 0]],
+    [oval, 0xd9605a, [0.052, 0.05, 0.052], [0.04, 0.012, 0.012]],
+    [oval, berry, [0.05, 0.05, 0.05], [0.004, 0.044, 0.028]],
+    [oval, 0x5f7f4a, [0.055, 0.016, 0.03], [0.01, 0.082, 0]],
+  ]) : undefined;
+  if (handful) handful.visible = false;
+  const steam = slot.kind === "cook" ? new T.InstancedMesh(oval, steamCloud, 3) : undefined;
+  const potDistance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
   const tackle = slot.kind === "fish" ? fishingTackle(root, upper, tool, slot) : undefined;
   const drops = slot.kind === "water" ? new T.InstancedMesh(oval, water, 6) : undefined;
   const stem = wateringFlower(slot);
@@ -228,40 +268,48 @@ export function buildResident(slot: WorkSlot) {
   const spout = new T.Vector3();
   const landing = new T.Vector3();
   const droplet = new T.Matrix4();
-  if (drops) {
-    drops.instanceMatrix.setUsage(T.DynamicDrawUsage);
-    drops.frustumCulled = false;
-    root.add(drops);
+  for (const moving of [drops, steam]) {
+    if (!moving) continue;
+    moving.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    moving.frustumCulled = false;
+    root.add(moving);
   }
   const direction = new T.Vector3();
   const aim = (arm: T.Group, x: number, y: number, z: number) => {
     direction.set(x, y, z).sub(arm.position);
-    arm.scale.y = T.MathUtils.clamp(direction.length() / 0.365, 0.82, 1.48);
+    arm.scale.y = T.MathUtils.clamp(direction.length() / armLength, 0.82, 1.48);
     arm.quaternion.setFromUnitVectors(down, direction.normalize());
   };
+  const turned = new T.Quaternion();
+  // The same for a point given from the root, whichever way the body leans.
+  const reach = (arm: T.Group, point: T.Vector3) => {
+    point.sub(upper.position).applyQuaternion(turned.copy(upper.quaternion).conjugate());
+    aim(arm, point.x, point.y, point.z);
+  };
+  const hold = new T.Vector3();
+  const shaft = new T.Vector3();
 
   return {
     group, crown, feet,
     dispose() {
       tackle?.dispose();
       drops?.dispose();
+      steam?.dispose();
     },
     pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false) {
       const { x, y, z, face, action, stride = 0, carrying, lift = 0, stoop = 0, seat,
-        sit = 0, crouch = 0, doze = 0, nod = 0, tilt = 0, gaze = 0, swing = 0 } = position;
+        sit = 0, doze = 0, nod = 0, tilt = 0, gaze = 0, swing = 0 } = position;
       const working = action === "work";
+      const gathering = handful && working && !waving ? gatheringPose(time - started, slot.index, steady) : undefined;
+      const crouch = gathering?.crouch ?? position.crouch ?? 0;
       const underTree = seat === "tree";
       // Weight goes forward over the feet halfway down to a seat.
       const tip = Math.sin(sit * Math.PI) * 0.42;
-      const bent = crouch * 1.72;
-      const folded = crouch * 2.18;
+      const { bent, folded, back, drop } = crouched(crouch);
       const phase = ((time - started) / 1.78 + slot.index * 0.27) % 1;
       let sway = 0;
 
       contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
-      // The hips sink and go back just as far as the bent legs reach, so both feet stay where they are.
-      const back = thighLength * Math.sin(bent) - shinLength * Math.sin(folded - bent);
-      const drop = thighLength * (1 - Math.cos(bent)) + shinLength * (1 - Math.cos(folded - bent));
       root.position.set(x - Math.sin(face) * back, forestFloor + y + Math.abs(stride) * 0.088 - stoop * 0.094 - drop,
         z - Math.cos(face) * back);
       root.rotation.y = face;
@@ -286,6 +334,8 @@ export function buildResident(slot: WorkSlot) {
       tool.visible = working && !waving && (slot.kind !== "haul" || !!carrying);
       tackle?.pose(tool.visible, time - started, steady);
       if (drops) drops.visible = false;
+      if (steam) steam.visible = false;
+      if (handful) handful.visible = !!gathering?.berries;
       if (tool.visible) {
         if (slot.kind === "chop") {
           const lift = steady ? 0.18 : chopLift(phase);
@@ -300,6 +350,40 @@ export function buildResident(slot: WorkSlot) {
           tool.rotation.set(0.12 * (1 - lift), 0, stride * 0.06);
           aim(left, -0.24, tool.position.y - 0.075, tool.position.z + 0.03);
           aim(right, 0.24, tool.position.y - 0.075, tool.position.z + 0.03);
+        } else if (gathering) {
+          // The arm that faces the user picks, and the basket hangs from the other one.
+          const near = Math.sin(face) < 0 ? 1 : -1;
+          const { hand, basket, lean, shake, look } = gathering;
+          const from = (point: T.Vector3, { x, y, z }: Reach) => point.set(near * x, y + drop, z + back);
+          sway = shake;
+          upper.rotation.set(lean, 0, 0);
+          head.rotation.set(look - lean * 0.35, 0, 0);
+          tool.position.copy(from(hold, basket));
+          reach(near > 0 ? left : right, hold);
+          handful!.position.copy(from(hold, hand));
+          reach(near > 0 ? right : left, hold);
+        } else if (steam) {
+          const { end, hold: { x, y, z }, lean, roll, look } = stirringPose(time - started, time, slot.index, face, steady);
+          upper.rotation.set(lean, 0, roll);
+          head.rotation.set(look - lean, 0, 0);
+          tool.position.set(end.x, end.y, potDistance + end.z);
+          shaft.set(x, y, z).sub(tool.position).normalize();
+          tool.quaternion.setFromUnitVectors(up, shaft);
+          reach(left, hold.set(x, y, z));
+          reach(right, hold.set(x, y, z).addScaledVector(shaft, -ladle.hands));
+          if (!steady) {
+            // The flames lick and the pot steams while somebody stirs.
+            sway = Math.sin(time * 6.1 + slot.index) * 0.13 + Math.sin(time * 9.7) * 0.07;
+            steam.visible = true;
+            for (let index = 0; index < steam.count; index++) {
+              const rise = (time * 0.31 + index / steam.count + slot.index * 0.21) % 1;
+              const size = 0.23 * Math.sqrt(rise) * (1 - ease((rise - 0.55) / 0.45));
+              droplet.makeScale(size, size * 0.9, size);
+              droplet.setPosition(Math.sin(rise * 5 + index * 2.1) * 0.09, potRing.height + 0.08 + rise * 1.6, potDistance - 0.22);
+              steam.setMatrixAt(index, droplet);
+            }
+            steam.instanceMatrix.needsUpdate = true;
+          }
         } else if (tackle) {
           head.rotation.x = 0.13 - upper.rotation.x * 0.50;
           const { support, hold } = tackle;

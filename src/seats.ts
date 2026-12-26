@@ -1,7 +1,7 @@
 import type { SessionState } from "./model";
 
 export const seatsPerSite = 4;
-export const workKinds = ["chop", "haul", "water", "fish"] as const;
+export const workKinds = ["chop", "haul", "water", "fish", "gather", "cook"] as const;
 export type WorkKind = typeof workKinds[number];
 
 export interface Seat {
@@ -15,20 +15,40 @@ export interface Reservation extends Seat {
   project: string;
 }
 
+// Versions that only know the first four kinds give up a seat of any other kind. For them such a site is
+// saved as one of the four, and a note beside it says what is done there. They leave that note alone.
+const standIns: Partial<Record<WorkKind, WorkKind>> = { gather: "water", cook: "chop" };
+
+type Note = Pick<Reservation, "id" | "site" | "kind">;
+
 const isIndex = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
-export function parseReservations(json: string | null): Reservation[] {
-  let saved: unknown;
+function parseList(json: string | null): unknown[] {
   try {
-    saved = JSON.parse(json ?? "[]");
+    const saved: unknown = JSON.parse(json ?? "[]");
+    return Array.isArray(saved) ? saved : [];
   } catch {
     return [];
   }
-  if (!Array.isArray(saved)) return [];
+}
+
+export function describeReservations(reservations: Reservation[]) {
+  const notes: Note[] = [];
+  const seats = reservations.map((entry) => {
+    const standIn = standIns[entry.kind];
+    if (!standIn) return entry;
+    notes.push({ id: entry.id, site: entry.site, kind: entry.kind });
+    return { ...entry, kind: standIn };
+  });
+  return { seats: JSON.stringify(seats), notes: JSON.stringify(notes) };
+}
+
+export function parseReservations(json: string | null, notes: string | null = null): Reservation[] {
+  const saved = parseList(json) as (Partial<Reservation> | null)[];
   const ids = new Set<string>();
   const taken = new Set<string>();
   const kinds = new Map<number, WorkKind>();
-  return saved.flatMap((entry: Partial<Reservation> | null) => {
+  const reservations = saved.flatMap((entry) => {
     if (!entry) return [];
     const { id, project, kind, site, seat } = entry;
     if (typeof id !== "string" || typeof project !== "string" || !kind || !workKinds.includes(kind) ||
@@ -40,6 +60,16 @@ export function parseReservations(json: string | null): Reservation[] {
     kinds.set(site, kind);
     return [{ id, project, kind, site, seat }];
   });
+  // A note counts while the resident it names still has a seat there. An older version may have seated
+  // others beside them since, and they all do the same work.
+  for (const note of parseList(notes) as (Partial<Note> | null)[]) {
+    if (!note?.kind || !Object.hasOwn(standIns, note.kind)) continue;
+    const { id, site, kind } = note;
+    if (reservations.some((entry) => entry.id === id && entry.site === site && entry.kind === standIns[kind])) {
+      for (const entry of reservations) if (entry.site === site) entry.kind = kind;
+    }
+  }
+  return reservations;
 }
 
 // Keep the kinds even within the project first, then across the whole forest.

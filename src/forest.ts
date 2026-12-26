@@ -2,8 +2,9 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
-  logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, type WorkSlot,
+  logBench, nearTreeWalk, potRing, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, workSlot, type WorkSlot,
 } from "./commons";
+import { seatsPerSite } from "./seats";
 
 export const box = new T.BoxGeometry();
 export const oval = new T.SphereGeometry(1, 8, 5);
@@ -68,6 +69,27 @@ const soil = matte(0x72523d);
 const iron = matte(0x526064);
 const blooms = [matte(0xe8818c), matte(0xedb553), matte(0xf4dfaa), matte(0xbdb5e5)];
 const pistil = matte(0xe8aa54);
+const berries = matte(0xc23f45);
+const soup = matte(0xd8964c);
+// Fire needs no other light, so it looks the same by day and by night.
+const flame = new T.MeshBasicMaterial();
+const flameTints = [new T.Color(0xff7a26), new T.Color(0xffa336), new T.Color(0xffdc7a)];
+const firelight = new T.Color(0xffa04e);
+export const falloff = (() => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 48;
+  const ink = canvas.getContext("2d")!;
+  const gradient = ink.createRadialGradient(24, 24, 0, 24, 24, 24);
+  gradient.addColorStop(0, "#ffffffd9");
+  gradient.addColorStop(0.46, "#ffffff57");
+  gradient.addColorStop(1, "#ffffff00");
+  ink.fillStyle = gradient;
+  ink.fillRect(0, 0, 48, 48);
+  return new T.CanvasTexture(canvas);
+})();
+const glow = new T.MeshBasicMaterial({
+  map: falloff, blending: T.AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false, visible: false,
+});
 const clearingShape = new T.CircleGeometry(1, 56).rotateX(-Math.PI / 2);
 const edgePoints = clearingShape.getAttribute("position");
 for (let index = 1; index < edgePoints.count; index++) {
@@ -91,6 +113,8 @@ export function colorCreek(water: T.Color, shallows: T.Color, glint: T.Color, re
 
 export function lightLantern(amount: number) {
   lanternGlass.emissiveIntensity = amount * 2.15;
+  glow.visible = amount > 0;
+  glow.color.copy(firelight).multiplyScalar(amount * 0.5);
 }
 
 const groundTexture = (() => {
@@ -300,7 +324,9 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
     }
     return plants;
   }
-  piece(parent, clearingShape, workGround, [3.62, 1, 2.02], [x, y + 0.012, z], false);
+  if (kind === "gather") berryGarden(parent, x, z, slots, plants);
+  else if (kind === "cook") hearth(parent, x, z, slots, plants);
+  else piece(parent, clearingShape, workGround, [3.62, 1, 2.02], [x, y + 0.012, z], false);
   if (kind === "chop") woodStore(parent, x, z, 3);
   else if (kind === "haul") {
     woodStore(parent, x, z, 4);
@@ -309,7 +335,7 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
         piece(parent, cylinder, timber, [0.07, 1.16, 0.07], [x + side * 0.72, y + 0.58, z + post]);
       }
     }
-  } else flowerBed(parent, x, z);
+  } else if (kind === "water") flowerBed(parent, x, z);
   for (const slot of slots) {
     const { worker, target, index } = slot;
     if (kind === "chop") choppingBlock(parent, target.x, target.z, index);
@@ -317,7 +343,7 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
       const side = Math.sign(worker.x);
       firewood(parent, worker.x + side * 0.26, y + 0.13, worker.z - 0.55, 0.91, 0.13, side * 1.17);
       firewood(parent, worker.x + side * 0.16, y + 0.31, worker.z - 0.61, 0.79, 0.12, side * 1.48);
-    } else {
+    } else if (kind === "water") {
       const { x, z, stem } = wateringFlower(slot);
       const plant = flowerPatch(parent, x, z, index, stem)!;
       plants.set(plant, index);
@@ -335,6 +361,141 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
     }
   }
   return plants;
+}
+
+// Bushes all around, also where nobody picks yet, and a barrow for the harvest in the middle.
+function berryGarden(parent: T.Group, x: number, z: number, slots: WorkSlot[], plants: Map<T.Group, number>) {
+  piece(parent, clearingShape, bank, [3.05, 1, 2.08], [x, forestFloor + 0.012, z], false);
+  for (let seat = 0; seat < seatsPerSite; seat++) {
+    const { target, index } = workSlot({ kind: "gather", site: slots[0].site, seat });
+    const bush = berryBush(parent, target.x, target.z, index);
+    if (slots.some((slot) => slot.seat === seat)) plants.set(bush, index);
+  }
+  barrow(parent, x, z);
+}
+
+function berryBush(parent: T.Group, x: number, z: number, seed: number) {
+  const bush = new T.Group();
+  bush.position.set(x, 0, z);
+  parent.add(bush);
+  const side = Math.sign(x);
+  const y = forestFloor;
+  // The side towards the resident is the same on every bush, so that a hand always finds berries.
+  const lobes: [number, number, number, number][] = [
+    [0, 0.42, 0, 0.55], [-side * 0.16, 0.78, 0.04, 0.38], [side * 0.22, 0.60, -0.30, 0.42],
+    [side * 0.26, 0.50 + random(seed) * 0.1, 0.30, 0.43], [side * 0.18, 0.92 + random(seed + 3) * 0.12, -0.06, 0.29],
+  ];
+  for (const [index, [dx, dy, dz, radius]] of lobes.entries()) {
+    piece(bush, stone, fir[index % 2 ? 3 : 2], [radius, radius * 0.88, radius], [dx, y + dy, dz]).rotation.y = seed + index * 1.3;
+  }
+  const dot = (dx: number, dy: number, dz: number) =>
+    piece(bush, oval, berries, [0.062, 0.06, 0.062], [dx, y + dy, dz], false);
+  for (const [forward, height, near] of [[0.47, 0.94, 0.17], [0.42, 1.01, 0.02], [0.51, 0.62, 0.18], [0.50, 0.55, 0.06], [0.45, 0.78, 0.27]]) {
+    dot(-side * forward, height, near);
+  }
+  for (const [index, [dx, dy, dz, radius]] of lobes.entries()) {
+    for (let spot = 0; spot < 4; spot++) {
+      // The front and the top, where they can be seen.
+      const turn = (spot - 1.5) * 0.62 + random(seed + index * 5 + spot) * 0.4;
+      const height = 0.12 + 0.62 * random(seed * 3 + index + spot * 7);
+      const across = Math.sqrt(1 - height * height) * radius * 0.96;
+      dot(dx + Math.sin(turn) * across, dy + height * radius * 0.88, dz + Math.cos(turn) * across);
+    }
+  }
+  return bush;
+}
+
+function barrow(parent: T.Group, x: number, z: number) {
+  const cart = new T.Group();
+  cart.position.set(x, forestFloor, z);
+  cart.rotation.y = 0.42;
+  parent.add(cart);
+  piece(cart, box, timber, [0.56, 0.05, 0.74], [0, 0.30, 0]);
+  for (const side of [-1, 1]) {
+    piece(cart, box, wood, [0.05, 0.25, 0.80], [side * 0.29, 0.43, 0]).rotation.z = -side * 0.16;
+    piece(cart, box, wood, [0.60, 0.25, 0.05], [0, 0.43, side * 0.39]);
+    piece(cart, box, timber, [0.05, 0.055, 0.62], [side * 0.25, 0.42, -0.66]).rotation.x = 0.17;
+    piece(cart, box, timber, [0.06, 0.34, 0.06], [side * 0.22, 0.15, -0.26]);
+  }
+  piece(cart, cylinder, timber, [0.17, 0.07, 0.17], [0, 0.17, 0.52]).rotation.z = Math.PI / 2;
+  piece(cart, cylinder, endgrain, [0.065, 0.085, 0.065], [0, 0.17, 0.52]).rotation.z = Math.PI / 2;
+  piece(cart, oval, berries, [0.27, 0.15, 0.36], [0, 0.52, 0]);
+  for (let index = 0; index < 14; index++) {
+    const angle = index * 2.4, reach = Math.sqrt(index / 14);
+    piece(cart, oval, berries, [0.066, 0.062, 0.066],
+      [Math.sin(angle) * reach * 0.23, 0.66 - reach * 0.08, Math.cos(angle) * reach * 0.31], false);
+  }
+}
+
+// One pot for all, hung over a fire. Every cook adds a flame to it.
+function hearth(parent: T.Group, x: number, z: number, slots: WorkSlot[], plants: Map<T.Group, number>) {
+  const y = forestFloor;
+  const { rim, height } = potRing;
+  piece(parent, clearingShape, workGround, [2.15, 1, 1.72], [x, y + 0.012, z], false);
+  piece(parent, clearingShape, soil, [0.86, 1, 0.80], [x, y + 0.019, z], false);
+  const light = piece(parent, ground, glow, [6.4, 5.0, 1], [x, y + 0.045, z + 0.25], false);
+  light.rotation.x = -Math.PI / 2;
+  for (let index = 0; index < 13; index++) {
+    const angle = index * Math.PI * 2 / 13;
+    const size = 0.13 + random(index + 5) * 0.045;
+    piece(parent, stone, rocks[index % 3], [size, size * 0.72, size * 0.9],
+      [x + Math.sin(angle) * 0.83, y + 0.06, z + Math.cos(angle) * 0.77]).rotation.y = angle;
+  }
+  for (const angle of [0.45, 1.55, 2.6]) firewood(parent, x, y + 0.10, z, 1.02, 0.075, angle);
+  for (let index = 0; index < 6; index++) {
+    const angle = index * Math.PI / 3 + 0.3;
+    fireTongue(parent, x + Math.sin(angle) * 0.53, z + Math.cos(angle) * 0.50, 0.31 + random(index) * 0.10, index);
+  }
+  for (const { worker, index, seat } of slots) {
+    const angle = Math.atan2(worker.x, worker.z - z) * 0.62;
+    const tongue = fireTongue(parent, x + Math.sin(angle) * 0.40, z + Math.cos(angle) * 0.56, 0.43, seat);
+    plants.set(tongue, index);
+  }
+  piece(parent, oval, iron, [rim * 0.97, 0.25, rim * 0.97], [x, y + height - 0.27, z]);
+  piece(parent, cylinder, iron, [rim * 0.97, 0.27, rim * 0.97], [x, y + height - 0.15, z]);
+  piece(parent, cylinder, iron, [rim, 0.055, rim], [x, y + height - 0.03, z]);
+  // The rim right below it would draw its shadow map over the soup in stripes.
+  piece(parent, cylinder, soup, [rim * 0.89, 0.012, rim * 0.89], [x, y + height + 0.002, z], false).receiveShadow = false;
+  for (let index = 0; index < 5; index++) {
+    const angle = index * 2.4 + 0.5, reach = 0.13 + index * 0.085;
+    piece(parent, oval, index % 2 ? shrubs[1] : pistil, [0.065, 0.02, 0.05],
+      [x + Math.sin(angle) * reach, y + height + 0.012, z + Math.cos(angle) * reach], false).rotation.y = angle;
+  }
+  const top = 2.36;
+  for (const [dx, dz] of [[-1.03, 0], [1.03, 0], [0, -1.05]]) {
+    const pole = piece(parent, cylinder, timber, [0.05, Math.hypot(dx, dz, top + 0.16), 0.05], [x + dx * 0.47, y + top * 0.53, z + dz * 0.47]);
+    pole.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), new T.Vector3(-dx, top, -dz).normalize());
+  }
+  piece(parent, cylinder, iron, [0.018, top - height - 0.42, 0.018], [x, y + (top + height + 0.42) / 2, z]);
+  for (const side of [-1, 1]) {
+    piece(parent, cylinder, iron, [0.02, Math.hypot(rim * 0.94, 0.46), 0.02], [x + side * rim * 0.47, y + height + 0.21, z])
+      .rotation.z = side * Math.atan2(rim * 0.94, 0.46);
+  }
+  // What goes into the fire and into the pot.
+  for (const [dx, dy, dz] of [[-2.55, 0.10, -0.12], [-2.52, 0.10, 0.14], [-2.53, 0.29, 0.01]]) {
+    firewood(parent, x + dx, y + dy, z + dz, 0.74, 0.10, Math.PI / 2 + 0.1);
+  }
+  const basketX = x + 2.5;
+  piece(parent, cylinder, wood, [0.29, 0.22, 0.25], [basketX, y + 0.12, z]);
+  piece(parent, cylinder, timber, [0.32, 0.05, 0.28], [basketX, y + 0.23, z]);
+  for (let index = 0; index < 7; index++) {
+    const angle = index * 2.4, reach = Math.sqrt(index / 7) * 0.19;
+    piece(parent, oval, [pistil, shrubs[1], berries][index % 3], [0.095, 0.085, 0.09],
+      [basketX + Math.sin(angle) * reach, y + 0.29 - reach * 0.12, z + Math.cos(angle) * reach], false);
+  }
+}
+
+function fireTongue(parent: T.Group, x: number, z: number, height: number, seed: number) {
+  const tongue = new T.Group();
+  tongue.position.set(x, 0, z);
+  parent.add(tongue);
+  for (const [layer, share] of [1, 0.62].entries()) {
+    const blade = piece(tongue, pineTier, flame, [0.13 * share, height * share, 0.11 * share],
+      [0, forestFloor + 0.09 + height * share / 2, 0.035 * layer], false);
+    blade.rotation.y = seed;
+    blade.userData.tint = flameTints[layer ? 2 : seed % 2];
+  }
+  return tongue;
 }
 
 function choppingBlock(parent: T.Group, x: number, z: number, seed: number) {
@@ -629,7 +790,7 @@ export function batchStatic(source: T.Group, plants?: ReadonlyMap<T.Group, numbe
     copies.receiveShadow = first.receiveShadow;
     batch.forEach((object, index) => {
       copies.setMatrixAt(index, object.matrixWorld);
-      if (object.material === ripple) copies.setColorAt(index, object.userData.tint);
+      if (object.userData.tint) copies.setColorAt(index, object.userData.tint);
       const parent = object.parent;
       if (!(parent instanceof T.Group)) return;
       const id = plants?.get(parent);

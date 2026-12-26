@@ -280,7 +280,7 @@ def choose_language(place):
 
 def language():
     """Follows macOS, changes from the menu bar with a session and an unsaved edit, and is kept."""
-    for system, word in (("ja", "Forest office"), ("en-GB", "Forest office"), ("ko", "숲 사무실")):
+    for system, word in (("ja", "Forest village"), ("en-GB", "Forest village"), ("ko", "숲 마을")):
         launch(system, word)
         menu("  Quit Mossband" if system != "ko" else "  Mossband 종료", "    *Follow macOS" if system != "ko" else "    *macOS 언어 따르기")
         dock_quit()
@@ -324,10 +324,10 @@ def language():
     click("button", "End sessions and quit", last=True)
     assert exited() and not sessions()
     # Kept over the next start, whatever macOS speaks.
-    launch("ko", "Forest office", keep=True)
+    launch("ko", "Forest village", keep=True)
     menu("    *English", "  Quit Mossband")
     choose_language(0)
-    wait_for("숲 사무실")
+    wait_for("숲 마을")
     menu("    *macOS 언어 따르기")
     choose_language(0)
     time.sleep(1)

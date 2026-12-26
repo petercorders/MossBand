@@ -680,7 +680,7 @@ def open_settings(lab, *words):
 
 def close_settings(lab):
     lab.click("button", "닫기")
-    lab.wait_for("숲 사무실", gone=("Dock 배지",))
+    lab.wait_for("숲 마을", gone=("Dock 배지",))
 
 
 def unregister_second(lab):

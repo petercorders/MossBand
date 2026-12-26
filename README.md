@@ -22,7 +22,7 @@ Mossband is in early development for Apple Silicon Macs. There’s no app downlo
 
 ### One resident per session
 
-Start Codex in a worktree and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, or fish. When Codex finishes a reply, the resident can sit or take a walk.
+Start Codex in a worktree and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, or stir the pot over the campfire. When Codex finishes a reply, the resident can sit or take a walk.
 
 ### A forest that follows your clock
 

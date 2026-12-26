@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { open } from "./harness.mjs";
 
-const names = { w0: "이끼", w1: "물레", w5: "개울", w9: "도토리" };
+const names = { w0: "이끼", w1: "물레", w7: "버섯" };
 
 async function start() {
   const p = await open();
@@ -69,9 +69,9 @@ export async function walkingCarrier() {
   const { page } = p;
   await page.evaluate(() => {
     fake.attach = null;
-    for (const [i, id] of ["w1", "w5", "w9"].entries()) fake.sessions[id] = { id: 20 + i, state: "running", queue: ["PTY " + id], input: "" };
+    for (const [i, id] of ["w1", "w7"].entries()) fake.sessions[id] = { id: 20 + i, state: "running", queue: ["PTY " + id], input: "" };
   });
-  const ids = ["w1", "w5", "w9"];
+  const ids = ["w1", "w7"];
   await page.selectOption("#room-select", "w1");
   const from = await Promise.all(ids.map(p.x));
   let carrier;
@@ -199,4 +199,55 @@ export async function fishingKeepsSeatsWhenPersistentStorageCannotWrite() {
   await ok("session storage has the extra fishing seat", counts, [3, 4]);
   await page.reload();
   await ok("the reopened page uses the newer reservation", counts, [3, 4]);
+}
+
+// Versions before the berries and the pot give up a seat whose kind they do not know.
+export async function newWorkKeepsSeatsForOlderVersions() {
+  const keys = ["agent-office.resident-seats", "agent-office.resident-seat-notes"];
+  const known = ["chop", "haul", "water", "fish"];
+  const { page, ok } = await open({ reducedMotion: "reduce" });
+  const read = () => page.evaluate((keys) => keys.map((key) => JSON.parse(localStorage.getItem(key))), keys);
+  await ok("everybody has a seat", async () => (await read())[0]?.length, 12);
+  const [seats, notes] = await read();
+  assert(seats.every(({ kind }) => known.includes(kind)));
+  assert.deepEqual(notes.map(({ kind }) => kind).sort(), ["cook", "cook", "gather", "gather"]);
+  for (const { id, site } of notes) assert(seats.some((one) => one.id === id && one.site === site));
+  await page.reload();
+  await page.waitForSelector(".worksite:not([hidden])");
+  assert.deepEqual(await read(), [seats, notes]);
+  // The older version seated somebody beside a berry picker. They pick berries now, and nobody moved.
+  const picker = notes.find(({ kind }) => kind === "gather");
+  const moved = seats.find(({ id }) => id === "w11");
+  const beside = { ...seats.find(({ id }) => id === picker.id), id: "w11", seat: 3 };
+  const older = [...seats.filter((one) => one !== moved), beside];
+  await page.addInitScript(([key, older]) => localStorage.setItem(key, JSON.stringify(older)), [keys[0], older]);
+  await page.reload();
+  await ok("picks berries too", async () => (await read())[1].find(({ id }) => id === "w11"), { id: "w11", site: picker.site, kind: "gather" });
+  const by = (all) => Object.fromEntries(all.map((one) => [one.id, one]));
+  assert.deepEqual(by((await read())[0]), by(older));
+}
+
+// Both new kinds of work move while their sessions run, and stand still as soon as the user stops the forest.
+export async function newWorkMovesAndStops() {
+  const seats = ["gather", "cook"].map((kind, i) => ({ id: `w${i}`, project: "숲", kind, site: i, seat: 0 }));
+  const { page, ok, wait, see } = await open({ names: ["이끼", "물레"], seats, forestSeed: 7 });
+  await page.addStyleTag({ content: "#placards { visibility: hidden !important; }" });
+  const box = await page.locator("#floor").boundingBox();
+  const spots = [[0.38, 0.66], [0.76, 0.97]].map(([left, right]) => ({
+    x: box.x + box.width * left, y: box.y + box.height * 0.10, width: box.width * (right - left), height: box.height * 0.30,
+  }));
+  const pictures = () => Promise.all(spots.map(async (clip) => (await page.screenshot({ clip })).toString("base64")));
+  const before = await pictures();
+  await ok("both are at work", async () => (await pictures()).map((picture, i) => picture !== before[i]), [true, true]);
+  await page.click("#still");
+  await page.waitForTimeout(300);
+  const still = await pictures();
+  await page.waitForTimeout(900);
+  assert.deepEqual((await pictures()).map((picture, i) => picture === still[i]), [true, true]);
+  // The tools are put down for a raised hand.
+  await wait(1, "permission");
+  await ok("the cook asks", async () => !!(await see(1)).mark);
+  assert.notEqual((await pictures())[1], still[1]);
+  await wait(1, null);
+  await ok("back at the pot", async () => (await pictures())[1] === still[1]);
 }

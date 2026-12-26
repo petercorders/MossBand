@@ -363,7 +363,7 @@ export class OfficeScene {
     parcel.residentInView = false;
     if (!parcel.model) return;
     const { slot } = parcel.section;
-    if (slot.kind === "water") this.squares.get(slot.site)?.sway(slot.index, 0);
+    this.squares.get(slot.site)?.sway(slot.index, 0);
     parcel.model?.group.removeFromParent();
     parcel.model?.dispose();
     parcel.model = undefined;
@@ -748,7 +748,7 @@ export class OfficeScene {
       }
       const { model } = parcel;
       const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
-      if (slot.kind === "water") this.squares.get(slot.site)?.sway(slot.index, sway);
+      this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave";
       const seated = resting && position.action === "rest";
       const showOuting = outing && !seated;

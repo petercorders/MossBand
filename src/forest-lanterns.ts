@@ -1,6 +1,6 @@
 import * as T from "three";
 import { benchSpot, bridgeLift, bridgeX, creekZ, southTrailZ } from "./commons";
-import { box, forestFloor } from "./forest";
+import { box, falloff, forestFloor } from "./forest";
 
 const amber = new T.Color(0xffb366);
 const wick = new T.Color(0xffdc87);
@@ -15,19 +15,6 @@ const posts = [
   { x: trailX, z: southTrailZ(trailX) + 0.83, base: 0, height: 0.67, onset: 0.36, reach: 2.25 },
   { x: 7.08, z: -0.66, base: 0, height: 0.58, onset: 0.49, reach: 2.05 },
 ];
-
-function falloff() {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 48;
-  const ink = canvas.getContext("2d")!;
-  const gradient = ink.createRadialGradient(24, 24, 0, 24, 24, 24);
-  gradient.addColorStop(0, "#ffffffd9");
-  gradient.addColorStop(0.46, "#ffffff57");
-  gradient.addColorStop(1, "#ffffff00");
-  ink.fillStyle = gradient;
-  ink.fillRect(0, 0, 48, 48);
-  return new T.CanvasTexture(canvas);
-}
 
 // A single batch paints the light on the floor, the front of the shelter posts and the fixtures.
 // It doesn't add a scene light or cause another shadow pass.
@@ -49,7 +36,7 @@ export function buildForestLanterns() {
     ]),
   ];
   const patchesMaterial = new T.MeshBasicMaterial({
-    map: falloff(), color: 0xffffff, blending: T.AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false,
+    map: falloff, color: 0xffffff, blending: T.AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false,
   });
   const wash = new T.InstancedMesh(new T.PlaneGeometry(), patchesMaterial, patches.length + 1);
   const fixtures = new T.InstancedMesh(box, new T.MeshBasicMaterial(), posts.length * 3);

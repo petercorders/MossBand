@@ -66,6 +66,100 @@ export function fishingPose(elapsed: number, index: number, steady: boolean) {
   };
 }
 
+// How the body is built: the hips and shoulders of someone who stands, and how long the limbs are.
+export const hips = 0.69;
+export const shoulders = { x: 0.31, y: 0.47, z: 0.025 };
+export const armLength = 0.365;
+export const thighLength = 0.288;
+const shinLength = 0.35;
+
+// The hips sink and go back just as far as the bent legs reach, so both feet stay where they are.
+export function crouched(crouch: number) {
+  const bent = crouch * 1.72;
+  const folded = crouch * 2.18;
+  return {
+    bent, folded,
+    back: thighLength * Math.sin(bent) - shinLength * Math.sin(folded - bent),
+    drop: thighLength * (1 - Math.cos(bent)) + shinLength * (1 - Math.cos(folded - bent)),
+  };
+}
+
+export interface Reach { x: number; y: number; z: number }
+
+type Key = readonly [at: number, ...values: number[]];
+
+// Eases from each key to the next. The last one is where the first one begins again.
+function along(keys: readonly Key[], time: number) {
+  let next = 1;
+  while (next < keys.length - 1 && keys[next][0] <= time) next++;
+  const [from, ...before] = keys[next - 1];
+  const [to, ...after] = keys[next];
+  const share = smooth((time - from) / (to - from));
+  return before.map((value, index) => value + (after[index] - value) * share);
+}
+
+// Everybody begins with the first step of their work. Neighbors who arrive together start one after
+// another and take slightly different times, so they do not work in step.
+function inCycle(elapsed: number, index: number, cycle: number) {
+  const own = Math.max(0, elapsed - index % 4 * 1.3) / (1 + index % 4 * 0.05);
+  return own % cycle;
+}
+
+// Berries: reach out, pull, lay them in the basket. Once from high up, once down on bent knees, once more
+// from the top, and then a rest. The hand is given from the feet: to the side that faces the user, up and forward.
+const hanging = [0.34, 0.80, 0.07, 0.03, 0];
+const overBasket = [-0.06, 0.93, 0.43, 0.20, 0];
+const picks = [[0.17, 0.97, 0.70, 0.36, 0], [0.20, 0.66, 0.68, 0.74, 0.62], [0.08, 1.00, 0.69, 0.40, 0]];
+const pickTimes = [0.95, 3.7, 6.5];
+const gatheringKeys: Key[] = [
+  [0, ...hanging],
+  ...pickTimes.flatMap((at, index): Key[] => {
+    const [x, y, z, lean, crouch] = picks[index];
+    return [[at, x, y, z, lean, crouch], [at + 0.35, x, y, z, lean, crouch],
+      [at + 0.72, x, y - 0.05, z - 0.09, lean - 0.07, crouch], [at + 1.55, ...overBasket], [at + 1.9, ...overBasket]];
+  }),
+  [9.2, ...hanging], [11, ...hanging],
+];
+export const gatheringCycle = gatheringKeys.at(-1)![0];
+
+export function gatheringPose(elapsed: number, index: number, steady: boolean) {
+  // Reduced motion shows a rest: one hand on the handle and the other on the rim.
+  const time = steady ? 0 : inCycle(elapsed, index, gatheringCycle);
+  const [x, y, z, lean, crouch] = steady ? [-0.02, 0.86, 0.42, 0.06, 0] : along(gatheringKeys, time);
+  const pull = pickTimes.find((at) => time >= at + 0.3 && time < at + 1.5);
+  const since = pull === undefined ? 0 : time - pull;
+  return {
+    hand: { x, y, z }, lean, crouch,
+    basket: { x: -0.15, y: 1.02 - crouched(crouch).drop, z: 0.41 },
+    // The berries leave the bush with the pull and stay in the basket when the hand opens.
+    berries: !steady && pickTimes.some((at) => time >= at + 0.35 && time < at + 1.72),
+    shake: pull === undefined ? 0 : Math.sin((since - 0.3) * 15) * once((since - 0.3) / 1.2) * 0.05,
+    look: steady ? 0.12 : 0.10 + envelope(time, 9.3, 10.4, 0.4) * 0.26,
+  };
+}
+
+// The pot: lower the ladle, stir round and round, lift it out over the pot, look and rest.
+export const ladle = { length: 0.98, hands: 0.12 };
+const stirTurn = 1.6;
+const stirringKeys: Key[] = [
+  [0, 1, 0, 0.02], [0.9, 0, 0, 0.13], [1.5, 0, 1, 0.13], [6.1, 0, 1, 0.13], [6.7, 0, 0, 0.13], [7.5, 1, 0, 0.02], [9.3, 1, 0, 0.02],
+];
+export const stirringCycle = stirringKeys.at(-1)![0];
+
+// The end of the ladle is given from the middle of the pot, and what the upper hand holds from the feet.
+// All ladles in a pot go round together, or they would meet. Each cook rests on their own time.
+export function stirringPose(elapsed: number, clock: number, index: number, face: number, steady: boolean) {
+  const [lift, round, lean] = steady ? [0, 0, 0.11] : along(stirringKeys, inCycle(elapsed, index, stirringCycle));
+  const angle = clock / stirTurn * Math.PI * 2 + face;
+  const side = Math.cos(angle) * round, depth = Math.sin(angle) * round;
+  return {
+    end: { x: side * 0.15, y: 0.67 + lift * 0.32, z: -0.29 + depth * 0.15 },
+    hold: { x: 0.05 + side * 0.13, y: 1.12 + lift * 0.02 - depth * 0.05, z: 0.37 + depth * 0.10 },
+    lean: lean + depth * 0.09, roll: side * -0.09, lift,
+    look: 0.22 + lift * 0.10,
+  };
+}
+
 // Closest that two residents may come, including while one passes in front of a log seat.
 export const clearance = 0.95;
 const sampleSeconds = 0.1;

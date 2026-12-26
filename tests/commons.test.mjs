@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, foregroundTreeX, logBench, logPlace, restPlaces, siteLength,
-  nearTreeWalk, stillRestPlace, trailZ, treeBench, treePlace, walkZ, workPlace, workSlot,
+  benchSpot, berryRing, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, foregroundTreeX, logBench, logPlace, restPlaces, siteLength,
+  nearTreeWalk, potRing, siteCenter, stillRestPlace, trailZ, treeBench, treePlace, walkZ, workPlace, workSlot,
 } from "../src/commons.ts";
-import { clearance, fishingPose, Grove, pathBetween, wateringPose, waveSwing } from "../src/motion.ts";
+import {
+  armLength, clearance, crouched, fishingPose, gatheringCycle, gatheringPose, Grove, hips, ladle, pathBetween, shoulders, stirringCycle,
+  stirringPose, wateringPose, waveSwing,
+} from "../src/motion.ts";
 import { reserveSeats, seatsPerSite, workKinds } from "../src/seats.ts";
 
 const slotAt = (index, kind = "chop") =>
@@ -140,6 +143,136 @@ test("fishing casts, waits and lifts in place, with a steady pose and a raised h
   world.run(16, (positions) => assert.deepEqual(positions.slice(4), start));
   world.set(4, "waiting");
   assert.deepEqual(world.at(4), { ...start[0], face: 0, action: "wave" });
+});
+
+test("the ways to a berry bush and to the pot lead around both of them", () => {
+  const origin = 3 * siteLength;
+  const bushes = Array.from({ length: seatsPerSite }, (_, seat) => workSlot({ kind: "gather", site: 3, seat }).target);
+  const pot = [siteCenter];
+  assert.equal(new Set(bushes.map(({ x, z }) => `${x}/${z}`)).size, seatsPerSite);
+  for (const [kind, things, room] of [["gather", bushes, 1.1], ["cook", pot, potRing.rim + 0.75]]) {
+    for (let seat = 0; seat < seatsPerSite; seat++) {
+      const slot = workSlot({ kind, site: 3, seat });
+      const place = workPlace(slot);
+      assert.deepEqual(place.approach.at(-1), { x: origin + slot.worker.x, z: slot.worker.z });
+      // They look at what they work on.
+      const { face } = place;
+      const ahead = { x: slot.worker.x + Math.sin(face) * 0.5, z: slot.worker.z + Math.cos(face) * 0.5 };
+      assert(apart(ahead, slot.target) < apart(slot.worker, slot.target) - 0.49);
+      for (const [index, b] of place.approach.slice(1).entries()) {
+        const a = place.approach[index];
+        for (let t = 0; t <= 1; t += 0.02) {
+          const step = { x: a.x + (b.x - a.x) * t - origin, z: a.z + (b.z - a.z) * t };
+          for (const thing of things) assert(apart(step, thing) >= room, `${kind} ${seat} walks into it at ${step.x}, ${step.z}`);
+        }
+      }
+    }
+  }
+});
+
+// Where both shoulders are, from the feet: to the right, up and forward.
+function shouldersAt({ lean, roll = 0, crouch = 0 }) {
+  const { back, drop } = crouched(crouch);
+  return [-1, 1].map((side) => {
+    const x = side * shoulders.x * Math.cos(roll) - shoulders.y * Math.sin(roll);
+    const y = side * shoulders.x * Math.sin(roll) + shoulders.y * Math.cos(roll);
+    return {
+      x, y: hips - drop + y * Math.cos(lean) - shoulders.z * Math.sin(lean),
+      z: y * Math.sin(lean) + shoulders.z * Math.cos(lean) - back,
+    };
+  });
+}
+const span = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+// An arm can stretch by half, and the hand is a tenth wide.
+const armReach = armLength * 1.48 + 0.05;
+
+// Every picture of a few turns of the work, for four neighbors, and what changes from one to the next.
+function watch(cycle, pose, check) {
+  for (let index = 0; index < seatsPerSite; index++) {
+    let last;
+    for (let time = 0; time < cycle * 3; time += 1 / 30) {
+      const now = pose(time, index);
+      check(now, time, index);
+      const points = (one) => Object.values(one).filter((value) => typeof value === "object");
+      if (last) {
+        points(now).forEach((point, at) => assert(span(point, points(last)[at]) < 0.11, `jumped at ${time}`));
+        for (const key of ["lean", "crouch", "roll", "look", "shake"]) assert(Math.abs((now[key] ?? 0) - (last[key] ?? 0)) < 0.1, `${key} at ${time}`);
+      }
+      last = now;
+    }
+  }
+}
+
+test("berries go from the bush to the basket in a hand that reaches both and never rises like a raised one", () => {
+  const surface = berryRing.bush - berryRing.worker;
+  const seen = { high: 0, low: 0, basket: 0, rest: 0 };
+  let carried = false;
+  watch(gatheringCycle, (time, index) => gatheringPose(time, index, false), (pose, time, index) => {
+    const { hand, basket, berries, shake, crouch } = pose;
+    const [far, near] = shouldersAt(pose);
+    assert(span(near, hand) < armReach, `the hand is ${span(near, hand)} away at ${time}`);
+    assert(span(far, basket) < armReach, `the basket is ${span(far, basket)} away at ${time}`);
+    assert(hand.y < near.y, "the hand stays below the shoulder");
+    // The fingertips touch the leaves, and the hand stays out of the bush.
+    assert(hand.z < surface - 0.48, `the hand is in the bush at ${time}`);
+    const atBush = hand.z > surface - 0.58, atBasket = Math.hypot(hand.x - basket.x, hand.z - basket.z) < 0.12;
+    if (atBush) seen[crouch > 0.5 ? "low" : "high"]++;
+    if (atBasket) seen.basket++;
+    if (hand.z < 0.1) seen.rest++;
+    if (shake) assert(hand.z > surface - 0.95, "the bush only shakes with a hand at it");
+    if (time && berries !== carried) assert(berries ? atBush : atBasket, `berries come and go at ${time}`);
+    carried = index === 3 && time > gatheringCycle * 3 - 0.05 ? false : berries;
+  });
+  for (const [name, count] of Object.entries(seen)) assert(count > 60, `${name} ${count}`);
+  // Low berries need bent knees, and with reduced motion nothing happens.
+  assert(Array.from({ length: 110 }, (_, i) => gatheringPose(i / 10, 0, false)).some(({ crouch, hand }) => crouch > 0.6 && hand.y < 0.7));
+  const still = gatheringPose(3, 2, true);
+  assert.deepEqual(gatheringPose(99, 1, true), still);
+  assert.deepEqual([still.berries, still.shake, still.crouch], [false, 0, 0]);
+  const [far, near] = shouldersAt(still);
+  assert(span(near, still.hand) < armReach && span(far, still.basket) < armReach);
+});
+
+test("ladles stay in the pot without touching its rim or each other, and are lifted out for a rest", () => {
+  const slots = Array.from({ length: seatsPerSite }, (_, seat) => workSlot({ kind: "cook", site: 0, seat }));
+  const faces = slots.map((slot) => workPlace(slot).face);
+  const distance = apart(slots[0].worker, siteCenter);
+  const endOf = ({ end }) => ({ ...end, z: distance + end.z });
+  const seen = { stirring: 0, lifted: 0, all: 0 };
+  watch(stirringCycle, (time, index) => stirringPose(time, time, index, faces[index], false), (pose, time) => {
+    const end = endOf(pose), { hold, end: inPot, lift } = pose;
+    const [left, right] = shouldersAt(pose);
+    const long = span(hold, end);
+    assert(long < ladle.length + 0.03 && long > ladle.length - 0.26, `the ladle is held at ${long}`);
+    const lower = Object.fromEntries(["x", "y", "z"].map((key) => [key, hold[key] + (end[key] - hold[key]) / long * ladle.hands]));
+    assert(span(left, hold) < armReach && span(right, lower) < armReach, `out of reach at ${time}`);
+    assert(hold.y < left.y + 0.05 && lower.y < right.y, "both hands stay below the shoulders");
+    assert(Math.hypot(inPot.x, inPot.z) < potRing.rim * 0.89 - 0.05, "the end is over the soup");
+    // The shaft passes over the rim.
+    for (let t = 0; t <= 1; t += 0.02) {
+      const x = end.x + (hold.x - end.x) * t, z = end.z + (hold.z - end.z) * t - distance;
+      if (Math.abs(Math.hypot(x, z) - potRing.rim) < 0.03) assert(end.y + (hold.y - end.y) * t > potRing.height + 0.03, `through the rim at ${time}`);
+    }
+    assert(lift > 0.95 ? end.y > potRing.height + 0.1 : lift > 0.05 || end.y < potRing.height, "in the soup or above it");
+    seen.all++;
+    if (lift > 0.95) seen.lifted++;
+    else if (!lift && Math.hypot(inPot.x, inPot.z + 0.29) > 0.14) seen.stirring++;
+  });
+  assert(seen.stirring > seen.all * 0.4 && seen.lifted > seen.all * 0.15, JSON.stringify(seen));
+  const inForest = (pose, index) => {
+    const { x, z } = endOf(pose), face = faces[index], { worker } = slots[index];
+    return { x: worker.x + x * Math.cos(face) + z * Math.sin(face), z: worker.z - x * Math.sin(face) + z * Math.cos(face) };
+  };
+  for (const pause of [0, 0.7, 3.1]) {
+    for (let time = 0; time < stirringCycle * 4; time += 0.05) {
+      // Not everybody arrived at the same moment.
+      const ends = slots.map((_, index) => inForest(stirringPose(time - index * pause, time, index, faces[index], false), index));
+      ends.forEach((a, index) => ends.slice(index + 1).forEach((b) => assert(apart(a, b) > 0.16, `${apart(a, b)} at ${time}`)));
+    }
+  }
+  const still = stirringPose(3, 4, 2, faces[2], true);
+  assert.equal(span(stirringPose(9, 77, 1, faces[1], true).end, still.end), 0);
+  assert.deepEqual([still.lift, still.end.y < potRing.height], [0, true]);
 });
 
 test("foreground trees use the site they stand in, including one drawn by the bridge chunk", () => {

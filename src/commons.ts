@@ -17,7 +17,12 @@ export const workSites = {
   chop: { worker: [2.86, 0], target: [1.93, 0.42] },
   haul: { worker: [3.02, 0], target: [0.98, 0] },
   water: { worker: [2.36, 0], target: [1.05, 0] },
-} as const satisfies Record<Exclude<WorkKind, "fish">, { worker: Point; target: Point }>;
+} as const satisfies Partial<Record<WorkKind, { worker: Point; target: Point }>>;
+
+// Distances from the middle of the site. The berry bushes stand around the residents, who come in between
+// the front and the rear ones. Around the pot everybody faces the middle.
+export const berryRing = { worker: 0.98, front: 1.30, rear: 1.12, bush: 2.2 } as const;
+export const potRing = { worker: [1.16, 0.92], rim: 0.66, height: 0.76 } as const;
 
 export const fishingSpots = [-3.24, -1.08, 1.08, 3.24];
 
@@ -67,6 +72,20 @@ export function workSlot({ kind, site, seat }: Seat) {
     const targetX = x + 0.54;
     return { ...common, x, z: worker.z, lane: x, worker, target: { x: targetX, z: fishingCreekZ(origin + targetX, origin) - 0.26 } };
   }
+  const row = Math.sign(z - siteCenter.z);
+  if (kind === "gather") {
+    const { worker, front, rear, bush } = berryRing;
+    const own = siteCenter.z + (row > 0 ? front : -rear);
+    return {
+      ...common, z: own, x: side * 2.4, lane: side * aisle, entry: siteCenter.z,
+      worker: { x: side * worker, z: own }, target: { x: side * bush, z: own },
+    };
+  }
+  if (kind === "cook") {
+    const [x, depth] = potRing.worker;
+    const own = siteCenter.z + row * depth;
+    return { ...common, z: own, x: side * 2.05, lane: side * aisle, worker: { x: side * x, z: own }, target: { ...siteCenter } };
+  }
   const { worker, target } = workSites[kind];
   return {
     ...common, z, x: side * 2.28, lane: side * aisle,
@@ -75,7 +94,8 @@ export function workSlot({ kind, site, seat }: Seat) {
   };
 }
 
-export type WorkSlot = ReturnType<typeof workSlot>;
+// Where a way in from the side does not follow the resident's own row, `entry` is the row it follows.
+export type WorkSlot = ReturnType<typeof workSlot> & { entry?: number };
 
 export function wateringFlower({ target }: WorkSlot) {
   const z = target.z * 0.7 + siteCenter.z * 0.3;
@@ -135,10 +155,11 @@ export interface Place {
 
 const onTrail = (x: number): Step => ({ x, z: walkZ(x), trail: true });
 
-export function workPlace({ origin, lane, worker, target, index }: WorkSlot): Place {
+export function workPlace({ origin, lane, worker, target, index, entry = worker.z }: WorkSlot): Place {
   return {
     key: `work/${index}`, kind: "work", face: Math.atan2(target.x - worker.x, target.z - worker.z),
-    approach: [onTrail(origin + lane), { x: origin + lane, z: worker.z }, { x: origin + worker.x, z: worker.z }],
+    approach: [onTrail(origin + lane), { x: origin + lane, z: entry }, { x: origin + worker.x, z: entry },
+      ...entry === worker.z ? [] : [{ x: origin + worker.x, z: worker.z }]],
   };
 }
 

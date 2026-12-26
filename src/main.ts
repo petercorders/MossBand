@@ -26,7 +26,7 @@ import { QuitGuard, type EndingSession } from "./quit";
 import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
-import { parseReservations, reserveSeats } from "./seats";
+import { describeReservations, parseReservations, reserveSeats } from "./seats";
 import type { SignBox } from "./signs";
 import { WorktreeTerminal } from "./terminal";
 import { language, t } from "./text";
@@ -79,6 +79,7 @@ const waiting = element("waiting");
 const waitingList = element("waiting-list");
 // A worktree keeps the seat it earned after its PTY or the app closes.
 const seatsKey = "agent-office.resident-seats";
+const seatNotesKey = "agent-office.resident-seat-notes";
 // Which waits were told or taken down stays true while their PTYs live.
 const waitsKey = "agent-office.waits";
 const stillKey = "agent-office.still";
@@ -96,7 +97,7 @@ let snapshot: Snapshot | undefined;
 let recovery: RecoveryHistory = { entries: [] };
 let draftWaiting = false;
 let damage: Damage | undefined;
-let reservations = parseReservations(readSeats());
+let reservations = readSeats();
 let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
@@ -126,28 +127,41 @@ let scene: OfficeScene | undefined;
 let editor: import("./editor").WorktreeEditor | undefined;
 
 function readSeats() {
+  const read = (storage: Storage) => {
+    const saved = storage.getItem(seatsKey);
+    return saved === null ? undefined : parseReservations(saved, storage.getItem(seatNotesKey));
+  };
   try {
-    const saved = sessionStorage.getItem(seatsKey);
-    if (saved !== null) return saved;
+    const saved = read(sessionStorage);
+    if (saved) return saved;
   } catch { /* Persistent storage may still be available. */ }
   try {
-    return localStorage.getItem(seatsKey);
+    return read(localStorage) ?? [];
   } catch {
-    return null;
+    return [];
   }
 }
 
 function writeSeats() {
-  const saved = JSON.stringify(reservations);
+  const { seats, notes } = describeReservations(reservations);
+  const write = (storage: Storage) => {
+    // A note without its seat means nothing, but a seat without its note would change its work.
+    for (const [key, saved] of [[seatNotesKey, notes], [seatsKey, seats]]) {
+      if (storage.getItem(key) !== saved) storage.setItem(key, saved);
+    }
+  };
   try {
-    if (localStorage.getItem(seatsKey) !== saved) localStorage.setItem(seatsKey, saved);
+    write(localStorage);
   } catch {
     try {
-      if (sessionStorage.getItem(seatsKey) !== saved) sessionStorage.setItem(seatsKey, saved);
+      write(sessionStorage);
     } catch { /* Keep the seats in memory for this window. */ }
     return;
   }
-  try { sessionStorage.removeItem(seatsKey); } catch { /* This window may disallow session storage. */ }
+  try {
+    sessionStorage.removeItem(seatsKey);
+    sessionStorage.removeItem(seatNotesKey);
+  } catch { /* This window may disallow session storage. */ }
 }
 
 function readWaits(): { lowered?: unknown; told?: [string, number][] } | null {

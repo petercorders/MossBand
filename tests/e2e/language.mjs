@@ -101,7 +101,7 @@ export async function languageEnglishDay() {
 
 // Both languages come from what macOS is set to, and any other language gets English.
 export async function languageOfMacOS() {
-  for (const [locale, language, title] of [["ko-KR", "ko", "숲 사무실"], ["en-GB", "en", "Forest office"], ["ja-JP", "en", "Forest office"]]) {
+  for (const [locale, language, title] of [["ko-KR", "ko", "숲 마을"], ["en-GB", "en", "Forest village"], ["ja-JP", "en", "Forest village"]]) {
     const p = await start({ ...english, locale });
     assert.deepEqual([await p.text(".office h2"), await p.page.evaluate(() => document.documentElement.lang)], [title, language], locale);
     // The menu bar speaks it as well, and shows that nobody has chosen.
@@ -231,18 +231,18 @@ export async function languageStays() {
   const p = await start(english);
   const { page } = p;
   await p.choose("ko");
-  await p.ok("Korean", () => p.text(".office h2"), "숲 사무실");
+  await p.ok("Korean", () => p.text(".office h2"), "숲 마을");
   await page.reload();
-  await p.ok("still Korean", () => p.text(".office h2"), "숲 사무실");
+  await p.ok("still Korean", () => p.text(".office h2"), "숲 마을");
   await p.ok("told the menu", () => page.evaluate(() => fake.menus.at(-1)?.choice), "ko");
   await p.choose("system");
-  await p.ok("as macOS", () => p.text(".office h2"), "Forest office");
+  await p.ok("as macOS", () => p.text(".office h2"), "Forest village");
   // Choosing it once more changes nothing here, but macOS has moved the check mark.
   const menus = await page.evaluate(() => fake.menus.length);
   await p.choose("system");
   await p.ok("the check mark", () => page.evaluate(() => fake.menus.length), menus + 1);
   await page.reload();
-  await p.ok("after a start", () => p.text(".office h2"), "Forest office");
+  await p.ok("after a start", () => p.text(".office h2"), "Forest village");
 }
 
 // What is cut off, covered or outside of the window. `within` limits it to the open dialog.
