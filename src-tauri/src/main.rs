@@ -24,7 +24,10 @@ use diagnostics::{Action, Diagnostics};
 use fault::{Code, Fault};
 use std::{
     collections::HashMap,
-    sync::{mpsc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Mutex, MutexGuard,
+    },
     time::{Duration, Instant},
 };
 use tauri::{
@@ -47,6 +50,8 @@ struct Office {
     known: Known,
     /// What the window calls things, once it has said so.
     words: Mutex<Option<menu::Words>>,
+    /// The window is hidden and about to be destroyed.
+    leaving: AtomicBool,
 }
 
 fn workspace(app: &tauri::AppHandle) -> Result<Workspace, Fault> {
@@ -622,30 +627,42 @@ fn quit_cancel(office: State<Office>) -> Result<(), Fault> {
 #[tauri::command]
 async fn quit_destroy(window: tauri::WebviewWindow) -> Result<(), Fault> {
     blocking(move || {
-        #[cfg(target_os = "macos")]
-        {
-            window
-                .hide()
-                .map_err(|error| Fault::said(Code::System, error))?;
-            // Read visibility on the window thread, then give WebKit time to drain display-link
-            // callbacks before the window and its scrolling tree are destroyed.
-            if !matches!(window.is_visible(), Ok(false)) {
-                let _ = window.show();
-                return Err(Code::NoAnswer.into());
-            }
-            std::thread::sleep(Duration::from_millis(120));
-            if !matches!(window.is_visible(), Ok(false)) {
-                let _ = window.show();
-                return Err(Code::NoAnswer.into());
-            }
+        // A later start or a click on the Dock icon must not show the window again meanwhile: it
+        // would stay, and the app with it.
+        let office = window.state::<Office>();
+        office.leaving.store(true, Ordering::SeqCst);
+        let destroyed = destroy(&window);
+        if destroyed.is_err() {
+            office.leaving.store(false, Ordering::SeqCst);
         }
-        window.destroy().map_err(|error| {
-            #[cfg(target_os = "macos")]
-            let _ = window.show();
-            Fault::said(Code::System, error)
-        })
+        destroyed
     })
     .await
+}
+
+fn destroy(window: &tauri::WebviewWindow) -> Result<(), Fault> {
+    #[cfg(target_os = "macos")]
+    {
+        window
+            .hide()
+            .map_err(|error| Fault::said(Code::System, error))?;
+        // Read visibility on the window thread, then give WebKit time to drain display-link
+        // callbacks before the window and its scrolling tree are destroyed.
+        if !matches!(window.is_visible(), Ok(false)) {
+            let _ = window.show();
+            return Err(Code::NoAnswer.into());
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        if !matches!(window.is_visible(), Ok(false)) {
+            let _ = window.show();
+            return Err(Code::NoAnswer.into());
+        }
+    }
+    window.destroy().map_err(|error| {
+        #[cfg(target_os = "macos")]
+        let _ = window.show();
+        Fault::said(Code::System, error)
+    })
 }
 
 /// The editor tells which project it holds changes of that are not on disk, if any.
@@ -738,7 +755,7 @@ fn appkit_asks_the_open_window_before_the_first_edit_is_reported() {
 
 /// The window asks about unsaved files and live sessions, then closes itself.
 fn request_quit(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("office") {
+    if let Some(window) = staying(app) {
         show_window(&window);
         let _ = window.close();
     }
@@ -746,11 +763,17 @@ fn request_quit(app: &tauri::AppHandle) {
 
 /// For a later start of the app, and for a click on its Dock icon. Whether there is a window.
 fn bring_forward(app: &tauri::AppHandle) -> bool {
-    let Some(window) = app.get_webview_window("office") else {
+    let Some(window) = staying(app) else {
         return false;
     };
     show_window(&window);
     true
+}
+
+/// The window, unless it is just closing for good.
+fn staying(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    let leaving = app.state::<Office>().leaving.load(Ordering::SeqCst);
+    app.get_webview_window("office").filter(|_| !leaving)
 }
 
 fn show_window(window: &tauri::WebviewWindow) {
@@ -779,7 +802,7 @@ fn is_first(app: &tauri::AppHandle) -> bool {
                     let there = if forward {
                         bring_forward(&window)
                     } else {
-                        window.get_webview_window("office").is_some()
+                        staying(&window).is_some()
                     };
                     let _ = answer.send(there);
                 });

@@ -53,6 +53,10 @@ def launch(language="ko", first="이끼", keep=False):
     WebKit keeps that choice outside the home folder, for every run of this build on this Mac."""
     global running
     (home / "menu.txt").unlink(missing_ok=True)
+    # The stand-in names no conversation, so an earlier session here leaves one that cannot go on, and the
+    # button to start has another name. That is what resume_native.py looks at.
+    (data / "conversations.json").unlink(missing_ok=True)
+    shutil.rmtree(data / "conversations-in-progress", ignore_errors=True)
     running = spawn(language)
     chosen = next(line for line in menu(seconds=20, chosen=True).splitlines() if "*" in line)
     if not keep and chosen not in FOLLOWS:
@@ -93,9 +97,11 @@ def element(tree, *words):
 
 def click(*words, last=False):
     """The last click closes the app, and with it the window that the tool looks at afterwards."""
-    tree = wait_for(*words)
-    index = element(tree, *words)
-    assert index, (words, tree)
+    end = time.time() + 12
+    # The words may be there before the control is: starting waits until the last conversation is looked up.
+    while not (index := element(tree := wait_for(*words), *words)):
+        assert time.time() < end, (words, tree)
+        time.sleep(.3)
     try:
         call("click", "--element-index", index)
     except RuntimeError:
