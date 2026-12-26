@@ -847,6 +847,53 @@ mod tests {
     }
 
     #[test]
+    fn system_quit_blocks_a_first_start_that_already_resolved_its_worktree() {
+        use crate::{workspace::tests::Fixture, Office};
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let tree = fixture.workspace().resolve(&room.id).unwrap();
+        let office = Office::default();
+
+        assert!(!office.must_ask(true));
+        let late = office
+            .terminal()
+            .unwrap()
+            .start_with(tree, None, 80, 24, |_| {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args(["-c", "read -r line"]);
+                Ok(command)
+            });
+        assert_eq!(late.err().map(|error| error.code), Some(Code::Quitting));
+    }
+
+    #[test]
+    fn exit_alone_cleans_up_even_when_called_twice() {
+        use crate::{workspace::tests::Fixture, Office};
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let tree = fixture.workspace().resolve(&room.id).unwrap();
+        let office = Office::default();
+        office
+            .terminal()
+            .unwrap()
+            .start_with(tree, None, 80, 24, |_| {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args(["-c", "read -r line"]);
+                Ok(command)
+            })
+            .unwrap();
+
+        assert!(office.must_ask(true));
+        office.finish_exit(&tauri::RunEvent::Exit);
+        office.finish_exit(&tauri::RunEvent::Exit);
+        let mut terminals = office.terminal().unwrap();
+        assert!(matches!(terminals.status(&room.id), Status::Idle));
+        assert!(terminals.shutting_down);
+    }
+
+    #[test]
     fn quitting_needs_agreement_to_end_every_live_session() {
         use crate::workspace::tests::Fixture;
 

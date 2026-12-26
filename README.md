@@ -148,7 +148,7 @@ open src-tauri/target/release/bundle/macos/Mossband.app
 Good to know:
 
 - Each worktree runs one Codex session at a time. Mossband itself also runs once: opening it again brings the window you have to the front.
-- Sessions end when you quit Mossband, which asks first. Your files and branches stay.
+- Mossband asks before quitting with a running session, including when you quit from the Dock. Once quitting is approved, no new session starts. Your files and branches stay.
 - If Mossband knows your last conversation, you can choose **Resume conversation** or **Start new**. Resuming a long conversation may use more of your Codex plan. Mossband remembers the conversation id for that worktree and resumes the main conversation after a `/side` question.
 - Removing a project from the list leaves its repository untouched.
 - Mossband does not edit your Codex configuration files.
