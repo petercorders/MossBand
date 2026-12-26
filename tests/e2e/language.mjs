@@ -341,6 +341,7 @@ async function fits(locale, long = false) {
       await check(side);
       await p.wait(3, "permission", 3700);
       await p.ok("called", async () => !!(await p.count()));
+      await page.evaluate(() => new Promise((ready) => requestAnimationFrame(() => requestAnimationFrame(ready))));
       // This worktree's nameplate may have given way to the first worktree's bubble.
       const worksite = page.locator(".worksite[data-desk=w3]");
       if (await worksite.isVisible()) {
