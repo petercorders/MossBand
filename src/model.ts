@@ -81,6 +81,7 @@ export interface Recovery {
   path: string | null;
   changed: boolean;
   interrupted: boolean;
+  unreadable?: boolean;
 }
 
 export interface Snapshot {

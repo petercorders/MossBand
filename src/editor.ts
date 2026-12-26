@@ -198,15 +198,19 @@ export class WorktreeEditor {
   private renderRecoveries() {
     const note = this.get("editor-recovery-note");
     const changed = this.recoveries.filter((record) => record.changed).length;
-    const message = changed ? t.editorRecoveryChanged(changed) : "";
+    const message = this.recoveries.some(({ path }) => path === null)
+      ? t.editorRecoveryNeedsCheck
+      : changed ? t.editorRecoveryChanged(changed) : "";
     if (note.textContent !== message) note.textContent = message;
-    note.hidden = !changed;
+    note.hidden = !message;
     const button = this.get("editor-recovery");
     if (!this.recoveries.length && document.activeElement === button) this.get("editor-close").focus();
     button.hidden = !this.recoveries.length;
     const text = this.recoveryDialog.querySelector("textarea")!;
-    const paths = this.recoveries.map(({ original, path, changed, interrupted }) => {
-      const kind = interrupted ? t.editorRecoveryInterrupted : changed ? t.editorRecoverySeparate : t.editorRecoveryPrevious;
+    const paths = this.recoveries.map(({ original, path, changed, interrupted, unreadable }) => {
+      const kind = unreadable ? t.editorRecoveryUnreadable
+        : interrupted ? t.editorRecoveryInterrupted
+        : changed ? t.editorRecoverySeparate : t.editorRecoveryPrevious;
       return path === null ? t.editorRecoveryExceeded(original) : t.editorRecoveryEntry(kind, original, path);
     }).join("\n\n");
     if (text.value !== paths) text.value = paths;
@@ -405,7 +409,7 @@ export class WorktreeEditor {
       return true;
     } catch (error) {
       // Saving again can help with these. With anything else the file may not be what was opened.
-      if (isFault(error) && ["disk", "diskFull", "recoveryUnavailable", "recoveryVolume", "fileTooLarge", "notText"].includes(error.code)) this.info = kept(error);
+      if (isFault(error) && ["disk", "diskFull", "fileExchangeUnsupported", "recoveryUnavailable", "fileTooLarge", "notText"].includes(error.code)) this.info = kept(error);
       else this.conflict = kept(error);
       return false;
     } finally {

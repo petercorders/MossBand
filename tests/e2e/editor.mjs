@@ -120,6 +120,10 @@ export async function editorLateWriteRecovery() {
   assert.match(await p.content(), /saved in Mossband/);
   await page.click("#editor-recovery");
   assert.equal(await page.locator(".editor-prompt[open] textarea").inputValue(), `별도로 변경된 버전 · ${original}\n${recovery}`);
+  await page.evaluate(() => { fake.recoveries[0].path = null; });
+  await p.ok("missing recovery explained", () =>
+    page.locator(".editor-prompt[open] textarea").inputValue().then((value) => value.includes("보관 한도")));
+  assert.match(await page.locator("#editor-recovery-note").textContent(), /이전 파일의 상태를 확인/);
 }
 
 export async function editorMixedLineEndings() {

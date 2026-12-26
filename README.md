@@ -113,7 +113,7 @@ Type a branch name and confirm the starting branch and commit. If the starting p
 
 ### Small edits without leaving
 
-Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you. Recovery history keeps replaced versions privately in the app data folder and flags further writes to them. The file and the app data need to be on the same volume to save.
+Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you. Recovery history keeps replaced versions privately, including when you save on another volume that supports atomic file exchange. Mossband reports additional changes it captures in recovery history.
 
 Files with mixed line endings open read-only. The file list tells you when a folder search covers only part of the folder.
 
