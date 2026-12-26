@@ -286,7 +286,6 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   left: 50%;
   width: max-content;
   transform: translateX(-50%);
-  pointer-events: none;
   padding: 3px 6px;
   min-height: 19px;
   max-width: min(115px, 20vw);

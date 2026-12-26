@@ -347,9 +347,9 @@ function placeBubble(): SignBox | undefined {
   const anchor = button.getBoundingClientRect();
   const x = anchor.left + anchor.width / 2 - bounds.left;
   const y = anchor.top - bounds.top;
+  const bottom = anchor.bottom - bounds.top;
   const edge = 8;
-  const large = document.documentElement.hasAttribute("data-large-text");
-  if (y + (large ? anchor.height : 0) < edge || y > bounds.height - edge || x < edge || x > bounds.width - edge) {
+  if (bottom < edge || y > bounds.height - edge || x < edge || x > bounds.width - edge) {
     button.setAttribute("aria-expanded", "false");
     if (bubble.contains(document.activeElement)) picker.focus({ preventScroll: true });
     bubble.hidden = true;
@@ -400,7 +400,6 @@ function placeBubble(): SignBox | undefined {
   const cardHeight = bubble.offsetHeight;
   const height = cardHeight + 10;
   const below = y - height < edge;
-  const bottom = anchor.bottom - bounds.top;
   if (below && (!resident || bottom + height > bottomEdge - edge)) {
     const toLeft = anchor.left - bounds.left - width - 10;
     const toRight = anchor.right - bounds.left + 10;

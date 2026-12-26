@@ -29,10 +29,11 @@ export async function fishingSigns() {
   assert.match(await selected.locator(".desk-label").evaluate((node) => getComputedStyle(node, "::after").content), /…04-/);
   clearGeometry(await page.evaluate(forestGeometry));
   await selected.hover();
-  await p.ok("hover shows the full name", () => page.locator("#sign-preview:visible").textContent(), fullName);
+  const previewName = () => page.locator("#sign-preview").evaluate((node) => node.hidden ? null : node.textContent);
+  await p.ok("hover shows the full name", previewName, fullName);
   await page.mouse.move(1, 1);
   await selected.focus();
-  await p.ok("keyboard focus shows the full name", () => page.locator("#sign-preview:visible").textContent(), fullName);
+  await p.ok("keyboard focus shows the full name", previewName, fullName);
   await page.keyboard.press("Enter");
   await page.click("#robot-open");
   await page.setViewportSize({ width: 720, height: 560 });

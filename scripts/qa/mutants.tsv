@@ -6,6 +6,7 @@ signs	src/signs.ts	placed.left < edge	false	숲 가장자리를 고려하지 않
 signs	src/signs.ts	sign.shown ? gutter : 2 * gutter	gutter	움직이는 이름표가 여유 없이 재등장
 signs	src/signs.ts	prefix < 6	prefix >= 6	공통 앞부분으로 이름이 다시 잘림
 narrow	src/main.ts	hiddenSigns.toggleAttribute("hidden", count === 0)	hiddenSigns.toggleAttribute("hidden", true)	가린 이름표 수를 숨김
+narrow	src/office.ts	this.preview.hidden = !area;	this.preview.hidden = true;	포커스와 호버에서 전체 이름을 숨김
 narrow	src/style.css	#attention-list {\n  min-width: 0;	#attention-list {\n  position: absolute; inset: 110px auto auto 22px; z-index: 4;\n  min-width: 0;	확인 목록으로 숲을 가림
 activity	src/activity.ts	(state === "running" && answered && !waiting)	state === "running"	실행 중이면 늘 휴식
 activity	src/activity.ts	(state === "running" && answered && !waiting)	(answered && !waiting)	상태 미확인도 휴식

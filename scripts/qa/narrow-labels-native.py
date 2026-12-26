@@ -58,7 +58,7 @@ def resize(width, height):
     for _ in range(3):
         assert order("size", width=requested[0], height=requested[1]), "native resize was rejected"
         time.sleep(.4)
-        got = order("[innerWidth, innerHeight, outerWidth, outerHeight, devicePixelRatio]")
+        got = order("[innerWidth, innerHeight, devicePixelRatio]")
         if got[:2] == [width, height]:
             return got
         # AppKit may include window decorations in a resize even though CSS starts below them.
@@ -120,7 +120,7 @@ with (out / "app.log").open("w") as log:
                 wait_for(lambda: order(ready), f"{state} was not visible at {width}×{height}")
                 time.sleep(.25)
                 shot(app.pid, f"{width}-{state}")
-                results.append({"width": width, "height": height, "outer": dimensions[2:4], "scale": dimensions[4],
+                results.append({"width": width, "height": height, "scale": dimensions[2],
                                 "state": state, **order(f"({geometry})()")})
             order("document.querySelector('#terminal-close').click(); true")
             order("if (!document.querySelector('#attention-list').hidden) document.querySelector('#attention-toggle').click(); true")
