@@ -1,0 +1,246 @@
+// node scripts/notices.mjs after npm ci.
+// Run with --check to compare a fresh generation to the checked-in index,
+// or --check-inputs to check freshness without caches.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(import.meta.dirname, "..");
+const output = "src/third-party-notices.json";
+const index = "scripts/notices-index.json";
+const sourceFolder = "scripts/notice-sources";
+const sourceIndex = sourceFolder + "/index.json";
+const targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+const read = (file) => fs.readFileSync(path.join(root, file));
+const json = (file) => JSON.parse(read(file));
+const config = () => json("src-tauri/tauri.conf.json");
+const digest = (data) => createHash("sha256").update(data).digest("hex");
+
+function assets() {
+  const files = new Set((config().bundle?.icon ?? []).map((file) => path.posix.join("src-tauri", file)));
+  // Vite copies public files and can import assets from src. README media lives outside both.
+  const bundled = /\.(?:avif|bmp|gif|icns|ico|jpe?g|png|svg|webp|otf|ttf|ttc|woff2?)$/i;
+  for (const folder of ["public", "src"]) {
+    if (!fs.existsSync(path.join(root, folder))) continue;
+    for (const file of fs.readdirSync(path.join(root, folder), { recursive: true })) {
+      if (bundled.test(file)) files.add(path.posix.join(folder, file));
+    }
+  }
+  return [...files].sort();
+}
+
+export function noticeInputs() {
+  const originals = json(sourceIndex).flatMap(({ evidence }) => evidence.flatMap(({ file }) =>
+    file ? [sourceFolder + "/" + file] : []));
+  const files = [
+    "package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
+    "src-tauri/tauri.conf.json", "vite.config.ts", "scripts/notices.mjs",
+    sourceIndex, ...new Set(originals), ...assets(),
+  ];
+  return Object.fromEntries(files.sort().map((file) => [file, digest(read(file))]));
+}
+
+function upstreamEvidence() {
+  const checked = new Map();
+  for (const { revision, packages, evidence } of json(sourceIndex)) {
+    const originals = evidence.flatMap(({ file, sha256 }) => {
+      if (!file) return [];
+      const bytes = read(sourceFolder + "/" + file);
+      if (digest(bytes) !== sha256) throw new Error("Upstream notice differs from the pinned source: " + file);
+      return [{ name: file, full: bytes.toString("utf8") }];
+    });
+    for (const { name, version } of packages) checked.set(name + "@" + version, { revision, originals });
+  }
+  return checked;
+}
+
+function upstreamDocuments(pkg, checked) {
+  if (pkg.kind !== "cargo") return [];
+  const source = checked.get(pkg.name + "@" + pkg.version);
+  if (!source?.originals.length) return [];
+  const vcs = JSON.parse(fs.readFileSync(path.join(pkg.directory, ".cargo_vcs_info.json"), "utf8"));
+  if (vcs.git?.sha1 !== source.revision) throw new Error("Upstream notice is for another release of " + pkg.name);
+  return source.originals;
+}
+
+function npmPackages() {
+  // npm marks packages reachable only from development inputs as dev in the installed lock graph.
+  return Object.entries(json("package-lock.json").packages)
+    .filter(([location, pkg]) => location && !pkg.dev)
+    .map(([location, { version }]) => {
+      const metadata = json(path.posix.join(location, "package.json"));
+      const expectedName = location.split("node_modules/").at(-1);
+      if (metadata.name !== expectedName || metadata.version !== version) {
+        throw new Error("Run npm ci before generating notices for " + location);
+      }
+      return { kind: "npm", name: metadata.name, version, license: metadata.license, directory: path.join(root, location) };
+    });
+}
+
+const manifest = ["--locked", "--manifest-path", "src-tauri/Cargo.toml"];
+const cargoOptions = { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 };
+const offlineCacheMiss = /^[\t ]*(?:error: )?(?:no matching package named |attempting to make an HTTP request, but --offline was specified|can't checkout[^\r\n]+offline mode)/m;
+const offlineCargoNote = /^note: offline mode \(via `--offline`\) can sometimes cause surprising resolution failures\r?$/m;
+const cargoNetworkCause = /^[\t ]*(?:error: |\[\d+\] )?(?:network failure|could not (?:resolve host(?:name)?|connect)|failed to connect|connection (?:reset|refused|timed out)|timeout was reached)\b/im;
+
+export function cargoMetadata(target) {
+  const args = [
+    "metadata", "--offline", ...manifest, "--format-version", "1", "--filter-platform", target,
+  ];
+  let result = spawnSync("cargo", args, cargoOptions);
+  if (result.status !== 0 &&
+      offlineCacheMiss.test(result.stderr ?? "")) {
+    const download = spawnSync("cargo", [
+      "fetch", ...manifest, ...targets.flatMap((platform) => ["--target", platform]),
+    ], cargoOptions);
+    if (download.error) throw download.error;
+    if (download.status !== 0) {
+      const reason = download.stderr.trim();
+      if (!offlineCargoNote.test(reason) && !cargoNetworkCause.test(reason)) {
+        throw new Error(reason);
+      }
+      console.error("Cargo could not download the locked packages for the open-source notices, so check your network connection and run the build again.");
+      process.exit(1);
+    }
+    result = spawnSync("cargo", args, cargoOptions);
+  }
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(result.stderr.trim());
+  return JSON.parse(result.stdout);
+}
+
+function cargoPackages() {
+  const packages = new Map();
+  for (const target of targets) {
+    const { packages: available, resolve } = cargoMetadata(target);
+    // The runtime dependency closure of each macOS target. Build-only and test dependencies
+    // of Mossband are outside it. Normal edges include proc macros and can conservatively
+    // include crates dropped by the linker.
+    const nodes = new Map(resolve.nodes.map((node) => [node.id, node]));
+    const byId = new Map(available.map((pkg) => [pkg.id, pkg]));
+    const visiting = [resolve.root];
+    const seen = new Set();
+    for (const id of visiting) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      for (const dep of nodes.get(id).deps) {
+        if (dep.dep_kinds.some(({ kind }) => kind === null)) visiting.push(dep.pkg);
+      }
+      if (id === resolve.root || packages.has(id)) continue;
+      const { name, version, license, license_file: declaredFile, manifest_path } = byId.get(id);
+      packages.set(id, { kind: "cargo", name, version, license, declaredFile, directory: path.dirname(manifest_path) });
+    }
+  }
+  return [...packages.values()];
+}
+
+function documents({ directory, declaredFile }) {
+  const named = /^(?:licen[cs]es?|copying|copyright|notice|unlicense|third[-_ ]party)(?:$|[._ -])/i;
+  const files = new Set();
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (!named.test(entry.name)) continue;
+    if (entry.isFile()) files.add(entry.name);
+    if (entry.isDirectory()) {
+      for (const nested of fs.readdirSync(path.join(directory, entry.name), { withFileTypes: true })) {
+        if (nested.isFile()) files.add(path.posix.join(entry.name, nested.name));
+      }
+    }
+  }
+  if (declaredFile) {
+    const declared = path.resolve(directory, declaredFile);
+    if (fs.existsSync(declared)) {
+      const relative = path.relative(fs.realpathSync(directory), fs.realpathSync(declared));
+      if (relative && !relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)) {
+        files.add(relative);
+      }
+    }
+  }
+  return [...files].sort().flatMap((name) => {
+    const full = fs.readFileSync(path.resolve(directory, name), "utf8");
+    return full.trim() ? [{ name, full }] : [];
+  });
+}
+
+// Match identifying phrases in the supplied texts. An identifier alone, or a
+// reference in a README, is insufficient evidence that the full text was shipped.
+const signatures = {
+  "0BSD": /permission to use, copy, modify, and\/or distribute.+?provided "as is"/is,
+  "Apache-2.0": /apache license\s+version 2\.0.+?9\. accepting warranty or additional liability.+?reason\s+of your accepting any such warranty or additional liability/is,
+  "Apache-2.0 WITH LLVM-exception": /llvm exceptions to the apache 2\.0 license/is,
+  "BSD-2-Clause": /redistributions in binary form(?!.*neither the name).*?this software is provided/is,
+  "BSD-3-Clause": /redistributions in binary form.+?neither the name.+?this software is provided/is,
+  "CC0-1.0": /1\. copyright and related rights.+?4\. limitations and disclaimers/is,
+  "MIT": /permission is hereby granted.+?above copyright notice and this permission notice.+?the software is provided/is,
+  "MIT-0": /mit no attribution.+?permission is hereby granted.+?the software is provided/is,
+  "MPL-2.0": /mozilla public license.+?version 2\.0.+?exhibit b/is,
+  "Unicode-3.0": /unicode license v3.+?permission is hereby granted.+?except as contained in this notice/is,
+  "Unlicense": /this is free and unencumbered software.+?for more information/is,
+  "Zlib": /this software is provided .as.is.+?origin of this software.+?altered source versions/is,
+};
+
+function missingTexts(license, docs) {
+  if (!license) return [];
+  const ids = [...new Set(license.split(/\s+(?:OR|AND)\s+|[()/]/).map((id) => id.trim()).filter(Boolean))];
+  return ids.filter((id) => !docs.some(({ full }) => Object.hasOwn(signatures, id) && signatures[id].test(full)));
+}
+
+function generate() {
+  const texts = {};
+  const checked = upstreamEvidence();
+  const entries = [...npmPackages(), ...cargoPackages()]
+    .sort((a, b) => {
+      const key = ({ kind, name, version }) => [kind, name, version].join("/");
+      return key(a) < key(b) ? -1 : Number(key(a) > key(b));
+    })
+    .map((pkg) => {
+      const { kind, name, version } = pkg;
+      const license = typeof pkg.license === "string" ? pkg.license : null;
+      const docs = [...documents(pkg), ...upstreamDocuments(pkg, checked)];
+      const missing = missingTexts(license, docs);
+      return { kind, name, version, license, missing, documents: docs.map(({ name, full }) => {
+        const id = digest(full);
+        texts[id] = full;
+        return { name, id };
+      }) };
+    });
+  for (const name of assets()) {
+    const kind = /\.(?:otf|ttf|ttc|woff2?)$/i.test(name) ? "font" : "image";
+    entries.push({ kind, name, version: config().version, license: null, missing: [], documents: [] });
+  }
+  return { entries, texts };
+}
+
+function main(mode) {
+  const inputs = noticeInputs();
+  const checked = mode === undefined ? null : json(index);
+  const fresh = checked !== null && JSON.stringify(checked.inputs) === JSON.stringify(inputs);
+  if (mode === "--check-inputs") {
+    if (!fresh) {
+      throw new Error("Notices are out of date. Run node scripts/notices.mjs");
+    }
+  } else if (mode === "--check" || mode === "--prepare" || mode === undefined) {
+    if (mode === "--prepare" && fresh && fs.existsSync(path.join(root, output)) &&
+        digest(read(output)) === checked.outputSha256) return;
+
+    // Keep complete upstream texts in the build output, including upstream attribution, with
+    // repeated texts stored once. The tracked index pins each exact document by its digest.
+    const notices = generate();
+    const payload = JSON.stringify(notices) + "\n";
+    const updated = JSON.stringify({ inputs, outputSha256: digest(payload), entries: notices.entries }, null, 2) + "\n";
+    if (mode === undefined) {
+      fs.writeFileSync(path.join(root, index), updated);
+      for (const { kind, name, version, license, missing } of notices.entries) {
+        if (!license || missing.length) console.log(kind, name, version, missing.join(", ") || "unverified");
+      }
+    } else if (read(index).toString("utf8") !== updated) {
+      throw new Error("Notices have changed. Run node scripts/notices.mjs");
+    }
+    if (mode !== "--check") fs.writeFileSync(path.join(root, output), payload);
+  } else {
+    throw new Error("Usage: node scripts/notices.mjs [--check | --check-inputs | --prepare]");
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) main(process.argv[2]);

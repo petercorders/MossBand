@@ -2,6 +2,8 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "display_preferences",
+            "diagnostics_preview",
+            "diagnostics_save",
             "office_snapshot",
             "project_register",
             "project_unregister",
@@ -10,8 +12,10 @@ fn main() {
             "worktree_start",
             "editor_list",
             "editor_read",
+            "editor_open",
             "editor_version",
             "editor_save",
+            "editor_draft",
             "terminal_attach",
             "terminal_start",
             "conversation_offer",

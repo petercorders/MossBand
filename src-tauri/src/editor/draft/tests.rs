@@ -1,0 +1,522 @@
+use super::*;
+use crate::workspace::tests::{fixture_git, Fixture};
+use std::{
+    fs as disk, io,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+};
+
+#[test]
+fn stale_writes_cannot_replace_a_newer_checkpoint_or_a_completed_save() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 3, "newer").unwrap();
+    lab.write(&opened, 2, "late").unwrap();
+    let offer = lab.offer();
+    assert_eq!(lab.record(&offer).text, "newer");
+    lab.drafts
+        .saved(&lab.data, stamp(&opened, 4), &opened.disk.version, "saved")
+        .unwrap();
+    lab.write(&opened, 4, "late after save").unwrap();
+    assert!(lab
+        .drafts
+        .list(&lab.data, false)
+        .unwrap()
+        .entries
+        .is_empty());
+
+    let reopened = lab.open();
+    lab.write(&reopened, 1, "new session").unwrap();
+    lab.write(&opened, 8, "old session").unwrap();
+    let offer = lab.offer();
+    assert_eq!(lab.record(&offer).text, "new session");
+}
+
+#[test]
+fn out_of_order_writes_and_discard_have_one_result() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    std::thread::scope(|threads| {
+        let first = threads.spawn(|| lab.write(&opened, 1, "first").unwrap());
+        let second = threads.spawn(|| lab.write(&opened, 2, "second").unwrap());
+        first.join().unwrap();
+        second.join().unwrap();
+    });
+    assert_eq!(lab.record(&lab.offer()).text, "second");
+    lab.drafts
+        .discard_buffer(&lab.data, stamp(&opened, 2))
+        .unwrap();
+    lab.write(&opened, 2, "in flight").unwrap();
+    assert!(lab
+        .drafts
+        .list(&lab.data, false)
+        .unwrap()
+        .entries
+        .is_empty());
+}
+
+#[test]
+fn a_moved_checkout_keeps_its_draft_and_a_removed_one_leaves_a_copy() {
+    let repo = Fixture::new(true);
+    let primary = repo.register();
+    let workspace = repo.workspace();
+    let room = workspace.create(&primary.id, "draft-move").unwrap();
+    let tree = workspace.resolve(&room.id).unwrap();
+    let opened = Drafts::default();
+    let data = workspace.data();
+    let read = opened
+        .open(data, Root::worktree(&tree), "readme.txt", None)
+        .unwrap();
+    opened
+        .write(
+            data,
+            stamp(&read, 1),
+            &read.disk.version,
+            "from the old location",
+        )
+        .unwrap();
+    let stored = opened.list(data, false).unwrap().entries.remove(0);
+    let record = opened.load(data, &stored.id, &stored.revision).unwrap();
+    let moved = room.path.with_extension("moved");
+    fixture_git(
+        &repo.repo,
+        &[
+            "worktree",
+            "move",
+            room.path.to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    );
+    workspace.snapshot(true).unwrap();
+    let tree = workspace.resolve_checkout(&record.target.checkout).unwrap();
+    assert_eq!(tree.path, moved);
+    assert_eq!(
+        opened
+            .open(data, Root::worktree(&tree), "readme.txt", None)
+            .unwrap()
+            .offer
+            .unwrap()
+            .id,
+        stored.id
+    );
+
+    fixture_git(&repo.repo, &["worktree", "remove", moved.to_str().unwrap()]);
+    workspace.snapshot(true).unwrap();
+    assert!(workspace.resolve_checkout(&record.target.checkout).is_err());
+    assert_eq!(
+        opened
+            .load(data, &stored.id, &stored.revision)
+            .unwrap()
+            .text,
+        "from the old location"
+    );
+    fixture_git(
+        &repo.repo,
+        &["worktree", "add", room.path.to_str().unwrap(), "draft-move"],
+    );
+    workspace.snapshot(true).unwrap();
+    assert!(workspace.resolve_checkout(&record.target.checkout).is_err());
+    let new_path = workspace
+        .snapshot(false)
+        .unwrap()
+        .rooms
+        .into_iter()
+        .find(|one| one.path == room.path)
+        .unwrap();
+    let tree = workspace.resolve(&new_path.id).unwrap();
+    assert!(opened
+        .open(data, Root::worktree(&tree), "readme.txt", None)
+        .unwrap()
+        .offer
+        .is_none());
+}
+
+#[test]
+fn missing_renamed_and_replaced_files_never_get_written_by_recovery() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "draft text").unwrap();
+    let offer = lab.offer();
+    let root = Root::fixture(&lab.root);
+    let original = lab.root.join("file.txt");
+    let renamed = lab.root.join("renamed.txt");
+    disk::rename(&original, &renamed).unwrap();
+    assert!(lab.preview(&offer).disk.is_none());
+    assert!(lab
+        .drafts
+        .resume(
+            &lab.data,
+            root,
+            &offer.id,
+            &offer.revision,
+            &opened.disk.version,
+            None,
+        )
+        .is_err());
+    assert!(!original.exists());
+    assert_eq!(disk::read_to_string(&renamed).unwrap(), "original");
+    disk::remove_file(renamed).unwrap();
+    assert_eq!(lab.preview(&offer).text, "draft text");
+    disk::write(&original, "replacement").unwrap();
+    assert!(lab
+        .drafts
+        .resume(
+            &lab.data,
+            root,
+            &offer.id,
+            &offer.revision,
+            &opened.disk.version,
+            None
+        )
+        .is_err());
+    let preview = lab.preview(&offer);
+    assert!(preview.conflict);
+    let latest = preview.disk.unwrap();
+    assert!(lab
+        .drafts
+        .resume(
+            &lab.data,
+            root,
+            &offer.id,
+            &offer.revision,
+            &latest.version,
+            None
+        )
+        .is_ok());
+    assert_eq!(disk::read_to_string(original).unwrap(), "replacement");
+    assert_eq!(lab.record(&offer).text, "draft text");
+}
+
+#[test]
+fn losing_the_target_or_replacing_the_draft_during_review_keeps_what_is_left() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "old draft").unwrap();
+    let old = lab.offer();
+    let disk_version = lab.preview(&old).disk.unwrap().version;
+    disk::remove_file(lab.root.join("file.txt")).unwrap();
+    let root = Root::fixture(&lab.root);
+    assert!(lab
+        .drafts
+        .resume(&lab.data, root, &old.id, &old.revision, &disk_version, None)
+        .is_err());
+    assert_eq!(lab.record(&old).text, "old draft");
+    lab.write(&opened, 2, "new draft").unwrap();
+    assert_eq!(
+        lab.drafts
+            .discard(&lab.data, &old.id, &old.revision)
+            .unwrap_err()
+            .code,
+        Code::DraftChanged
+    );
+    assert_eq!(lab.record(&lab.offer()).text, "new draft");
+}
+
+#[test]
+fn enospc_mid_checkpoint_keeps_the_good_copy_and_a_corrupt_entry_is_isolated() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "verified").unwrap();
+    let offer = lab.offer();
+    let store = Store::open(&lab.data, false, None).unwrap().unwrap();
+    let error = store
+        .publish(&offer.id, b"not written", |file, _| {
+            file.write_all(b"partial bytes")?;
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        })
+        .unwrap_err();
+    assert_eq!(error.code, Code::DiskFull);
+    assert!(error.value.is_none());
+    assert_eq!(
+        store.read(&offer.id).unwrap().unwrap().record.text,
+        "verified"
+    );
+    let corrupt = "a".repeat(64);
+    store
+        .publish(&corrupt, b"damaged", File::write_all)
+        .unwrap();
+    let mut unknown = store.read(&offer.id).unwrap().unwrap();
+    unknown.schema = SCHEMA + 1;
+    unknown.record.target.path = "future.txt".into();
+    unknown.checksum = Envelope::checksum(&unknown.record, unknown.previous.as_deref()).unwrap();
+    let future = unknown.record.target.id();
+    let bytes = serde_json::to_vec(&unknown).unwrap();
+    store.publish(&future, &bytes, File::write_all).unwrap();
+    assert_eq!(
+        store.read(&future).err().unwrap().code,
+        Code::DraftUnavailable
+    );
+    drop(store);
+    let list = lab.drafts.list(&lab.data, false).unwrap();
+    assert!(list.unreadable);
+    assert_eq!(list.entries[0].revision, offer.revision);
+    assert_eq!(
+        disk::read(lab.data.join(FOLDER).join(future)).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        disk::read_to_string(lab.root.join("file.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        disk::metadata(lab.data.join(FOLDER))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        disk::metadata(lab.data.join(FOLDER).join(&offer.id))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn recovers_a_complete_pending_record_only_against_its_previous_revision() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "published").unwrap();
+    let original = lab.offer();
+    let mut record = lab.record(&original);
+    record.text = "complete but not exchanged".into();
+    let (envelope, bytes) = Envelope::encode(record, Some(original.revision)).unwrap();
+    let pending = lab.data.join(FOLDER).join(PENDING);
+    disk::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&pending)
+        .unwrap()
+        .write_all(&bytes)
+        .unwrap();
+    let recovered = lab.offer();
+    assert_eq!(recovered.revision, envelope.checksum);
+    assert!(!pending.exists());
+    assert_eq!(lab.record(&recovered).text, "complete but not exchanged");
+
+    let mut older = envelope.record;
+    older.text = "stale pending write".into();
+    let (_, bytes) = Envelope::encode(older, envelope.previous).unwrap();
+    disk::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&pending)
+        .unwrap()
+        .write_all(&bytes)
+        .unwrap();
+    assert_eq!(lab.offer().revision, recovered.revision);
+}
+
+#[test]
+fn valid_drafts_survive_limits_and_expired_ones_remain_reviewable() {
+    let lab = Lab::new();
+    let root = Root::fixture(&lab.root);
+    let opened = lab.open();
+    lab.write(&opened, 1, "first").unwrap();
+    assert_eq!(
+        lab.write(&opened, 2, "x\r\ny\n").unwrap_err().code,
+        Code::MixedLineEndings
+    );
+    assert_eq!(
+        lab.write(&opened, 3, &"x".repeat(MAX_BYTES + 1))
+            .unwrap_err()
+            .code,
+        Code::FileTooLarge
+    );
+    let first = lab.offer();
+    let mut record = lab.record(&first);
+    record.written = now() - FRESH_SECONDS;
+    let (_, bytes) = Envelope::encode(record, None).unwrap();
+    let store = Store::open(&lab.data, false, None).unwrap().unwrap();
+    store.publish(&first.id, &bytes, File::write_all).unwrap();
+    drop(store);
+    let old = lab.offer();
+    assert!(old.expired);
+    assert_eq!(lab.record(&old).text, "first");
+
+    for index in 1..=COUNT_LIMIT {
+        let path = format!("file-{index}.txt");
+        disk::write(lab.root.join(&path), "original").unwrap();
+        let opened = lab.drafts.open(&lab.data, root, &path, None).unwrap();
+        let result = lab.write(&opened, 1, "another draft");
+        if index == COUNT_LIMIT {
+            assert_eq!(result.unwrap_err().code, Code::DraftLimit);
+        } else {
+            result.unwrap();
+        }
+    }
+    assert_eq!(
+        lab.drafts.list(&lab.data, false).unwrap().entries.len(),
+        COUNT_LIMIT
+    );
+    assert_eq!(lab.record(&old).text, "first");
+}
+
+#[test]
+fn a_failed_switch_does_not_discard_the_current_buffer() {
+    let lab = Lab::new();
+    let root = Root::fixture(&lab.root);
+    let a = lab.open();
+    lab.write(&a, 1, "first draft").unwrap();
+    let first = lab.offer();
+    disk::write(lab.root.join("other.txt"), "another file").unwrap();
+    let b = lab.drafts.open(&lab.data, root, "other.txt", None).unwrap();
+    lab.write(&b, 1, "do not lose this").unwrap();
+    assert_eq!(lab.drafts.list(&lab.data, true).unwrap().entries.len(), 1);
+
+    disk::remove_file(lab.root.join("file.txt")).unwrap();
+    assert!(lab
+        .drafts
+        .resume(
+            &lab.data,
+            root,
+            &first.id,
+            &first.revision,
+            &a.disk.version,
+            Some(stamp(&b, 2))
+        )
+        .is_err());
+    assert!(lab
+        .drafts
+        .open(&lab.data, root, "file.txt", Some(stamp(&b, 3)))
+        .is_err());
+    assert!(lab
+        .drafts
+        .list(&lab.data, false)
+        .unwrap()
+        .entries
+        .into_iter()
+        .any(|offer| lab.record(&offer).text == "do not lose this"));
+
+    lab.drafts.state().unwrap().closing = Some(stamp(&b, 4));
+    lab.drafts.cancel_close();
+    assert_eq!(lab.drafts.list(&lab.data, false).unwrap().entries.len(), 2);
+    lab.drafts.state().unwrap().closing = Some(stamp(&b, 5));
+    lab.drafts.window_closed(&lab.data);
+    assert_eq!(lab.drafts.list(&lab.data, false).unwrap().entries.len(), 1);
+    assert_eq!(lab.record(&first).text, "first draft");
+}
+
+#[test]
+fn an_earlier_close_agreement_cannot_discard_a_newer_checkpoint() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "before closing").unwrap();
+    lab.drafts.state().unwrap().closing = Some(stamp(&opened, 2));
+    lab.write(&opened, 3, "later checkpoint").unwrap();
+    lab.drafts.window_closed(&lab.data);
+    assert_eq!(lab.record(&lab.offer()).text, "later checkpoint");
+}
+
+#[test]
+fn keeps_draft_data_outside_the_checkout() {
+    let lab = Lab::new();
+    let inside = lab.root.join("app-data");
+    disk::create_dir(&inside).unwrap();
+    let opened = lab
+        .drafts
+        .open(&inside, Root::fixture(&lab.root), "file.txt", None)
+        .unwrap();
+    assert!(opened.unavailable);
+    assert_eq!(
+        lab.drafts
+            .write(
+                &inside,
+                stamp(&opened, 1),
+                &opened.disk.version,
+                "private draft"
+            )
+            .unwrap_err()
+            .code,
+        Code::DraftUnavailable
+    );
+    assert!(!inside.join(FOLDER).exists());
+    let other_repo = lab.data.parent().unwrap().join("another-checkout");
+    let app_data = other_repo.join("app-data");
+    disk::create_dir_all(&app_data).unwrap();
+    disk::create_dir(other_repo.join(".git")).unwrap();
+    let opened = lab
+        .drafts
+        .open(&app_data, Root::fixture(&lab.root), "file.txt", None)
+        .unwrap();
+    assert_eq!(
+        lab.drafts
+            .write(
+                &app_data,
+                stamp(&opened, 1),
+                &opened.disk.version,
+                "private draft"
+            )
+            .unwrap_err()
+            .code,
+        Code::DraftUnavailable
+    );
+    assert!(!app_data.join(FOLDER).exists());
+}
+
+fn stamp(open: &Opened, sequence: u64) -> Stamp {
+    Stamp {
+        ticket: open.ticket,
+        sequence,
+    }
+}
+
+struct Lab {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    data: PathBuf,
+    drafts: Drafts,
+}
+
+impl Lab {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("checkout");
+        let data = base.join("app");
+        disk::create_dir(&root).unwrap();
+        disk::create_dir(&data).unwrap();
+        disk::write(root.join("file.txt"), "original").unwrap();
+        Self {
+            _temp: temp,
+            root,
+            data,
+            drafts: Drafts::default(),
+        }
+    }
+
+    fn open(&self) -> Opened {
+        self.drafts
+            .open(&self.data, Root::fixture(&self.root), "file.txt", None)
+            .unwrap()
+    }
+
+    fn write(&self, open: &Opened, sequence: u64, text: &str) -> Result<(), Fault> {
+        self.drafts
+            .write(&self.data, stamp(open, sequence), &open.disk.version, text)
+    }
+
+    fn offer(&self) -> Offer {
+        self.drafts
+            .list(&self.data, false)
+            .unwrap()
+            .entries
+            .remove(0)
+    }
+
+    fn record(&self, offer: &Offer) -> Record {
+        self.drafts
+            .load(&self.data, &offer.id, &offer.revision)
+            .unwrap()
+    }
+
+    fn preview(&self, offer: &Offer) -> Preview {
+        let record = self.record(offer);
+        record.preview(Some(Root::fixture(&self.root)))
+    }
+}

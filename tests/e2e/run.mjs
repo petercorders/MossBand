@@ -6,6 +6,7 @@ import * as daylight from "./daylight.mjs";
 import * as display from "./display.mjs";
 import * as editor from "./editor.mjs";
 import * as hidden from "./hidden.mjs";
+import * as information from "./information.mjs";
 import * as keyboard from "./keyboard.mjs";
 import * as language from "./language.mjs";
 import * as layout from "./layout.mjs";
@@ -24,13 +25,13 @@ import * as terminal from "./terminal.mjs";
 import * as walking from "./walking.mjs";
 import * as wildlife from "./wildlife.mjs";
 
-const all = { ...access, ...attention, ...create, ...daylight, ...display, ...editor, ...hidden, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...output, ...projects, ...quit, ...resume, ...search, ...sessions, ...setup, ...terminal, ...walking, ...wildlife };
+const all = { ...access, ...attention, ...create, ...daylight, ...display, ...editor, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...output, ...projects, ...quit, ...resume, ...search, ...sessions, ...setup, ...terminal, ...walking, ...wildlife };
 const names = process.argv.slice(2);
 for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 let failed = 0;
 const left = [...(names.length ? names : Object.keys(all))];
 // A few at a time: each holds a 3D view, and some scenarios measure what happens within a second.
-await Promise.all(Array.from({ length: 3 }, async () => {
+await Promise.all(Array.from({ length: Number(process.env.MOSSBAND_E2E_JOBS ?? 3) }, async () => {
   for (let name; (name = left.shift());) {
     try {
       await alone(all[name]);

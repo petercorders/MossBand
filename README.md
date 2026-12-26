@@ -117,6 +117,8 @@ Type a branch name and confirm the starting branch and commit. If the starting p
 
 Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you. Recovery history keeps replaced versions privately, including when you save on another volume that supports atomic file exchange. Mossband reports additional changes it captures in recovery history.
 
+After an unexpected quit, open **Editing drafts** to compare unsaved changes with the file on disk. You can continue editing the draft or discard it. The file changes when you save.
+
 Files with mixed line endings open read-only. The file list tells you when a folder search covers only part of the folder.
 
 </td>
@@ -139,7 +141,7 @@ You need:
 git clone https://github.com/petercorders/MossBand.git
 cd MossBand
 npm ci
-npm run tauri build -- --bundles app
+npm run tauri build -- --bundles app --no-sign
 open src-tauri/target/release/bundle/macos/Mossband.app
 ```
 
@@ -182,6 +184,10 @@ The magnifying glass next to the worktree picker also opens search. Results incl
 The **Larger text** button (Aa) enlarges text in the forest, terminal, and editor. Mossband remembers your choice and follows the Increase Contrast and Reduce Transparency settings in macOS.
 
 When the forest gets crowded, selected, focused and waiting residents get room for their nameplates first. A line points back to a spot when its nameplate moves up. Nameplates keep the part that distinguishes similar names. Hover, focus or select a nameplate to read the full name. Search shows how many nameplates are hidden and finds any resident by their full name.
+
+### About and diagnostics
+
+Open **About** (ⓘ) to see what Mossband stores on this Mac and read the open-source notices. **Save diagnostics** shows the JSON before you choose where to save it. The report contains versions, counts, elapsed times, and error codes. Mossband does not send it anywhere. Codex is an OpenAI product that manages its own communications separately.
 
 ## Development
 

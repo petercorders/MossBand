@@ -4,8 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/notices.mjs --prepare",
     "dev": "vite",
+    "pretypecheck": "node scripts/notices.mjs --prepare",
     "typecheck": "tsc --noEmit",
+    "prebuild": "node scripts/notices.mjs --prepare",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri"
   },

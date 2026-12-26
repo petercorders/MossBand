@@ -3,6 +3,7 @@ mod activity;
 mod appkit;
 mod attention;
 mod conversation;
+mod diagnostics;
 mod display;
 mod editor;
 mod fault;
@@ -16,11 +17,12 @@ mod stuck;
 mod terminal;
 mod workspace;
 
+use diagnostics::{Action, Diagnostics};
 use fault::{Code, Fault};
 use std::{
     collections::HashMap,
     sync::{mpsc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
     ipc::Response,
@@ -35,6 +37,7 @@ use workspace::{Known, Workspace};
 #[derive(Default)]
 struct Office {
     editor: editor::Editor,
+    drafts: editor::draft::Drafts,
     /// The project whose file the editor holds with changes that are not on disk.
     unsaved: Mutex<Option<String>>,
     terminal: Mutex<Terminals>,
@@ -91,6 +94,20 @@ async fn editor_read(
 }
 
 #[tauri::command]
+async fn editor_open(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    path: String,
+    discard: Option<editor::draft::Stamp>,
+) -> Result<editor::draft::Opened, Fault> {
+    let data = workspace(&app)?.data().to_owned();
+    editor_operation(app, worktree_id, move |office, root| {
+        office.drafts.open(&data, root, &path, discard)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn editor_version(
     app: tauri::AppHandle,
     worktree_id: String,
@@ -105,19 +122,49 @@ async fn editor_version(
 #[tauri::command]
 async fn editor_save(
     app: tauri::AppHandle,
+    diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
     path: String,
     version: String,
     text: String,
-) -> Result<String, Fault> {
-    let data = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
-    editor_operation(app, worktree_id, move |office, root| {
-        office.editor.save(&data, root, &path, &version, &text)
-    })
-    .await
+    draft: Option<editor::draft::Stamp>,
+) -> Result<editor::draft::Saved, Fault> {
+    diagnostics
+        .measure(Action::EditorSave, async {
+            let data = app
+                .path()
+                .app_data_dir()
+                .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
+            editor_operation(app, worktree_id, move |office, root| {
+                let saved = office.editor.save(&data, root, &path, &version, &text)?;
+                Ok(match draft {
+                    Some(draft) => {
+                        let draft_warning =
+                            office.drafts.saved(&data, draft, &version, &saved).is_err();
+                        editor::draft::Saved::WithDraft {
+                            version: saved,
+                            draft_warning,
+                        }
+                    }
+                    None => editor::draft::Saved::Version(saved),
+                })
+            })
+            .await
+        })
+        .await
+}
+
+#[tauri::command]
+async fn editor_draft(
+    app: tauri::AppHandle,
+    diagnostics: State<'_, Diagnostics>,
+    action: editor::draft::Action,
+) -> Result<editor::draft::Answer, Fault> {
+    let result = blocking(move || {
+        let workspace = workspace(&app).map_err(|_| Code::DraftUnavailable)?;
+        app.state::<Office>().drafts.dispatch(&workspace, action)
+    });
+    diagnostics.measure(Action::EditorDraft, result).await
 }
 
 impl Office {
@@ -161,10 +208,16 @@ impl Office {
 
 /// `fresh` asks Git even if nothing seems to have changed.
 #[tauri::command]
-async fn office_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace::Snapshot, Fault> {
-    blocking(move || {
-        let mut snapshot = workspace(&app)?.snapshot(fresh)?;
+async fn office_snapshot(
+    app: tauri::AppHandle,
+    diagnostics: State<'_, Diagnostics>,
+    fresh: bool,
+) -> Result<workspace::Snapshot, Fault> {
+    let snapshot = blocking(move || {
+        let workspace = workspace(&app)?;
+        let mut snapshot = workspace.snapshot(fresh)?;
         let office = app.state::<Office>();
+        snapshot.draft_notice = office.drafts.waiting(workspace.data());
         match app
             .path()
             .app_data_dir()
@@ -189,8 +242,10 @@ async fn office_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace
                 .push(workspace::Warning::from(Code::SessionOutOfReach));
         }
         Ok(snapshot)
-    })
-    .await
+    });
+    diagnostics
+        .measure(Action::WorkspaceRefresh, snapshot)
+        .await
 }
 
 #[tauri::command]
@@ -223,16 +278,25 @@ async fn project_register(
         let Some(folder) = dialog.blocking_pick_folder() else {
             return Ok(false);
         };
-        let path = folder
-            .into_path()
-            .map_err(|error| Fault::said(Code::System, error))?;
-        let workspace = workspace(window.app_handle())?;
-        let id = workspace.register(&path)?;
-        if let Some(old) = replacing.filter(|old| *old != id) {
-            // The window shows what is left of it, with the reason.
-            let _ = window.state::<Office>().unregister(&workspace, &old, true);
-        }
-        Ok(true)
+        let began = Instant::now();
+        let registered = (|| -> Result<bool, Fault> {
+            let path = folder
+                .into_path()
+                .map_err(|error| Fault::said(Code::System, error))?;
+            let workspace = workspace(window.app_handle())?;
+            let id = workspace.register(&path)?;
+            if let Some(old) = replacing.filter(|old| *old != id) {
+                // The window shows what is left of it, with the reason.
+                let _ = window.state::<Office>().unregister(&workspace, &old, true);
+            }
+            Ok(true)
+        })();
+        window.state::<Diagnostics>().record(
+            Action::ProjectRegister,
+            began,
+            registered.as_ref().err().map(|fault| fault.code),
+        );
+        registered
     })
     .await
 }
@@ -258,11 +322,14 @@ async fn worktree_start(
 #[tauri::command]
 async fn worktree_create(
     app: tauri::AppHandle,
+    diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
     name: String,
     expected: workspace::Start,
 ) -> Result<workspace::Room, Fault> {
-    blocking(move || workspace(&app)?.create_confirmed(&worktree_id, &name, &expected)).await
+    let created =
+        blocking(move || workspace(&app)?.create_confirmed(&worktree_id, &name, &expected));
+    diagnostics.measure(Action::WorktreeCreate, created).await
 }
 
 #[tauri::command]
@@ -280,20 +347,21 @@ async fn terminal_attach(
 #[tauri::command]
 async fn terminal_start(
     app: tauri::AppHandle,
+    diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
     previous_id: Option<u32>,
     resume: bool,
     cols: u16,
     rows: u16,
 ) -> Result<Opened, Fault> {
-    blocking(move || {
+    let started = blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
         app.state::<Office>()
             .terminal()?
             .start(&workspace, tree, previous_id, resume, cols, rows)
-    })
-    .await
+    });
+    diagnostics.measure(Action::TerminalStart, started).await
 }
 
 /// Whether a conversation can go on in a worktree where no session runs.
@@ -507,6 +575,7 @@ fn main() {
     }
     let app = tauri::Builder::default()
         .manage(Office::default())
+        .manage(Diagnostics::default())
         .plugin(tauri_plugin_dialog::init())
         .menu(|app| {
             let menu = Menu::default(app)?;
@@ -528,6 +597,11 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                if let Ok(data) = window.app_handle().path().app_data_dir() {
+                    window.state::<Office>().drafts.window_closed(&data);
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // The page asks and then destroys the window. Until it listens, as after a
                 // reload, closing must not end a session unasked.
@@ -551,6 +625,7 @@ fn main() {
                 .on_page_load(|window, payload| {
                     if payload.event() == PageLoadEvent::Started {
                         let office = window.state::<Office>();
+                        office.drafts.cancel_close();
                         if let Ok(mut terminal) = office.terminal() {
                             terminal.cancel_quit();
                         }
@@ -566,6 +641,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             display::display_preferences,
+            diagnostics::diagnostics_preview,
+            diagnostics::diagnostics_save,
             office_snapshot,
             project_register,
             project_unregister,
@@ -574,8 +651,10 @@ fn main() {
             worktree_start,
             editor_list,
             editor_read,
+            editor_open,
             editor_version,
             editor_save,
+            editor_draft,
             terminal_attach,
             terminal_start,
             conversation_offer,
