@@ -6,18 +6,19 @@ import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, 
 import { invoke } from "@tauri-apps/api/core";
 import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
-import { errorText, isFault, type Room, type Said } from "./model";
+import { errorText, isFault, type Recovery, type Room, type Said } from "./model";
 import { t } from "./text";
 import "./editor.css";
 
 interface Entry { name: string; directory: boolean }
 interface Listing { entries: Entry[]; limited: boolean }
-interface DiskDocument { text: string; version: string }
+interface DiskDocument { text: string; version: string; lineSeparator: string | null }
 interface Buffer {
   path: string;
   version: string;
   baseline: Text;
   view: EditorView;
+  editable: boolean;
 }
 
 const editorMarkup = `
@@ -41,6 +42,7 @@ const editorMarkup = `
         </div>
         <input id="editor-filter" type="search" data-t-label="editorFilterName" data-t-placeholder="editorFilter" autofocus>
         <p id="editor-list-note" role="status"></p>
+        <p id="editor-list-limited" role="status" hidden></p>
       </div>
       <ul id="editor-list" data-t-label="editorEntries"></ul>
     </nav>
@@ -58,6 +60,8 @@ const editorMarkup = `
   </div>
   <footer class="editor-footer">
     <p id="editor-status" role="status"></p>
+    <p id="editor-recovery-note" role="status" hidden></p>
+    <button id="editor-recovery" type="button" data-t="editorRecovery" hidden></button>
     <button id="editor-check" type="button" data-t="editorCheck"></button>
   </footer>
   <div class="visually-hidden" role="log" data-t-label="news"></div>`;
@@ -81,13 +85,6 @@ const codeWords = () => [
   EditorState.phrases.of({ "Control character": t.codeControl, "Selection deleted": t.codeDeleted }),
 ];
 
-function lineSeparator(text: string) {
-  // CodeMirror uses the configured separator when serializing the buffer.
-  if (text.includes("\r\n") && !text.replaceAll("\r\n", "").match(/[\r\n]/)) return "\r\n";
-  if (text.includes("\r") && !text.includes("\n")) return "\r";
-  return "\n";
-}
-
 export class WorktreeEditor {
   private readonly dialog = dialog("editor", "editor-title", editorMarkup);
   private readonly confirm = dialog("editor-prompt", "editor-prompt-title", `
@@ -105,6 +102,13 @@ export class WorktreeEditor {
       <h2 id="editor-copy-title" data-t="editorBuffer"></h2>
       <p data-t="editorCopyHelp"></p>
       <textarea id="editor-copy-text" data-t-label="editorCopyText" readonly autofocus></textarea>
+      <div class="editor-actions"><button data-t="close"></button></div>
+    </form>`);
+  private readonly recoveryDialog = dialog("editor-prompt", "editor-recovery-title", `
+    <form method="dialog">
+      <h2 id="editor-recovery-title" data-t="editorRecovery"></h2>
+      <p data-t="editorRecoveryHelp"></p>
+      <textarea data-t-label="editorRecoveryPaths" readonly autofocus></textarea>
       <div class="editor-actions"><button data-t="close"></button></div>
     </form>`);
   private readonly filter = this.get<HTMLInputElement>("editor-filter");
@@ -134,6 +138,7 @@ export class WorktreeEditor {
   private saving = false;
   private reported = false;
   private checkTimer?: number;
+  private recoveries: Recovery[] = [];
 
   constructor(private readonly restoreFocus: (room: Room) => void) {
     onLanguage(() => this.relabel());
@@ -162,6 +167,10 @@ export class WorktreeEditor {
       if (this.buffer) void this.selectFile(this.buffer.path, true);
     });
     this.copy.addEventListener("click", () => this.copyBuffer());
+    this.get("editor-recovery").addEventListener("click", () => {
+      this.renderRecoveries();
+      openModal(this.recoveryDialog);
+    });
     this.copyDialog.addEventListener("close", () => {
       this.copyDialog.querySelector("textarea")!.value = "";
     });
@@ -174,10 +183,37 @@ export class WorktreeEditor {
     this.get("editor-title").textContent = room.name;
     openModal(this.dialog);
     this.render();
+    this.renderRecoveries();
     void this.browse("");
     this.checkTimer = window.setInterval(() => {
       if (!document.hidden && document.hasFocus()) void this.inspectDisk();
     }, 6000);
+  }
+
+  showRecoveries(recoveries: Recovery[]) {
+    this.recoveries = recoveries;
+    if (this.room) this.renderRecoveries();
+  }
+
+  private renderRecoveries() {
+    const note = this.get("editor-recovery-note");
+    const changed = this.recoveries.filter((record) => record.changed).length;
+    const message = this.recoveries.some(({ path }) => path === null)
+      ? t.editorRecoveryNeedsCheck
+      : changed ? t.editorRecoveryChanged(changed) : "";
+    if (note.textContent !== message) note.textContent = message;
+    note.hidden = !message;
+    const button = this.get("editor-recovery");
+    if (!this.recoveries.length && document.activeElement === button) this.get("editor-close").focus();
+    button.hidden = !this.recoveries.length;
+    const text = this.recoveryDialog.querySelector("textarea")!;
+    const paths = this.recoveries.map(({ original, path, changed, interrupted, unreadable }) => {
+      const kind = unreadable ? t.editorRecoveryUnreadable
+        : interrupted ? t.editorRecoveryInterrupted
+        : changed ? t.editorRecoverySeparate : t.editorRecoveryPrevious;
+      return path === null ? t.editorRecoveryExceeded(original) : t.editorRecoveryEntry(kind, original, path);
+    }).join("\n\n");
+    if (text.value !== paths) text.value = paths;
   }
 
   verify(worktreeIds: ReadonlySet<string>) {
@@ -196,6 +232,7 @@ export class WorktreeEditor {
     this.buffer?.view.dispatch({ effects: this.wording.reconfigure(codeWords()) });
     this.confirm.querySelector("p")!.textContent = this.leaving?.() ?? "";
     this.render();
+    this.renderRecoveries();
     const entries = () => [...this.list.querySelectorAll("button")];
     const focused = entries().indexOf(document.activeElement as HTMLButtonElement);
     this.renderList();
@@ -207,7 +244,7 @@ export class WorktreeEditor {
   }
 
   private get dirty() {
-    return !!this.buffer && !this.buffer.baseline.eq(this.buffer.view.state.doc);
+    return !!this.buffer?.editable && !this.buffer.baseline.eq(this.buffer.view.state.doc);
   }
 
   private render() {
@@ -230,7 +267,10 @@ export class WorktreeEditor {
     const path = this.get("editor-path");
     path.textContent = buffer ? (dirty ? t.editorDirty(buffer.path) : buffer.path) : t.editor;
     path.title = buffer?.path ?? "";
-    this.status.textContent = this.saving ? t.editorSaving : this.info?.() ?? (dirty ? t.editorUnsaved : "");
+    const info = this.info?.();
+    this.status.textContent = this.saving ? t.editorSaving : buffer?.editable === false
+      ? [t.faults.mixedLineEndings, info].filter(Boolean).join(" ")
+      : info ?? (dirty ? t.editorUnsaved : "");
   }
 
   private async browse(path: string) {
@@ -264,9 +304,13 @@ export class WorktreeEditor {
     this.refresh.disabled = this.listingNow;
     const filter = this.filter.value.toLocaleLowerCase();
     const entries = this.listing?.entries.filter(({ name }) => name.toLocaleLowerCase().includes(filter)) ?? [];
+    const limited = this.listing?.limited ?? false;
+    const limit = this.get("editor-list-limited");
+    if (limit.textContent !== t.editorLimited) limit.textContent = t.editorLimited;
+    limit.hidden = !limited;
+    const noEntries = filter ? (limited ? t.editorLimitedNoMatch : t.editorNoMatch) : limited ? "" : t.editorNoFiles;
     this.get("editor-list-note").textContent = this.listingNow ? t.editorListing
-      : this.listError?.() ?? (!entries.length ? (filter ? t.editorNoMatch : t.editorNoFiles)
-        : this.listing?.limited ? t.editorLimited : "");
+      : this.listError?.() ?? (entries.length ? "" : noEntries);
     this.list.replaceChildren(...entries.map(({ name, directory }) => {
       const path = this.folder ? `${this.folder}/${name}` : name;
       const item = document.createElement("li");
@@ -311,13 +355,20 @@ export class WorktreeEditor {
       this.render();
       const disk = await invoke<DiskDocument>("editor_read", { worktreeId: room.id, path });
       this.buffer?.view.destroy();
+      const separator = disk.lineSeparator;
+      const editable = separator !== null;
       const isTypeScript = /\.[cm]?tsx?$/i.test(path);
       const language = isTypeScript || /\.[cm]?jsx?$/i.test(path)
         ? javascript({ typescript: isTypeScript, jsx: /x$/i.test(path) }) : [];
       const view = new EditorView({
         parent: this.content,
         state: EditorState.create({ doc: disk.text, extensions: [
-          EditorState.lineSeparator.of(lineSeparator(disk.text)), this.readOnly.of(EditorState.readOnly.of(false)),
+          // CodeMirror recognizes LF, CRLF and CR when there is no explicit separator.
+          separator === null ? [] : [
+            EditorState.lineSeparator.of(separator),
+            EditorView.clipboardInputFilter.of((text) => text.replace(/\r\n?|\n/g, separator)),
+          ],
+          this.readOnly.of(EditorState.readOnly.of(!editable)),
           lineNumbers(), highlightActiveLine(), highlightSpecialChars(), drawSelection(), bracketMatching(),
           history(), keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(defaultHighlightStyle), language,
           EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off" }), this.wording.of(codeWords()),
@@ -328,7 +379,7 @@ export class WorktreeEditor {
           }),
         ] }),
       });
-      this.buffer = { path, version: disk.version, baseline: view.state.doc, view };
+      this.buffer = { path, version: disk.version, baseline: view.state.doc, view, editable };
       this.info = undefined;
       this.conflict = undefined;
       this.renderList();
@@ -358,7 +409,7 @@ export class WorktreeEditor {
       return true;
     } catch (error) {
       // Saving again can help with these. With anything else the file may not be what was opened.
-      if (isFault(error) && ["disk", "fileTooLarge", "notText"].includes(error.code)) this.info = kept(error);
+      if (isFault(error) && ["disk", "diskFull", "fileExchangeUnsupported", "recoveryUnavailable", "fileTooLarge", "notText"].includes(error.code)) this.info = kept(error);
       else this.conflict = kept(error);
       return false;
     } finally {
@@ -458,6 +509,7 @@ export class WorktreeEditor {
     try {
       if (this.dirty && !(await this.confirmLeave((path) => t.leaveClose(path)))) return false;
       if (this.copyDialog.open) this.copyDialog.close();
+      if (this.recoveryDialog.open) this.recoveryDialog.close();
       this.room = undefined;
       this.listingRequest++;
       this.listingNow = false;
@@ -476,7 +528,11 @@ export class WorktreeEditor {
   }
 
   private lockEditor() {
-    this.buffer?.view.dispatch({ effects: this.readOnly.reconfigure(EditorState.readOnly.of(this.saving || this.transitioning)) });
+    if (this.buffer) {
+      this.buffer.view.dispatch({ effects: this.readOnly.reconfigure(EditorState.readOnly.of(
+        !this.buffer.editable || this.saving || this.transitioning,
+      )) });
+    }
     this.render();
   }
 }

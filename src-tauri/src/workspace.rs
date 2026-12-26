@@ -156,6 +156,12 @@ impl Project {
         let mut listing = Listing::default();
         let mut settled = true;
         for entry in self.worktrees()? {
+            if entry.primary_unlocated {
+                listing
+                    .warnings
+                    .push(self.warning(None, Code::SeparatePrimaryUnknown.into()));
+                continue;
+            }
             let name = label(&entry.path);
             let missing = matches!(fs::symlink_metadata(&entry.path),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound);
@@ -188,11 +194,14 @@ impl Project {
                 let mut fields = record.split('\0');
                 let mut path = PathBuf::from(fields.next()?.strip_prefix("worktree ")?);
                 let mut branch = None;
+                let mut head = None;
                 let mut available = true;
                 let mut bare = false;
                 for field in fields {
                     if let Some(name) = field.strip_prefix("branch refs/heads/") {
                         branch = Some(name.into());
+                    } else if let Some(oid) = field.strip_prefix("HEAD ") {
+                        head = Some(oid.into());
                     } else if field == "bare" {
                         bare = true;
                     } else if field == "prunable" || field.starts_with("prunable ") {
@@ -200,7 +209,8 @@ impl Project {
                     }
                 }
                 // Git reports the separate metadata directory as the primary checkout.
-                if path == self.git_dir && !bare {
+                let separate = path == self.git_dir && !bare;
+                if separate {
                     if let Some(root) = &self.separate_primary {
                         path = root.clone();
                     }
@@ -208,7 +218,9 @@ impl Project {
                 (!bare).then_some(Listed {
                     path,
                     branch,
+                    head,
                     available,
+                    primary_unlocated: separate && self.separate_primary.is_none(),
                 })
             })
             .collect())
@@ -251,7 +263,16 @@ pub struct Known(Arc<Mutex<HashMap<String, Arc<Entry>>>>);
 struct Listed {
     path: PathBuf,
     branch: Option<String>,
+    head: Option<String>,
     available: bool,
+    primary_unlocated: bool,
+}
+
+/// The branch and commit shown when the user confirms worktree creation.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Start {
+    branch: Option<String>,
+    commit: String,
 }
 
 #[derive(Clone)]
@@ -290,7 +311,7 @@ pub struct Worktree {
 
 impl Worktree {
     fn inspect(project: &Project, listed: Listed) -> Result<Self, Fault> {
-        if !listed.available {
+        if !listed.available || listed.primary_unlocated {
             return Err(CHANGED.into());
         }
         let (path, identity) = directory(&listed.path)?;
@@ -377,6 +398,7 @@ impl Worktree {
             branch: self.branch.clone(),
             path: self.path.clone(),
             state: crate::terminal::Status::Idle,
+            session_id: None,
         }
     }
 }
@@ -392,6 +414,7 @@ pub struct Room {
     pub branch: Option<String>,
     pub path: PathBuf,
     pub state: crate::terminal::Status,
+    pub session_id: Option<u32>,
 }
 
 /// A project on Mossband's list, whether or not its repository can still be read.
@@ -431,6 +454,8 @@ pub struct Snapshot {
     pub projects: Vec<Registered>,
     pub project_count: usize,
     pub warnings: Vec<Warning>,
+    pub recoveries: Vec<crate::editor::Recovery>,
+    pub recovery_fault: Option<Fault>,
 }
 
 pub struct Workspace {
@@ -519,7 +544,7 @@ impl Workspace {
             separate_primary,
         };
         let listed = project.worktrees()?;
-        if let Some(main) = listed.first() {
+        if let Some(main) = listed.first().filter(|entry| !entry.primary_unlocated) {
             project.name = label(&main.path);
         }
         let entry = listed
@@ -655,7 +680,51 @@ impl Workspace {
         Err(CHANGED.into())
     }
 
+    pub fn start(&self, worktree_id: &str) -> Result<Start, Fault> {
+        Self::start_for(&self.resolve(worktree_id)?)
+    }
+
+    fn start_for(tree: &Worktree) -> Result<Start, Fault> {
+        tree.verify()?;
+        let listed = tree
+            .project
+            .worktrees()?
+            .into_iter()
+            .find(|entry| {
+                entry.available
+                    && (entry.path == tree.path
+                        || entry
+                            .path
+                            .canonicalize()
+                            .is_ok_and(|path| path == tree.path))
+            })
+            .ok_or(CHANGED)?;
+        tree.verify()?;
+        let commit = listed
+            .head
+            .filter(|oid| {
+                matches!(oid.len(), 40 | 64)
+                    && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && oid.bytes().any(|byte| byte != b'0')
+            })
+            .ok_or(Code::WorktreeNoCommit)?;
+        Ok(Start {
+            branch: listed.branch,
+            commit,
+        })
+    }
+
+    #[cfg(test)]
     pub fn create(&self, worktree_id: &str, name: &str) -> Result<Room, Fault> {
+        self.create_confirmed(worktree_id, name, &self.start(worktree_id)?)
+    }
+
+    pub fn create_confirmed(
+        &self,
+        worktree_id: &str,
+        name: &str,
+        expected: &Start,
+    ) -> Result<Room, Fault> {
         if name.is_empty()
             || name.len() > 64
             || !name.as_bytes()[0].is_ascii_alphanumeric()
@@ -679,27 +748,89 @@ impl Workspace {
         base.verify()?;
         git(
             &base.path,
+            &["check-ref-format", "--branch", name],
+            Duration::from_secs(5),
+        )
+        .map_err(|error| Fault::because(Code::BadBranchName, error))?;
+        if !git(
+            &base.path,
+            &["branch", "--list", "--", name],
+            Duration::from_secs(5),
+        )?
+        .is_empty()
+        {
+            return Err(Fault::with(Code::BranchExists, name));
+        }
+        let current = Self::start_for(&base).map_err(|error| match error.code {
+            Code::WorktreeNoCommit => Fault::from(Code::WorktreeBaseChanged),
+            _ => error,
+        })?;
+        if current != *expected {
+            return Err(Code::WorktreeBaseChanged.into());
+        }
+        // Checkout can fail in a required filter. Create the branch only after checkout succeeds.
+        git(
+            &base.path,
             &[
                 "-c",
                 "core.hooksPath=/dev/null",
                 "worktree",
                 "add",
-                "-b",
-                name,
+                "--detach",
                 "--",
                 path_string,
-                "HEAD",
+                &current.commit,
             ],
             Duration::from_secs(30),
         )
-        .map_err(|error| Fault::because(Code::WorktreeNotCreated, error))?;
-        let entry = base
-            .project
+        .map_err(|error| {
+            if error.code == Code::GitTimeout || fs::symlink_metadata(&path).is_ok() {
+                Self::partial_create(&path, error)
+            } else {
+                Fault::because(Code::WorktreeNotCreated, error)
+            }
+        })?;
+        let finish = || {
+            Self::created_tree(&base.project, &path, None, &current.commit)?;
+            git(
+                &path,
+                &[
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "switch",
+                    "-c",
+                    name,
+                    &current.commit,
+                ],
+                Duration::from_secs(30),
+            )?;
+            let attached = Self::created_tree(&base.project, &path, Some(name), &current.commit)?;
+            Ok(attached.room())
+        };
+        finish().map_err(|error| Self::partial_create(&path, error))
+    }
+
+    fn partial_create(path: &Path, error: Fault) -> Fault {
+        let mut fault = Fault::because(Code::WorktreePartlyCreated, error);
+        fault.value = Some(path.display().to_string());
+        fault
+    }
+
+    fn created_tree(
+        project: &Project,
+        path: &Path,
+        branch: Option<&str>,
+        commit: &str,
+    ) -> Result<Worktree, Fault> {
+        let entry = project
             .worktrees()?
             .into_iter()
             .find(|entry| entry.path == path)
             .ok_or(Code::WorktreeNotFound)?;
-        Ok(Worktree::inspect(&base.project, entry)?.room())
+        if entry.branch.as_deref() != branch || entry.head.as_deref() != Some(commit) {
+            return Err(CHANGED.into());
+        }
+        Worktree::inspect(project, entry)
     }
 }
 
@@ -808,7 +939,7 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Fault> {
         command.env_remove(key);
     }
     #[cfg(test)]
-    tests::git_ran();
+    tests::git_ran(args);
     let mut child = command
         .spawn()
         .map_err(|error| Fault::said(Code::GitNotRun, error))?;
@@ -906,12 +1037,19 @@ pub mod tests {
         static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::RefCell::new(None) };
+        static BEFORE_CHECKOUT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
     }
 
-    pub fn git_ran() {
+    pub fn git_ran(args: &[&str]) {
         RUNS.set(RUNS.get() + 1);
         if let Some(change) = MEANWHILE.take() {
             change();
+        }
+        if args.windows(2).any(|pair| pair == ["worktree", "add"]) {
+            if let Some(change) = BEFORE_CHECKOUT.take() {
+                change();
+            }
         }
     }
 
@@ -989,6 +1127,52 @@ pub mod tests {
     }
 
     #[test]
+    fn linked_checkout_with_separate_metadata_explains_how_to_add_the_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("checkout");
+        let admin = dir.path().join("metadata");
+        let linked = dir.path().join("linked");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        fixture_git(
+            &root,
+            &[
+                "init",
+                "-q",
+                "-b",
+                "main",
+                "--template=",
+                "--separate-git-dir",
+                admin.to_str().unwrap(),
+            ],
+        );
+        Fixture::commit(&root);
+        fixture_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "side",
+                "--",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let linked = linked.canonicalize().unwrap();
+        let workspace = Workspace::new(dir.path().join("app"), Known::default());
+        let id = workspace.register(&linked).unwrap();
+        let snapshot = workspace.snapshot(false).unwrap();
+        assert_eq!(snapshot.rooms.len(), 1);
+        assert_eq!(snapshot.rooms[0].path, linked);
+        let warnings = serde_json::to_value(&snapshot.warnings).unwrap();
+        assert_eq!(warnings[0]["fault"]["code"], "separatePrimaryUnknown");
+        assert_eq!(workspace.register(&root).unwrap(), id);
+        let fixed = workspace.snapshot(false).unwrap();
+        assert_eq!(fixed.rooms.len(), 2);
+        assert!(fixed.warnings.is_empty());
+    }
+
+    #[test]
     fn registers_a_primary_checkout_with_separate_git_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("checkout");
@@ -1022,12 +1206,150 @@ pub mod tests {
     }
 
     #[test]
+    fn refuses_a_base_that_changed_since_the_create_dialog_was_opened() {
+        let f = Fixture::new(true);
+        let main = f.register();
+        let workspace = f.workspace();
+        assert_eq!(main.branch.as_deref(), Some("main"));
+        let shown = workspace.start(&main.id).unwrap();
+        fixture_git(&f.repo, &["switch", "-c", "outside"]);
+        // A different branch naming the same commit also requires confirmation.
+        assert_eq!(
+            workspace
+                .create_confirmed(&main.id, "new-branch", &shown)
+                .err()
+                .unwrap()
+                .code,
+            Code::WorktreeBaseChanged,
+        );
+        fs::write(f.repo.join("readme.txt"), "different commit\n").unwrap();
+        fixture_git(&f.repo, &["commit", "-qam", "outside", "--no-gpg-sign"]);
+        assert_eq!(
+            workspace
+                .create_confirmed(&main.id, "new-branch", &shown)
+                .err()
+                .unwrap()
+                .code,
+            Code::WorktreeBaseChanged,
+        );
+        assert_eq!(workspace.snapshot(true).unwrap().rooms.len(), 1);
+        let updated = workspace.start(&main.id).unwrap();
+        let made = workspace
+            .create_confirmed(&main.id, "new-branch", &updated)
+            .unwrap();
+        assert_eq!(workspace.start(&made.id).unwrap().commit, updated.commit);
+    }
+
+    #[test]
+    fn a_failed_checkout_leaves_no_branch_and_can_retry_the_same_name() {
+        let f = Fixture::new(true);
+        fs::write(f.repo.join(".gitattributes"), "readme.txt filter=test\n").unwrap();
+        fixture_git(&f.repo, &["add", ".gitattributes"]);
+        fixture_git(&f.repo, &["commit", "-qm", "filter", "--no-gpg-sign"]);
+        fixture_git(&f.repo, &["config", "filter.test.smudge", "false"]);
+        fixture_git(&f.repo, &["config", "filter.test.required", "true"]);
+        let main = f.register();
+        let workspace = f.workspace();
+        assert!(workspace.create(&main.id, "retry").is_err());
+        let refs = git(
+            &f.repo,
+            &["for-each-ref", "--format=%(refname)", "refs/heads/retry"],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(refs.is_empty(), "checkout failure created the branch");
+        assert_eq!(workspace.snapshot(true).unwrap().rooms.len(), 1);
+        fixture_git(&f.repo, &["config", "--unset", "filter.test.required"]);
+        assert_eq!(
+            workspace
+                .create(&main.id, "retry")
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("retry")
+        );
+    }
+
+    #[test]
+    fn checkout_uses_the_confirmed_commit_even_if_head_moves_after_validation() {
+        let f = Fixture::new(true);
+        fixture_git(&f.repo, &["switch", "-c", "outside"]);
+        fs::write(f.repo.join("readme.txt"), "different commit\n").unwrap();
+        fixture_git(&f.repo, &["commit", "-qam", "outside", "--no-gpg-sign"]);
+        fixture_git(&f.repo, &["switch", "main"]);
+        let main = f.register();
+        let workspace = f.workspace();
+        let shown = workspace.start(&main.id).unwrap();
+        let repo = f.repo.clone();
+        BEFORE_CHECKOUT.set(Some(Box::new(move || {
+            fixture_git(&repo, &["switch", "outside"])
+        })));
+        let made = workspace
+            .create_confirmed(&main.id, "pinned", &shown)
+            .unwrap();
+        assert_eq!(workspace.start(&made.id).unwrap().commit, shown.commit);
+        assert_eq!(
+            fs::read_to_string(made.path.join("readme.txt")).unwrap(),
+            "original\n"
+        );
+    }
+
+    #[test]
+    fn preserves_an_external_branch_created_while_checkout_is_starting() {
+        let f = Fixture::new(true);
+        fs::write(f.repo.join("readme.txt"), "later commit\n").unwrap();
+        fixture_git(&f.repo, &["commit", "-qam", "later", "--no-gpg-sign"]);
+        let main = f.register();
+        let workspace = f.workspace();
+        let repo = f.repo.clone();
+        BEFORE_CHECKOUT.set(Some(Box::new(move || {
+            fixture_git(&repo, &["branch", "outside", "main^"])
+        })));
+        let error = workspace.create(&main.id, "outside").err().unwrap();
+        assert_eq!(error.code, Code::WorktreePartlyCreated);
+        let output = git(
+            &f.repo,
+            &["rev-parse", "refs/heads/outside"],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            git(&f.repo, &["rev-parse", "main^"], Duration::from_secs(5)).unwrap()
+        );
+        let path = Path::new(error.value.as_deref().unwrap());
+        let snapshot = workspace.snapshot(true).unwrap();
+        let detached = snapshot
+            .rooms
+            .iter()
+            .find(|room| room.path == path)
+            .unwrap();
+        assert_eq!(detached.branch, None);
+        assert_eq!(
+            workspace.start(&detached.id).unwrap().commit,
+            workspace.start(&main.id).unwrap().commit
+        );
+    }
+
+    #[test]
     fn worktree_creation_checks_base_failure_retry_and_simultaneous_requests() {
         let f = Fixture::new(false);
         let main = f.register();
         let workspace = f.workspace();
-        assert!(workspace.create(&main.id, "--force").is_err());
-        assert!(workspace.create(&main.id, "feature").is_err());
+        let unborn = Start {
+            branch: main.branch.clone(),
+            commit: "1".repeat(40),
+        };
+        assert!(workspace
+            .create_confirmed(&main.id, "--force", &unborn)
+            .is_err());
+        assert_eq!(
+            workspace.start(&main.id).unwrap_err().code,
+            Code::WorktreeNoCommit
+        );
+        assert!(workspace
+            .create_confirmed(&main.id, "feature", &unborn)
+            .is_err());
         assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 1);
         Fixture::commit(&f.repo);
 
@@ -1080,7 +1402,7 @@ pub mod tests {
         assert!(workspace.resolve(&tree.id).is_err());
         assert!(editor::read(root, "readme.txt").is_err());
         let error = editor::Editor::default()
-            .save(root, "readme.txt", &saved.version, "draft")
+            .save(&f.data, root, "readme.txt", &saved.version, "draft")
             .unwrap_err();
         assert_eq!(
             serde_json::to_value(error).unwrap()["code"],

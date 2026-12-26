@@ -101,3 +101,88 @@ export async function editorSaveTarget() {
   assert.deepEqual(await p.saves(), [{ worktreeId: "w1", path: "readme.txt" }]);
   assert.equal(await page.evaluate(() => fake.files.w0), "fixture w0\n");
 }
+
+export async function editorLateWriteRecovery() {
+  const p = await start();
+  const { page } = p;
+  const original = "/checkout/readme.txt";
+  const recovery = "/app/editor-recovery/save-1-0/previous";
+  const before = await page.evaluate(() => fake.snapshots);
+  await page.evaluate(([original, path]) => { fake.recoveries = [{ original, path, changed: true }]; }, [original, recovery]);
+  await page.click("#refresh");
+  await p.ok("snapshot returns the existing recovery", () => page.evaluate((before) => fake.snapshots > before, before));
+  await p.ok("snapshot was applied", () => page.locator("#refresh").getAttribute("aria-busy"), "false");
+  await page.evaluate(() => gate("snapshot"));
+  await p.show(1);
+  await p.edit(1);
+  assert.equal(await page.locator("#editor-recovery-note").isVisible(), true);
+  await page.evaluate(() => {
+    fake.recoveries = [];
+    fake.release.snapshot();
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await p.ok("old recovery cleared", () => page.locator("#editor-recovery").isVisible(), false);
+  await p.append("saved in Mossband");
+  await page.click("#editor-save");
+  await p.ok("save written", async () => (await p.saves()).length, 1);
+  await page.evaluate(([original, path]) => { fake.recoveries = [{ original, path, changed: false }]; }, [original, recovery]);
+  await p.ok("recovery available", () => page.locator("#editor-recovery").isVisible());
+  assert.equal(await page.locator("#editor-recovery-note").isVisible(), false);
+  await page.evaluate(() => { fake.recoveries[0].changed = true; });
+  await p.ok("late write shown", () => page.locator("#editor-recovery-note").isVisible());
+  assert.match(await p.content(), /saved in Mossband/);
+  await page.click("#editor-recovery");
+  assert.equal(await page.locator(".editor-prompt[open] textarea").inputValue(), `별도로 변경된 버전 · ${original}\n${recovery}`);
+  await page.evaluate(() => { fake.recoveries[0].path = null; });
+  await p.ok("missing recovery explained", () =>
+    page.locator(".editor-prompt[open] textarea").inputValue().then((value) => value.includes("보관 한도")));
+  assert.match(await page.locator("#editor-recovery-note").textContent(), /이전 파일의 상태를 확인/);
+}
+
+export async function editorMixedLineEndings() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await page.evaluate(() => { fake.files.w1 = "first\r\nsecond\rthird\n"; });
+  await page.click("#terminal-files");
+  await page.click(".editor-entry.file");
+  await p.ok("line breaks visible", () => page.locator(".cm-line").allTextContents(), ["first", "second", "third", ""]);
+  assert.match(await page.locator("#editor-status").textContent(), /줄 끝/);
+  await p.append("cannot edit");
+  assert(!(await p.content()).includes("cannot edit"));
+  assert.equal(await page.locator("#editor-save").isDisabled(), true);
+  assert.deepEqual(await p.saves(), []);
+}
+
+export async function editorPasteKeepsLineEndings() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await page.evaluate(() => { fake.files.w1 = "existing\r\n"; });
+  await page.click("#terminal-files");
+  await page.click(".editor-entry.file");
+  const content = page.locator(".cm-content");
+  await content.evaluate((node) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "first\nsecond\rthird\r\n");
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await page.click("#editor-save");
+  await p.ok("pasted text written", () => page.evaluate(() => fake.files.w1), "first\r\nsecond\r\nthird\r\nexisting\r\n");
+}
+
+export async function editorLimitedFolderFilter() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await page.evaluate(() => { fake.listing = { entries: [{ name: "readme.txt", directory: false }], limited: true }; });
+  await page.click("#terminal-files");
+  await page.waitForSelector(".editor-entry.file");
+  assert.match(await page.locator(".editor-file-tools").innerText(), /이 폴더의 일부 항목을 표시합니다/);
+  await page.fill("#editor-filter", "missing");
+  assert.match(await page.locator("#editor-list-note").textContent(), /표시한 항목/);
+  assert.equal(await page.locator("#editor-list-limited").isVisible(), true);
+  await page.fill("#editor-filter", "readme");
+  assert.equal(await page.locator(".editor-entry.file").count(), 1);
+  assert.equal(await page.locator("#editor-list-limited").isVisible(), true);
+}

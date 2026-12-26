@@ -110,8 +110,12 @@ async fn editor_save(
     version: String,
     text: String,
 ) -> Result<String, Fault> {
+    let data = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
     editor_operation(app, worktree_id, move |office, root| {
-        office.editor.save(root, &path, &version, &text)
+        office.editor.save(&data, root, &path, &version, &text)
     })
     .await
 }
@@ -146,7 +150,11 @@ impl Office {
         let mut terminals = self.terminal()?;
         match self.blocked(&mut terminals, project_id) {
             Some(reason) => Err(reason),
-            None => workspace.unregister(project_id, broken_only),
+            None => {
+                workspace.unregister(project_id, broken_only)?;
+                terminals.forget_project(project_id);
+                Ok(())
+            }
         }
     }
 }
@@ -157,9 +165,20 @@ async fn office_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace
     blocking(move || {
         let mut snapshot = workspace(&app)?.snapshot(fresh)?;
         let office = app.state::<Office>();
+        match app
+            .path()
+            .app_data_dir()
+            .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))
+            .and_then(|data| office.editor.recoveries(&data))
+        {
+            Ok(recoveries) => snapshot.recoveries = recoveries,
+            Err(error) => {
+                snapshot.recovery_fault = Some(Fault::because(Code::RecoveryUnavailable, error))
+            }
+        }
         let mut terminals = office.terminal()?;
         for room in &mut snapshot.rooms {
-            room.state = terminals.status(&room.id);
+            terminals.check_room(room);
         }
         for project in &mut snapshot.projects {
             project.blocked = office.blocked(&mut terminals, &project.id);
@@ -229,12 +248,21 @@ async fn project_unregister(app: tauri::AppHandle, project_id: String) -> Result
 }
 
 #[tauri::command]
+async fn worktree_start(
+    app: tauri::AppHandle,
+    worktree_id: String,
+) -> Result<workspace::Start, Fault> {
+    blocking(move || workspace(&app)?.start(&worktree_id)).await
+}
+
+#[tauri::command]
 async fn worktree_create(
     app: tauri::AppHandle,
     worktree_id: String,
     name: String,
+    expected: workspace::Start,
 ) -> Result<workspace::Room, Fault> {
-    blocking(move || workspace(&app)?.create(&worktree_id, &name)).await
+    blocking(move || workspace(&app)?.create_confirmed(&worktree_id, &name, &expected)).await
 }
 
 #[tauri::command]
@@ -371,17 +399,39 @@ fn has_sessions(app: &tauri::AppHandle) -> bool {
         .map_or(true, |mut terminals| !terminals.ending().is_empty())
 }
 
+impl Office {
+    #[cfg(any(target_os = "macos", test))]
+    fn must_ask(&self, has_window: bool) -> bool {
+        let Ok(mut terminals) = self.terminal() else {
+            return has_window;
+        };
+        if !has_window {
+            terminals.shutdown();
+            return false;
+        }
+        // A start can pass its worktree check while AppKit is asking. Keep the same terminal
+        // lock until approval closes the gate to that start.
+        self.unsaved
+            .lock()
+            .map_or(true, |unsaved| unsaved.is_some())
+            || !terminals.approve_quit(&[])
+    }
+
+    fn finish_exit(&self, event: &RunEvent) {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            if let Ok(mut terminal) = self.terminal() {
+                terminal.shutdown();
+            }
+        }
+    }
+}
+
 /// Whether quitting without closing the window would lose something. Once the window is gone,
 /// its questions have been answered.
 #[cfg(target_os = "macos")]
 fn must_ask(app: &tauri::AppHandle) -> bool {
-    app.get_webview_window("office").is_some()
-        && (app
-            .state::<Office>()
-            .unsaved
-            .lock()
-            .map_or(true, |unsaved| unsaved.is_some())
-            || has_sessions(app))
+    app.state::<Office>()
+        .must_ask(app.get_webview_window("office").is_some())
 }
 
 /// The window asks about unsaved files and live sessions, then closes itself.
@@ -521,6 +571,7 @@ fn main() {
             project_unregister,
             readiness,
             worktree_create,
+            worktree_start,
             editor_list,
             editor_read,
             editor_version,
@@ -544,17 +595,12 @@ fn main() {
     if !is_first(app.handle()) {
         return;
     }
-    app.run(|app, event| match event {
-        RunEvent::ExitRequested { .. } => {
-            if let Ok(mut terminal) = app.state::<Office>().terminal() {
-                terminal.shutdown();
-            }
-        }
+    app.run(|app, event| {
+        app.state::<Office>().finish_exit(&event);
         // macOS sends this instead of starting an app that runs already, and for the Dock icon.
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => {
+        if matches!(event, RunEvent::Reopen { .. }) {
             bring_forward(app);
         }
-        _ => {}
     });
 }

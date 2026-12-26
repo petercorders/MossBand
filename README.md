@@ -101,7 +101,7 @@ When Codex finishes its answer, the resident takes a seat on a log bench by the 
 
 ### A new worktree in one step
 
-Type a branch name and Mossband creates a Git worktree from the current commit of the one you selected. It waits in the **Not started** row until you start Codex there.
+Type a branch name and confirm the starting branch and commit. If the starting point changes, Mossband asks you to confirm it again. The new Git worktree waits in the **Not started** row until you start Codex there.
 
 </td>
 <td width="50%">
@@ -113,7 +113,9 @@ Type a branch name and Mossband creates a Git worktree from the current commit o
 
 ### Small edits without leaving
 
-Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you instead of overwriting it.
+Browse a worktree's files and fix a line yourself. If the file changed on disk in the meantime, Mossband tells you. Recovery history keeps replaced versions privately, including when you save on another volume that supports atomic file exchange. Mossband reports additional changes it captures in recovery history.
+
+Files with mixed line endings open read-only. The file list tells you when a folder search covers only part of the folder.
 
 </td>
 <td width="50%">
@@ -148,9 +150,13 @@ open src-tauri/target/release/bundle/macos/Mossband.app
 Good to know:
 
 - Each worktree runs one Codex session at a time. Mossband itself also runs once: opening it again brings the window you have to the front.
-- Sessions end when you quit Mossband, which asks first. Your files and branches stay.
+- If Git keeps its data separately and Mossband cannot find the primary checkout from a linked worktree, register the primary checkout's top-level folder.
+- Mossband asks before quitting with a running session, including when you quit from the Dock. Once quitting is approved, no new session starts. Your files and branches stay.
 - If Mossband knows your last conversation, you can choose **Resume conversation** or **Start new**. Resuming a long conversation may use more of your Codex plan. Mossband remembers the conversation id for that worktree and resumes the main conversation after a `/side` question.
-- Removing a project from the list leaves its repository untouched.
+- When Codex ends, the terminal shows its last output before offering to start again. If another process keeps the old terminal open, Mossband reads its output for at most half a second after noticing the exit.
+- Screen readers can read the terminal output, including the text around a Codex approval prompt.
+- If a worktree reappears in the list, Mossband reconnects its terminal.
+- Removing a project from the list clears its ended terminal sessions. The repository and resumable Codex conversations stay.
 - Mossband does not edit your Codex configuration files.
 - Mossband follows the language of macOS: Korean, or English for every other language. To choose one yourself, open **Mossband › Language** in the menu bar. Sessions and unsaved edits stay as they are.
 

@@ -61,7 +61,7 @@
   color: inherit;
   background: #fffcf4;
 }
-#editor-list-note { margin: 7px 1px 3px; font-size: 0.6875rem; color: var(--muted); overflow-wrap: anywhere; }
+#editor-list-note, #editor-list-limited { margin: 7px 1px 3px; font-size: 0.6875rem; color: var(--muted); overflow-wrap: anywhere; }
 #editor-list { list-style: none; margin: 0; padding: 3px 8px 9px; overflow: auto; }
 .editor button.editor-entry {
   display: flex;

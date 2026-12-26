@@ -66,7 +66,7 @@ export async function open({ first, sessions, slow, states, seats, names = korea
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
       // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
       offers: {}, asked: [], failsToResume: false,
-      files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
+      files: {}, versions: {}, saves: [], recoveries: [], added: [], bases: {}, createErrors: [], creates: [],
       // What the page told the menu bar.
       menus: [],
       readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
@@ -152,9 +152,13 @@ export async function open({ first, sessions, slow, states, seats, names = korea
           else fake.more = fake.more.filter(({ id }) => id !== args.projectId);
           return null;
         }
-        if (cmd === "editor_list") return { entries: [{ name: "readme.txt", directory: false }], limited: false };
+        if (cmd === "editor_list") return fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
         const version = () => fake.versions[args.worktreeId] ?? "1";
-        if (cmd === "editor_read") return { text: fake.files[args.worktreeId] ?? "hello\n", version: version() };
+        if (cmd === "editor_read") {
+          const text = fake.files[args.worktreeId] ?? "hello\n";
+          const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
+          return { text, version: version(), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
+        }
         if (cmd === "editor_version") return version();
         if (cmd === "editor_save") {
           if (fake.holdSave) await fake.holdSave;
@@ -165,17 +169,26 @@ export async function open({ first, sessions, slow, states, seats, names = korea
           return fake.versions[args.worktreeId] = String(Number(version()) + 1);
         }
         const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
+        const sessionId = (id, i) => fake.sessions[id]?.id ?? i + 1;
         if (cmd === "office_snapshot") { if (fake.lost) throw fake.lost; if (typeof args.fresh !== "boolean") throw "fresh"; fake.fresh.push(args.fresh); await fake.held["snapshot"]; }
         if (cmd === "office_snapshot") {
           fake.snapshots++;
           // `p0` holds the usual worktrees and `more` lists projects without any.
           const listed = [...(fake.projects ? [{ id: "p0", name: project, path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
           return { projects: structuredClone(listed), projectCount: listed.length,
+            recoveries: structuredClone(fake.recoveries),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
-            rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
+            rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one, i) => {
+              const state = fake.sessions[one.id]?.state ?? one.state;
+              return { ...one, state, sessionId: state === "idle" ? null : sessionId(one.id, i) };
+            }) };
+        }
+        if (cmd === "worktree_start") {
+          const index = Number(args.worktreeId.slice(1));
+          return fake.bases[args.worktreeId] ?? { branch: "b" + index, commit: (index + 1).toString(16).slice(-1).repeat(40) };
         }
         if (cmd === "worktree_create") {
-          fake.creates.push({ worktreeId: args.worktreeId, name: args.name });
+          fake.creates.push({ worktreeId: args.worktreeId, name: args.name, expected: args.expected });
           await fake.held["create"];
           if (fake.createErrors.length) throw fake.createErrors.shift();
           const id = "w" + (names.length + fake.added.length);
@@ -186,7 +199,7 @@ export async function open({ first, sessions, slow, states, seats, names = korea
         if (cmd === "terminal_activity") {
           fake.calls++;
           if (fake.fail) throw "lost";
-          const now = Object.fromEntries([...names, ...fake.added].map((_, i) => ["w" + i, { report: fake.reports[i], waiting: fake.waits[i] && { number: fake.waits[i][3], kind: fake.waits[i][0], seconds: Math.floor(fake.waits[i][1] + (performance.now() - fake.waits[i][2]) / 1000) } }]).filter((_, i) => i < names.length || fake.waits[i]));
+          const now = Object.fromEntries([...names, ...fake.added].map((_, i) => ["w" + i, { sessionId: sessionId("w" + i, i), report: fake.reports[i], waiting: fake.waits[i] && { number: fake.waits[i][3], kind: fake.waits[i][0], seconds: Math.floor(fake.waits[i][1] + (performance.now() - fake.waits[i][2]) / 1000) } }]).filter((_, i) => i < names.length || fake.waits[i]));
           if (fake.hold) await fake.hold;
           return now;
         }
@@ -219,8 +232,9 @@ export async function open({ first, sessions, slow, states, seats, names = korea
           if (fake.shuttingDown) throw { code: "quitting" };
           if (fake.startErrors.length) throw fake.startErrors.shift();
           let one = session;
-          // A running session is kept: only the exited one the caller names is replaced.
-          if (!session || (session.id === args.previousId && session.state === "exited")) {
+          // An exited session remains until the window confirms its last output.
+          const drained = !session?.queue?.length && (session?.taken ?? 0) >= (session?.out?.length ?? 0);
+          if (!session || (session.id === args.previousId && session.state === "exited" && drained)) {
             if (args.resume && fake.offers[id] !== "ready") throw { code: "conversationUnsure" };
             one = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
             // It is started before it fails.
@@ -244,9 +258,10 @@ export async function open({ first, sessions, slow, states, seats, names = korea
         }
         if (cmd === "terminal_read") {
           if (fake.readErrors[id]) throw fake.readErrors[id];
-          if (!Number.isSafeInteger(args.from) ) throw "from";
+          if (!Number.isSafeInteger(args.from) || args.from < 0 || args.from > (session?.sent ?? fake.attach?.sent ?? 0)) throw { code: "outputPosition" };
           fake.reads.push({ worktreeId: id, from: args.from, hidden: args.hidden });
-          const one = session ?? {};
+          const one = session ?? { state: fake.attach?.state };
+          one.taken = Math.max(one.taken ?? 0, args.from);
           one.out = [...one.out ?? [], ...new TextEncoder().encode(one.queue?.shift() ?? "")];
           const begin = Math.max(args.from, one.start ?? 0);
           // Where output is missing, output.rs ends whatever sequence the terminal was in.
@@ -255,7 +270,7 @@ export async function open({ first, sessions, slow, states, seats, names = korea
           const next = Math.min(one.out.length, begin + (fake.packet ?? Infinity));
           const data = [...cut ? [0x18, 0x1b, 0x5b, 0x6d] : [], ...one.out.slice(begin, next)];
           const packet = new Uint8Array(9 + data.length);
-          packet[0] = (one.state === "exited" && !data.length ? 1 | (one.failed ? 8 : 0) : 0) | (begin > Math.max(args.from, one.sent ?? 0) ? 2 : 0) | (cut ? 4 : 0);
+          packet[0] = (one.state === "exited" && !one.queue?.length && !data.length ? 1 | (one.failed ? 8 : 0) : 0) | (begin > Math.max(args.from, one.sent ?? 0) ? 2 : 0) | (cut ? 4 : 0);
           new DataView(packet.buffer).setBigUint64(1, BigInt(next), true);
           packet.set(data, 9);
           one.sent = Math.max(one.sent ?? 0, next);

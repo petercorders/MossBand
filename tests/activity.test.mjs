@@ -37,8 +37,9 @@ test("anything unconfirmed or unknown is never quoted or shown as work", () => {
 });
 
 // A report alone, or a report with a wait.
+const rooms = (...ids) => ids.map((id) => ({ id, sessionId: 1 }));
 const conditions = (reports) => Object.fromEntries(Object.entries(reports).map(([id, value]) =>
-  [id, value && typeof value === "object" ? value : { report: value, waiting: null }]));
+  [id, { sessionId: 1, ...(value && typeof value === "object" ? value : { report: value, waiting: null }) }]));
 const asks = (kind, seconds, report = "command", number = 1) => ({ report, waiting: { number, kind, seconds } });
 
 function backend({ interval = 5 } = {}) {
@@ -60,13 +61,13 @@ function backend({ interval = 5 } = {}) {
 
 test("only a normally finished answer or an ended process is a reason to rest", async () => {
   const { watch, answer } = backend();
-  watch.watch(["a"]);
+  watch.watch(rooms("a"));
   assert.equal(watch.answered("a"), false);
   for (const report of [...names, "none", null, "Done", "stop"]) {
     await answer({ a: report });
     assert.equal(watch.answered("a"), report === "done", `${report}`);
   }
-  watch.watch([]);
+  watch.watch(rooms());
   const rests = (state) => [false, true].map((answered) => isResting(state, answered));
   assert.deepEqual(rests("running"), [false, true]);
   assert.deepEqual(rests("exited"), [true, true]);
@@ -76,21 +77,21 @@ test("only a normally finished answer or an ended process is a reason to rest", 
 
 test("sessions are told apart, and a missing one has no information", async () => {
   const { watch, answer, state } = backend();
-  watch.watch(["a", "b", "c"]);
+  watch.watch(rooms("a", "b", "c"));
   await answer({ a: "done", b: "test", other: "done" });
   assert.deepEqual(["a", "b", "c", "other"].map((id) => watch.answered(id)), [true, false, false, false]);
   assert.deepEqual(["a", "b", "c", "other"].map((id) => watch.activity(id)), ["done", "test", null, "checking"]);
   await answer({ a: "request", b: "done" });
   assert.deepEqual(["a", "b", "c"].map((id) => watch.answered(id)), [false, true, false]);
   assert.equal(state.changes, 2);
-  watch.watch([]);
+  watch.watch(rooms());
 });
 
 test("a late answer about an ended session never reaches the next session of that worktree", async () => {
   const { calls, watch, answer, state } = backend();
-  watch.watch(["a"]);
-  watch.watch([]);
-  watch.watch(["a"]);
+  watch.watch(rooms("a"));
+  watch.watch(rooms());
+  watch.watch(rooms("a"));
   assert.equal(calls.length, 1);
   await answer({ a: "done" });
   assert.equal(watch.activity("a"), "checking");
@@ -99,12 +100,57 @@ test("a late answer about an ended session never reaches the next session of tha
   await answer({ a: "none" });
   assert.equal(watch.activity("a"), "none");
   assert.equal(state.most, 1);
-  watch.watch([]);
+  watch.watch(rooms());
+});
+
+test("a running replacement has none of the previous PTY's activity", async () => {
+  const { watch, answer } = backend();
+  watch.watch(rooms("a"));
+  const previous = asks("permission", 17, "done");
+  await answer({ a: previous });
+  assert.equal(watch.answered("a"), true);
+  assert.equal(watch.waiting("a").kind, "permission");
+
+  void watch.refresh();
+  watch.watch([{ id: "a", sessionId: 2 }]);
+  try {
+    assert.equal(watch.activity("a"), "checking");
+    assert.equal(watch.answered("a"), false);
+    assert.equal(watch.waiting("a"), undefined);
+    // One reply was in flight already; the next command can also see a different session.
+    await answer({ a: previous });
+    await answer({ a: previous });
+    assert.equal(watch.activity("a"), "checking");
+    assert.equal(watch.answered("a"), false);
+    assert.equal(watch.waiting("a"), undefined);
+
+    await answer({ a: { sessionId: 2, ...asks("question", 0, "command", 2) } });
+    assert.equal(watch.activity("a"), "command");
+    assert.equal(watch.waiting("a").kind, "question");
+  } finally {
+    watch.watch([]);
+  }
+});
+
+test("a replacement's answer can reach the page before its snapshot", async () => {
+  const { watch, answer } = backend();
+  watch.watch(rooms("a"));
+  try {
+    await answer({ a: asks("permission", 17, "done") });
+    assert.equal(watch.answered("a"), true);
+    assert.equal(watch.waiting("a").kind, "permission");
+    await answer({ a: { sessionId: 2, ...asks("question", 0, "command", 2) } });
+    assert.equal(watch.activity("a"), "checking");
+    assert.equal(watch.answered("a"), false);
+    assert.equal(watch.waiting("a"), undefined);
+  } finally {
+    watch.watch([]);
+  }
 });
 
 test("a failed read shows no activity but neither starts nor ends a rest", async () => {
   const { watch, answer } = backend();
-  watch.watch(["a"]);
+  watch.watch(rooms("a"));
   await answer(new Error("lost"));
   assert.equal(watch.activity("a"), "failed");
   assert.equal(watch.answered("a"), false);
@@ -114,12 +160,12 @@ test("a failed read shows no activity but neither starts nor ends a rest", async
   assert.equal(watch.answered("a"), true);
   await answer({ a: "request" });
   assert.equal(watch.answered("a"), false);
-  watch.watch([]);
+  watch.watch(rooms());
 });
 
 test("nothing is asked while hidden, and coming back asks at once, also during a slow answer", async () => {
   const { calls, state, watch, answer } = backend({ interval: 30 });
-  watch.watch(["a"]);
+  watch.watch(rooms("a"));
   await answer({ a: "done" });
   state.paused = true;
   await sleep(100);
@@ -138,7 +184,7 @@ test("nothing is asked while hidden, and coming back asks at once, also during a
   assert.equal(watch.answered("a"), false);
   assert.equal(answered, true);
   assert.equal(state.most, 1);
-  watch.watch([]);
+  watch.watch(rooms());
   // With nobody to ask about there is nothing to wait for.
   assert.equal(await Promise.race([watch.refresh().then(() => "done"), new Promise((ok) => setImmediate(ok, "waits"))]), "done");
   const closed = calls.length;
@@ -148,7 +194,7 @@ test("nothing is asked while hidden, and coming back asks at once, also during a
 
 test("only a confirmed approval or question is a wait, and it ends with the next answer", async () => {
   const { watch, answer, state } = backend();
-  watch.watch(["a", "b"]);
+  watch.watch(rooms("a", "b"));
   assert.equal(watch.waiting("a"), undefined);
   await answer({ a: asks("permission", 5), b: "command" });
   assert.deepEqual(watch.waiting("a"), { number: 1, kind: "permission", seconds: 5 });
@@ -170,13 +216,13 @@ test("only a confirmed approval or question is a wait, and it ends with the next
     await answer({ a: wait, b: asks("question", 1) });
     assert.equal(watch.waiting("a"), undefined, JSON.stringify(wait));
   }
-  watch.watch([]);
+  watch.watch(rooms());
   assert.equal(watch.waiting("b"), undefined);
 });
 
 test("a failed or late answer never keeps or starts a wait", async () => {
   const { watch, answer } = backend();
-  watch.watch(["a"]);
+  watch.watch(rooms("a"));
   await answer({ a: asks("permission", 5) });
   await answer(new Error("lost"));
   assert.equal(watch.waiting("a"), undefined);
@@ -184,13 +230,13 @@ test("a failed or late answer never keeps or starts a wait", async () => {
   assert.equal(watch.waiting("a").seconds, 7);
   // The session is replaced while a question about it is on its way.
   await sleep(10);
-  watch.watch([]);
-  watch.watch(["a"]);
+  watch.watch(rooms());
+  watch.watch(rooms("a"));
   await answer({ a: asks("permission", 9) });
   assert.equal(watch.waiting("a"), undefined);
   await answer({ a: "none" });
   assert.equal(watch.waiting("a"), undefined);
-  watch.watch([]);
+  watch.watch(rooms());
 });
 
 test("whoever needs the user does not rest until that is over", () => {
@@ -233,7 +279,7 @@ test("a change is told once, and going on with the work is no news", () => {
 
 test("news of a wait that is over is dropped, and the same wait may come back", async () => {
   const { watch, answer } = backend();
-  watch.watch(["a"]);
+  watch.watch(rooms("a"));
   await answer({ a: asks("permission", 5, "command", 4) });
   await answer({ a: asks("question", 0, "command", 7) });
   await answer({ a: asks("permission", 9, "command", 4) });
@@ -242,7 +288,7 @@ test("news of a wait that is over is dropped, and the same wait may come back", 
   await answer({ a: "command" });
   await answer({ a: asks("question", 20, "command", 7) });
   assert.equal(watch.waiting("a").number, 7);
-  watch.watch([]);
+  watch.watch(rooms());
 });
 
 test("a hand goes down for ten minutes of its own wait, comes back once, and then stays down", () => {
@@ -281,7 +327,7 @@ test("one wait is told once and comes back once, through a hundred lost reads, s
   const { watch, answer, state } = backend({ interval: 1 });
   const lowered = new Lowered();
   let told = 0, last = 0, raised = 0, up = false;
-  watch.watch(["a"]);
+  watch.watch(rooms("a"));
   for (let round = 0; round < 100; round++) {
     const lost = [() => new Error("lost"), () => ({ a: "command" }), undefined][round % 3];
     if (lost) await answer(lost());
@@ -297,5 +343,5 @@ test("one wait is told once and comes back once, through a hundred lost reads, s
   }
   assert.equal(told, 1);
   assert.equal(raised, 2);
-  watch.watch([]);
+  watch.watch(rooms());
 });
