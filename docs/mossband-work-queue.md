@@ -11,7 +11,7 @@ S1-05·06·07은 팀 없이 Claude 한 명이 했다. S1-01의 뒷부분과 S1-0
 | S1-04 (M-05) | 완료 | runtime · Sonnet 5.6 | [조사 문서](mossband-codex-hook-options.md) | 없음 | E-15 | 1 | 소유자가 hook 유지 여부를 결정(아래 질문) | `e5e49b2` |
 | M-03 수정 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet 5.6 | `quit.ts`, `terminal.rs`, `main.rs`, `main.ts`, `build.rs`, `capabilities/office.json`, `tests/e2e`, `quit_mutants.py` | 없음 | 해당 줄 없음 | 1 | 없음 | 이 줄을 담은 커밋 |
 | M-03 마무리 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet | `quit.ts`, `editor.ts`, `tests/e2e`, `scripts/qa` | 없음 | 해당 줄 없음 | 1 | 없음 | 이 줄을 담은 커밋 |
-| S1-11 (M-20) | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet 5.6 | `main.ts`, `attention.ts`, `style.css`, `README.md`, `tests/e2e/layout.mjs` | S1-01 | E-10. E-05는 아래 참고 | 2 (첫 방식은 검증 불합격) | 없음 | 이 줄을 담은 커밋 |
+| S1-11 (M-20) | 완료(통합), 사람 시험 미확인 | 초기 구현 · Sonnet 5.6 팀, 이름표·통합과 독립 검토 · Codex | `main.ts`, `attention.ts`, `style.css`, `README.md`, `tests/e2e/layout.mjs` | S1-01 | E-05, E-10. [이름표 측정](mossband-narrow-labels.md), 아래 통합 근거 | 초기 2회, 이름표·정보 화면 통합 확인 | E-05의 5초 정답률과 VoiceOver | `f42635c`, 병합 `55440ef` |
 | S1-03 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet | `perf.ts`, `office.ts`, `main.ts`, `scripts/qa/perf_forest.mjs` | 없음 | E-11~E-13: [측정 기록](mossband-performance-baseline.md). 프레임·호출 수·가림 전환을 R2에서 기록, 목표 판정 없음 | 1 | 없음. 12개 부하 5분의 네이티브 값은 S1-02에서 쟀다 | `a3f83e8` |
 | S1-02 | 완료 | quality · Sonnet, 검토 팀장 · Sonnet 5.6 | `scripts/qa/perf_build.sh`, `perf_native.py`, `perf-codex` | S1-03 | E-11~E-13: [측정 기록](mossband-performance-baseline.md). 실제 앱 L0·L4·L12 120초 3회와 L12 300초. 다른 앱(Unity)의 부하가 섞였고 목표 판정 없음 | 1 | 조용한 기기에서 다시 잴지는 소유자 결정 | 이 줄을 담은 커밋 |
 | S1-09 | 완료 | 팀장 · Sonnet 5.6, 검증 quality · Sonnet | `style.css` | 없음 | E-07: 아래 명세. 1280·720의 11개 상태에서 11px 미만 글자 0 | 1 | S1-10 | 이 줄을 담은 커밋 |
@@ -33,7 +33,19 @@ S1-05·06·07은 팀 없이 Claude 한 명이 했다. S1-01의 뒷부분과 S1-0
 | M-21 | 완료(로컬), 사람 시험 미확인 | Codex | `search.ts`, `main.ts`, `style.css`, `text.ts`, `tests/e2e/search.mjs` | M-08 | 아래 "완료 근거: M-21" | 1 | 사람이 주민을 찾는 시간, VoiceOver 확인 | `b823d4b` |
 | M-22 | 완료(모의 화면 설정), 실제 macOS 전환 미확인 | Codex | `display.ts`, `display.css`, `display.rs`, `terminal.ts`, `tests/e2e/display.mjs` | M-08 | 아래 "완료 근거: M-22" | 1 | 실제 macOS 설정 전환, VoiceOver 확인 | `db77d5f` |
 | 숲 생활 | 완료 | Codex | `commons.ts`, `forest.ts`, `motion.ts`, `office.ts`, `resident.ts`, `seats.ts`, `tests/commons.test.mjs`, `tests/seats.test.mjs`, `tests/e2e/walking.mjs` | 검색·고대비 | 아래 "완료 근거: 숲 생활" | 1 | 실제 앱의 낚시 동작과 쉼 연출 눈으로 확인 | `63a0923`까지 병합 |
+| M-14 | 완료(로컬), 법적 검토 필요 | 구현·독립 검토 · Codex | `diagnostics.rs`, `information.ts`, `scripts/notices.mjs`, `scripts/notice-sources`, `tests/e2e/information.mjs` | D5, D10 | 아래 통합 근거 | 첫 구현과 통합 후 재확인 | 개인정보·오픈소스 고지 초안과 미확인 전문 검토 | `b3b6474`, `e385172`까지 |
+| M-17 | 완료(통합) | 구현·독립 검토 · Codex | `editor/draft.rs`, `editor.rs`, `editor.ts`, `tests/e2e/editor.mjs`, `scripts/qa/draft_native.py` | M-13 | 아래 통합 근거 | 브랜치 시험과 통합 후 실제 앱 재확인 | 외장 볼륨의 Finder 휴지통 확인 | `e1d6ef4`, 병합 `afe92ec` |
 | 그 밖의 스프린트 1 | 준비 | | | D13 | | 0 | 인계서 5절 | |
+
+## 완료 근거 — M-14·M-17·M-20 통합
+
+- M-14 진단은 화면에 보여 준 UTF-8 바이트를 사용자가 선택한 파일에만 쓴다. 한국어와 영어의 실제 macOS 앱에서 저장과 취소를 확인했다. 초안의 실제 저장 경로와 본문, 가짜 Codex의 터미널 출력, 작업공간과 브랜치 이름 등 비공개 표식 10개를 심어 오류 직후 내보낸 파일에서 0건을 확인했다. 초안 관련 오류는 정해진 코드로만 집계한다.
+- M-14는 `e385172`의 새 복제본과 빈 `CARGO_HOME`에서 README의 `npm ci`와 `npm run tauri build -- --bundles app --no-sign`만으로 9.49 MiB 앱을 만들었다. 준비된 캐시에서는 각각 8회 `npm run dev`를 실행하고 첫 HTTP 응답까지 쟀다. 중앙값은 `b3b6474`의 620.4ms에서 `6c13011`의 256.8ms로 줄었다. 고지 입력과 생성물이 모두 일치할 때 Cargo 호출을 생략한다.
+- M-14 고지는 고정 커밋의 원문 SHA-256과 출처 주소를 [고지 출처 목록](../scripts/notice-sources/index.json)에 둔다. 기존 미확인 Cargo 패키지 19개를 조사해 `alloc-stdlib` 0.3.0의 BSD-3-Clause 전문을 보완했다. Cargo 패키지 18개는 전문 일부 또는 전부가 미확인이다. 아이콘 두 파일은 초기 커밋 `751ee2f`에 함께 들어왔으며 이력에서 원본, 제작 방법, 창작자, 라이선스는 확인하지 못했다. 개인정보·오픈소스 고지는 사람 검토용 초안이다.
+- M-17의 정보 화면에는 `editor-drafts`의 보관 내용과 위치를 적었다. 통합된 실제 macOS 앱에서 입력 중 13회, 저장 중 13회, 초안 기록 중 12회, 문서 전환 중 12회 강제 종료했다. 마지막 입력 2초를 제외한 보호 대상 편집 112건에서 손실이 0건이었다. 892,400바이트 문서의 입력 시간을 초안 기록을 켜고 끈 상태로 각각 60회 쟀으며 p95는 두 조건 모두 1.0ms였다. 외장 볼륨의 Finder 휴지통은 통합 후 다시 확인하지 않았다.
+- M-20 브랜치에서는 브라우저 640개 장면과 720×560·1280×840 실제 앱 8개 장면에서 이름표와 버튼을 측정했다. 통합 후에는 720×560, 840×600, 1280×840, 1728×1117의 한국어·영어 125% 화면에서 정보·진단·고지의 버튼 겹침 0건, 최소 24px, 주요 버튼 28px 이상을 다시 확인했다. 실제 앱의 720×560 정보 버튼도 확인했다. 사람을 대상으로 하는 E-05 정답률과 VoiceOver는 미확인이다. [이름표 측정](mossband-narrow-labels.md)
+- 구현에 참여하지 않은 Codex 검토자가 `55440ef`의 두 병합, 초안 오류 코드와 정보 화면 연결, 고지 전문의 출처를 확인했다. 검토에서 발견한 Cargo 잠금 오류의 안내와 캐시 재사용도 다시 확인했다. `c4aced5`와 `e385172`는 폴더명에 오류 문구가 들어가도 Cargo의 잠금 오류를 연결 오류나 누락된 패키지로 바꾸지 않도록 좁혔다. 실제 강제 오프라인과 모의 연결 단절·잠금 오류를 재확인했다.
+- `e385172`에서 Node 79개, Rust 108개(그중 hook 통합 시험 1개), 브라우저 시나리오 153개가 통과했다. 타입 검사와 프런트엔드 빌드, 고지 재생성 대조, Rust 서식 검사, Clippy도 통과했다. Clippy에는 기존 경고 3건이 있다. 복사본에서 고지 생성물 변조, 다운로드 생략, 잠금 오류 가림, 출처 원문 변조, 초안 오류 코드 누락 등 변이 5개를 검출했다.
 
 ## 설계: M-04 PTY 읽기와 대기 감지를 화면에서 분리
 
