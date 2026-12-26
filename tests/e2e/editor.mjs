@@ -153,3 +153,19 @@ export async function editorPasteKeepsLineEndings() {
   await page.click("#editor-save");
   await p.ok("pasted text written", () => page.evaluate(() => fake.files.w1), "first\r\nsecond\r\nthird\r\nexisting\r\n");
 }
+
+export async function editorLimitedFolderFilter() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await page.evaluate(() => { fake.listing = { entries: [{ name: "readme.txt", directory: false }], limited: true }; });
+  await page.click("#terminal-files");
+  await page.waitForSelector(".editor-entry.file");
+  assert.match(await page.locator(".editor-file-tools").innerText(), /이 폴더의 일부 항목을 표시합니다/);
+  await page.fill("#editor-filter", "missing");
+  assert.match(await page.locator("#editor-list-note").textContent(), /표시한 항목/);
+  assert.equal(await page.locator("#editor-list-limited").isVisible(), true);
+  await page.fill("#editor-filter", "readme");
+  assert.equal(await page.locator(".editor-entry.file").count(), 1);
+  assert.equal(await page.locator("#editor-list-limited").isVisible(), true);
+}

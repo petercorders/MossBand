@@ -42,6 +42,7 @@ const editorMarkup = `
         </div>
         <input id="editor-filter" type="search" data-t-label="editorFilterName" data-t-placeholder="editorFilter" autofocus>
         <p id="editor-list-note" role="status"></p>
+        <p id="editor-list-limited" role="status" hidden></p>
       </div>
       <ul id="editor-list" data-t-label="editorEntries"></ul>
     </nav>
@@ -299,9 +300,13 @@ export class WorktreeEditor {
     this.refresh.disabled = this.listingNow;
     const filter = this.filter.value.toLocaleLowerCase();
     const entries = this.listing?.entries.filter(({ name }) => name.toLocaleLowerCase().includes(filter)) ?? [];
+    const limited = this.listing?.limited ?? false;
+    const limit = this.get("editor-list-limited");
+    if (limit.textContent !== t.editorLimited) limit.textContent = t.editorLimited;
+    limit.hidden = !limited;
+    const noEntries = filter ? (limited ? t.editorLimitedNoMatch : t.editorNoMatch) : limited ? "" : t.editorNoFiles;
     this.get("editor-list-note").textContent = this.listingNow ? t.editorListing
-      : this.listError?.() ?? (!entries.length ? (filter ? t.editorNoMatch : t.editorNoFiles)
-        : this.listing?.limited ? t.editorLimited : "");
+      : this.listError?.() ?? (entries.length ? "" : noEntries);
     this.list.replaceChildren(...entries.map(({ name, directory }) => {
       const path = this.folder ? `${this.folder}/${name}` : name;
       const item = document.createElement("li");

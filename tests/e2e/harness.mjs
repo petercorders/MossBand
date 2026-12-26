@@ -149,7 +149,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           else fake.more = fake.more.filter(({ id }) => id !== args.projectId);
           return null;
         }
-        if (cmd === "editor_list") return { entries: [{ name: "readme.txt", directory: false }], limited: false };
+        if (cmd === "editor_list") return fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
         const version = () => fake.versions[args.worktreeId] ?? "1";
         if (cmd === "editor_read") {
           const text = fake.files[args.worktreeId] ?? "hello\n";
