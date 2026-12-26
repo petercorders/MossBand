@@ -81,6 +81,7 @@ function npmPackages() {
 
 const manifest = ["--locked", "--manifest-path", "src-tauri/Cargo.toml"];
 const cargoOptions = { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 };
+const offlineCacheMiss = /^[\t ]*(?:error: )?(?:no matching package named |attempting to make an HTTP request, but --offline was specified|can't checkout[^\r\n]+offline mode)/m;
 const offlineCargoNote = /^note: offline mode \(via `--offline`\) can sometimes cause surprising resolution failures\r?$/m;
 const cargoNetworkCause = /^[\t ]*(?:error: |\[\d+\] )?(?:network failure|could not (?:resolve host(?:name)?|connect)|failed to connect|connection (?:reset|refused|timed out)|timeout was reached)\b/im;
 
@@ -90,7 +91,7 @@ export function cargoMetadata(target) {
   ];
   let result = spawnSync("cargo", args, cargoOptions);
   if (result.status !== 0 &&
-      /no matching package named|attempting to make an HTTP request, but --offline was specified|can't checkout.+offline mode/s.test(result.stderr ?? "")) {
+      offlineCacheMiss.test(result.stderr ?? "")) {
     const download = spawnSync("cargo", [
       "fetch", ...manifest, ...targets.flatMap((platform) => ["--target", platform]),
     ], cargoOptions);

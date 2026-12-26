@@ -26,7 +26,9 @@ fs.appendFileSync(log, JSON.stringify(commands) + "\\n");
 if (commands[0] === "metadata") {
   if (scenario === "warm" || count === 2) console.log("{}");
   else {
-    console.error("error: no matching package named fixture found");
+    console.error(scenario === "invalidMetadata"
+      ? "error: the lock file /fixtures/no matching package named/Cargo.lock needs to be updated but --locked was passed"
+      : "error: no matching package named fixture found");
     process.exitCode = 101;
   }
 } else if (scenario !== "cold") {
@@ -78,6 +80,11 @@ test("a lock file error keeps Cargo's reason", (t) => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /the lock file \/fixtures\/offline mode\/Cargo\.lock needs to be updated but --locked was passed/);
   assert.doesNotMatch(result.stderr, /check your network connection/);
+
+  const { result: metadataFailure, calls } = cargo(t, "invalidMetadata");
+  assert.equal(metadataFailure.status, 1);
+  assert.match(metadataFailure.stderr, /the lock file \/fixtures\/no matching package named\/Cargo\.lock needs to be updated but --locked was passed/);
+  assert.deepEqual(calls.map(([command]) => command), ["metadata"]);
 });
 
 test("changes to the dependency locks or packaged assets require regenerating the notices", () => {
