@@ -4,6 +4,7 @@ import { open } from "./harness.mjs";
 const localTime = (hour) => new Date(Date.UTC(2026, 11, 26, hour));
 const names = Array.from({ length: 24 }, (_, i) => `Grove ${i + 1}`);
 const nameplate = ".worksite[data-desk=w0] .desk-label";
+const residentNameplate = ".resident[data-desk=w0] .desk-label";
 
 async function forestAt(hour, width = 1280, height = 840) {
   const p = await open({ forestTime: localTime(hour), timezoneId: "UTC", reducedMotion: "reduce", names,
@@ -13,7 +14,7 @@ async function forestAt(hour, width = 1280, height = 840) {
   return p;
 }
 
-async function contrast(page) {
+async function contrast(page, target = nameplate) {
   return page.evaluate((selector) => {
     const label = document.querySelector(selector);
     const luminance = (color) => color.match(/\d+/g).slice(0, 3).reduce((sum, channel, i) => {
@@ -25,7 +26,7 @@ async function contrast(page) {
       const front = luminance(ink);
       return (Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05);
     });
-  }, nameplate);
+  }, target);
 }
 
 export async function daylightReadability() {
@@ -35,6 +36,7 @@ export async function daylightReadability() {
       const { page, shot } = await forestAt(hour, width, height);
       assert.equal(await page.locator(".resident[data-desk=w0]").getAttribute("data-waiting"), "Needs approval");
       for (const ratio of await contrast(page)) assert(ratio >= 4.5, `${width} ${period} contrast ${ratio}`);
+      for (const ratio of await contrast(page, residentNameplate)) assert(ratio >= 4.5, `${width} ${period} resident contrast ${ratio}`);
       pictures.push(await page.locator("#floor").screenshot());
       await shot(`forest-day-${period}-${width}`);
       if (period !== "night") continue;
@@ -42,6 +44,9 @@ export async function daylightReadability() {
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-contrast", value: "more" }] });
       assert(await page.evaluate(() => matchMedia("(prefers-contrast: more)").matches));
       for (const ratio of await contrast(page)) assert(ratio >= 4.5, `${width} high contrast ${ratio}`);
+      for (const ratio of await contrast(page, residentNameplate)) {
+        assert(ratio >= 4.5, `${width} high contrast resident ${ratio}`);
+      }
     }
     assert.equal(new Set(pictures.map((picture) => picture.toString("base64"))).size, 4);
   }
