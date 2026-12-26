@@ -10,6 +10,7 @@ pub enum Code {
     NoAnswer,
     System,
     Storage,
+    ProjectsUnreadable,
     // Projects and worktrees.
     WorktreeChanged,
     WorktreeMissing,
@@ -49,6 +50,8 @@ pub enum Code {
     Quitting,
     CodexMissing,
     ConversationUnsure,
+    ConversationNotSaved,
+    ConversationStartUnsafe,
     ConversationInUse,
     InputTooLarge,
     OutputPosition,

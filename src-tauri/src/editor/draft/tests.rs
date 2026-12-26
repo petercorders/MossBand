@@ -6,6 +6,61 @@ use std::{
 };
 
 #[test]
+fn a_failed_discard_after_destroy_is_listed_on_the_next_launch() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "draft to discard").unwrap();
+    lab.drafts
+        .schedule_close(&lab.data, stamp(&opened, 2))
+        .unwrap();
+    let folder = lab.data.join(FOLDER);
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o500)).unwrap();
+    lab.drafts.window_closed(&lab.data);
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o700)).unwrap();
+    let reopened = Drafts::default();
+    let offers = reopened.list(&lab.data, true).unwrap();
+    assert!(offers.discard_incomplete);
+    assert_eq!(offers.entries.len(), 1);
+}
+
+#[test]
+fn a_saved_draft_with_failed_cleanup_is_visible_and_can_be_removed() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "now saved").unwrap();
+    let folder = lab.data.join(FOLDER);
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o500)).unwrap();
+    let result = lab
+        .drafts
+        .saved(&lab.data, stamp(&opened, 2), &opened.disk.version, "saved");
+    disk::set_permissions(&folder, disk::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    assert!(lab.drafts.waiting(&lab.data));
+    let offer = lab.drafts.list(&lab.data, true).unwrap().entries.remove(0);
+    lab.drafts
+        .discard(&lab.data, &offer.id, &offer.revision)
+        .unwrap();
+    assert!(!lab.drafts.waiting(&lab.data));
+}
+
+#[test]
+fn an_old_discard_stamp_cannot_be_scheduled_for_close() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 2, "newest draft").unwrap();
+    let workspace = Workspace::new(lab.data.clone(), Default::default());
+    let answer = lab.drafts.dispatch(
+        &workspace,
+        Action::DiscardOnClose {
+            stamp: stamp(&opened, 1),
+        },
+    );
+    assert!(matches!(answer, Err(error) if error.code == Code::DraftChanged));
+    lab.drafts.window_closed(&lab.data);
+    assert_eq!(lab.record(&lab.offer()).text, "newest draft");
+}
+
+#[test]
 fn stale_writes_cannot_replace_a_newer_checkpoint_or_a_completed_save() {
     let lab = Lab::new();
     let opened = lab.open();
@@ -394,7 +449,7 @@ fn a_failed_switch_does_not_discard_the_current_buffer() {
         .any(|offer| lab.record(&offer).text == "do not lose this"));
 
     lab.drafts.state().unwrap().closing = Some(stamp(&b, 4));
-    lab.drafts.cancel_close();
+    lab.drafts.cancel_close(&lab.data).unwrap();
     assert_eq!(lab.drafts.list(&lab.data, false).unwrap().entries.len(), 2);
     lab.drafts.state().unwrap().closing = Some(stamp(&b, 5));
     lab.drafts.window_closed(&lab.data);

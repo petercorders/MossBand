@@ -28,6 +28,7 @@ pub enum Action {
     ProjectRegister,
     WorktreeCreate,
     TerminalStart,
+    ConversationOffer,
     EditorSave,
     EditorDraft,
 }
@@ -368,6 +369,11 @@ mod tests {
                 Err::<(), Fault>(draft.clone())
             }));
         assert_eq!(draft_result.unwrap_err(), draft);
+        state.record(
+            Action::ConversationOffer,
+            Instant::now(),
+            Some(Code::ConversationNotSaved),
+        );
         let preview = state.preview(versions(codex), error).unwrap();
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("진단 & 🌱 report.json");
@@ -416,6 +422,12 @@ mod tests {
         let worktree = &report["operations"]["worktreeCreate"];
         assert_eq!(keys(worktree), ["count", "errors", "latestMs", "longestMs"]);
         assert_eq!(worktree["count"], 2);
+        let conversation = &report["operations"]["conversationOffer"];
+        assert_eq!(
+            keys(conversation),
+            ["count", "errors", "latestMs", "longestMs"]
+        );
+        assert_eq!(conversation["errors"]["conversationNotSaved"], 1);
         assert!(worktree["longestMs"].as_u64().unwrap() >= 17);
         assert_eq!(worktree["errors"], serde_json::json!({"gitFailed": 1}));
         let draft = &report["operations"]["editorDraft"];

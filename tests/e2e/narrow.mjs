@@ -2,6 +2,32 @@ import assert from "node:assert/strict";
 import { fishingFixture, forestGeometry } from "./geometry.mjs";
 import { open } from "./harness.mjs";
 
+export async function narrowForestFocusSkipsSuppressedSign() {
+  const p = await open({ names: ["First worktree", "Second worktree"], reducedMotion: "reduce",
+    viewport: { width: 720, height: 560 } });
+  const { page } = p;
+  await page.locator(".worksite[data-desk=w0]").click();
+  await page.click("#robot-open");
+  const target = await page.evaluate(() => {
+    const sign = document.querySelector(".worksite[data-desk=w0]");
+    sign.dataset.signHidden = "";
+    const toggle = sign.toggleAttribute;
+    sign.toggleAttribute = function (name, force) {
+      return toggle.call(this, name, name === "data-sign-hidden" ? true : force);
+    };
+    document.querySelector("#terminal-close").focus();
+    assertNotVisible(sign);
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "Digit1", metaKey: true, cancelable: true }));
+    sign.toggleAttribute = toggle;
+    return document.activeElement.id;
+
+    function assertNotVisible(node) {
+      if (getComputedStyle(node).visibility !== "hidden") throw new Error("Sign is still visible");
+    }
+  });
+  assert.equal(target, "map");
+}
+
 function clearGeometry(result) {
   assert.deepEqual(result.pairs, []);
   assert.equal(result.bubble + result.attention + result.preview + result.edges, 0, JSON.stringify(result));

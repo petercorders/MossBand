@@ -21,7 +21,7 @@ interface Opened {
 }
 
 // What conversation.rs knows of an earlier conversation in a worktree.
-type Offer = "none" | "ready" | "unsure";
+type Offer = "none" | "ready" | "unsure" | "unwritten";
 
 interface Session extends Opened {
   roomId: string;
@@ -205,7 +205,7 @@ export class WorktreeTerminal {
     }
   }
 
-  verify(rooms: Room[], projects: ReadonlySet<string>) {
+  verify(rooms: Room[], projects: ReadonlySet<string>, retainedMissing?: ReadonlySet<number>) {
     for (const id of this.projects) {
       if (!projects.has(id)) this.forgetProject(id);
     }
@@ -216,7 +216,9 @@ export class WorktreeTerminal {
       if (this.worktrees.get(room.id) !== room) this.retry.delete(room);
     }
     for (const session of this.sessions.values()) {
-      if (previous.has(session.roomId) && !this.worktrees.has(session.roomId)) this.suspend(session);
+      if (this.worktrees.has(session.roomId)) continue;
+      if (retainedMissing && !retainedMissing.has(session.id)) this.release(session);
+      else if (previous.has(session.roomId)) this.suspend(session);
     }
     const selection = this.selection;
     if (selection && previous.has(selection.room.id) && !this.worktrees.has(selection.room.id)) {
@@ -282,7 +284,8 @@ export class WorktreeTerminal {
     this.startButton.textContent = known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
     this.resumeButton.hidden = !startable || offer !== "ready";
     // Why there is one button or two.
-    const choice = startable && known ? (offer === "ready" ? t.resumeReady : t.faults.conversationUnsure) : "";
+    const choice = startable && known ? (offer === "ready" ? t.resumeReady
+      : offer === "unwritten" ? t.faults.conversationNotSaved : t.faults.conversationUnsure) : "";
     const state = session && {
       running: t.codexRunning,
       exited: !session.drained ? t.codexDraining : session.failed ? t.resumeFailed : t.codexExited,

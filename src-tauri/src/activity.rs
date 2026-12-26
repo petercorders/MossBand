@@ -5,7 +5,7 @@
 //! of fixed names and numbers, so there is no field that could carry a request, a command, a path
 //! or any output into the app. One of the numbers is the id of the conversation.
 
-use crate::conversation::{number, Talk, Thread};
+use crate::conversation::{number, Follower, Talk, Thread};
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,7 +14,7 @@ use std::{
     io::{self, BufRead, BufReader, Read},
     os::unix::net::UnixDatagram,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -315,6 +315,15 @@ impl Tracker {
 pub struct Activity {
     tracker: Arc<Mutex<Tracker>>,
     folder: TempDir,
+    finish: mpsc::Sender<Finished>,
+    thread: thread::JoinHandle<()>,
+}
+
+struct Finished {
+    until: Instant,
+    _tracker: Arc<Mutex<Tracker>>,
+    _folder: TempDir,
+    _follower: Option<Follower>,
 }
 
 impl Activity {
@@ -322,14 +331,26 @@ impl Activity {
     pub fn listen(heard: impl Fn(Talk) + Send + 'static) -> io::Result<Self> {
         let folder = tempfile::Builder::new().prefix("mossband-").tempdir()?;
         let socket = UnixDatagram::bind(folder.path().join("s"))?;
-        socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+        const POLL: Duration = Duration::from_millis(500);
+        socket.set_read_timeout(Some(POLL))?;
         let tracker = Arc::new(Mutex::new(Tracker::new(Instant::now())));
         let shared = Arc::downgrade(&tracker);
-        thread::Builder::new()
+        let (finish, finishing) = mpsc::channel::<Finished>();
+        let thread = thread::Builder::new()
             .name("codex-activity".into())
             .spawn(move || {
                 let mut buffer = [0; MAX_SIGNAL];
+                let mut finished: Option<Finished> = None;
                 while shared.strong_count() > 0 {
+                    if finished.is_none() {
+                        finished = finishing.try_recv().ok();
+                    }
+                    if finished
+                        .as_ref()
+                        .is_some_and(|finished| Instant::now() >= finished.until)
+                    {
+                        return;
+                    }
                     let Ok(length) = socket.recv(&mut buffer) else {
                         continue;
                     };
@@ -348,7 +369,24 @@ impl Activity {
                     }
                 }
             })?;
-        Ok(Self { tracker, folder })
+        Ok(Self {
+            tracker,
+            folder,
+            finish,
+            thread,
+        })
+    }
+
+    pub fn finish(self, follower: Option<Follower>) -> thread::JoinHandle<()> {
+        // Let the socket's own thread receive hooks already in transit. No
+        // window polling or new thread is needed to release the final resources.
+        let _ = self.finish.send(Finished {
+            until: Instant::now() + Duration::from_millis(500),
+            _tracker: self.tracker,
+            _folder: self.folder,
+            _follower: follower,
+        });
+        self.thread
     }
 
     /// Adds the hooks to this one session. Codex asks the user to trust them before running any,

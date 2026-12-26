@@ -223,6 +223,62 @@ async function seedDraft(p) {
 
 const review = "dialog.editor-draft-review";
 
+export async function editorQuitDoesNotLoseAnUnconfirmedSaveWithoutADraft() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await p.edit(1);
+  await page.evaluate(() => { fake.saveAndDraftUnconfirmed = true; fake.draftFault = "diskFull"; });
+  await p.append("latest unconfirmed text");
+  await page.evaluate(() => requestClose());
+  await page.click("#editor-prompt-save");
+  await p.ok("save result was handled", () => page.evaluate(() =>
+    fake.destroyRequests > 0 || fake.saves.length > 0 && !document.querySelector("#editor-save").disabled));
+  assert.equal(await page.locator("#editor-save").isEnabled(), true);
+  assert.equal(await page.evaluate(() => fake.closed), 0);
+  assert.match(await p.content(), /latest unconfirmed text/);
+  await page.locator(".cm-content").press("Meta+z");
+  await p.ok("undo restores the original editor text", async () => (await p.content()).trim(), "fixture w1");
+  assert.equal(await page.locator("#editor-save").isEnabled(), true);
+  await page.evaluate(() => { fake.saveAndDraftUnconfirmed = false; delete fake.draftFault; });
+  await page.click("#editor-save");
+  await p.ok("explicit retry is confirmed", () => page.locator("#editor-save").isDisabled());
+}
+
+export async function editorQuitKeepsWindowWhenDraftDiscardCannotBeScheduled() {
+  const p = await start();
+  const { page } = p;
+  await p.show(1);
+  await p.edit(1);
+  await p.append("draft before Dock quit");
+  await p.ok("draft written", () => page.evaluate(() => !!fake.drafts["w1/readme.txt"]));
+  await page.evaluate(() => { fake.draftCloseFails = true; requestClose(); });
+  await page.click("#editor-discard");
+  await p.ok("discard request settled", () => page.evaluate(() =>
+    fake.draftCloseAttempts > 0 && (fake.destroyRequests > 0 || !fake.shuttingDown)));
+  assert.deepEqual(await page.evaluate(() => [fake.destroyRequests, fake.shuttingDown]), [0, false]);
+  assert.match(await page.locator("#editor-status").innerText(), /초안 삭제를 예약할 수 없/);
+  assert.match(await p.content(), /draft before Dock quit/);
+  await page.evaluate(() => requestClose());
+  await page.click("#editor-prompt-keep");
+  await p.ok("kept the checkpoint and closed", () => page.evaluate(() => fake.closed), 1);
+  assert.match(await page.evaluate(() => fake.drafts["w1/readme.txt"].text), /draft before Dock quit/);
+}
+
+export async function editorRecoveryWithoutProjects() {
+  const p = await open({ first: true, storageLost: true });
+  const { page } = p;
+  assert.equal(await page.locator("#notice-drafts").isVisible(), true);
+  await page.click("#notice-drafts");
+  await page.locator(".editor-draft-list button:visible").click();
+  assert.equal(await page.locator(`${review} textarea`).nth(1).inputValue(), "draft kept on disk");
+  assert.equal(await page.locator("#editor-draft-resume").isDisabled(), true);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.click("#notice-recovery");
+  assert.match(await page.locator("dialog[open] textarea").inputValue(), /\/app\/recovery\/previous/);
+}
+
 export async function editorDraftComparesAndNeverWritesUntilSave() {
   const p = await start();
   const { page } = p;

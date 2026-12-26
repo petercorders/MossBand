@@ -380,6 +380,14 @@ impl Worktree {
         Identity::of(metadata) == self.identity
     }
 
+    pub fn recovery_admin_path(&self) -> &Path {
+        &self.project.git_dir
+    }
+
+    pub fn matches_recovery_admin(&self, metadata: &Metadata) -> bool {
+        Identity::of(metadata) == self.project.identity
+    }
+
     pub fn verify(&self) -> Result<(), Fault> {
         self.project.verify()?;
         if !directory(&self.path).is_ok_and(|(path, id)| path == self.path && id == self.identity)
@@ -462,6 +470,7 @@ pub struct Snapshot {
     pub recoveries: Vec<crate::editor::Recovery>,
     pub recovery_fault: Option<Fault>,
     pub draft_notice: bool,
+    pub retained_missing_sessions: Vec<u32>,
 }
 
 pub struct Workspace {
@@ -526,11 +535,8 @@ impl Workspace {
     }
 
     fn projects(&self) -> Result<Vec<Project>, Fault> {
-        match fs::read(self.data.join("projects.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(storage_error),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-            Err(error) => Err(storage_error(error)),
-        }
+        crate::record_file::read(&self.data.join("projects.json"))
+            .map_err(|error| Fault::said(Code::ProjectsUnreadable, error))
     }
 
     /// Answers with the id the project has on the list.
@@ -569,7 +575,16 @@ impl Workspace {
 
         let id = project.id.clone();
         let _lock = self.lock("projects.lock")?;
-        let mut projects = self.projects()?;
+        let mut projects =
+            match crate::record_file::read::<Vec<Project>>(&self.data.join("projects.json")) {
+                Ok(projects) => projects,
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                    crate::record_file::preserve(&self.data, "projects.json", "projects-damaged-")
+                        .map_err(storage_error)?;
+                    Vec::new()
+                }
+                Err(error) => return Err(Fault::said(Code::ProjectsUnreadable, error)),
+            };
         if let Some(entry) = projects.iter_mut().find(|entry| entry.id == project.id) {
             if project.separate_primary.is_none()
                 && entry.git_dir == project.git_dir
@@ -621,6 +636,9 @@ impl Workspace {
         file.write_all(&json).map_err(storage_error)?;
         file.as_file().sync_all().map_err(storage_error)?;
         file.persist(self.data.join("projects.json"))
+            .map_err(storage_error)?;
+        File::open(&self.data)
+            .and_then(|directory| directory.sync_all())
             .map_err(storage_error)?;
         Ok(())
     }
@@ -787,9 +805,25 @@ impl Workspace {
         }
         let _lock = self.lock("worktrees.lock")?;
         let base = self.resolve(worktree_id)?;
-        let parent = self.data.join("worktrees").join(&base.project.id);
-        fs::create_dir_all(&parent).map_err(storage_error)?;
-        let (parent, _) = directory(&parent)?;
+        let data = self.data.canonicalize().map_err(storage_error)?;
+        let mut parent = data;
+        for name in ["worktrees", &base.project.id] {
+            parent.push(name);
+            match fs::create_dir(&parent) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(storage_error(error)),
+            }
+            if !fs::symlink_metadata(&parent)
+                .map_err(storage_error)?
+                .is_dir()
+            {
+                return Err(Code::WorktreeNotCreated.into());
+            }
+        }
+        if parent.canonicalize().map_err(storage_error)? != parent {
+            return Err(Code::WorktreeNotCreated.into());
+        }
         let path = parent.join(name);
         if !matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         {
@@ -1086,6 +1120,35 @@ pub mod tests {
             &["worktree", "remove", branch.to_str().unwrap()],
         );
         assert!(workspace.confirmed_rooms(&wanted).unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn damaged_registration_never_confirms_waits_from_the_previous_snapshot() {
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        workspace.track_session(workspace.resolve(&room.id).unwrap());
+        let wanted = HashSet::from([room.id.as_str()]);
+        assert_eq!(workspace.confirmed_rooms(&wanted).unwrap().len(), 1);
+
+        let path = fixture.data.join("projects.json");
+        let healthy = fs::read(&path).unwrap();
+        fs::write(&path, b"{").unwrap();
+        assert_eq!(
+            workspace.snapshot(false).err().unwrap().code,
+            Code::ProjectsUnreadable
+        );
+        assert_eq!(
+            workspace.confirmed_rooms(&wanted).unwrap_err().code,
+            Code::ProjectsUnreadable
+        );
+
+        fs::write(path, healthy).unwrap();
+        assert_eq!(
+            workspace.confirmed_rooms(&wanted).unwrap(),
+            HashSet::from([room.id])
+        );
     }
 
     impl Fixture {
@@ -1465,6 +1528,39 @@ pub mod tests {
         assert_eq!(workspace.snapshot(false).unwrap().rooms.len(), 2);
         let another = workspace.create(&created.id, "second").unwrap();
         assert!(workspace.resolve(&another.id).is_ok());
+    }
+
+    #[test]
+    fn does_not_replace_the_project_list_when_opening_it_is_temporarily_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new(true);
+        fixture.register();
+        let registry = fixture.data.join("projects.json");
+        let previous = fs::read(&registry).unwrap();
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = fixture.workspace().register(&fixture.repo);
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(result.unwrap_err().code, Code::ProjectsUnreadable);
+        assert_eq!(fs::read(&registry).unwrap(), previous);
+    }
+
+    #[test]
+    fn can_register_again_after_preserving_a_damaged_project_file() {
+        let fixture = Fixture::new(true);
+        fixture.register();
+        let registry = fixture.data.join("projects.json");
+        fs::write(&registry, b"[damaged").unwrap();
+        assert!(fixture.workspace().snapshot(false).is_err());
+        fixture.workspace().register(&fixture.repo).unwrap();
+        assert_eq!(fixture.workspace().snapshot(false).unwrap().rooms.len(), 1);
+        assert!(fs::read_dir(&fixture.data).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("projects-damaged-")
+                && fs::read(entry.path().join("projects.json"))
+                    .is_ok_and(|bytes| bytes == b"[damaged")
+        }));
     }
 
     #[test]

@@ -120,7 +120,10 @@ export async function diagnosticsLanguageAndSizes() {
       await page.setViewportSize({ width, height });
       assert(await page.locator("#information").evaluate(controlFits, 24), [locale, width, height, "information"].join(" "));
       await page.click("#information");
-      assert.match(await page.locator("#information-about").textContent(), /editor-drafts/);
+      const stored = await page.locator("#information-about").textContent();
+      for (const file of ["editor-drafts", "editor-draft-discard.pending", "projects-damaged-", "conversations-damaged-", "conversations-in-progress", "notifications.json"]) {
+        assert(stored.includes(file), `${locale} should list ${file}`);
+      }
       await frame(width, height, "about");
       await page.click("#information-diagnostics");
       await p.ok("preview content", () => page.locator("#diagnostics-contents").textContent(), contents);

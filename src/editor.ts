@@ -6,7 +6,7 @@ import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, 
 import { invoke } from "@tauri-apps/api/core";
 import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
-import { errorText, isFault, type Recovery, type Room, type Said } from "./model";
+import { errorText, isFault, type Fault, type Recovery, type RecoveryHistory, type Room, type Said } from "./model";
 import { t } from "./text";
 import "./editor.css";
 
@@ -14,16 +14,17 @@ interface Entry { name: string; directory: boolean }
 interface Listing { entries: Entry[]; limited: boolean }
 interface DiskDocument { text: string; version: string; lineSeparator: string | null }
 interface DraftOffer { id: string; revision: string; original: string; expired: boolean }
-interface DraftList { entries: DraftOffer[]; unreadable: boolean }
+interface DraftList { entries: DraftOffer[]; unreadable: boolean; discardIncomplete?: boolean }
 interface DraftPreview { disk: DiskDocument | null; conflict: boolean; text: string }
 interface Opened { disk: DiskDocument; ticket: number; offer: DraftOffer | null; unavailable: boolean; cleanupWarning: boolean; draftText: string | null }
 interface Resumed { opened: Opened; room: Room; path: string }
-interface Saved { version: string; draftWarning: boolean }
+interface Saved { version: string; draftWarning: boolean; durabilityWarning?: boolean }
 interface Stamp { ticket: number; sequence: number }
 type DraftAction = { kind: "list" }
   | { kind: "write"; stamp: Stamp; version: string; text: string }
   | { kind: "discardBuffer" | "discardOnClose"; stamp: Stamp }
   | { kind: "cancelClose" }
+  | { kind: "closeEditor"; ticket: number }
   | ({ kind: "review" | "discard" } & Pick<DraftOffer, "id" | "revision">)
   | ({ kind: "resume"; version: string; discard?: Stamp } & Pick<DraftOffer, "id" | "revision">);
 
@@ -41,7 +42,8 @@ interface Buffer {
   ticket: number;
   sequence: number;
   draftFloor: number;
-  checkpoint: Text;
+  checkpoint?: Text;
+  unconfirmed?: boolean;
   hasDraft: boolean;
   draftWarning: Said | undefined;
 }
@@ -120,6 +122,7 @@ export class WorktreeEditor {
       <div class="editor-actions">
         <button value="cancel" data-t="cancel" autofocus></button>
         <button value="discard" id="editor-discard" data-t="editorDiscard"></button>
+        <button value="keep" id="editor-prompt-keep" data-t="editorDraftKeepQuit" hidden></button>
         <button value="save" id="editor-prompt-save" class="editor-primary" data-t="editorSaveAndGo"></button>
       </div>
     </form>`);
@@ -134,7 +137,9 @@ export class WorktreeEditor {
     <form method="dialog">
       <h2 id="editor-recovery-title" data-t="editorRecovery"></h2>
       <p data-t="editorRecoveryHelp"></p>
+      <p role="status"></p>
       <textarea data-t-label="editorRecoveryPaths" readonly autofocus></textarea>
+      <ul class="editor-draft-list"></ul>
       <div class="editor-actions"><button data-t="close"></button></div>
     </form>`);
   private readonly draftsDialog = dialog("editor-prompt", "editor-drafts-title", `
@@ -184,6 +189,7 @@ export class WorktreeEditor {
   private listingRequest = 0;
   private transitioning = false;
   private quitting = false;
+  private quitDiscardFailed = false;
   private saving = false;
   private reported = false;
   private checkTimer?: number;
@@ -195,6 +201,10 @@ export class WorktreeEditor {
   private draftPreview?: { offer: DraftOffer; preview: DraftPreview };
   private draftReviewBusy = false;
   private recoveries: Recovery[] = [];
+  private recoveryFault?: Fault | null;
+  private recoveryProblem?: Said;
+  private recoveryRemoving = false;
+  private recoveryButtons = "";
 
   constructor(private readonly restoreFocus: (room: Room) => void, private readonly draftsChanged: () => void) {
     onLanguage(() => this.relabel());
@@ -224,8 +234,7 @@ export class WorktreeEditor {
     });
     this.copy.addEventListener("click", () => this.copyBuffer());
     this.get("editor-recovery").addEventListener("click", () => {
-      this.renderRecoveries();
-      openModal(this.recoveryDialog);
+      this.openRecoveries();
     });
     this.get("editor-drafts").addEventListener("click", () => void this.openDrafts());
     this.draftDialog.querySelector("#editor-draft-resume")!.addEventListener("click", () => void this.resumeDraft());
@@ -295,8 +304,9 @@ export class WorktreeEditor {
   private renderDraftList() {
     const list = this.draftList;
     const status = this.draftsDialog.querySelector("p")!;
-    status.textContent = this.draftListMessage?.() ?? (list?.unreadable ? t.editorDraftSomeUnreadable
+    const message = this.draftListMessage?.() ?? (list?.unreadable ? t.editorDraftSomeUnreadable
       : !list ? t.editorReadingDraft : list.entries.length ? "" : t.editorDraftNone);
+    status.textContent = [list?.discardIncomplete ? t.editorDraftDiscardIncomplete : "", message].filter(Boolean).join(" ");
     status.hidden = !status.textContent;
     const entries = this.draftsDialog.querySelector("ul")!;
     const focus = entries.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.id : undefined;
@@ -406,9 +416,34 @@ export class WorktreeEditor {
     });
   }
 
-  showRecoveries(recoveries: Recovery[]) {
+  showRecoveries(recoveries: Recovery[], fault?: Fault | null) {
     this.recoveries = recoveries;
-    if (this.room) this.renderRecoveries();
+    this.recoveryFault = fault;
+    if (this.room || this.recoveryDialog.open) this.renderRecoveries();
+  }
+
+  openRecoveries() {
+    this.recoveryProblem = undefined;
+    this.renderRecoveries();
+    openModal(this.recoveryDialog);
+  }
+
+  private async removeRecovery(record: Recovery) {
+    if (this.recoveryRemoving || !record.remove || !record.path ||
+        !window.confirm(t.editorRecoveryConfirm(record.path))) return;
+    this.recoveryRemoving = true;
+    this.recoveryProblem = undefined;
+    try {
+      const { entries, fault } = await invoke<RecoveryHistory>("editor_recovery", { remove: record.remove });
+      this.showRecoveries(entries, fault);
+      this.draftsChanged();
+      this.recoveryDialog.querySelector("textarea")!.focus();
+    } catch (error) {
+      this.recoveryProblem = () => errorText(error);
+    } finally {
+      this.recoveryRemoving = false;
+      this.renderRecoveries();
+    }
   }
 
   private renderRecoveries() {
@@ -423,13 +458,30 @@ export class WorktreeEditor {
     if (!this.recoveries.length && document.activeElement === button) this.get("editor-close").focus();
     button.hidden = !this.recoveries.length;
     const text = this.recoveryDialog.querySelector("textarea")!;
-    const paths = this.recoveries.map(({ original, path, changed, interrupted, unreadable }) => {
+    const paths = this.recoveries.map(({ original, path, changed, interrupted, unreadable, removed, removedPath }) => {
+      if (!original) return `${t.editorRecoveryUnknown}\n${path ?? ""}`;
+      if (removed) return [t.editorRecoveryRemoved(original), removedPath].filter(Boolean).join("\n");
       const kind = unreadable ? t.editorRecoveryUnreadable
         : interrupted ? t.editorRecoveryInterrupted
         : changed ? t.editorRecoverySeparate : t.editorRecoveryPrevious;
       return path === null ? t.editorRecoveryExceeded(original) : t.editorRecoveryEntry(kind, original, path);
     }).join("\n\n");
     if (text.value !== paths) text.value = paths;
+    const status = this.recoveryDialog.querySelector("[role=status]")!;
+    status.textContent = this.recoveryProblem?.() ?? (this.recoveryFault ? errorText(this.recoveryFault) : "");
+    const removals = this.recoveries.filter(({ remove }) => remove);
+    const key = JSON.stringify([t.editorRecoveryRemove, removals]);
+    if (this.recoveryButtons === key) return;
+    this.recoveryButtons = key;
+    this.recoveryDialog.querySelector("ul")!.replaceChildren(...removals.map((record) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = `${t.editorRecoveryRemove} · ${record.path}`;
+      button.addEventListener("click", () => void this.removeRecovery(record));
+      item.append(button);
+      return item;
+    }));
   }
 
   verify(worktreeIds: ReadonlySet<string>) {
@@ -446,6 +498,7 @@ export class WorktreeEditor {
   private relabel() {
     if (this.draftsDialog.open) this.renderDraftList();
     if (this.draftDialog.open) this.renderDraftReview();
+    if (this.recoveryDialog.open) this.renderRecoveries();
     if (!this.room) return;
     this.buffer?.view.dispatch({ effects: this.wording.reconfigure(codeWords()) });
     this.confirm.querySelector("p")!.textContent = this.leaving?.() ?? "";
@@ -465,7 +518,8 @@ export class WorktreeEditor {
   private get needsChoice() {
     const buffer = this.buffer;
     const writing = this.writingDraft;
-    return this.dirty || !!buffer && (buffer.hasDraft || writing?.buffer === buffer && writing.sequence > buffer.draftFloor);
+    return this.dirty || !!buffer && (buffer.unconfirmed || buffer.hasDraft ||
+      writing?.buffer === buffer && writing.sequence > buffer.draftFloor);
   }
 
   private get dirty() {
@@ -476,7 +530,7 @@ export class WorktreeEditor {
   private render() {
     const dirty = this.dirty;
     if (this.reported !== this.unsaved) {
-      // Quit from the Dock never reaches this window unless the app knows there is something to lose.
+      // A project with unsaved edits cannot be taken off the list.
       this.reported = this.unsaved;
       void invoke("quit_unsaved", { projectId: this.reported ? this.room!.projectId : null }).catch(() => { this.reported = !this.reported; });
     }
@@ -717,12 +771,20 @@ export class WorktreeEditor {
       this.clearDraftTimer();
       buffer.version = saved.version;
       buffer.draftFloor = buffer.sequence;
-      buffer.checkpoint = state.doc;
-      buffer.hasDraft = false;
       buffer.baseline = state.doc;
       buffer.baselineSeparator = state.lineBreak;
+      buffer.unconfirmed = !!(saved.durabilityWarning && saved.draftWarning);
+      if (buffer.unconfirmed) {
+        if (!buffer.hasDraft) buffer.checkpoint = undefined;
+        buffer.draftWarning = () => t.editorDraftKeepFailed;
+        this.queueDraft();
+        return false;
+      }
+      buffer.checkpoint = state.doc;
+      buffer.hasDraft = false;
       buffer.draftWarning = saved.draftWarning ? () => t.editorDraftCleanup : undefined;
-      this.info = () => t.editorSaved;
+      this.info = () => saved.durabilityWarning ? t.editorSaveDurability : t.editorSaved;
+      if (saved.draftWarning || saved.durabilityWarning) this.draftsChanged();
       return true;
     } catch (error) {
       // Saving again can help with these. With anything else the file may not be what was opened.
@@ -766,7 +828,7 @@ export class WorktreeEditor {
     text.select();
   }
 
-  private async confirmLeave(question: (path: string) => string, reload = false): Promise<"go" | "discard" | "cancel"> {
+  private async confirmLeave(question: (path: string) => string, reload = false, keepDraft = false): Promise<"go" | "discard" | "cancel" | "keep"> {
     const path = this.buffer!.path;
     this.leaving = () => question(path);
     this.confirm.querySelector("h2")!.textContent = this.dirty ? t.editorUnsavedTitle : t.editorDrafts;
@@ -774,6 +836,7 @@ export class WorktreeEditor {
     const save = this.confirm.querySelector<HTMLButtonElement>("#editor-prompt-save")!;
     save.hidden = reload;
     save.disabled = !!this.conflict;
+    this.confirm.querySelector<HTMLButtonElement>("#editor-prompt-keep")!.hidden = !keepDraft;
     const answer = new Promise<string>((resolve) => {
       const pending = new AbortController();
       const finish = (choice: string) => {
@@ -799,6 +862,7 @@ export class WorktreeEditor {
     openModal(this.confirm);
     const choice = await answer;
     if (choice === "save") return await this.save() ? "go" : "cancel";
+    if (choice === "keep" && keepDraft) return "keep";
     return choice === "discard" ? "discard" : "cancel";
   }
 
@@ -810,13 +874,31 @@ export class WorktreeEditor {
     this.transitioning = true;
     this.lockEditor();
     try {
-      const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveQuit(path)) : "go";
+      const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveQuit(path), false, this.quitDiscardFailed) : "go";
       if (choice === "cancel") return false;
+      if (choice === "keep" && this.buffer) {
+        this.clearDraftTimer();
+        await this.checkpointDraft();
+        if (!this.buffer.hasDraft || this.buffer.checkpoint !== this.buffer.view.state.doc) {
+          this.info = () => t.editorDraftKeepFailed;
+          this.queueDraft();
+          return false;
+        }
+      }
       const leaving = await proceed();
       this.quitting = leaving;
       if (leaving) this.clearDraftTimer();
       if (leaving && choice === "discard" && this.buffer) {
-        await draft({ kind: "discardOnClose", stamp: this.stamp(this.buffer) }).catch(() => {});
+        try {
+          await draft({ kind: "discardOnClose", stamp: this.stamp(this.buffer) });
+        } catch (error) {
+          const cancelError = await invoke("quit_cancel").then(() => undefined, (failure: unknown) => failure);
+          this.quitting = false;
+          this.quitDiscardFailed = true;
+          this.info = () => [t.editorDraftQuitRetry, errorText(error), cancelError ? errorText(cancelError) : ""].filter(Boolean).join(" ");
+          this.queueDraft();
+          return false;
+        }
       }
       return leaving;
     } finally {
@@ -853,7 +935,12 @@ export class WorktreeEditor {
       this.listingRequest++;
       this.listingNow = false;
       this.clearDraftTimer();
-      this.buffer?.view.destroy();
+      if (this.buffer) {
+        const { ticket, view } = this.buffer;
+        view.destroy();
+        await draft({ kind: "closeEditor", ticket }).catch(() => {});
+        this.draftsChanged();
+      }
       this.buffer = undefined;
       this.conflict = undefined;
       this.info = undefined;

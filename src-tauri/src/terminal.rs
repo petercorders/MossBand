@@ -1,7 +1,7 @@
 use crate::{
     activity::{Activity, Report},
     attention::Waiting,
-    conversation::{self, Conversations, Follower, Offer, Thread},
+    conversation::{self, Conversations, Follower, LookupError, Offer, Thread},
     fault::{Code, Fault},
     output::Output,
     setup,
@@ -10,17 +10,19 @@ use crate::{
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use tauri::ipc::Response;
 
 /// A hook names the conversation within moments of the request. After this it is not coming.
 const HOOK_TAKES: Duration = Duration::from_secs(5);
+const MISSING_ENDED_AGE: Duration = Duration::from_secs(30);
+const MISSING_ENDED_LIMIT: usize = 16;
 
 #[derive(Default)]
 pub struct Terminals {
@@ -36,7 +38,9 @@ struct Session {
     pty: Pty,
     // Absent when its socket could not be opened. The session runs all the same.
     activity: Option<Activity>,
+    finishing: Option<thread::JoinHandle<()>>,
     follower: Option<Follower>,
+    missing_since: Option<Instant>,
     /// Started to go on with an earlier conversation.
     resumed: bool,
 }
@@ -85,7 +89,16 @@ pub struct Ending {
 impl Session {
     fn opened(&mut self) -> Opened {
         let (state, failed) = match self.pty.poll_child() {
-            Ok(Some(status)) => (Status::Exited, !status.success()),
+            Ok(Some(status)) => {
+                if self.activity.is_some() || self.follower.is_some() {
+                    self.follow(Duration::ZERO);
+                    let follower = self.follower.take();
+                    if let Some(activity) = self.activity.take() {
+                        self.finishing = Some(activity.finish(follower));
+                    }
+                }
+                (Status::Exited, !status.success())
+            }
             Ok(None) => (Status::Running, false),
             Err(_) => (Status::Unknown, false),
         };
@@ -112,6 +125,14 @@ impl Session {
     }
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(finishing) = self.finishing.take() {
+            let _ = finishing.join();
+        }
+    }
+}
+
 impl Terminals {
     pub fn check_room(&mut self, room: &mut crate::workspace::Room) {
         if let Some(session) = self.sessions.get_mut(&room.id) {
@@ -127,11 +148,41 @@ impl Terminals {
             .map_or(Status::Idle, |session| session.opened().state)
     }
 
-    pub fn has_unavailable_session(&mut self, rooms: &[crate::workspace::Room]) -> bool {
-        self.sessions.iter_mut().any(|(id, session)| {
-            !rooms.iter().any(|room| &room.id == id)
-                && matches!(session.opened().state, Status::Running | Status::Unknown)
-        })
+    pub fn missing_sessions(
+        &mut self,
+        rooms: &[crate::workspace::Room],
+        now: Instant,
+    ) -> (Vec<u32>, bool) {
+        let present: HashSet<_> = rooms.iter().map(|room| room.id.as_str()).collect();
+        let mut live = Vec::new();
+        let mut ended = Vec::new();
+        self.sessions.retain(|id, session| {
+            if present.contains(id.as_str()) {
+                session.missing_since = None;
+                return true;
+            }
+            if !matches!(session.opened().state, Status::Exited) {
+                live.push(session.id);
+                return true;
+            }
+            let since = *session.missing_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= MISSING_ENDED_AGE {
+                return false;
+            }
+            ended.push((since, session.id, id.clone()));
+            true
+        });
+        let unavailable = !live.is_empty();
+        ended.sort_unstable_by_key(|entry| std::cmp::Reverse((entry.0, entry.1)));
+        for (index, (_, session_id, room_id)) in ended.into_iter().enumerate() {
+            if index < MISSING_ENDED_LIMIT {
+                live.push(session_id);
+            } else {
+                self.sessions.remove(&room_id);
+            }
+        }
+        live.sort_unstable();
+        (live, unavailable)
     }
 
     /// Sessions of a project that may be running, wherever its worktrees are by now.
@@ -198,10 +249,14 @@ impl Terminals {
             }
         }
         Ok(
-            match self.conversations.of(workspace.data(), &tree.checkout()?) {
+            match self
+                .conversations
+                .lookup(workspace.data(), &tree.checkout()?)
+            {
                 Ok(None) => Offer::None,
                 Ok(Some(_)) => Offer::Ready,
-                Err(()) => Offer::Unsure,
+                Err(LookupError::Unsure) => Offer::Unsure,
+                Err(LookupError::Unwritten) => Offer::Unwritten,
             },
         )
     }
@@ -258,7 +313,11 @@ impl Terminals {
         let key = tree.checkout()?;
         // Looked up again here: what the window was told may be old by now.
         let thread = match data.filter(|_| resume) {
-            Some(data) => self.conversations.of(data, &key).ok().flatten(),
+            Some(data) => match self.conversations.lookup(data, &key) {
+                Ok(thread) => thread,
+                Err(LookupError::Unwritten) => return Err(Code::ConversationNotSaved.into()),
+                Err(LookupError::Unsure) => None,
+            },
             None => None,
         };
         if resume && thread.is_none() {
@@ -269,7 +328,13 @@ impl Terminals {
             .duration_since(SystemTime::UNIX_EPOCH)
             .ok()
             .and_then(|since| u64::try_from(since.as_millis()).ok());
-        let follower = data.map(|data| self.conversations.follow(data, key, &tree.path, starting));
+        let follower = data
+            .map(|data| {
+                self.conversations
+                    .follow_guarded(data, key, &tree.path, starting)
+            })
+            .transpose()
+            .map_err(|error| Fault::said(Code::ConversationStartUnsafe, error))?;
         let hearing = follower.clone();
         let checkout = tree.clone();
         let activity = Activity::listen(move |talk| {
@@ -294,7 +359,9 @@ impl Terminals {
             pty,
             tree,
             activity,
+            finishing: None,
             follower,
+            missing_since: None,
             resumed: resume,
         };
         let opened = session.opened();
@@ -416,7 +483,8 @@ impl Terminals {
 
     pub fn shutdown(&mut self) {
         self.shutting_down = true;
-        for session in self.sessions.values() {
+        for session in self.sessions.values_mut() {
+            session.opened();
             session.follow(Duration::ZERO);
         }
         self.sessions.clear();
@@ -650,6 +718,82 @@ impl Drop for Pty {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn ended_output_survives_a_worktree_round_trip_and_expires_after_removal() {
+        use crate::workspace::tests::{fixture_git, Fixture};
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let room = workspace.create(&main.id, "missing-history").unwrap();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let original = tree.path.clone();
+        let moved = original.with_file_name("moved-history");
+        let mut terminals = Terminals::default();
+        let opened = terminals
+            .start_with(tree, None, 80, 24, |_| {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args(["-c", "printf retained-history"]);
+                Ok(command)
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(terminals.status(&room.id), Status::Exited) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        fixture_git(
+            &fixture.repo,
+            &[
+                "worktree",
+                "move",
+                original.to_str().unwrap(),
+                moved.to_str().unwrap(),
+            ],
+        );
+        let now = Instant::now();
+        let snapshot = workspace.snapshot(true).unwrap();
+        assert_eq!(
+            terminals.missing_sessions(&snapshot.rooms, now),
+            (vec![opened.id], false)
+        );
+        assert!(terminals.sessions[&room.id].activity.is_none());
+        fixture_git(
+            &fixture.repo,
+            &[
+                "worktree",
+                "move",
+                moved.to_str().unwrap(),
+                original.to_str().unwrap(),
+            ],
+        );
+        let returned = workspace.resolve(&room.id).unwrap();
+        assert_eq!(terminals.attach(&returned).unwrap().unwrap().id, opened.id);
+        terminals.missing_sessions(&workspace.snapshot(true).unwrap().rooms, now);
+        let packet = loop {
+            let packet = terminals.packet(&room.id, opened.id, 0, false).unwrap();
+            if packet.len() > 9 {
+                break packet;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(String::from_utf8_lossy(&packet[9..]).contains("retained-history"));
+        fixture_git(
+            &fixture.repo,
+            &["worktree", "remove", original.to_str().unwrap()],
+        );
+        let snapshot = workspace.snapshot(true).unwrap();
+        assert_eq!(
+            terminals.missing_sessions(&snapshot.rooms, now),
+            (vec![opened.id], false)
+        );
+        assert_eq!(
+            terminals.missing_sessions(&snapshot.rooms, now + MISSING_ENDED_AGE),
+            (vec![], false)
+        );
+        assert!(!terminals.sessions.contains_key(&room.id));
+    }
 
     fn read_until(pty: &Pty, marker: &str) -> String {
         let mut output = Vec::new();
@@ -903,29 +1047,31 @@ mod tests {
         let fixture = Fixture::new(true);
         let room = fixture.register();
         let tree = fixture.workspace().resolve(&room.id).unwrap();
-        let office = Office::default();
-
-        assert!(!office.must_ask(true));
-        let late = office
-            .terminal()
-            .unwrap()
-            .start_with(tree, None, 80, 24, |_| {
+        for has_window in [false, true] {
+            let office = Office::default();
+            assert_eq!(office.must_ask(has_window), has_window);
+            let mut terminals = office.terminal().unwrap();
+            if has_window {
+                assert!(terminals.approve_quit(&[]));
+            }
+            let late = terminals.start_with(tree.clone(), None, 80, 24, |_| {
                 let mut command = CommandBuilder::new("/bin/sh");
                 command.args(["-c", "read -r line"]);
                 Ok(command)
             });
-        assert_eq!(late.err().map(|error| error.code), Some(Code::Quitting));
+            assert_eq!(late.err().map(|error| error.code), Some(Code::Quitting));
+        }
     }
 
     #[test]
-    fn exit_alone_cleans_up_even_when_called_twice() {
+    fn appkit_quit_can_be_cancelled_and_only_exit_cleans_up() {
         use crate::{workspace::tests::Fixture, Office};
 
         let fixture = Fixture::new(true);
         let room = fixture.register();
         let tree = fixture.workspace().resolve(&room.id).unwrap();
         let office = Office::default();
-        office
+        let opened = office
             .terminal()
             .unwrap()
             .start_with(tree, None, 80, 24, |_| {
@@ -936,6 +1082,13 @@ mod tests {
             .unwrap();
 
         assert!(office.must_ask(true));
+        let mut terminals = office.terminal().unwrap();
+        assert!(terminals.approve_quit(&[opened.id]));
+        terminals.cancel_quit();
+        assert!(matches!(terminals.status(&room.id), Status::Running));
+        assert_eq!(terminals.ending()[0].id, opened.id);
+        drop(terminals);
+
         office.finish_exit(&tauri::RunEvent::Exit);
         office.finish_exit(&tauri::RunEvent::Exit);
         let mut terminals = office.terminal().unwrap();

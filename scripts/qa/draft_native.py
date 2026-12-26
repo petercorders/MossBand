@@ -7,6 +7,8 @@ Run these commands under heavy.sh. Build from the prepared copy with the shared 
     TAURI_CONFIG="$(cat draft-qa-config.json)" cargo build --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
     python3 scripts/qa/draft_native.py test <built executable> <new results directory>
     python3 scripts/qa/draft_native.py finder <built executable> <new results directory> <test volume>
+    python3 scripts/qa/draft_native.py races <built executable> <new results directory>
+    python3 scripts/qa/draft_native.py volumes <built executable> <new results directory> <checkout volume> <app-data volume>
 
 The copy gets a different bundle identifier, a WebView driver, and pause points for
 the kill cases. The editor and its Tauri commands still do the real work. Every app
@@ -46,7 +48,11 @@ fn draft_qa_driver(app: &tauri::App) {
     let Some(home) = std::env::var_os("MOSSBAND_DRAFT_QA") else { return };
     let home = std::path::PathBuf::from(home);
     let window = app.get_webview_window("office").expect("QA window");
+    let handle = app.handle().clone();
     std::thread::spawn(move || loop {
+        if std::fs::remove_file(home.join("terminate")).is_ok() {
+            let _ = handle.run_on_main_thread(crate::quit::draft_qa_terminate);
+        }
         let command = home.join("command.json");
         if let Ok(json) = std::fs::read_to_string(&command) {
             let _ = std::fs::remove_file(command);
@@ -64,6 +70,23 @@ fn draft_qa_driver(app: &tauri::App) {
     });
 }
 '''
+TERMINATE = '''
+pub(crate) fn draft_qa_terminate() {
+    use crate::appkit::{Object, Selector};
+    extern "C" {
+        fn objc_msgSend();
+    }
+    unsafe {
+        let shared: extern "C" fn(Object, Selector) -> Object =
+            std::mem::transmute(objc_msgSend as *const ());
+        let terminate: extern "C" fn(Object, Selector, Object) =
+            std::mem::transmute(objc_msgSend as *const ());
+        let class = objc_getClass(c"NSApplication".as_ptr());
+        let app = shared(class, sel_registerName(c"sharedApplication".as_ptr()));
+        terminate(app, sel_registerName(c"terminate:".as_ptr()), std::ptr::null_mut());
+    }
+}
+'''
 
 
 def replace(path, original, replacement):
@@ -74,7 +97,8 @@ def replace(path, original, replacement):
 
 def prepare(copy):
     copy.mkdir()
-    names = subprocess.check_output(["git", "ls-files", "-coz", "--exclude-standard"], cwd=ROOT)
+    names = subprocess.check_output(
+        ["git", "ls-files", "-coz", "--exclude-standard", "--", ".", ":(exclude).tmp"], cwd=ROOT)
     for name in filter(None, names.decode().split("\0")):
         source = ROOT / name
         if source.is_file():
@@ -88,6 +112,15 @@ def prepare(copy):
     (copy / "draft-qa-config.json").write_text(json.dumps({"identifier": IDENTIFIER, "app": {"windows": windows}}))
     rust = copy / "src-tauri/src"
     replace(rust / "main.rs", "fn main() {", BRIDGE + "\nfn main() {")
+    quit = rust / "quit.rs"
+    replace(quit, "    match APP.get() {", "    let decision = match APP.get() {")
+    replace(quit, "        _ => NOW,\n    }", '''        _ => NOW,
+    };
+    if let Some(home) = std::env::var_os("MOSSBAND_DRAFT_QA") {
+        let _ = std::fs::write(std::path::PathBuf::from(home).join("appkit-decision"), decision.to_string());
+    }
+    decision''')
+    quit.write_text(quit.read_text() + TERMINATE)
     replace(rust / "main.rs", "let app = tauri::Builder::default()", "let app = tauri::Builder::default().activate_ignoring_other_apps(false)")
     replace(rust / "main.rs", "let window = &app.config().app.windows[0];", "app.set_activation_policy(tauri::ActivationPolicy::Accessory);\n            let window = &app.config().app.windows[0];")
     replace(rust / "main.rs", "                    if payload.event() == PageLoadEvent::Started {", '''                    if payload.event() == PageLoadEvent::Finished {
@@ -100,17 +133,23 @@ def prepare(copy):
     replace(rust / "main.rs", "office.drafts.open(&data, root, &path, discard)", 'if path == "next.txt" { draft_qa_pause("switch"); }\n        office.drafts.open(&data, root, &path, discard)')
     replace(rust / "editor.rs", "    before_swap();", '    before_swap();\n    crate::draft_qa_pause("save");')
     replace(rust / "editor.rs", "    after_swap();", '    after_swap();\n    crate::draft_qa_pause("finder");')
+    rollback = rust / "editor/recovery.rs"
+    if "pub fn rollback(" in rollback.read_text():
+        replace(rollback, "        before_swap();", '        before_swap();\n        crate::draft_qa_pause("rollback");')
+    else:
+        replace(rust / "editor.rs", "        before_rollback();", '        before_rollback();\n        crate::draft_qa_pause("rollback");')
     replace(rust / "editor/draft.rs", "            write(&mut file, bytes).map_err(disk_fault)?;", '            write(&mut file, bytes).map_err(disk_fault)?;\n            crate::draft_qa_pause("checkpoint");')
     main = copy / "src/main.ts"
     replace(main, 'watchDisplay(element<HTMLButtonElement>("large-text")', '''Object.assign(window, { async draftQAOpenEditor() {
   const room = snapshot?.rooms[0];
   if (!room) return;
   const editor = await getEditor();
-  editor.showRecoveries(snapshot?.recoveries ?? []);
   editor.open(room);
 } });
 watchDisplay(element<HTMLButtonElement>("large-text")''')
     ts = copy / "src/editor.ts"
+    replace(ts, '      void invoke("quit_unsaved",', '      if (!Reflect.get(window, "draftQAHoldUnsaved")) void invoke("quit_unsaved",')
+    replace(ts, '    if (this.quitting || this.draftTimer', '    if (Reflect.get(window, "draftQAHoldUnsaved") || this.quitting || this.draftTimer')
     replace(ts, "    this.buffer = {\n      path,", '''    Object.assign(window, { draftQAContents: () => view.state.sliceDoc(),
       draftQADrained: () => !this.writingDraft && this.draftTimer === undefined,
       draftQAType(text: string) {
@@ -147,9 +186,10 @@ def make_app(binary, out):
 
 
 class Lab:
-    def __init__(self, app, folder, checkout=None, large=False):
+    def __init__(self, app, folder, checkout=None, large=False, home=None):
         self.app, self.folder = app, folder
-        self.home = folder / "home"
+        folder.mkdir(parents=True)
+        self.home = home or folder / "home"
         self.repo = checkout or folder / "checkout"
         self.data = self.home / "Library/Application Support" / IDENTIFIER
         self.data.mkdir(parents=True)
@@ -180,7 +220,10 @@ class Lab:
         self.proc, self.command = None, 0
 
     def git(self, *args):
-        subprocess.run(["/usr/bin/git", "-C", self.repo, *args], env=self.env, check=True, capture_output=True)
+        return subprocess.run(["/usr/bin/git", "-C", self.repo, *args], env=self.env, check=True, capture_output=True).stdout
+
+    def release(self):
+        (self.home / "gate").unlink()
 
     def __enter__(self):
         return self
@@ -352,7 +395,7 @@ def finder(app, out, volume):
         computer("get-app-state", f"pid:{lab.proc.pid}", screenshot=out / "app-before-kill.png")
         lab.kill()
         lab.launch()
-        before = next(lab.repo.glob(".agent-office-recovery-*"))
+        before = next((lab.repo / ".git").glob("mossband-editor-recovery-*/save-*/previous")).parent
         assert lab.file.read_text() == "Original\na replacement from the test app\n"
         assert (before / "previous").read_text() == "Original\n"
         finder_app = "com.apple.finder"
@@ -381,12 +424,84 @@ def finder(app, out, volume):
                           "images": [str(path) for path in sorted(out.glob("*.png"))]}), flush=True)
 
 
+def rollback_race(app, out):
+    with Lab(app, out / "rollback-race") as lab:
+        lab.launch()
+        lab.edit()
+        lab.type("Mossband draft")
+        with lab.file.open("r+b") as previous:
+            lab.pause("finder")
+            lab.click("#editor-save")
+            lab.paused("finder")
+            previous.write(b"First outside write\n")
+            previous.flush()
+            os.fsync(previous.fileno())
+            lab.pause("rollback")
+            lab.paused("rollback")
+            latest = lab.repo / "outside.tmp"
+            latest.write_text("Second outside save\n")
+            latest.replace(lab.file)
+            lab.release()
+        eventually(lambda: lab.showing("#editor-alert-text"))
+        assert lab.file.read_text() == "Second outside save\n"
+        alert = lab.do('document.querySelector("#editor-alert-text").textContent')
+        recovery = re.search(r"(/[^\n]*?/previous)", alert)
+        assert recovery, alert
+        assert Path(recovery[1]).read_text() == "First outside write\n"
+    print("ok rollback preserves both outside versions", flush=True)
+
+
+def quit_race(app, out):
+    with Lab(app, out / "quit-race") as lab:
+        lab.launch()
+        lab.edit()
+        lab.do("window.draftQAHoldUnsaved = true")
+        lab.type("first edit")
+        assert not lab.checkpointed("first edit")
+        (lab.home / "terminate").touch()
+        decision = lab.home / "appkit-decision"
+        eventually(decision.exists)
+        assert decision.read_text() == "0", "AppKit approved termination before asking the window"
+        eventually(lambda: lab.showing("#editor-prompt-text"))
+        assert lab.proc.poll() is None
+        assert "first edit" in lab.do("window.draftQAContents()")
+        lab.click("#editor-prompt-save")
+        assert lab.proc.wait(timeout=10) == 0
+        assert lab.file.read_text() == "Original\nfirst edit"
+    print("ok AppKit termination prompts before the first unsaved IPC", flush=True)
+
+
+def volume_race(app, out, volume, app_volume):
+    with Lab(app, out / "volume-race", checkout=volume / f"{out.name}-checkout",
+             home=app_volume / f"{out.name}-home") as lab:
+        assert lab.repo.stat().st_dev != lab.data.stat().st_dev
+        lab.launch()
+        lab.edit()
+        lab.type("work in progress")
+        lab.pause("save")
+        lab.click("#editor-save")
+        lab.paused("save")
+        lab.git("add", "-A")
+        assert lab.git("ls-files").splitlines() == [b"edit.txt", b"next.txt"]
+        lab.kill()
+        assert lab.git("status", "--porcelain") == b""
+        lab.launch()
+        eventually(lambda: lab.showing("#notice-recovery"))
+        lab.click("#notice-recovery")
+        paths = lab.do('document.querySelector("dialog[open] textarea").value')
+        staged = next(Path(line) for line in paths.splitlines() if line.endswith("/previous"))
+        assert staged.read_text() == "Original\nwork in progress"
+        assert staged.is_relative_to(lab.repo / ".git")
+    print("ok staged and interrupted saves keep Git clean across the two test volumes", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "test", "finder"))
+    parser.add_argument("action", choices=("prepare", "test", "finder", "races", "volumes"))
     parser.add_argument("first", type=Path)
     parser.add_argument("out", type=Path, nargs="?")
     parser.add_argument("volume", type=Path, nargs="?")
+    parser.add_argument("app_volume", type=Path, nargs="?")
     args = parser.parse_args()
     if args.action == "prepare":
         return prepare(args.first.resolve())
@@ -396,6 +511,18 @@ def main():
     app = make_app(args.first.resolve(), out)
     if args.action == "finder":
         return finder(app, out, args.volume.resolve())
+    if args.action == "volumes":
+        return volume_race(app, out, args.volume.resolve(), args.app_volume.resolve())
+    if args.action == "races":
+        errors = []
+        for scenario in (rollback_race, quit_race):
+            try:
+                scenario(app, out)
+            except Exception as error:
+                errors.append(error)
+        if errors:
+            raise ExceptionGroup("native races", errors)
+        return
 
     phases = ["typing"] * 13 + ["save"] * 13 + ["checkpoint"] * 12 + ["switch"] * 12
     random.Random(17).shuffle(phases)

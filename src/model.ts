@@ -78,11 +78,19 @@ export interface Warning {
 export type Said = () => string;
 
 export interface Recovery {
-  original: string;
+  original: string | null;
   path: string | null;
+  removedPath?: string | null;
+  remove?: string | null;
+  removed?: boolean;
   changed: boolean;
   interrupted: boolean;
   unreadable?: boolean;
+}
+
+export interface RecoveryHistory {
+  entries: Recovery[];
+  fault?: Fault | null;
 }
 
 export interface Snapshot {
@@ -93,6 +101,7 @@ export interface Snapshot {
   recoveries?: Recovery[];
   recoveryFault?: Fault | null;
   draftNotice?: boolean;
+  retainedMissingSessions?: number[];
 }
 
 export function sectionName({ room }: Section) {

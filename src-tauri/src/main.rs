@@ -13,6 +13,7 @@ mod nudge;
 mod output;
 #[cfg(target_os = "macos")]
 mod quit;
+mod record_file;
 mod setup;
 mod single;
 mod stuck;
@@ -139,17 +140,28 @@ async fn editor_save(
                 .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
             editor_operation(app, worktree_id, move |office, root| {
                 let saved = office.editor.save(&data, root, &path, &version, &text)?;
-                Ok(match draft {
+                match draft {
                     Some(draft) => {
-                        let draft_warning =
-                            office.drafts.saved(&data, draft, &version, &saved).is_err();
-                        editor::draft::Saved::WithDraft {
-                            version: saved,
+                        let draft_warning = if saved.durable {
+                            office
+                                .drafts
+                                .saved(&data, draft, &version, &saved.version)
+                                .is_err()
+                        } else {
+                            office
+                                .drafts
+                                .keep_after_save(&data, draft, &version, &saved.version, &text)
+                                .is_err()
+                        };
+                        Ok(editor::draft::Saved::WithDraft {
+                            version: saved.version,
                             draft_warning,
-                        }
+                            durability_warning: !saved.durable,
+                        })
                     }
-                    None => editor::draft::Saved::Version(saved),
-                })
+                    None if saved.durable => Ok(editor::draft::Saved::Version(saved.version)),
+                    None => Err(Code::SaveUnknown.into()),
+                }
             })
             .await
         })
@@ -208,6 +220,22 @@ impl Office {
     }
 }
 
+#[tauri::command]
+async fn editor_recovery(
+    app: tauri::AppHandle,
+    remove: Option<String>,
+) -> Result<editor::History, Fault> {
+    blocking(move || {
+        let data = workspace(&app)?.data().to_owned();
+        let office = app.state::<Office>();
+        if let Some(id) = remove {
+            office.editor.remove_recovery(&data, &id)?;
+        }
+        office.editor.recoveries(&data)
+    })
+    .await
+}
+
 /// `fresh` asks Git even if nothing seems to have changed.
 #[tauri::command]
 async fn office_snapshot(
@@ -226,7 +254,12 @@ async fn office_snapshot(
             .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))
             .and_then(|data| office.editor.recoveries(&data))
         {
-            Ok(recoveries) => snapshot.recoveries = recoveries,
+            Ok(history) => {
+                snapshot.recoveries = history.entries;
+                snapshot.recovery_fault = history
+                    .fault
+                    .map(|error| Fault::because(Code::RecoveryUnavailable, error));
+            }
             Err(error) => {
                 snapshot.recovery_fault = Some(Fault::because(Code::RecoveryUnavailable, error))
             }
@@ -238,16 +271,22 @@ async fn office_snapshot(
         for project in &mut snapshot.projects {
             project.blocked = office.blocked(&mut terminals, &project.id);
         }
-        if terminals.has_unavailable_session(&snapshot.rooms) {
+        let (retained, unavailable) = terminals.missing_sessions(&snapshot.rooms, Instant::now());
+        snapshot.retained_missing_sessions = retained;
+        if unavailable {
             snapshot
                 .warnings
                 .push(workspace::Warning::from(Code::SessionOutOfReach));
         }
         Ok(snapshot)
     });
-    diagnostics
+    let result = diagnostics
         .measure(Action::WorkspaceRefresh, snapshot)
-        .await
+        .await;
+    // A missing checkout or unreadable registration can invalidate an otherwise live PTY's badge.
+    #[cfg(target_os = "macos")]
+    nudge::wake();
+    result
 }
 
 #[tauri::command]
@@ -375,14 +414,26 @@ async fn terminal_start(
 #[tauri::command]
 async fn conversation_offer(
     app: tauri::AppHandle,
+    diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
 ) -> Result<conversation::Offer, Fault> {
-    blocking(move || {
+    let began = Instant::now();
+    let offer = blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
         app.state::<Office>().terminal()?.offer(&workspace, &tree)
     })
-    .await
+    .await;
+    diagnostics.record(
+        Action::ConversationOffer,
+        began,
+        match &offer {
+            Ok(conversation::Offer::Unwritten) => Some(Code::ConversationNotSaved),
+            Ok(_) => None,
+            Err(error) => Some(error.code),
+        },
+    );
+    offer
 }
 
 #[tauri::command]
@@ -488,23 +539,19 @@ fn has_sessions(app: &tauri::AppHandle) -> bool {
 impl Office {
     #[cfg(any(target_os = "macos", test))]
     fn must_ask(&self, has_window: bool) -> bool {
-        let Ok(mut terminals) = self.terminal() else {
-            return has_window;
-        };
-        if !has_window {
-            terminals.shutdown();
-            return false;
+        // An edit can be visible before its first IPC reaches Rust. The window can
+        // decide from the current buffer and approve under the terminal lock.
+        if has_window {
+            return true;
         }
-        // A start can pass its worktree check while AppKit is asking. Keep the same terminal
-        // lock until approval closes the gate to that start.
-        self.unsaved
-            .lock()
-            .map_or(true, |unsaved| unsaved.is_some())
-            || !terminals.approve_quit(&[])
+        if let Ok(mut terminals) = self.terminal() {
+            terminals.shutdown();
+        }
+        false
     }
 
     fn finish_exit(&self, event: &RunEvent) {
-        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+        if matches!(event, RunEvent::Exit) {
             if let Ok(mut terminal) = self.terminal() {
                 terminal.shutdown();
             }
@@ -520,11 +567,18 @@ fn must_ask(app: &tauri::AppHandle) -> bool {
         .must_ask(app.get_webview_window("office").is_some())
 }
 
+#[cfg(test)]
+#[test]
+fn appkit_asks_the_open_window_before_the_first_edit_is_reported() {
+    let office = Office::default();
+    assert!(office.must_ask(true));
+    assert!(!office.must_ask(false));
+}
+
 /// The window asks about unsaved files and live sessions, then closes itself.
 fn request_quit(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("office") {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        show_window(&window);
         let _ = window.close();
     }
 }
@@ -534,12 +588,16 @@ fn bring_forward(app: &tauri::AppHandle) -> bool {
     let Some(window) = app.get_webview_window("office") else {
         return false;
     };
+    show_window(&window);
+    true
+}
+
+fn show_window(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
-    let _ = app.show();
+    let _ = window.app_handle().show();
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-    true
 }
 
 /// Whether this is the only app on its data folder. Otherwise the other one has come forward.
@@ -647,7 +705,9 @@ fn main() {
                 .on_page_load(|window, payload| {
                     if payload.event() == PageLoadEvent::Started {
                         let office = window.state::<Office>();
-                        office.drafts.cancel_close();
+                        if let Ok(data) = window.path().app_data_dir() {
+                            let _ = office.drafts.cancel_close(&data);
+                        }
                         if let Ok(mut terminal) = office.terminal() {
                             terminal.cancel_quit();
                         }
@@ -683,6 +743,7 @@ fn main() {
             editor_version,
             editor_save,
             editor_draft,
+            editor_recovery,
             terminal_attach,
             terminal_start,
             conversation_offer,

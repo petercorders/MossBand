@@ -19,6 +19,7 @@ use std::{
 };
 
 const FILE: &str = "conversations.json";
+const IN_PROGRESS: &str = "conversations-in-progress";
 
 /// The id of a conversation. Codex uses UUIDs, and nothing else is taken for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,14 +81,123 @@ pub enum Offer {
     Ready,
     /// There was one, and it is not certain which or whose.
     Unsure,
+    /// The latest observation could not be saved yet.
+    Unwritten,
+}
+
+pub enum LookupError {
+    Unsure,
+    Unwritten,
 }
 
 /// By folder: the conversation, or something else where the last one is not certain.
 type Known = BTreeMap<String, serde_json::Value>;
 
-/// The number of the last session of each folder. An earlier one has no say any more.
+enum Observation {
+    Talk {
+        talk: Talk,
+        folder: Option<u64>,
+        starting: Option<u64>,
+    },
+    Unsure,
+    Checked(serde_json::Value),
+}
+
+impl Observation {
+    fn value(&self, key: &str, known: &Known) -> serde_json::Value {
+        let thread = match *self {
+            Self::Checked(ref value) => return value.clone(),
+            Self::Unsure => None,
+            Self::Talk {
+                talk,
+                folder,
+                starting,
+            } => {
+                let here = folder == Some(talk.folder);
+                let last = known.get(key).and_then(known_as);
+                if talk.side {
+                    return last
+                        .filter(|&main| here && talk.parent == Some(main) && talk.thread != main)
+                        .map(|thread| thread.to_string())
+                        .into();
+                }
+                // A conversation picked by hand can belong to another worktree.
+                let elsewhere = known
+                    .iter()
+                    .any(|(other, one)| other != key && known_as(one) == Some(talk.thread));
+                let alive = talk
+                    .thread
+                    .began()
+                    .zip(starting)
+                    .is_some_and(|(began, starting)| began > starting);
+                let whole = talk.parent.is_none() || talk.parent == last;
+                let own = last == Some(talk.thread) || talk.born == folder && alive && whole;
+                (here && own && !elsewhere).then_some(talk.thread)
+            }
+        };
+        thread.map(|thread: Thread| thread.to_string()).into()
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    /// An earlier session of the same checkout has no say any more.
+    sessions: HashMap<String, u64>,
+    pending: BTreeMap<String, Observation>,
+    marks: HashMap<String, Mark>,
+}
+
+struct Mark {
+    trusted: bool,
+    active: bool,
+}
+
+impl Shared {
+    fn overlay(&mut self, known: &mut Known) -> bool {
+        let mut changed = false;
+        for (key, observation) in &mut self.pending {
+            let value = observation.value(key, known);
+            if known.get(key) != Some(&value) {
+                known.insert(key.clone(), value.clone());
+                changed = true;
+            }
+            *observation = Observation::Checked(value);
+        }
+        changed
+    }
+
+    fn publish(&mut self, data: &Path, known: &Known, changed: bool) -> io::Result<()> {
+        if changed || !self.pending.is_empty() {
+            store(data, known)?;
+        }
+        for key in std::mem::take(&mut self.pending).into_keys() {
+            self.confirm(data, &key);
+        }
+        Ok(())
+    }
+
+    fn confirm(&mut self, data: &Path, key: &str) {
+        if let Some(mark) = self.marks.get_mut(key) {
+            mark.trusted = true;
+            self.clear_finished(data, key);
+        }
+    }
+
+    fn clear_finished(&mut self, data: &Path, key: &str) {
+        if self
+            .marks
+            .get(key)
+            .is_some_and(|mark| mark.trusted && !mark.active)
+            && !self.pending.contains_key(key)
+            && clear_mark(data, key).is_ok()
+        {
+            self.marks.remove(key);
+        }
+    }
+}
+
 #[derive(Clone, Default)]
-pub struct Conversations(Arc<Mutex<HashMap<String, u64>>>);
+pub struct Conversations(Arc<Mutex<Shared>>);
 
 impl Conversations {
     /// Follows a session that starts in a folder. `key` names the folder wherever it is moved, and
@@ -99,8 +209,8 @@ impl Conversations {
         folder: &Path,
         starting: Option<u64>,
     ) -> Follower {
-        let mut sessions = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let session = sessions.entry(key.clone()).or_default();
+        let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = shared.sessions.entry(key.clone()).or_default();
         *session += 1;
         Follower {
             shared: self.clone(),
@@ -110,21 +220,65 @@ impl Conversations {
             starting,
             key,
             told: Arc::default(),
+            owns_mark: false,
         }
     }
 
-    /// The conversation that may go on in a folder.
-    pub fn of(&self, data: &Path, key: &str) -> Result<Option<Thread>, ()> {
-        let _held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match read(data).map_err(drop)?.get(key) {
+    pub fn follow_guarded(
+        &self,
+        data: &Path,
+        key: String,
+        folder: &Path,
+        starting: Option<u64>,
+    ) -> io::Result<Follower> {
+        let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let created = create_mark(data, &key)?;
+        let trusted = created || shared.marks.get(&key).is_some_and(|mark| mark.trusted);
+        shared.marks.insert(
+            key.clone(),
+            Mark {
+                trusted,
+                active: true,
+            },
+        );
+        drop(shared);
+        let mut follower = self.follow(data, key, folder, starting);
+        follower.owns_mark = true;
+        Ok(follower)
+    }
+
+    pub fn lookup(&self, data: &Path, key: &str) -> Result<Option<Thread>, LookupError> {
+        let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = if shared.pending.contains_key(key) {
+            let mut known = read_for_update(data).map_err(|_| LookupError::Unwritten)?;
+            let changed = shared.overlay(&mut known);
+            shared
+                .publish(data, &known, changed)
+                .map_err(|_| LookupError::Unwritten)?;
+            known
+        } else {
+            if mark_path(data, key)
+                .try_exists()
+                .map_err(|_| LookupError::Unwritten)?
+                && !shared.marks.get(key).is_some_and(|mark| mark.trusted)
+            {
+                return Err(LookupError::Unwritten);
+            }
+            read(data).map_err(|_| LookupError::Unsure)?
+        };
+        match known.get(key) {
             None => Ok(None),
-            Some(thread) => known_as(thread).map(Some).ok_or(()),
+            Some(thread) => known_as(thread).map(Some).ok_or(LookupError::Unsure),
         }
+    }
+
+    #[cfg(test)]
+    pub fn of(&self, data: &Path, key: &str) -> Result<Option<Thread>, ()> {
+        self.lookup(data, key).map_err(drop)
     }
 }
 
 /// Writes down which conversation one session holds.
-#[derive(Clone)]
 pub struct Follower {
     shared: Conversations,
     data: PathBuf,
@@ -134,58 +288,133 @@ pub struct Follower {
     starting: Option<u64>,
     /// Whether a hook has named the conversation.
     told: Arc<Mutex<bool>>,
+    owns_mark: bool,
+}
+
+impl Clone for Follower {
+    fn clone(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            data: self.data.clone(),
+            key: self.key.clone(),
+            session: self.session,
+            folder: self.folder,
+            starting: self.starting,
+            told: self.told.clone(),
+            owns_mark: false,
+        }
+    }
+}
+
+impl Drop for Follower {
+    fn drop(&mut self) {
+        if !self.owns_mark {
+            return;
+        }
+        let mut shared = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if shared.sessions.get(&self.key) == Some(&self.session) {
+            if let Some(mark) = shared.marks.get_mut(&self.key) {
+                mark.active = false;
+            }
+            shared.clear_finished(&self.data, &self.key);
+        }
+    }
 }
 
 impl Follower {
     pub fn heard(&self, talk: Talk) {
-        *self.told.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.write(|known| {
-            let here = self.folder == Some(talk.folder);
-            let last = known.get(&self.key).and_then(known_as);
-            if talk.side {
-                return last
-                    .filter(|&main| here && talk.parent == Some(main) && talk.thread != main);
-            }
-            // Chosen by hand inside Codex, it may be one of another worktree.
-            let elsewhere = known
-                .iter()
-                .any(|(key, one)| key != &self.key && known_as(one) == Some(talk.thread));
-            // The path may have belonged to another worktree, even after this folder was created.
-            let since = talk.thread.began().zip(self.starting);
-            let alive = since.is_some_and(|(began, starting)| began > starting);
-            // One that was split off goes on with the words of the one before it.
-            let whole = talk.parent.is_none() || talk.parent == last;
-            // A folder that was moved began its conversations under its old path.
-            let own = last == Some(talk.thread) || talk.born == self.folder && alive && whole;
-            (here && own && !elsewhere).then_some(talk.thread)
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        *told = true;
+        self.write(Observation::Talk {
+            talk,
+            folder: self.folder,
+            starting: self.starting,
         });
     }
 
     /// Codex works on a request. Without a hook nobody knows in which conversation.
     pub fn worked(&self) {
-        if !*self.told.lock().unwrap_or_else(PoisonError::into_inner) {
+        let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*told {
             self.unsure();
         }
     }
 
     pub fn unsure(&self) {
-        self.write(|_| None);
+        self.write(Observation::Unsure);
     }
 
-    /// A record that cannot be written costs the offer and not the session.
-    fn write(&self, thread: impl FnOnce(&Known) -> Option<Thread>) {
-        let sessions = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if sessions.get(&self.key) != Some(&self.session) {
+    fn write(&self, observation: Observation) {
+        let mut shared = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if shared.sessions.get(&self.key) != Some(&self.session) {
             return;
         }
-        let mut known = read(&self.data).unwrap_or_default();
-        let thread = thread(&known).map(|thread| thread.to_string()).into();
-        if known.get(&self.key) != Some(&thread) {
-            known.insert(self.key.clone(), thread);
-            if let Err(error) = store(&self.data, &known) {
-                eprintln!("Mossband cannot remember a conversation: {error}");
+        let mut known = match read_for_update(&self.data) {
+            Ok(known) => known,
+            Err(error) => {
+                shared.pending.insert(self.key.clone(), observation);
+                eprintln!("Mossband cannot read the conversation list: {error}");
+                return;
             }
+        };
+        let mut changed = shared.overlay(&mut known);
+        let value = observation.value(&self.key, &known);
+        if known.get(&self.key) != Some(&value) {
+            known.insert(self.key.clone(), value.clone());
+            shared
+                .pending
+                .insert(self.key.clone(), Observation::Checked(value));
+            changed = true;
         }
+        match shared.publish(&self.data, &known, changed) {
+            Ok(()) => shared.confirm(&self.data, &self.key),
+            Err(error) => eprintln!("Mossband cannot remember a conversation: {error}"),
+        }
+    }
+}
+
+fn mark_path(data: &Path, key: &str) -> PathBuf {
+    data.join(IN_PROGRESS).join(key)
+}
+
+fn create_mark(data: &Path, key: &str) -> io::Result<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = data.join(IN_PROGRESS);
+    fs::create_dir_all(&dir)?;
+    if !fs::symlink_metadata(&dir)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid conversation marker directory",
+        ));
+    }
+    let path = mark_path(data, key);
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+    {
+        Ok(file) => {
+            file.sync_all()?;
+            fs::File::open(&dir)?.sync_all()?;
+            fs::File::open(data)?.sync_all()?;
+            Ok(true)
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(path)?.is_file() =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn clear_mark(data: &Path, key: &str) -> io::Result<()> {
+    match fs::remove_file(mark_path(data, key)) {
+        Ok(()) => fs::File::open(data.join(IN_PROGRESS))?.sync_all(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -195,17 +424,25 @@ fn known_as(thread: &serde_json::Value) -> Option<Thread> {
 
 /// A file that is there and cannot be read may have known a conversation.
 fn read(data: &Path) -> io::Result<Known> {
-    match fs::read(data.join(FILE)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Known::new()),
-        Err(error) => Err(error),
+    crate::record_file::read(&data.join(FILE))
+}
+
+fn read_for_update(data: &Path) -> io::Result<Known> {
+    match read(data) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            crate::record_file::preserve(data, FILE, "conversations-damaged-")?;
+            Ok(Known::new())
+        }
+        result => result,
     }
 }
 
 fn store(data: &Path, known: &Known) -> io::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(data)?;
     file.write_all(&serde_json::to_vec_pretty(known)?)?;
+    file.as_file().sync_all()?;
     file.persist(data.join(FILE))?;
+    fs::File::open(data)?.sync_all()?;
     Ok(())
 }
 
@@ -271,6 +508,81 @@ mod tests {
             parent: None,
             side: false,
         }
+    }
+
+    #[test]
+    fn a_restart_does_not_offer_a_conversation_superseded_by_an_unsaved_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path();
+        let all = Conversations::default();
+        let follower = all
+            .follow_guarded(data, "a".into(), Path::new("/a"), STARTING)
+            .unwrap();
+        follower.heard(talk(ONE, "/a", Some("/a")));
+        drop(follower);
+        assert_eq!(
+            Conversations::default().of(data, "a"),
+            Ok(Thread::parse(ONE))
+        );
+
+        let next = all
+            .follow_guarded(data, "a".into(), Path::new("/a"), STARTING)
+            .unwrap();
+        fs::set_permissions(data, fs::Permissions::from_mode(0o500)).unwrap();
+        next.heard(talk(TWO, "/a", Some("/a")));
+        drop(next);
+        fs::set_permissions(data, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Conversations::default().of(data, "a"), Err(()));
+        assert_eq!(all.of(data, "a"), Ok(Thread::parse(TWO)));
+        assert_eq!(
+            Conversations::default().of(data, "a"),
+            Ok(Thread::parse(TWO))
+        );
+    }
+
+    #[test]
+    fn a_failed_write_hides_the_old_offer_and_retries_the_latest_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path();
+        let conversations = Conversations::default();
+        let follower = conversations.follow(data, "a".into(), Path::new("/a"), STARTING);
+        follower.heard(talk(ONE, "/a", Some("/a")));
+        fs::set_permissions(data, fs::Permissions::from_mode(0o500)).unwrap();
+        follower.heard(talk(TWO, "/a", Some("/a")));
+        let offered_during_failure = conversations.of(data, "a");
+        let disk_during_failure = read(data).unwrap();
+        fs::set_permissions(data, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(offered_during_failure, Err(()));
+        assert_eq!(
+            disk_during_failure.get("a").and_then(known_as),
+            Thread::parse(ONE)
+        );
+        assert_eq!(conversations.of(data, "a"), Ok(Thread::parse(TWO)));
+        assert_eq!(
+            read(data).unwrap().get("a").and_then(known_as),
+            Thread::parse(TWO)
+        );
+    }
+
+    #[test]
+    fn preserves_a_damaged_conversation_file_before_writing_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let damaged = format!(r#"{{"b": "{ONE}", "#);
+        fs::write(data.join(FILE), &damaged).unwrap();
+        let all = Conversations::default();
+        let a = all.follow(data, "a".into(), Path::new("/a"), STARTING);
+        a.heard(talk(TWO, "/a", Some("/a")));
+        assert_eq!(all.of(data, "a"), Ok(Thread::parse(TWO)));
+        assert!(fs::read_dir(data).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("conversations-damaged-")
+                && fs::read_to_string(entry.path().join(FILE)).is_ok_and(|text| text == damaged)
+        }));
     }
 
     #[test]
