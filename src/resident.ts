@@ -56,7 +56,7 @@ function armful(group: T.Group) {
   part(group, "armful", pieces);
 }
 
-function wateringCan(group: T.Group) {
+export function wateringCan(group: T.Group) {
   piece(group, cylinder, canPaint, [0.164, 0.25, 0.14], [0, -0.20, 0.075]);
   piece(group, canHandle, canPaint, [0.9, 0.77, 1], [0, -0.108, 0.075]).rotation.y = Math.PI / 2;
   piece(group, cylinder, canPaint, [0.045, 0.33, 0.048], [0, -0.13, 0.27]).rotation.x = 1.14;
@@ -141,7 +141,16 @@ export function joint(parent: T.Group, x: number, y: number, z: number) {
   return group;
 }
 
-function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, slot: WorkSlot) {
+const direction = new T.Vector3();
+
+// Points an arm at something, a little longer or shorter so that the hand is there.
+export function aim(arm: T.Group, x: number, y: number, z: number) {
+  direction.set(x, y, z).sub(arm.position);
+  arm.scale.y = T.MathUtils.clamp(direction.length() / armLength, 0.82, 1.48);
+  arm.quaternion.setFromUnitVectors(down, direction.normalize());
+}
+
+export function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, rodTilt: number) {
   part(tool, "fishingRod", [
     ...rodSegments,
     [oval, 0x716d63, [0.072, 0.076, 0.055], [0.028, 0.126, 0.044]],
@@ -150,7 +159,6 @@ function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, slot: WorkS
   const tip = new T.Vector3();
   const support = new T.Vector3();
   const hold = new T.Vector3();
-  const rodTilt = slot.seat === 3 ? 0.035 : -0.22;
   const lineShape = new T.BufferGeometry();
   const points = new T.BufferAttribute(new Float32Array(9), 3).setUsage(T.DynamicDrawUsage);
   lineShape.setAttribute("position", points);
@@ -166,22 +174,27 @@ function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, slot: WorkS
     [oval, 0x8aa9a0, [0.057, 0.132, 0.033], [0, -0.116, 0]],
     [oval, 0x6c8d83, [0.066, 0.049, 0.017], [0, -0.231, 0]],
   ]);
-  const distance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
   return {
     support, hold,
     dispose: () => lineShape.dispose(),
-    pose(visible: boolean, elapsed: number, steady: boolean) {
-      line.visible = float.visible = visible;
-      if (!visible) return;
-      const { pitch, grip, lean, roll, reach, rise, catch: caught } = fishingPose(elapsed, slot.index, steady);
-      upper.rotation.set(lean, 0, roll);
-      tool.position.set(0.15, grip, 0.29);
+    hide() { line.visible = float.visible = false; },
+    // The float goes as far as `distance` from the feet. `hands` is where they hold the rod, and `share` how
+    // much of it is out: it grows and shrinks with everything that hangs from it.
+    pose(cast: ReturnType<typeof fishingPose>, distance: number, elapsed: number, hands = { x: 0.15, y: 0, z: 0.29 }, share = 1) {
+      line.visible = float.visible = true;
+      const { pitch, grip, lean, roll } = cast;
+      const reach = cast.reach * share;
+      const rise = T.MathUtils.lerp(0.36, cast.rise, share);
+      upper.rotation.set(lean * share, 0, roll * share);
+      tool.position.set(hands.x, grip + hands.y, hands.z);
+      tool.scale.setScalar(share);
+      float.scale.setScalar(share);
       tool.rotation.set(pitch, 0, rodTilt);
       support.set(-0.026, 0.12, -0.015).applyEuler(tool.rotation).add(tool.position);
       hold.set(0.024, -0.15, 0.01).applyEuler(tool.rotation).add(tool.position);
-      tip.set(0, tipY, tipZ).applyEuler(tool.rotation).add(tool.position).applyEuler(upper.rotation).add(upper.position);
+      tip.set(0, tipY, tipZ).multiplyScalar(share).applyEuler(tool.rotation).add(tool.position).applyEuler(upper.rotation).add(upper.position);
       float.position.set(0.35 - reach * 0.29, 0.045 + rise, T.MathUtils.lerp(0.83, distance, reach));
-      fish.visible = caught;
+      fish.visible = cast.catch;
       fish.rotation.z = 0.15 * Math.sin(elapsed * 3);
       points.setXYZ(0, tip.x, tip.y, tip.z);
       points.setXYZ(1, (tip.x + float.position.x) / 2, (tip.y + float.position.y) / 2 - 0.09, (tip.z + float.position.z) / 2);
@@ -189,6 +202,47 @@ function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, slot: WorkS
       points.needsUpdate = true;
     },
   };
+}
+
+const dropCount = 6;
+
+// The water between the can and the flower. `landing` is given from the feet.
+export function wateringDrops(root: T.Group, upper: T.Group, tool: T.Group, landing: T.Vector3) {
+  const drops = new T.InstancedMesh(oval, water, dropCount);
+  drops.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  drops.frustumCulled = false;
+  root.add(drops);
+  const spout = new T.Vector3();
+  const droplet = new T.Matrix4();
+  return {
+    dispose: () => drops.dispose(),
+    hide() { drops.visible = false; },
+    pose(flow: number, time: number) {
+      drops.visible = flow > 0.03;
+      if (!drops.visible) return;
+      spout.set(0, -0.062, 0.43).applyEuler(tool.rotation).add(tool.position)
+        .applyEuler(upper.rotation).add(upper.position);
+      for (let index = 0; index < dropCount; index++) {
+        const fall = (time * 3.25 + index / dropCount) % 1;
+        const size = (0.016 + 0.010 * fall) * flow;
+        droplet.makeScale(size, size * (1.45 + fall), size);
+        droplet.setPosition(
+          T.MathUtils.lerp(spout.x, landing.x, fall) + Math.sin(index * 2.4) * fall * 0.10,
+          T.MathUtils.lerp(spout.y, landing.y, fall * fall),
+          T.MathUtils.lerp(spout.z, landing.z, fall),
+        );
+        drops.setMatrixAt(index, droplet);
+      }
+      drops.instanceMatrix.needsUpdate = true;
+    },
+  };
+}
+
+// Tips the can over the flower. The hands go where it is.
+export function pourPose(upper: T.Group, tool: T.Group, pour: number, hands = { y: 0.16, z: 0.34 }) {
+  upper.rotation.x = 0.21 * pour;
+  tool.position.set(0.16 - pour * 0.08, hands.y + 0.07 * pour, hands.z + 0.11 * pour);
+  tool.rotation.x = 0.86 * pour;
 }
 
 export function buildContact(group: T.Group) {
@@ -271,25 +325,18 @@ export function buildResident(slot: WorkSlot) {
   if (handful) handful.visible = false;
   const steam = slot.kind === "cook" ? new T.InstancedMesh(oval, steamCloud, 3) : undefined;
   const potDistance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
-  const tackle = slot.kind === "fish" ? fishingTackle(root, upper, tool, slot) : undefined;
-  const drops = slot.kind === "water" ? new T.InstancedMesh(oval, water, 6) : undefined;
+  const tackle = slot.kind === "fish" ? fishingTackle(root, upper, tool, slot.seat === 3 ? 0.035 : -0.22) : undefined;
+  const castDistance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
+  const landing = new T.Vector3();
+  const drops = slot.kind === "water" ? wateringDrops(root, upper, tool, landing) : undefined;
   const stem = wateringFlower(slot);
   const stemHeight = patchFlowerHeight(slot.index, stem.stem);
-  const spout = new T.Vector3();
-  const landing = new T.Vector3();
   const droplet = new T.Matrix4();
-  for (const moving of [drops, steam]) {
-    if (!moving) continue;
-    moving.instanceMatrix.setUsage(T.DynamicDrawUsage);
-    moving.frustumCulled = false;
-    root.add(moving);
+  if (steam) {
+    steam.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    steam.frustumCulled = false;
+    root.add(steam);
   }
-  const direction = new T.Vector3();
-  const aim = (arm: T.Group, x: number, y: number, z: number) => {
-    direction.set(x, y, z).sub(arm.position);
-    arm.scale.y = T.MathUtils.clamp(direction.length() / armLength, 0.82, 1.48);
-    arm.quaternion.setFromUnitVectors(down, direction.normalize());
-  };
   const turned = new T.Quaternion();
   // The same for a point given from the root, whichever way the body leans.
   const reach = (arm: T.Group, point: T.Vector3) => {
@@ -348,8 +395,9 @@ export function buildResident(slot: WorkSlot) {
         out.scale.y = 1 + 0.30 * crouch;
       }
       tool.visible = working && !waving && (slot.kind !== "haul" || !!carrying);
-      tackle?.pose(tool.visible, time - started, steady);
-      if (drops) drops.visible = false;
+      if (tool.visible) tackle?.pose(fishingPose(time - started, slot.index, steady), castDistance, time - started);
+      else tackle?.hide();
+      drops?.hide();
       if (steam) steam.visible = false;
       if (handful) handful.visible = !!gathering?.berries;
       if (tool.visible) {
@@ -409,33 +457,15 @@ export function buildResident(slot: WorkSlot) {
           const watering = wateringPose(time - started, slot.index, steady);
           const [pour, flow] = [watering.pour * busy, watering.flow * busy];
           sway = watering.sway * busy;
-          upper.rotation.x = 0.21 * pour;
+          pourPose(upper, tool, pour);
           head.rotation.x = 0.23 * pour;
-          tool.position.set(0.16 - pour * 0.08, 0.16 + 0.07 * pour, 0.34 + 0.11 * pour);
-          tool.rotation.x = 0.86 * pour;
           aim(right, tool.position.x, tool.position.y, tool.position.z);
           aim(left, -0.14, tool.position.y - 0.08, tool.position.z + 0.04);
-          if (flow > 0.03) {
-            drops.visible = true;
-            spout.set(0, -0.062, 0.43).applyEuler(tool.rotation).add(tool.position)
-              .applyEuler(upper.rotation).add(upper.position);
-            const dx = stem.x - slot.worker.x;
-            const dz = stem.stemZ - slot.worker.z;
-            landing.set(dx * Math.cos(face) - dz * Math.sin(face), stemHeight,
-              dx * Math.sin(face) + dz * Math.cos(face));
-            for (let index = 0; index < drops.count; index++) {
-              const fall = (time * 3.25 + index / drops.count) % 1;
-              const size = (0.016 + 0.010 * fall) * flow;
-              droplet.makeScale(size, size * (1.45 + fall), size);
-              droplet.setPosition(
-                T.MathUtils.lerp(spout.x, landing.x, fall) + Math.sin(index * 2.4) * fall * 0.10,
-                T.MathUtils.lerp(spout.y, landing.y, fall * fall),
-                T.MathUtils.lerp(spout.z, landing.z, fall),
-              );
-              drops.setMatrixAt(index, droplet);
-            }
-            drops.instanceMatrix.needsUpdate = true;
-          }
+          const dx = stem.x - slot.worker.x;
+          const dz = stem.stemZ - slot.worker.z;
+          landing.set(dx * Math.cos(face) - dz * Math.sin(face), stemHeight,
+            dx * Math.sin(face) + dz * Math.cos(face));
+          drops.pose(flow, time);
         }
       }
       crown.position.set(0, crownHeight, 0);

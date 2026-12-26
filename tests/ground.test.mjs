@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, treeBench, walkZ, workSlot } from "../src/commons.ts";
 import { Ground } from "../src/ground.ts";
-import { talkReach } from "../src/wanderer.ts";
+import { room, talkReach } from "../src/wanderer.ts";
 
 const kinds = ["chop", "haul", "water", "fish", "gather", "cook"];
 const gap = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -102,9 +102,9 @@ test("every place on a log bench can be reached from the front", () => {
 
 test("someone who stands in the way is walked around where there is room", () => {
   const ground = new Ground();
-  const from = { x: 3.6, z: -1 };
-  const to = { x: 8.6, z: -1 };
-  const other = { x: 6, z: -1 };
+  const from = { x: 3.6, z: -2 };
+  const to = { x: 8.6, z: -2 };
+  const other = { x: 6, z: -2 };
   const near = (spot) => gap(spot, other) < 0.7;
   assert.equal(ground.way(from, to).length, 1);
   for (const spot of along(from, ground.way(from, to, near))) assert(gap(spot, other) > 0.6, JSON.stringify(spot));
@@ -119,4 +119,32 @@ test("places have the names of what is there", () => {
   assert.equal(ground.landmark({ x: -5, z: 6 }), "bank");
   assert.equal(ground.landmark({ x: benchSpot.x, z: benchSpot.z + 0.8 }), "shelter");
   assert.equal(new Ground().landmark({ x: 0, z: 0 }), "trail");
+});
+
+test("the user fishes and waters flowers beside the worksites, in reach and in nobody's way", () => {
+  for (const village of [[], ...kinds.map((kind) => [kind, "chop"]), ["chop", "fish"]]) {
+    const slots = forest(...village);
+    const ground = new Ground(slots);
+    const where = village.join() || "empty";
+    const channel = (x) => village[Math.round(x / 9.6)] === "fish" ? fishingCreekZ(x, 9.6 * Math.round(x / 9.6)) : creekZ(x);
+    const places = ground.nooks.filter(({ kind }) => kind !== "log");
+    assert.equal(places.filter(({ kind }) => kind === "water").length, 2 * Math.max(1, village.length), where);
+    assert(places.some(({ kind, site }) => kind === "fish" && !site), `${where}: a place to fish at the first site`);
+    for (const { key, kind, x, z, front, target, face } of places) {
+      const at = { x, z };
+      assert(ground.free(at) && gap(at, front) === 0, `${where} ${key}`);
+      assert(gap(ground.way({ x: -8, z: walkZ(-8) }, at).at(-1), at) < 0.01, `${where} ${key}: reached`);
+      assert(Math.abs(Math.atan2(target.x - x, target.z - z) - face) < 1e-9, key);
+      for (const slot of slots) assert(gap(worker(slot), at) > room + 0.2, `${where} ${key}: beside ${slot.kind}`);
+      if (kind === "fish") {
+        assert(Math.abs(z - channel(x)) > creekWidth(x) + 0.3, `${key}: dry feet`);
+        assert(Math.abs(target.z - channel(target.x)) < creekWidth(target.x) - 0.15, `${key}: the float is in the water`);
+        assert(Math.abs(z - walkZ(x)) > 0.58, `${key}: beside the trail`);
+        assert(Math.abs(x - bridgeX) > 1.5, `${key}: beside the bridge`);
+      } else assert(!ground.free(target), "the flowers are in the way of feet");
+    }
+    const north = places.filter((one) => one.kind === "fish" && one.z < channel(one.x));
+    assert(north.length > 0, where);
+    for (const { site } of north) assert.notEqual(village[site], "fish", "the bank of the sessions is theirs");
+  }
 });

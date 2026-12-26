@@ -2,7 +2,7 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
-  logBench, nearTreeWalk, potRing, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, workSlot, type WorkSlot,
+  logBench, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, workSlot, type WorkSlot,
 } from "./commons";
 import { seatsPerSite } from "./seats";
 
@@ -314,8 +314,6 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
   const [{ kind, origin, site }] = slots;
   const { x, z } = siteCenter;
   const y = forestFloor;
-  flowerPatch(parent, -waysideFlowers.x, waysideFlowers.z, site * 2);
-  flowerPatch(parent, waysideFlowers.x, waysideFlowers.z, site * 2 + 1);
   if (kind === "fish") {
     for (const { worker, index } of slots) {
       piece(parent, clearingShape, bank, [0.63, 1, 0.32], [worker.x, y + 0.011, worker.z - 0.05], false);
@@ -564,6 +562,21 @@ function flowerBed(parent: T.Group, x: number, z: number) {
   piece(parent, cylinder, creekEdge, [0.225, 0.025, 0.225], [x, y + 0.40, barrelZ]);
 }
 
+// Beside the log bench. The stem at the outer corner bends when the user's own resident waters it. Stems of a
+// worksite count from 0, so these have the numbers below.
+export const waysideStem = (side: number) => side < 0 ? -1 : -2;
+
+export function waysideFlowerHeight(site: number, side: number) {
+  return patchFlowerHeight(site * 2 + (side > 0 ? 1 : 0), side < 0 ? 3 : 5);
+}
+
+export function buildWaysideFlowers(parent: T.Group, site: number, plants: Map<T.Group, number>) {
+  for (const side of [-1, 1]) {
+    const seed = site * 2 + (side > 0 ? 1 : 0);
+    plants.set(flowerPatch(parent, side * waysideFlowers.x, waysideFlowers.z, seed, side < 0 ? 3 : 5)!, waysideStem(side));
+  }
+}
+
 export function patchFlowerHeight(seed: number, index: number) {
   return 0.29 + random(seed + index) * 0.30;
 }
@@ -709,6 +722,15 @@ export function buildForestPaths(parent: T.Group, origin: number, start: number,
 }
 
 export function decorateCreek(parent: T.Group, origin: number, start: number, end: number, fishing: boolean) {
+  const shores = [-1, 1].map((side) => ({ side, spots: fishing && side < 0 ? [] : shoreSpots(side, start - 1, end + 1) }));
+  for (const { side, spots } of shores) {
+    for (const x of spots) {
+      if (x < start || x >= end) continue;
+      const center = fishing ? fishingCreekZ(x, origin) : creekZ(x);
+      piece(parent, clearingShape, bank, [0.60, 1, 0.31],
+        [x - origin, forestFloor + 0.011, center + side * (creekWidth(x) + shoreRoom + 0.03)], false);
+    }
+  }
   for (let index = Math.ceil(start / 0.31); index * 0.31 < end; index++) {
     const worldX = index * 0.31;
     const x = worldX - origin;
@@ -724,6 +746,7 @@ export function decorateCreek(parent: T.Group, origin: number, start: number, en
     if (Math.abs(worldX - bridgeX) < 1.15) continue;
     const side = index % 2 ? 1 : -1;
     if (fishing && side < 0 && fishingSpots.some((spot) => Math.abs(spot - x) < 0.67)) continue;
+    if (shores.some((shore) => shore.side === side && shore.spots.some((spot) => Math.abs(spot - worldX) < 0.8))) continue;
     const size = 0.13 + random(index + 7) * 0.28;
     const z = center + side * (width + sample * 0.31);
     piece(parent, stone, rocks[tone], [size, size * 0.50, size * 0.81],

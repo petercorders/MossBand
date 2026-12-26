@@ -9,7 +9,9 @@ const brush = new Proxy({}, { get: (_, name) => name === "createRadialGradient" 
 globalThis.document = { createElement: () => ({ getContext: () => brush }) };
 const { buildResident } = await import("../src/resident.ts");
 const { potRing, workPlace, workSlot } = await import("../src/commons.ts");
-const { armLength, gatheringCycle, Glance, ladle, shoulders, stirringCycle } = await import("../src/motion.ts");
+const { armLength, fishingPose, gatheringCycle, Glance, ladle, leisurePose, nextPastimePicture, shoulders, stirringCycle } = await import("../src/motion.ts");
+const { buildSelf } = await import("../src/self.ts");
+const { Ground } = await import("../src/ground.ts");
 
 // A resident at work, and where the hands and what they hold really end up in the forest.
 function at(kind, seat) {
@@ -169,5 +171,110 @@ test("whoever waits for the user keeps waving, whoever talks to them", () => {
     const [plain, spoken] = [undefined, met].map((met) => drawn(kind, 0, 1.3, { met, waving: true }));
     assert.deepEqual([spoken.all, spoken.head], [plain.all, plain.head]);
     assert(Math.max(...spoken.hands.map(({ y }) => y)) > spoken.crown.y - 0.6, `the hand is up: ${spoken.hands.map(({ y }) => y)} ${spoken.crown.y}`);
+  }
+});
+
+// The user's own resident at the creek or the flowers.
+function leisure(kind, side = 1) {
+  const nook = new Ground([]).nooks.find((one) => one.kind === kind && Math.sign(one.target.x - one.x) * side > 0);
+  const model = buildSelf();
+  const [, root] = model.group.children;
+  const [upper] = root.children;
+  const arms = upper.children.filter(({ position }) => Math.abs(position.x) === shoulders.x);
+  const [rod, can] = upper.children.slice(-2);
+  const head = upper.children.find(({ position }) => position.y === 0.59);
+  assert.equal(arms.length, 2);
+  return {
+    nook, upper, tool: kind === "fish" ? rod : can, other: kind === "fish" ? can : rod, head,
+    pose(clock, share = 1, steady = false) {
+      const { x, z, face } = nook;
+      const sway = model.pose({ x, z, y: 0, face, stride: 0, speed: 0, sit: 0, gaze: 0, pastime: { nook, share, clock } }, steady);
+      model.group.updateMatrixWorld(true);
+      return { sway, hands: arms.map((arm) => arm.localToWorld(new Vector3(0, -armLength, 0))) };
+    },
+    rest() { model.pose({ x: 0, z: 0, y: 0, face: 0, stride: 0, speed: 0, sit: 0, gaze: 0 }, false); },
+  };
+}
+function cornersOf(thing) {
+  const corners = [];
+  thing.traverse(({ geometry, matrixWorld }) => {
+    const at = geometry?.getAttribute("position");
+    for (let i = 0; i < (at?.count ?? 0); i++) corners.push(new Vector3().fromBufferAttribute(at, i).applyMatrix4(matrixWorld));
+  });
+  return corners;
+}
+// How far outside the cloak something is that the upper body holds. The cloak has nine sides.
+function clearOf({ x, y, z }) {
+  const side = Math.PI * 2 / 9;
+  const turn = Math.atan2(x, z / 0.76);
+  const flat = Math.cos(side / 2) / Math.cos(turn - (Math.floor(turn / side) + 0.5) * side);
+  return Math.hypot(x, z / 0.76) - (0.43 - (Math.max(-0.06, y) + 0.06) / 0.66 * 0.22) * flat;
+}
+
+test("the user's resident holds the rod with both hands in front of the cloak", () => {
+  const { tool, other, upper, head, pose, rest } = leisure("fish");
+  for (let clock = 0; clock < 24; clock += 0.05) {
+    const { hands } = pose(clock);
+    assert.deepEqual([tool.visible, other.visible, tool.scale.x], [true, false, 1]);
+    const [support, hold] = [[-0.026, 0.12, -0.015], [0.024, -0.15, 0.01]].map((at) => tool.localToWorld(new Vector3(...at)));
+    assert(hands[0].distanceTo(support) < 0.07 && hands[1].distanceTo(hold) < 0.07,
+      `${hands[0].distanceTo(support)} ${hands[1].distanceTo(hold)} at ${clock}`);
+    for (const at of [support, hold]) assert(clearOf(upper.worldToLocal(at.clone())) > 0.03, `in the cloak at ${clock}`);
+    // The brim is a disc on the head, higher in front, and the rod passes beside it.
+    for (let along = 0.3; along < 1.3; along += 0.05) {
+      const at = head.worldToLocal(tool.localToWorld(new Vector3(0, along, Math.max(0, along - 0.7) * 0.17)));
+      at.sub(new Vector3(0, 0.462, -0.045)).applyAxisAngle(new Vector3(1, 0, 0), 0.30);
+      const off = Math.hypot(Math.max(0, Math.hypot(at.x, at.z / 0.94) - 0.575), Math.max(0, Math.abs(at.y) - 0.023));
+      assert(off > 0.045, `${off} from the hat at ${clock}`);
+    }
+  }
+  rest();
+  assert.equal(tool.visible, false);
+});
+
+test("the user's resident carries the can to the flowers and lets go of it nowhere", () => {
+  for (const side of [-1, 1]) {
+    const { tool, upper, pose } = leisure("water", side);
+    let bent = 0;
+    for (let clock = 0; clock < 9.2; clock += 0.05) {
+      const { hands, sway } = pose(clock);
+      const can = tool.getWorldPosition(new Vector3());
+      assert(hands[1].distanceTo(can) < 0.08, `${hands[1].distanceTo(can)} at ${clock}`);
+      const nearest = Math.min(...cornersOf(tool).map((corner) => clearOf(upper.worldToLocal(corner))));
+      assert(nearest > 0, `${nearest} into the cloak at ${clock}`);
+      bent = Math.max(bent, Math.abs(sway));
+    }
+    assert(bent > 0.1, "the flower bends");
+    // On its way out it is in the hand as well.
+    for (let share = 0; share < 1; share += 0.1) {
+      const { hands } = pose(0, share);
+      const gap = hands[1].distanceTo(tool.getWorldPosition(new Vector3()));
+      assert(gap < 0.08, `${gap} with ${share} of the can`);
+    }
+    const { sway } = pose(3, 1, true);
+    assert.equal(sway, 0);
+  }
+});
+
+test("the picture may rest exactly while nothing moves at the creek and the flowers", () => {
+  const poses = {
+    fish: (clock) => fishingPose(clock, 0, false),
+    water: (clock) => leisurePose(clock, false),
+  };
+  for (const [kind, cycle] of [["fish", 12], ["water", 4.6]]) {
+    let still = 0;
+    for (let drawn = 0; drawn < cycle * 2; drawn += 0.013) {
+      const next = nextPastimePicture(kind, drawn);
+      assert(next >= drawn && next - drawn < 7);
+      if (next - drawn < 0.1) continue;
+      still++;
+      const there = poses[kind](drawn);
+      for (let clock = drawn; clock < next; clock += 0.05) {
+        for (const [name, value] of Object.entries(poses[kind](clock))) {
+          assert(Math.abs(value - there[name]) < 0.012, `${kind} ${name} at ${clock}: ${value} after ${there[name]}`);
+        }
+      }
+    }
+    assert(still > 100, kind);
   }
 });

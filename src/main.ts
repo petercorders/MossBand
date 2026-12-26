@@ -28,6 +28,7 @@ import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
 import { describeReservations, parseReservations, reserveSeats } from "./seats";
 import type { SignBox } from "./signs";
+import { edge, placeCard, widthBeside, type CardPlace, type Side } from "./bubble";
 import { WorktreeTerminal } from "./terminal";
 import { forestListens, watchWalkKeys } from "./walk-keys";
 import { language, t } from "./text";
@@ -103,6 +104,7 @@ let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
 let selectedResident: HTMLButtonElement | undefined;
+let lastCard: { button: HTMLElement; size: string; origin: number; place: CardPlace } | undefined;
 let searchFocus: { id: string; from: Element | null } | undefined;
 // The bubble was opened from the list, so closing it leads back there.
 let selectedFromList = false;
@@ -337,6 +339,7 @@ function selectDesk(id: string, anchor?: HTMLButtonElement) {
   if (selectedId) findButton(selectedId)?.setAttribute("aria-expanded", "false");
   selectedResident?.setAttribute("aria-expanded", "false");
   selectedResident = anchor;
+  lastCard = undefined;
   selectedId = locationId = id;
   selectedFromList = false;
   if (!gridFallback) scene?.keepInView(id, !!anchor);
@@ -382,6 +385,11 @@ function showHiddenSigns(count: number) {
   if (count) setText(hiddenSigns, t.hiddenSignCount(count));
 }
 
+function boxIn(bounds: DOMRect, node: HTMLElement) {
+  const { left, top, right, bottom } = node.getBoundingClientRect();
+  return { left: left - bounds.left, top: top - bounds.top, right: right - bounds.left, bottom: bottom - bounds.top };
+}
+
 function placeBubble(): SignBox | undefined {
   const section = findSection(selectedId);
   const desk = section && findButton(section.room.id);
@@ -393,19 +401,19 @@ function placeBubble(): SignBox | undefined {
     button?.setAttribute("aria-expanded", "false");
     if (bubble.contains(document.activeElement)) (gridFallback ? picker : map).focus({ preventScroll: true });
     bubble.hidden = true;
+    lastCard = undefined;
     return;
   }
 
   const bounds = stage.getBoundingClientRect();
-  const anchor = button.getBoundingClientRect();
-  const x = anchor.left + anchor.width / 2 - bounds.left;
-  const y = anchor.top - bounds.top;
-  const bottom = anchor.bottom - bounds.top;
-  const edge = 8;
-  if (bottom < edge || y > bounds.height - edge || x < edge || x > bounds.width - edge) {
+  const people = gridFallback ? undefined : scene?.people(resident && section.room.id);
+  const anchor = people?.resident ?? boxIn(bounds, button);
+  const x = (anchor.left + anchor.right) / 2;
+  if (anchor.bottom < edge || anchor.top > bounds.height - edge || x < edge || x > bounds.width - edge) {
     button.setAttribute("aria-expanded", "false");
     if (bubble.contains(document.activeElement)) picker.focus({ preventScroll: true });
     bubble.hidden = true;
+    lastCard = undefined;
     return;
   }
   const state = states[section.desk.state];
@@ -435,11 +443,10 @@ function placeBubble(): SignBox | undefined {
   bubble.hidden = false;
   button.setAttribute("aria-expanded", "true");
 
-  // The tail follows the anchor. The card stays in the forest above the row of idle worktrees.
+  // The card stays in the forest above the row of idle worktrees, and not over the user's own resident.
   const bottomEdge = bounds.height - element("waiting").offsetHeight;
-  const leftSpace = anchor.left - bounds.left - edge - 10;
-  const rightSpace = bounds.right - anchor.right - edge - 10;
-  const limit = bottomEdge < 230 && y < bottomEdge ? Math.max(leftSpace, rightSpace) : bounds.width - 2 * edge;
+  const { self: keep, origin = 0 } = people ?? {};
+  const limit = bottomEdge < 230 && anchor.top < bottomEdge ? widthBeside(anchor, bounds.width, keep) : bounds.width - 2 * edge;
   const setSize = (name: string, value: number) => {
     const px = `${Math.floor(value)}px`;
     if (bubble.style.getPropertyValue(name) !== px) bubble.style.setProperty(name, px);
@@ -451,35 +458,25 @@ function placeBubble(): SignBox | undefined {
   const scrolls = robotDetails.clientHeight > 0 && robotDetails.scrollHeight > robotDetails.clientHeight;
   if (scrolls) robotDetails.tabIndex = 0;
   else robotDetails.removeAttribute("tabindex");
-  const width = bubble.offsetWidth;
-  const cardHeight = bubble.offsetHeight;
-  const height = cardHeight + 10;
-  const below = y - height < edge;
-  if (below && (!resident || bottom + height > bottomEdge - edge)) {
-    const toLeft = anchor.left - bounds.left - width - 10;
-    const toRight = anchor.right - bounds.left + 10;
-    const fitsLeft = toLeft >= edge;
-    const fitsRight = toRight + width <= bounds.width - edge;
-    if (fitsLeft || fitsRight) {
-      const leftward = fitsLeft && (!fitsRight || x < bounds.width / 2);
-      const centerY = (y + bottom) / 2;
-      const left = leftward ? toLeft : toRight;
-      const top = Math.max(edge, Math.min(centerY - cardHeight / 2, bottomEdge - cardHeight - edge));
-      bubble.style.left = `${left}px`;
-      bubble.style.top = `${top}px`;
-      bubble.style.setProperty("--tail-y", `${centerY - top}px`);
-      bubble.dataset.side = leftward ? "left" : "right";
-      return { left, top, right: left + width, bottom: top + cardHeight };
-    }
-  }
-  const tip = below ? bottom : y;
-  const left = Math.max(edge, Math.min(x - width / 2, bounds.width - width - edge));
-  const top = Math.max(edge, Math.min(below ? tip + 10 : tip - height, bottomEdge - cardHeight - edge));
+  const card = { width: bubble.offsetWidth, height: bubble.offsetHeight };
+  const besides: Side[] = x < bounds.width / 2 ? ["left", "right"] : ["right", "left"];
+  // The scene takes a new size a moment after the window.
+  const size = `${bounds.width} ${bounds.height} ${people?.scale}`;
+  const before = lastCard?.button === button && lastCard.size === size ? lastCard.place : undefined;
+  const place = placeCard({
+    anchor, x, card, bounds: { width: bounds.width, bottom: bottomEdge }, keep,
+    // Below a sign is whoever works there.
+    sides: resident ? ["above", "below", ...besides] : ["above", ...besides, "below"],
+    // It goes along with the forest and not with every move of the resident.
+    before: before && { ...before, left: before.left + origin - lastCard!.origin },
+  });
+  lastCard = { button, size, origin, place };
+  const { side, left, top } = place;
   bubble.style.left = `${left}px`;
   bubble.style.top = `${top}px`;
-  bubble.style.setProperty("--tail-x", `${x - left}px`);
-  bubble.dataset.side = below ? "below" : "above";
-  return { left, top, right: left + width, bottom: top + cardHeight };
+  bubble.style.setProperty(side === "above" || side === "below" ? "--tail-x" : "--tail-y", `${place.tail}px`);
+  bubble.dataset.side = side;
+  return { left, top, right: left + card.width, bottom: top + card.height };
 }
 
 // ⌘1 leaves a session for the resident it belongs to, or the seat after it when they are gone.
@@ -563,7 +560,7 @@ watchWalkKeys((direction, key) => {
 }, () => {
   const met = scene?.greet();
   if (met) selectDesk(met.id, met.button);
-  return !!met || !!scene?.sitDown();
+  return !!met || !!scene?.settleHere();
 });
 // The sign of the user's resident offers Enter only where Enter is heard.
 for (const type of ["focusin", "focusout"]) document.addEventListener(type, () => queueMicrotask(renderSelection));
@@ -614,12 +611,15 @@ try {
       }
       renderSelection();
     }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0, daylightButton.ariaPressed === "true",
-    forestListens, ({ beside, seat, place }) => {
+    forestListens, ({ beside, nook, place }) => {
       const name = findSection(beside)?.room.name;
-      const text = () => [
-        ...seat === "taken" ? [t.satDown] : seat === "left" ? [t.leftSeat] : [],
-        ...name ? [t.stoppedBeside(name)] : seat === "free" ? [t.stoppedBySeat] : seat ? [] : [t.stoppedAt(t.places[place])],
-      ].join(" ");
+      const text = () => {
+        const { taken, left, free } = t.nooks[nook?.kind ?? "log"];
+        return [
+          ...nook?.is === "taken" ? [taken] : nook?.is === "left" ? [left] : [],
+          ...name ? [t.stoppedBeside(name)] : nook?.is === "free" ? [free] : nook ? [] : [t.stoppedAt(t.places[place])],
+        ].join(" ");
+      };
       // Small steps at one place are no news.
       if (text() === lastStop) return;
       lastStop = text();

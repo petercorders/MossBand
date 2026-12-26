@@ -4,7 +4,7 @@ at a time, in a copy of the sources, and expects a named test to fail.
   MOSSBAND_PLAYWRIGHT=... python3 scripts/qa/mutants.py <new empty folder> [check ...]
 
 A line is: check, file, old text, new text, name. In the texts \\n and \\t stand for a newline and a
-tab. Lines that share a check and a name are one change made in several places. The checks are activity, commons, ground, text and wanderer (node), rust, nudge-rust, locks, crash, records and removal (cargo, offline) and each module of tests/e2e
+tab. Lines that share a check and a name are one change made in several places. The checks are activity, bubble, commons, ground, text and wanderer (node), rust, nudge-rust, locks, crash, records and removal (cargo, offline) and each module of tests/e2e
 by its name.
 """
 import os, pathlib, sys

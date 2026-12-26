@@ -105,14 +105,25 @@ const ko = {
   needYou: (count: number) => `확인 필요 ${count}`,
   news: "숲 소식",
   map: "숲 지도",
-  walkHelp: "방향키로 내 주민이 숲을 걷습니다. 다른 주민 가까이에서 Enter를 누르면 말풍선이 열리고, 통나무 의자의 빈자리 앞에서 누르면 앉습니다. 다시 걸으면 일어납니다. 땅이나 의자를 클릭하면 그곳으로 갑니다.",
+  walkHelp: "방향키로 내 주민이 숲을 걷습니다. Enter를 누르면 다른 주민 가까이에서는 말풍선이 열리고, 통나무 의자의 빈자리 앞에서는 앉고, 돌이 없는 개울가에서는 낚시를 하고, 의자 옆 꽃밭에서는 물을 줍니다. 다시 걸으면 그만둡니다. 땅, 의자, 개울, 꽃을 클릭해도 됩니다.",
   self: "나",
   talkTo: (name: string) => `↵ ${name}에게 말 걸기`,
-  sitDown: "↵ 앉아서 쉬기",
   nods: (name: string) => `${name}: 나를 보고 고개를 끄덕입니다.`,
-  satDown: "통나무 의자에 앉았습니다. 방향키를 누르면 일어납니다.",
-  leftSeat: "통나무 의자에서 일어나 자리를 비켰습니다.",
-  stoppedBySeat: "통나무 의자 앞입니다. Enter로 앉습니다.",
+  // What the user's own resident can do at a place: offered under their feet, and told to whoever cannot see it.
+  nooks: {
+    log: {
+      begin: "↵ 앉아서 쉬기", free: "통나무 의자 앞입니다. Enter로 앉습니다.",
+      taken: "통나무 의자에 앉았습니다. 방향키를 누르면 일어납니다.", left: "통나무 의자에서 일어나 자리를 비켰습니다.",
+    },
+    fish: {
+      begin: "↵ 낚시하기", free: "개울가입니다. Enter로 낚시를 합니다.",
+      taken: "개울에 낚싯대를 드리웠습니다. 방향키를 누르면 그만둡니다.", left: "낚시를 그만두고 자리를 비켰습니다.",
+    },
+    water: {
+      begin: "↵ 꽃에 물 주기", free: "길가 꽃 옆입니다. Enter로 물을 줍니다.",
+      taken: "길가 꽃에 물을 줍니다. 방향키를 누르면 그만둡니다.", left: "물 주기를 그만두고 길을 비켰습니다.",
+    },
+  },
   stoppedBeside: (name: string) => `${name} 옆입니다. Enter로 말을 겁니다.`,
   stoppedAt: (place: string) => `${place}에 왔습니다.`,
   places: {
@@ -613,14 +624,24 @@ const en: Sentences = {
   needYou: (count) => `Needs you · ${count}`,
   news: "Forest news",
   map: "Forest map",
-  walkHelp: "Use the arrow keys to walk your resident through the forest. Press Enter next to another resident to open their speech bubble, or in front of a free place on a log bench to sit down. Walk on to get up. Click the ground or a bench to go there.",
+  walkHelp: "Use the arrow keys to walk your resident through the forest. Press Enter next to another resident to open their speech bubble, in front of a free place on a log bench to sit down, where the creek bank has no stones to fish, or by the flowers next to a bench to water them. Walk on to stop. You can also click the ground, a bench, the creek or the flowers.",
   self: "You",
   talkTo: (name) => `↵ Talk to ${name}`,
-  sitDown: "↵ Sit down",
   nods: (name) => `${name} looks at you and nods.`,
-  satDown: "You are sitting on the log bench. Press an arrow key to get up.",
-  leftSeat: "You got up from the log bench to make room.",
-  stoppedBySeat: "In front of the log bench. Press Enter to sit down.",
+  nooks: {
+    log: {
+      begin: "↵ Sit down", free: "In front of the log bench. Press Enter to sit down.",
+      taken: "You are sitting on the log bench. Press an arrow key to get up.", left: "You got up from the log bench to make room.",
+    },
+    fish: {
+      begin: "↵ Fish here", free: "On the bank of the creek. Press Enter to fish.",
+      taken: "Your line is in the creek. Press an arrow key to stop.", left: "You stopped fishing to make room.",
+    },
+    water: {
+      begin: "↵ Water the flowers", free: "By the flowers along the path. Press Enter to water them.",
+      taken: "You are watering the flowers. Press an arrow key to stop.", left: "You stopped watering to clear the way.",
+    },
+  },
   stoppedBeside: (name) => `Next to ${name}. Press Enter to talk.`,
   stoppedAt: (place) => `You are at ${place}.`,
   places: {

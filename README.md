@@ -69,7 +69,7 @@ When Mossband is in the background, its Dock badge counts residents waiting for 
 
 ### Walk through the forest yourself
 
-You live in the forest too: look for the straw hat, the backpack, and the word **You**. Click the ground or use the arrow keys to walk, and the view follows. Next to a resident, press <kbd>↵</kbd> to open their speech bubble: they look at you, nod, and go on with their work. In front of a log bench, <kbd>↵</kbd> or a click sits you down for a rest. You never take a place at a worksite, and you step aside for anyone on their way to work.
+You live in the forest too: look for the straw hat, the backpack, and the word **You**. Click the ground or use the arrow keys to walk, and the view follows. Next to a resident, press <kbd>↵</kbd> to open their speech bubble: they look at you, nod, and go on with their work. At a log bench, on the bank of the creek, or by the flowers along the path, <kbd>↵</kbd> or a click lets you sit down, fish, or water them. You never take a place at a worksite, and you step aside for anyone on their way to work.
 
 ## Work alongside the forest
 

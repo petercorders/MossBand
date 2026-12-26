@@ -1,6 +1,6 @@
 import { bridgeLift, bridgeX } from "./commons.ts";
-import { Ground, type Seat, type Spot } from "./ground.ts";
-import { seatHeight } from "./motion.ts";
+import { Ground, type Nook, type Spot } from "./ground.ts";
+import { nextPastimePicture, seatHeight } from "./motion.ts";
 
 // Someone near the user's own resident: where they are, and where they will be if they are on their way.
 export interface Neighbor extends Spot { ahead: Spot[] }
@@ -9,6 +9,15 @@ export interface WandererPosition extends Spot {
   y: number; face: number; stride: number; speed: number;
   // How far down on a seat from 0 to 1, and the head to either side.
   sit: number; gaze: number;
+  pastime?: Pastime;
+}
+
+// What the user's resident does at the creek or the flowers.
+export interface Pastime {
+  nook: Nook;
+  // How far the tool is out from 0 to 1, and how long it is in use.
+  share: number;
+  clock: number;
 }
 
 const walking = 2.6;
@@ -33,6 +42,9 @@ const patience = 6;
 // Up is faster than down, because whoever gets up wants to go or has to.
 const sitSeconds = 0.7;
 const riseSeconds = 0.4;
+// The same for a rod or a can that is taken out and put away.
+const takeSeconds = 0.55;
+const putSeconds = 0.35;
 const gazeSpeed = 6;
 const gazeReach = 1.15;
 
@@ -44,6 +56,11 @@ const bends = [0.35, 0.7, 1.05, 1.35];
 // Around somebody it takes a little more than square to the way.
 const around = [...bends, 1.7, 2];
 
+// Whether somebody is about to use the place, or to walk through it.
+export function claimed({ needs }: Nook, crowd: Neighbor[]) {
+  return crowd.some((one) => needs.some((need) => distance(one, need) < room || one.ahead.some((spot) => distance(spot, need) < room)));
+}
+
 // The resident the user walks themselves. The residents of the sessions never plan around them, so
 // that nobody is kept from their work: this one steps aside for them, whatever the user asks for.
 export class Wanderer {
@@ -52,10 +69,14 @@ export class Wanderer {
   face = 0.5;
   ground: Ground;
   goal?: Spot;
-  // Where the user wants to sit, and the seat that their resident is on, sits down on or gets up from.
-  private seat?: Seat;
-  private on?: Seat;
+  // Where the user wants to stay, and the place that their resident is at, settles at or leaves. `down` is
+  // how far they have settled: down on the seat, or with the tool in their hands.
+  private nook?: Nook;
+  private on?: Nook;
   private down = 0;
+  // How long they fish or water already, and at which time of that they were last drawn.
+  private clock = 0;
+  private drawn = 0;
   // Which way to turn on the spot, and where the head of someone who sits looks.
   private heading?: number;
   private look = 0;
@@ -79,31 +100,39 @@ export class Wanderer {
   // On the way, or still coming to a stop.
   get moving() {
     return !!(this.direction || this.linger > 0 || this.path.length || this.aside.length || this.speed ||
-      this.heading !== undefined || this.gaze !== this.look || (this.seat ? !this.seated : this.on));
+      this.heading !== undefined || this.gaze !== this.look || (this.nook ? !this.settled : this.on));
   }
 
-  get seated() {
-    return !!this.seat && this.seat.key === this.on?.key && this.down === 1;
+  // The kind of place they have settled at.
+  get settled() {
+    return this.nook && this.nook.key === this.on?.key && this.down === 1 ? this.nook.kind : undefined;
+  }
+
+  // The seconds until somebody who fishes or waters looks different. Whoever sits stays as they are.
+  get idle() {
+    const { settled } = this;
+    return !settled || settled === "log" ? undefined : Math.max(0, nextPastimePicture(settled, this.drawn) - this.clock);
   }
 
   // What the user asked for is not done yet. Making room for others is not that.
   get led() {
-    return !!(this.direction || this.linger > 0 || this.goal || (this.seat && !this.seated));
+    return !!(this.direction || this.linger > 0 || this.goal || (this.nook && !this.settled));
   }
 
   // The forest changed. Whoever stands where something was built walks out of it.
   settle(ground: Ground) {
     this.ground = ground;
     this.aside = [];
-    const kept = (seat?: Seat) => !seat || ground.seats.some(({ key }) => key === seat.key);
-    if (!kept(this.seat)) this.stop();
+    // The creek bends where somebody begins to fish.
+    const kept = (nook?: Nook) => !nook || ground.nooks.some((one) => one.key === nook.key && distance(one, nook) < 0.01);
+    if (!kept(this.nook)) this.stop();
     if (!kept(this.on)) this.stand();
     if (this.goal) this.plan(this.goal, []);
   }
 
   steer(direction: Spot | undefined) {
     if (direction) {
-      this.goal = this.seat = this.heading = undefined;
+      this.goal = this.nook = this.heading = undefined;
       this.path = [];
       this.look = 0;
       this.pressed = this.direction ? this.pressed : 0;
@@ -117,16 +146,16 @@ export class Wanderer {
   }
 
   goTo(spot: Spot, crowd: Neighbor[]) {
-    this.seat = undefined;
+    this.nook = undefined;
     this.look = 0;
     this.plan(spot, crowd);
   }
 
-  // Walks to the front of a seat, turns around and sits down.
-  sitOn(seat: Seat, crowd: Neighbor[]) {
-    if (this.seat?.key === seat.key) return;
-    this.goTo(seat.front, crowd);
-    this.seat = seat;
+  // Walks there, turns the right way, and sits down or begins.
+  settleAt(nook: Nook, crowd: Neighbor[]) {
+    if (this.nook?.key === nook.key) return;
+    this.goTo(nook.front, crowd);
+    this.nook = nook;
   }
 
   private plan(spot: Spot, crowd: Neighbor[]) {
@@ -141,12 +170,12 @@ export class Wanderer {
   }
 
   stop() {
-    this.direction = this.goal = this.seat = this.heading = undefined;
+    this.direction = this.goal = this.nook = this.heading = undefined;
     this.linger = this.look = 0;
     this.path = [];
   }
 
-  // Someone who sits only turns the head.
+  // Someone who sits or has their hands full only turns the head.
   turnTo(spot: Spot, atOnce = false) {
     const toward = Math.atan2(spot.x - this.x, spot.z - this.z);
     if (this.on) this.look = Math.max(-gazeReach, Math.min(gazeReach, turnOf(this.face, toward)));
@@ -167,25 +196,27 @@ export class Wanderer {
     this.down = this.gaze = this.look = 0;
   }
 
-  // Whether somebody is about to use the seat.
-  private claimed(seat: Seat, crowd: Neighbor[]) {
-    return crowd.some((one) => distance(one, seat) < room || one.ahead.some((spot) => distance(spot, seat) < room));
-  }
-
-  // Down or up, or still on the seat. Answers whether the picture changed.
-  private rest(seconds: number, crowd: Neighbor[]) {
+  // Down or up, or still there. Answers whether the picture changed.
+  private stay(seconds: number, crowd: Neighbor[]) {
     const on = this.on!;
     const from = this.down;
     // Somebody is there already, for example when the app has just shown them.
     if (crowd.some((one) => distance(one, on) < room / 2)) return this.dodge(crowd);
     const gaze = this.turnHead(seconds);
-    this.down = this.seat?.key === on.key ? Math.min(1, from + seconds / sitSeconds) : Math.max(0, from - seconds / riseSeconds);
-    if (this.down === from) return gaze;
+    const [settling, leaving] = on.kind === "log" ? [sitSeconds, riseSeconds] : [takeSeconds, putSeconds];
+    this.down = this.nook?.key === on.key ? Math.min(1, from + seconds / settling) : Math.max(0, from - seconds / leaving);
+    if (this.down === from) {
+      if (on.kind === "log") return gaze;
+      this.clock += seconds;
+      if (!gaze && this.idle) return false;
+      this.drawn = this.clock;
+      return true;
+    }
     this.x = on.x;
     this.z = on.front.z + (on.z - on.front.z) * smooth(this.down);
     if (!this.down) {
       this.on = undefined;
-      // Whoever comes for the seat needs the ground in front of it too.
+      // Whoever comes for the place needs the ground in front of it too.
       if (!this.led) this.makeRoom(crowd, Infinity);
     }
     return true;
@@ -200,8 +231,8 @@ export class Wanderer {
   // Answers whether the picture changed.
   advance(seconds: number, crowd: Neighbor[]) {
     if (!seconds) return this.moving;
-    if (this.seat && this.claimed(this.seat, crowd)) this.stop();
-    if (this.on) return this.rest(seconds, crowd);
+    if (this.nook && claimed(this.nook, crowd)) this.stop();
+    if (this.on) return this.stay(seconds, crowd);
     const from = { x: this.x, z: this.z };
     const face = this.face;
     this.makeRoom(crowd);
@@ -239,11 +270,11 @@ export class Wanderer {
     else this.strides += gone / (0.5 + this.speed * 0.11);
     if (this.speed < 0.05 && !this.led) this.speed = 0;
     const stands = !this.speed && !this.direction && !this.path.length && !this.aside.length;
-    if (stands && this.seat) {
+    if (stands && this.nook) {
       // The way may have ended somewhere else.
-      if (distance(this, this.seat.front) > 0.3) this.seat = undefined;
-      else if (Math.abs(turnOf(this.face, 0)) < 0.01) this.on = this.seat;
-      else this.heading = 0;
+      if (distance(this, this.nook.front) > 0.3) this.nook = undefined;
+      else if (Math.abs(turnOf(this.face, this.nook.face)) < 0.01) this.begin(this.nook);
+      else this.heading = this.nook.face;
     }
     if (stands) wanted ??= this.heading;
     if (wanted !== undefined) {
@@ -252,6 +283,11 @@ export class Wanderer {
       if (stands && Math.abs(turn) <= turnSpeed * seconds) this.heading = undefined;
     }
     return looked || gone > 1e-5 || this.face !== face || this.moving;
+  }
+
+  private begin(nook: Nook) {
+    this.on = nook;
+    this.clock = this.drawn = 0;
   }
 
   // Without movement in between, for whoever asked for less of it.
@@ -276,21 +312,23 @@ export class Wanderer {
     this.speed = 0;
   }
 
-  sitAtOnce(seat: Seat) {
+  settleAtOnce(nook: Nook) {
     this.stop();
     this.stand();
-    this.seat = this.on = seat;
+    this.nook = nook;
+    this.begin(nook);
     this.down = 1;
-    this.face = this.speed = 0;
-    ({ x: this.x, z: this.z } = seat);
+    this.speed = 0;
+    this.face = nook.face;
+    ({ x: this.x, z: this.z } = nook);
   }
 
   // Makes room at once, where nothing moves.
   dodge(crowd: Neighbor[]) {
-    if (this.on && this.seat && !this.claimed(this.on, crowd)) {
-      const seats = !this.seated;
-      if (seats) this.sitAtOnce(this.on);
-      return seats;
+    if (this.on && this.nook && !claimed(this.on, crowd)) {
+      const settles = !this.settled;
+      if (settles) this.settleAtOnce(this.on);
+      return settles;
     }
     const rose = !!this.on;
     this.stop();
@@ -312,9 +350,11 @@ export class Wanderer {
   }
 
   position(): WandererPosition {
-    const { x, z, face, speed, gaze } = this;
-    const sit = smooth(this.down);
+    const { x, z, face, speed, gaze, on, clock } = this;
+    const share = smooth(this.down);
+    const sit = on?.kind === "log" ? share : 0;
     return {
+      pastime: on && on.kind !== "log" ? { nook: on, share, clock } : undefined,
       x, z, face, speed, gaze, sit, y: sit ? seatHeight("log") * sit : Math.abs(x - bridgeX) < 0.9 ? bridgeLift(z) : 0,
       stride: Math.sin(this.strides * Math.PI) * Math.min(1, speed / 2) * (0.5 + 0.04 * speed),
     };

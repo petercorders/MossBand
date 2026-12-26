@@ -1,5 +1,6 @@
 import {
-  benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, siteLength, treeBench, waysideFlowers, type WorkSlot,
+  benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, shoreRoom, shoreSpots, siteLength, treeBench,
+  waysideFlowers, waysideWatering, type WorkSlot,
 } from "./commons.ts";
 import type { WorkKind } from "./seats";
 
@@ -7,8 +8,19 @@ import type { WorkKind } from "./seats";
 // the sessions follow the fixed ways of commons.ts instead.
 export interface Spot { x: number; z: number }
 
-// A place on a log bench, and where to stand before sitting down on it.
-export interface Seat extends Spot { key: string; site: number; front: Spot }
+// Where the user's own resident stays for a while: a place on a log bench, or one to fish or to water the
+// flowers beside the trail. None of them belongs to a worksite.
+export interface Nook extends Spot {
+  key: string;
+  kind: "log" | "fish" | "water";
+  site: number;
+  // Where to stand before, and which way to face then.
+  front: Spot;
+  face: number;
+  // What it is about, and the ground that has to stay clear for it.
+  target: Spot;
+  needs: Spot[];
+}
 
 // How far the middle of the body stays from anything solid.
 const girth = 0.3;
@@ -38,13 +50,15 @@ const workAreas: Record<Exclude<WorkKind, "fish">, { side: number; front: number
 export type Landmark = WorkKind | "bridge" | "shelter" | "bank" | "trail";
 
 const distance = (a: Spot, b: Spot) => Math.hypot(a.x - b.x, a.z - b.z);
+const headingOf = (from: Spot, to: Spot) => Math.atan2(to.x - from.x, to.z - from.z);
 const within = (x: number, z: number, side: number, front: number, rear: number) =>
   Math.abs(x) < side + girth && z < front + girth && z > rear - girth;
 
 export class Ground {
   readonly west = -margin;
   readonly east: number;
-  readonly seats: readonly Seat[];
+  readonly seats: readonly Nook[];
+  readonly nooks: readonly Nook[];
   private readonly sites = new Map<number, { kind: WorkKind; workers: Spot[] }>();
 
   constructor(slots: readonly WorkSlot[] = []) {
@@ -53,12 +67,37 @@ export class Ground {
       this.sites.get(site)!.workers.push({ x: origin + worker.x, z: worker.z });
     }
     this.east = Math.max(0, ...this.sites.keys()) * siteLength + margin;
-    // The first bench is there before anybody works beside it.
-    this.seats = [...new Set([0, ...this.sites.keys()])].flatMap((site) => benchPlaces.map((bench) => {
+    // The first bench and its flowers are there before anybody works beside them.
+    const sites = [...new Set([0, ...this.sites.keys()])];
+    this.seats = sites.flatMap((site) => benchPlaces.map((bench): Nook => {
       const { key, approach } = logPlace(site, bench);
       const { x, z } = approach.at(-1)!;
       // Further forward than the others sit, because of the pack on the back.
-      return { key, site, x, z: z + 0.12, front: { x, z: z + 0.62 } };
+      const seat = { x, z: z + 0.12 };
+      return { ...seat, key, kind: "log", site, front: { x, z: z + 0.62 }, face: 0, target: seat, needs: [seat] };
+    }));
+    this.nooks = [...this.seats, ...sites.flatMap((site) => [-1, 1].map((side) => this.flowers(site, side))), ...this.shores()];
+  }
+
+  private flowers(site: number, side: number): Nook {
+    const { x, z, flowerX, flowerZ } = waysideWatering;
+    const at = { x: site * siteLength + side * x, z };
+    const target = { x: site * siteLength + side * flowerX, z: flowerZ };
+    // Nobody walks through the water either.
+    const between = { x: (at.x + target.x) / 2, z: (at.z + target.z) / 2 };
+    return { ...at, key: `water/${site}/${side}`, kind: "water", site, front: at, face: headingOf(at, target), target, needs: [at, between] };
+  }
+
+  private shores() {
+    return [-1, 1].flatMap((side) => shoreSpots(side, this.west, this.east).flatMap((x): Nook[] => {
+      const site = Math.round(x / siteLength);
+      // There the bank belongs to whoever fishes for a session.
+      if (side < 0 && this.sites.get(site)?.kind === "fish") return [];
+      const creek = this.channel(x);
+      const at = { x, z: creek + side * (creekWidth(x) + shoreRoom) };
+      // Seen from behind, the rod would be hidden by whoever holds it straight ahead.
+      const target = { x: x + (side < 0 ? 0.5 : 1.25), z: creek - side * 0.1 };
+      return [{ ...at, key: `fish/${side}/${x.toFixed(1)}`, kind: "fish", site, front: at, face: headingOf(at, target), target, needs: [at] }];
     }));
   }
 
@@ -72,7 +111,7 @@ export class Ground {
     return Math.max(creekWidth(x) + girth, Math.abs(x - bridgeX) < 1.2 ? 1.45 : 0);
   }
 
-  private beyondCreek({ x, z }: Spot) {
+  beyondCreek({ x, z }: Spot) {
     return z > this.channel(x);
   }
 
@@ -90,12 +129,17 @@ export class Ground {
     }
     if (z < (used ? clearedTreeLine : treeLine) || distance({ x, z }, pine) < pine.radius) return false;
     if ((used || site === 0) && within(local, z, logBench.length / 2, logBench.z + 0.27, logBench.z - 0.53)) return false;
+    if ((used || site === 0) && Math.abs(Math.abs(local) - waysideFlowers.x) < 0.6 && Math.abs(z - waysideFlowers.z) < 0.4) return false;
     if (!used) return true;
-    if (Math.abs(Math.abs(local) - waysideFlowers.x) < 0.6 && Math.abs(z - waysideFlowers.z) < 0.4) return false;
     if (within(local, z, treeBench.length / 2, treeBench.z + 0.18, clearedTreeLine)) return false;
     if (used.kind === "fish") return used.workers.every((worker) => distance(worker, { x, z }) > 0.75);
     const { side, front, rear } = workAreas[used.kind];
     return !within(local, z, side, front, rear);
+  }
+
+  // The water that is meant by a place in the picture.
+  isCreek({ x, z }: Spot) {
+    return Math.abs(z - this.channel(x)) < creekWidth(x);
   }
 
   // Whether the straight line between two places is free.

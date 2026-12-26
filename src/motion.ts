@@ -32,6 +32,7 @@ export function waveSwing(time: number, index: number) {
 }
 
 const fishingCycle = 12;
+const wateringCycle = 2.8;
 const smooth = (value: number) => {
   const t = Math.min(1, Math.max(0, value));
   return t * t * (3 - 2 * t);
@@ -39,7 +40,7 @@ const smooth = (value: number) => {
 
 export function wateringPose(elapsed: number, index: number, steady: boolean) {
   if (steady) return { pour: 0, flow: 0, sway: 0 };
-  const phase = (Math.max(0, elapsed) / 2.8 + index * 0.27) % 1;
+  const phase = (Math.max(0, elapsed) / wateringCycle + index * 0.27) % 1;
   return {
     pour: smooth((phase - 0.08) / 0.22) * (1 - smooth((phase - 0.57) / 0.21)),
     flow: smooth((phase - 0.27) / 0.07) * (1 - smooth((phase - 0.55) / 0.15)),
@@ -64,6 +65,26 @@ export function fishingPose(elapsed: number, index: number, steady: boolean) {
     roll: windup * 0.06 - cast * 0.08 - lift * 0.10,
     reach, rise: arc + (1 - reach) * 0.36 + lift * 0.89, catch: time >= 9.4 && time < 11.4,
   };
+}
+
+// The user's own resident waters for pleasure and rests between two pours.
+const pourAndRest = wateringCycle + 1.8;
+
+export function leisurePose(clock: number, steady: boolean) {
+  return wateringPose(Math.min(clock % pourAndRest, wateringCycle - 0.01), 0, steady);
+}
+
+// Nothing moves while the float lies in the water and while the can is level.
+const lulls = { fish: { from: 1.96, until: 8.8, cycle: fishingCycle }, water: { from: 2.41, until: pourAndRest, cycle: pourAndRest } };
+// Only the cast is fast enough to need every picture. A little less than a fifteenth of a second.
+const calmPicture = 0.058;
+
+// When the user's own resident, last drawn at `drawn`, looks different again.
+export function nextPastimePicture(kind: keyof typeof lulls, drawn: number) {
+  const { from, until, cycle } = lulls[kind];
+  const at = drawn % cycle;
+  if (at >= from && at < until) return drawn + until - at;
+  return kind === "fish" && at < from ? drawn : drawn + calmPicture;
 }
 
 // How the body is built: the hips and shoulders of someone who stands, and how long the limbs are.

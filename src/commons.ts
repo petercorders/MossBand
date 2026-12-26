@@ -11,6 +11,10 @@ export const siteCenter = { x: 0, z: -3.33 };
 // Residents stop at the corner of the patch, so that they do not hide the flowers they look at.
 export const waysideFlowers = { x: 3.30, z: -0.91, stopX: 2.95, stopZ: -0.30, lookX: 3.50, lookZ: -0.71 };
 
+// The user's own resident waters the flower at the outer corner of a patch. They stand further out, between
+// two worksites, where they hide neither the flowers nor a seat.
+export const waysideWatering = { x: 4.80, z: -0.40, flowerX: 3.66, flowerZ: -0.71 };
+
 type Point = readonly [x: number, z: number];
 // Distances from the middle of the worksite and from each row. The two columns mirror each other.
 export const workSites = {
@@ -127,6 +131,28 @@ export function southTrailZ(x: number) {
 // Residents walk along the trail, but swing out around the feet of anyone on a log bench.
 export function walkZ(x: number) {
   return Math.max(trailZ(x), logBench.z + 1);
+}
+
+// Where the user's own resident fishes: `side` is -1 on the side of the trail and 1 across the creek. No
+// tree or roof hides them there, and the stones of the bank leave room.
+export const shoreRoom = 0.36;
+const freeShores = [{ side: -1, x: -6.2 }, { side: 1, x: -6.2 }, { side: 1, x: -3 }];
+// The trees that buildForestEdge puts in front of the creek.
+const firstForegroundTree = 8.12;
+const foregroundTreeStep = 5.64;
+
+// How far whoever stands at the creek there is from everybody who walks along the trail.
+const shoreGap = (x: number) => creekZ(x) - creekWidth(x) - shoreRoom - walkZ(x);
+
+export function shoreSpots(side: number, from: number, to: number) {
+  const spots = freeShores.filter((shore) => shore.side === side).map(({ x }) => x);
+  // Between two trees each, where the bank is widest.
+  for (let middle = firstForegroundTree - foregroundTreeStep / 2; side < 0 && middle - 1.2 <= to; middle += foregroundTreeStep) {
+    const near = Array.from({ length: 13 }, (_, step) => middle + (step - 6) * 0.2);
+    const best = near.reduce((one, other) => shoreGap(other) > shoreGap(one) ? other : one);
+    if (shoreGap(best) > 0.62) spots.push(best);
+  }
+  return spots.filter((x) => x >= from && x <= to);
 }
 
 // The channel bends away from the trail to leave a dry shelf, tapering at both chunk seams.

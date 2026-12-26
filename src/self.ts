@@ -1,9 +1,12 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { box, cylinder, forestFloor, oval } from "./forest";
-import { hips, shoulders } from "./motion";
-import { buildContact, buildLegs, fabric, hair, joint, linen, part, skinColors } from "./resident";
-import type { WandererPosition } from "./wanderer";
+import { siteLength } from "./commons";
+import { box, cylinder, forestFloor, oval, waysideFlowerHeight } from "./forest";
+import { fishingPose, hips, leisurePose, shoulders } from "./motion";
+import {
+  aim, buildContact, buildLegs, fabric, fishingTackle, hair, joint, linen, part, pourPose, skinColors, wateringCan, wateringDrops,
+} from "./resident";
+import type { Pastime, WandererPosition } from "./wanderer";
 
 // The user's own resident: built like the others, but dressed for a walk and not for work. The straw hat
 // and the pack are shapes that nobody else has, so that they are not told apart by a color alone.
@@ -15,6 +18,12 @@ const cloakHem = 0xd9c7a0;
 const leather = 0x8a5c3d;
 const blanket = 0xb9604f;
 const skin = skinColors[2];
+const armSpread = 0.17;
+// The cloak is wider than a coat, so what the hands hold is further in front.
+const rodHands = { x: 0.05, y: 0.13, z: 0.39 };
+// Past the brim of the hat, also when a fish is lifted.
+const rodTilt = -0.45;
+const canHands = { y: 0.26, z: 0.45 };
 
 export function buildSelf() {
   const group = new T.Group();
@@ -65,7 +74,6 @@ export function buildSelf() {
       [cylinder, cloakHem, [0.095, 0.05, 0.095], [0, -0.315, 0.008]],
       [oval, skin, [0.095, 0.105, 0.095], [0, -0.375, 0.02]],
     ]);
-    arm.rotation.z = side * 0.17;
     return arm;
   });
   const legs = buildLegs(root);
@@ -75,7 +83,10 @@ export function buildSelf() {
     const tip = Math.sin(sit * Math.PI) * 0.40;
     upper.rotation.set(0.03 * speed + 0.07 * sit + tip, stride * 0.10, 0);
     head.rotation.set(-0.018 * speed + 0.05 * sit - tip * 0.5, stride * -0.08 + gaze, 0);
-    arms.forEach((arm, index) => { arm.rotation.x = T.MathUtils.lerp(index ? -stride : stride, -0.62, sit); });
+    arms.forEach((arm, index) => {
+      arm.rotation.set(T.MathUtils.lerp(index ? -stride : stride, -0.62, sit), 0, index ? armSpread : -armSpread);
+      arm.scale.y = 1;
+    });
     legs.forEach(({ hip, shin }, index) => {
       const step = index ? stride : -stride;
       hip.rotation.x = T.MathUtils.lerp(step, -1.48, sit);
@@ -99,6 +110,59 @@ export function buildSelf() {
     return whole;
   });
 
+  // The same rod and can that the residents of the sessions use.
+  const rod = joint(upper, 0, 0, 0);
+  const can = joint(upper, 0, 0, 0);
+  const tackle = fishingTackle(root, upper, rod, rodTilt);
+  wateringCan(can);
+  const landing = new T.Vector3();
+  const drops = wateringDrops(root, upper, can, landing);
+  const putAway = () => {
+    rod.visible = can.visible = false;
+    tackle.hide();
+    drops.hide();
+  };
+  putAway();
+  const hanging = new T.Quaternion();
+  const holding = new T.Quaternion();
+  const hand = new T.Vector3();
+  // An arm on its way between the side of the body and what it holds.
+  const hold = (arm: T.Group, share: number, x: number, y: number, z: number) => {
+    hanging.copy(arm.quaternion);
+    aim(arm, x, y, z);
+    arm.quaternion.slerpQuaternions(hanging, holding.copy(arm.quaternion), share);
+    arm.scale.y = T.MathUtils.lerp(1, arm.scale.y, share);
+  };
+  // Answers how far the watered flower bends.
+  const enjoy = ({ nook: { kind, site, x, z, target }, share: out, clock }: Pastime, steady: boolean) => {
+    // Nothing can be drawn at a size of zero.
+    const share = Math.max(0.02, out);
+    const distance = Math.hypot(target.x - x, target.z - z);
+    const [left, right] = arms;
+    if (kind === "fish") {
+      rod.visible = true;
+      tackle.pose(fishingPose(clock, 0, steady), distance, clock, rodHands, share);
+      head.rotation.x = (0.13 - upper.rotation.x * 0.5) * share;
+      const { support, hold: { x, y, z } } = tackle;
+      hold(left, share, support.x, support.y, support.z);
+      hold(right, share, x, y, z);
+      return 0;
+    }
+    const { pour, flow, sway } = leisurePose(clock, steady);
+    can.visible = true;
+    can.scale.setScalar(share);
+    pourPose(upper, can, pour * share, canHands);
+    head.rotation.x = 0.23 * pour * share;
+    hold(right, share, can.position.x, can.position.y, can.position.z);
+    hold(left, share, -0.14, can.position.y - 0.08, can.position.z + 0.04);
+    // The can goes along with the hand that takes it out.
+    right.updateMatrix();
+    can.position.lerpVectors(hand.set(0, -0.375, 0.02).applyMatrix4(right.matrix), can.position, share ** 3);
+    landing.set(0, waysideFlowerHeight(site, Math.sign(target.x - site * siteLength)), distance);
+    drops.pose(share < 1 ? 0 : flow, clock);
+    return sway * share;
+  };
+
   // Where a click sends the resident.
   const mark = new T.Mesh(new T.RingGeometry(0.20, 0.285, 20).rotateX(-Math.PI / 2),
     new T.MeshBasicMaterial({ color: 0xfff3d0, transparent: true, opacity: 0.85, depthWrite: false }));
@@ -107,17 +171,20 @@ export function buildSelf() {
 
   return {
     group, crown, feet, mark,
-    pose({ x, y, z, face, stride, speed, sit, gaze }: WandererPosition) {
+    // Answers how far the flower bends that they water.
+    pose({ x, y, z, face, stride, speed, sit, gaze, pastime }: WandererPosition, steady: boolean) {
       contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
       feet.position.set(x + Math.sin(face) * 0.38 * sit, forestFloor + y + 0.03 + 0.275 * sit, z + Math.cos(face) * 0.38 * sit);
       root.position.set(x, forestFloor + y + Math.abs(stride) * 0.09, z);
       root.rotation.y = face;
-      const still = Math.abs(stride) <= 0.01 && speed <= 0.05 && !gaze;
+      const still = Math.abs(stride) <= 0.01 && speed <= 0.05 && !gaze && !pastime;
       standing.visible = still && !sit;
       seated.visible = still && sit === 1;
       const moves = !standing.visible && !seated.visible;
       for (const child of moving) child.visible = moves;
       if (moves) bend(sit, gaze, stride, speed);
+      putAway();
+      return pastime ? enjoy(pastime, steady) : 0;
     },
   };
 }

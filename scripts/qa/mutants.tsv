@@ -115,10 +115,10 @@ layout	src/style.css	grid-template-rows: 58px minmax(235px, 49fr) minmax(225px, 
 layout	src/terminal.ts	      if (session) this.fit(session);		창 크기를 바꿔도 터미널 크기가 그대로
 layout	src/office.ts	new ResizeObserver(() => this.invalidate()).observe(canvas);		창 크기를 바꿔도 숲을 다시 그리지 않음
 layout	src/style.css	@container (max-width: 550px) {\n  .tip { display: none; }	@container (max-width: 550px) {\n  .tip { display: block; }	중간 너비에서 도움말이 남음
-layout	src/main.ts	bubble.style.setProperty("--tail-x", `${x - left}px`);	bubble.style.setProperty("--tail-x", `${width / 2 + 12}px`);	꼬리가 주민을 가리키지 않음
-layout	src/main.ts	const tip = below ? bottom : y;	const tip = below ? y : y + 60;	말풍선이 주민을 덮음
+layout	src/bubble.ts	tail: target - along };	tail: over ? length / 2 + 12 : target - along };	꼬리가 주민을 가리키지 않음
+layout	src/bubble.ts	anchor.top - tailLength - depth	anchor.top + 60 - depth	말풍선이 주민을 덮음
 layout	src/style.css	bottom: calc(var(--below, 57px) + 5px);	bottom: 190px;	알림이 자리 이름표를 덮음
-layout	src/main.ts	bubble.style.setProperty("--tail-y", `${centerY - top}px`);	bubble.style.setProperty("--tail-y", "12px");	옆에 놓인 말풍선의 꼬리가 빗나감
+layout	src/bubble.ts	tail: target - along };	tail: over ? target - along : 12 };	옆에 놓인 말풍선의 꼬리가 빗나감
 # Far models and sites alone cost no draw calls, because the renderer skips what is outside the view.
 many	src/office.ts	if (Math.abs(position.x - this.offset) > halfWidth + 3) {	if (false as boolean) {	먼 주민까지 그림
 many	src/office.ts	parcel.model = buildResident(slot);	parcel.model = buildResident(slot); parcel.model.group.traverse((one) => { one.frustumCulled = false; });	먼 주민까지 그림
@@ -671,18 +671,18 @@ stroll	src/office.ts	    if (!this.reduced) {\n      this.self.goTo({ x, z }, th
 stroll	src/office.ts	const home = { x: -9.6, z: walkZ(-9.6) };	const home = { x: 0, z: walkZ(0) };	첫 화면에서 준비 카드와 겹침
 stroll	src/office.ts	key === "release" || (key === "repeat"	(key === "repeat"	움직임을 줄였을 때 방향키 하나를 떼면 한 걸음 더 감
 stroll	src/office.ts	offer === this.signOffer && 		서 있는 동안 다가오거나 떠난 주민에게 말 걸기 표시가 맞지 않음
-ground	src/ground.ts	[...new Set([0, ...this.sites.keys()])].flatMap	[...this.sites.keys()].flatMap	일하는 사람이 없으면 첫 의자에 앉지 못함
-ground	src/ground.ts	front: { x, z: z + 0.62 } };	front: { x, z: z + 0.4 } };	의자 앞에 설 수 없는 곳을 앞자리로 삼음
-wanderer	src/wanderer.ts	    if (this.seat && this.claimed(this.seat, crowd)) this.stop();\n		쉬러 온 주민에게 자리를 내주지 않음
-wanderer	src/wanderer.ts	distance(one, seat) < room || one.ahead.some((spot) => distance(spot, seat) < room)	distance(one, seat) < room	쉬러 온 주민이 닿은 뒤에야 일어남
-wanderer	src/wanderer.ts	one.ahead.some((spot) => distance(spot, seat) < room)	one.ahead.some((spot) => distance(spot, seat) < 1.1)	지나가는 주민 때문에 일어남
-wanderer	src/wanderer.ts	      this.goal = this.seat = this.heading = undefined;	      this.goal = this.heading = undefined;	걸어도 일어나지 않음
-wanderer	src/wanderer.ts	    if (this.on) return this.rest(seconds, crowd);	    if (this.on && this.seat) return this.rest(seconds, crowd);	앉은 채 미끄러져 감
-wanderer	src/wanderer.ts	Math.abs(turnOf(this.face, 0)) < 0.01	true	등을 돌리지 않고 앉음
-wanderer	src/wanderer.ts	(this.seat ? !this.seated : this.on));	!!(this.seat || this.on));	앉아 있는 동안 계속 그림
+ground	src/ground.ts	[...new Set([0, ...this.sites.keys()])];	[...this.sites.keys()];	일하는 사람이 없으면 첫 의자에 앉지 못함
+ground	src/ground.ts	front: { x, z: z + 0.62 },	front: { x, z: z + 0.4 },	의자 앞에 설 수 없는 곳을 앞자리로 삼음
+wanderer	src/wanderer.ts	    if (this.nook && claimed(this.nook, crowd)) this.stop();\n		쉬러 온 주민에게 자리를 내주지 않음
+wanderer	src/wanderer.ts	distance(one, need) < room || one.ahead.some((spot) => distance(spot, need) < room)	distance(one, need) < room	쉬러 온 주민이 닿은 뒤에야 일어남
+wanderer	src/wanderer.ts	one.ahead.some((spot) => distance(spot, need) < room)	one.ahead.some((spot) => distance(spot, need) < 1.1)	지나가는 주민 때문에 일어남
+wanderer	src/wanderer.ts	      this.goal = this.nook = this.heading = undefined;	      this.goal = this.heading = undefined;	걸어도 일어나지 않음
+wanderer	src/wanderer.ts	    if (this.on) return this.stay(seconds, crowd);	    if (this.on && this.nook) return this.stay(seconds, crowd);	앉은 채 미끄러져 감
+wanderer	src/wanderer.ts	Math.abs(turnOf(this.face, this.nook.face)) < 0.01	true	돌아서지 않고 앉거나 시작함
+wanderer	src/wanderer.ts	(this.nook ? !this.settled : this.on));	!!(this.nook || this.on));	앉아 있는 동안 계속 그림
 wanderer	src/wanderer.ts	if (!kept(this.on)) this.stand();		사라진 의자에 앉아 있음
 wanderer	src/wanderer.ts	    if (crowd.some((one) => distance(one, on) < room / 2)) return this.dodge(crowd);\n		자리에 갑자기 나타난 주민과 겹침
-wanderer	src/wanderer.ts	    if (this.on && this.seat && !this.claimed(this.on, crowd)) {	    if (this.on && this.seat) {	움직임을 줄이면 자리를 비키지 않음
+wanderer	src/wanderer.ts	    if (this.on && this.nook && !claimed(this.on, crowd)) {	    if (this.on && this.nook) {	움직임을 줄이면 자리를 비키지 않음
 wanderer	src/wanderer.ts	    if (this.on) this.look = 	    if (false) this.look = 	앉아서 말을 걸면 상대를 보지 않음
 resident	src/resident.ts	      const glance = waving ? undefined : met;	      const glance = met;	반응이 손 흔들기를 가림
 resident	src/resident.ts	(steady ? 0.18 : chopLift(phase)) * busy;	steady ? 0.18 : chopLift(phase);	도끼를 휘두르면서 다른 곳을 봄
@@ -696,13 +696,45 @@ resident	src/motion.ts	free ? this.body + turnOf(this.body, whole) : 0	this.body
 resident	src/motion.ts	Math.abs(rest) > headTurn ? side * headTurn : rest	rest	고개가 뒤로 돌아감
 stroll	src/office.ts	    const answers = !callsOut(parcel);	    const answers = true;	손을 흔드는 주민에게 끄덕이게 함
 stroll	src/office.ts	    if (Math.hypot(at.x - this.self.x, at.z - this.self.z) > talkReach) return false;\n		멀리서 고른 주민이 끄덕임
-stroll	src/office.ts	    if (bench) {\n      this.sitOn(bench);\n      return;\n    }\n		의자를 클릭해도 앉지 않음
+stroll	src/office.ts	    if (nook) {\n      this.settleAt(nook);\n      return;\n    }\n		의자나 개울을 클릭해도 앉거나 낚시하지 않음
 stroll	src/office.ts	new T.Ray(eye.clone(), look.clone())	new T.Ray(eye, look)	의자를 찾느라 클릭한 곳이 달라짐
 stroll	src/office.ts	    const orderOf = (at: Spot, gap: number) => gap - 0.4 * Math.cos(Math.atan2(at.x - x, at.z - z) - face);	    const orderOf = (_: Spot, gap: number) => -gap + 0 * (x + z + face);	가까운 쪽보다 먼 쪽을 먼저 고름
-stroll	src/office.ts	    const left = seated && !this.self.seated && !this.self.led;	    const left = false;	자리를 비킨 것을 알리지 않음
+stroll	src/office.ts	    const left = this.self.settled || this.self.led ? undefined : settled;	    const left = undefined;	자리를 비킨 것을 알리지 않음
 stroll	src/office.ts	    // Whoever pushes against a bench stops without another picture, but may sit down now.\n    this.moved();\n		의자에 막혀 멈추면 앉기 표시가 뜨지 않음
-stroll	src/office.ts	    this.self.sitAtOnce(seat);		움직임을 줄이면 앉지 못함
+stroll	src/office.ts	    this.self.settleAtOnce(nook);		움직임을 줄이면 앉지 못함
 stroll	src/office.ts	if (this.reduced) this.self.dodge(this.crowd());		움직임을 줄이면 자리를 비키지 않음
-stroll	src/main.ts	  return !!met || !!scene?.sitDown();	  return !!met;	Enter로 앉지 못함
+stroll	src/main.ts	  return !!met || !!scene?.settleHere();	  return !!met;	Enter로 앉지 못함
 stroll	src/main.ts	  if (scene?.meet(id)) announcer	  if (scene?.meet("")) announcer	말을 걸어도 반응이 없음
-stroll	src/office.ts	    if (this.reduced) this.announceChange(led, seated);\n		움직임을 줄였을 때 자리를 비킨 것을 알리지 않음
+stroll	src/office.ts	    if (this.reduced) this.announceChange(led, settled);\n		움직임을 줄였을 때 자리를 비킨 것을 알리지 않음
+wanderer	src/wanderer.ts	: [takeSeconds, putSeconds];	: [0.01, 1.2];	도구가 갑자기 나타나고 그만두는 데 오래 걸림
+wanderer	src/wanderer.ts	      if (!gaze && this.idle) return false;\n		낚시하는 내내 새로 그림
+wanderer	src/wanderer.ts	    if (this.on) this.look = 	    if (this.on?.kind === "log") this.look = 	물을 주다 말을 걸면 몸이 꽃에서 돌아감
+wanderer	src/wanderer.ts	one.key === nook.key && distance(one, nook) < 0.01	one.key !== nook.key	낚시터가 된 개울가에서 계속 낚시함
+wanderer	src/ground.ts	needs: [at, between] };	needs: [at] };	붓는 물 속으로 주민이 지나감
+wanderer	src/motion.ts	  return kind === "fish" && at < from ? drawn : drawn + calmPicture;	  return drawn;	물을 주고 물고기를 올리는 동안 필요 없이 많이 그림
+resident	src/motion.ts	fish: { from: 1.96,	fish: { from: 1.40,	찌가 물에 닿기 전에 그림이 멈춤
+resident	src/motion.ts	water: { from: 2.41,	water: { from: 1.90,	물뿌리개를 세우기 전에 그림이 멈춤
+resident	src/self.ts	hanging, holding.copy(arm.quaternion), share);	hanging, arm.quaternion, share);	팔이 도구를 잡지 않음
+resident	src/self.ts	const rodHands = { x: 0.05, y: 0.13, z: 0.39 };	const rodHands = { x: 0.15, y: 0, z: 0.42 };	왼손이 낚싯대에 닿지 않음
+resident	src/self.ts	const rodHands = { x: 0.05, y: 0.13, z: 0.39 };	const rodHands = { x: 0.05, y: 0, z: 0.29 };	낚싯대가 망토를 뚫음
+resident	src/self.ts	const rodTilt = -0.45;	const rodTilt = -0.22;	낚싯대가 모자챙을 스침
+resident	src/self.ts	const canHands = { y: 0.26, z: 0.45 };	const canHands = { y: 0.16, z: 0.34 };	물뿌리개가 망토를 뚫음
+resident	src/self.ts	can.position, share ** 3);	can.position, 1);	꺼내는 물뿌리개가 손에서 떨어져 떠 있음
+resident	src/self.ts	    rod.visible = can.visible = false;\n		그만둔 뒤에도 도구가 남음
+ground	src/commons.ts	    if (shoreGap(best) > 0.62) spots.push(best);	    spots.push(middle - 1.6);	낚시하는 자리가 산책길에 닿음
+ground	src/commons.ts	export const shoreRoom = 0.36;	export const shoreRoom = 0.2;	낚시하는 발이 물에 닿음
+ground	src/ground.ts	      if (side < 0 && this.sites.get(site)?.kind === "fish") return [];\n		세션의 낚시터를 내 주민이 차지함
+ground	src/ground.ts	const target = { x: x + (side < 0 ? 0.5 : 1.25), z: creek - side * 0.1 };	const target = { x: x + (side < 0 ? 0.5 : 1.25), z: creek + side * 0.8 };	찌가 물 밖에 떨어짐
+bubble	src/bubble.ts	        (keep ? overlap({ left, top, right: left + card.width, bottom: top + card.height }, keep) : 0);	        0;	말풍선이 내 주민을 가림
+bubble	src/bubble.ts	const places = near === undefined ? [wanted] : [wanted, near - length, far!];	const places = [wanted];	옆으로 비키면 될 말풍선이 멀리 옮겨 감
+bubble	src/bubble.ts	before ? [before.side, ...sides] : sides	sides	말풍선이 위아래로 오감
+bubble	src/bubble.ts	before?.side === side ? over ? before.left : before.top : target - length / 2;	target - length / 2;	말풍선이 주민의 움직임마다 흔들림
+bubble	src/bubble.ts	Math.max(edge, Math.min(next, high - depth - edge));	next;	말풍선이 숲 밖으로 나감
+bubble	src/bubble.ts	  return free >= readable ? free : Math.max(left, right);	  return free;	좁은 창의 말풍선이 읽을 수 없게 좁아짐
+stroll	src/main.ts	bounds: { width: bounds.width, bottom: bottomEdge }, keep,	bounds: { width: bounds.width, bottom: bottomEdge },	말풍선이 내 주민을 가림
+stroll	src/main.ts	  const anchor = people?.resident ?? boxIn(bounds, button);	  const anchor = boxIn(bounds, button);	일하는 몸짓을 따라 말풍선이 흔들림
+stroll	src/office.ts	    if (!offer || !("needs" in offer)) return false;	    if (!offer || !("needs" in offer) || offer.kind !== "log") return false;	Enter로 낚시와 물 주기를 시작하지 못함
+stroll	src/office.ts	for (const nook of settled ? [] : ground.nooks) {	for (const nook of ground.nooks) {	낚시하는 동안에도 Enter가 낚시를 권함
+stroll	src/office.ts	    else if (enjoys()) this.takeNap(this.self.idle! * 1000);	    else if (enjoys()) this.lastDraw = undefined;	찌가 가라앉은 뒤 낚시가 멈춤
+stroll	src/office.ts	focused && !this.reduced && this.selfModel.group.visible	focused && this.selfModel.group.visible	움직임을 줄여도 낚시를 계속 그림
+layout	src/main.ts	`${bounds.width} ${bounds.height} ${people?.scale}`	""	창 크기가 바뀐 뒤 말풍선이 옛 자리에 남음

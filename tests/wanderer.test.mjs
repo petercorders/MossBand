@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { bridgeX, creekZ, walkZ, workSlot } from "../src/commons.ts";
 import { Ground } from "../src/ground.ts";
 import { Grove } from "../src/motion.ts";
-import { aheadStep, Wanderer } from "../src/wanderer.ts";
+import { aheadStep, claimed, room, Wanderer } from "../src/wanderer.ts";
 
 const frame = 1 / 30;
 const gap = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -67,7 +67,7 @@ test("keys do not lead into the water, but onto the bridge beside them", () => {
 
 test("keys do not lead through anybody", () => {
   const other = still(6, -1);
-  const me = new Wanderer({ x: 3.6, z: -1 });
+  const me = new Wanderer({ x: 4.4, z: -1 });
   me.steer({ x: 1, z: 0 });
   walk(me, 3, [other], () => assert(gap(me, other) > 0.6, JSON.stringify([me.x, me.z])));
   assert(me.x > 7, `walked around them: ${me.x}`);
@@ -111,7 +111,7 @@ test("in a busy forest nobody is touched, and nobody notices", () => {
     for (const one of [grove, alone]) one.update(residents, 0, false);
     const spots = [{ x: bridgeX, z: creekZ(bridgeX) }, { x: 0.5, z: 1.1 }, { x: 9.6, z: 1.1 }, { x: 3, z: 7.4 }, { x: 14.4, z: 1.2 }];
     let closest = Infinity;
-    let sat = 0;
+    const stayed = { log: 0, fish: 0, water: 0 };
     for (let at = 1; at < 30 * 60; at++) {
       const time = at * frame;
       for (const one of [grove, alone]) one.advance(time, () => true);
@@ -122,13 +122,13 @@ test("in a busy forest nobody is touched, and nobody notices", () => {
       }
       const crowd = grove.around(me.x, 7, time, 2.5, aheadStep);
       if (at % 240 === 1) {
-        const seats = ground.seats.filter((seat) => !grove.seatTaken(seat, time));
+        const nooks = ground.nooks.filter((nook) => nook.kind === "log" ? !grove.seatTaken(nook, time) : !claimed(nook, crowd));
         const pick = (all) => all[Math.floor(random() * all.length)];
-        if (at % 480 === 1 && seats.length) me.sitOn(pick(seats), crowd);
+        if (at % 480 === 1 && nooks.length) me.settleAt(pick(nooks), crowd);
         else me.goTo(pick(spots), crowd);
       }
       me.advance(frame, crowd);
-      sat += me.seated;
+      if (me.settled) stayed[me.settled]++;
       for (const { id } of residents) {
         const position = grove.position(id, time, false);
         closest = Math.min(closest, gap(position, me));
@@ -137,7 +137,7 @@ test("in a busy forest nobody is touched, and nobody notices", () => {
       }
     }
     assert(closest > 0.4, `${kind}: ${closest}`);
-    assert(sat > 60, `${kind}: sat for ${sat} pictures`);
+    assert(stayed.log > 30 && stayed.fish + stayed.water > 60, `${kind}: ${JSON.stringify(stayed)}`);
   }
 });
 
@@ -169,16 +169,16 @@ const bench = (ground, index = 1) => ground.seats[index];
 function seatedOn(index = 1) {
   const me = new Wanderer({ x: -6, z: 1 }, new Ground(forest("chop")));
   const seat = bench(me.ground, index);
-  me.sitOn(seat, []);
+  me.settleAt(seat, []);
   walk(me, 8);
-  assert.equal(me.seated, true);
+  assert.equal(me.settled, "log");
   return { me, seat };
 }
 
 test("a seat is walked to, sat down on facing the front, and then nothing moves", () => {
   const me = new Wanderer({ x: -6, z: 1 }, new Ground(forest("chop")));
   const seat = bench(me.ground);
-  me.sitOn(seat, []);
+  me.settleAt(seat, []);
   assert(me.led);
   let far = 0;
   let before = { x: me.x, z: me.z };
@@ -192,7 +192,7 @@ test("a seat is walked to, sat down on facing the front, and then nothing moves"
     if (sit) assert(Math.abs(Math.sin(face)) < 0.02 && Math.cos(face) > 0 && !stride, "turned around first");
   });
   assert(far < 0.2, `no jump: ${far}`);
-  assert(gap(me, seat) < 0.01 && me.seated && !me.led && !me.moving);
+  assert(gap(me, seat) < 0.01 && me.settled && !me.led && !me.moving);
   assert.equal(me.position().sit, 1);
   assert.equal(me.advance(frame, []), false, "nothing to draw");
 });
@@ -201,17 +201,17 @@ test("whoever walks on gets up first", () => {
   for (const act of [(me) => me.steer({ x: -1, z: 0 }), (me) => me.goTo({ x: -5, z: 1 }, [])]) {
     const { me, seat } = seatedOn();
     act(me);
-    assert.equal(me.seated, false);
+    assert.equal(me.settled, undefined);
     walk(me, 2, [], () => { if (me.position().sit) assert.equal(me.x, seat.x); });
     assert(me.x < seat.x - 1 && !me.position().sit, String(me.x));
     assert(me.ground.free(me));
   }
   // From one seat to another.
   const { me } = seatedOn(0);
-  me.sitOn(bench(me.ground, 3), []);
+  me.settleAt(bench(me.ground, 3), []);
   assert(me.led && me.moving);
   walk(me, 8);
-  assert(me.seated && gap(me, bench(me.ground, 3)) < 0.01);
+  assert(me.settled && gap(me, bench(me.ground, 3)) < 0.01);
 });
 
 // Somebody walks along the trail, turns to the bench and sits down, as motion.ts has them do it.
@@ -232,17 +232,17 @@ test("the seat is given up before the resident who comes for it is there", () =>
   for (let time = 0; time < 8; time += frame) {
     const other = comes(time);
     me.advance(frame, [other]);
-    if (!me.seated) left ??= time;
+    if (!me.settled) left ??= time;
     least = Math.min(least, gap(me, other));
   }
   assert(left > 1.2 && left < 2, `in time, but not long before: ${left}`);
   assert(least > 0.5, `never touched: ${least}`);
-  assert(!me.seated && !me.led && !me.moving && me.ground.free(me));
+  assert(!me.settled && !me.led && !me.moving && me.ground.free(me));
   // Nor does anybody sit down where somebody is about to.
   const late = new Wanderer({ x: seat.x, z: 1.2 }, new Ground(forest("chop")));
-  late.sitOn(late.ground.seats[1], []);
+  late.settleAt(late.ground.seats[1], []);
   for (let time = 2.5; time < 8; time += frame) late.advance(frame, [comes(time)]);
-  assert.equal(late.seated, false);
+  assert.equal(late.settled, undefined);
 });
 
 test("passers-by and neighbors on the bench disturb nobody", () => {
@@ -253,27 +253,27 @@ test("passers-by and neighbors on the bench disturb nobody", () => {
     const ahead = Array.from({ length: 20 }, (_, i) => passes(time + (i + 1) * aheadStep));
     assert.equal(me.advance(frame, [{ ...passes(time), ahead }, beside]), false);
   }
-  assert(me.seated);
+  assert(me.settled);
 });
 
 test("a bench that goes away and somebody who is suddenly on it leave the user standing", () => {
   const me = new Wanderer({ x: 9.6, z: 1.2 }, new Ground(forest("chop", "chop")));
-  me.sitAtOnce(bench(me.ground, 5));
+  me.settleAtOnce(bench(me.ground, 5));
   me.settle(new Ground(forest("chop", "chop")));
-  assert(me.seated, "a new forest with the same bench");
+  assert(me.settled, "a new forest with the same bench");
   me.settle(new Ground(forest("chop")));
-  assert(!me.seated && !me.position().sit && me.ground.free(me));
+  assert(!me.settled && !me.position().sit && me.ground.free(me));
   const { me: other, seat } = seatedOn();
   const suddenly = still(seat.x, 0.03);
   other.advance(frame, [suddenly]);
-  assert(!other.seated && gap(other, suddenly) > 0.6 && other.ground.free(other));
+  assert(!other.settled && gap(other, suddenly) > 0.6 && other.ground.free(other));
 });
 
 test("someone who sits turns only the head to whoever they talk to", () => {
   const { me, seat } = seatedOn();
   me.turnTo({ x: seat.x + 1.16, z: seat.z });
   walk(me, 1);
-  assert(me.position().gaze > 1 && me.position().gaze < 1.3 && me.face === 0 && me.seated && !me.moving);
+  assert(me.position().gaze > 1 && me.position().gaze < 1.3 && me.face === 0 && me.settled && !me.moving);
   me.lookAhead();
   assert.equal(me.advance(frame, []), true);
   walk(me, 1);
@@ -289,18 +289,140 @@ test("someone who sits turns only the head to whoever they talk to", () => {
 test("without movement sitting down and getting up are done at once", () => {
   const me = new Wanderer({ x: -6, z: 0 }, new Ground(forest("chop")));
   const seat = bench(me.ground);
-  me.sitAtOnce(seat);
-  assert(me.seated && !me.moving && gap(me, seat) < 0.01);
+  me.settleAtOnce(seat);
+  assert(me.settled && !me.moving && gap(me, seat) < 0.01);
   assert.equal(me.dodge([still(seat.x + 1.16, 0.03)]), false);
-  assert(me.seated, "the neighbor needs no room");
+  assert(me.settled, "the neighbor needs no room");
   assert.equal(me.dodge([still(seat.x, 0.03)]), true);
-  assert(!me.seated && !me.moving && gap(me, still(seat.x, 0.03)) > 0.6);
-  me.sitAtOnce(seat);
+  assert(!me.settled && !me.moving && gap(me, still(seat.x, 0.03)) > 0.6);
+  me.settleAtOnce(seat);
   me.hop({ x: 0, z: 1 }, []);
-  assert(!me.seated && !me.moving && me.z > seat.front.z + 0.3 && me.position().sit === 0);
+  assert(!me.settled && !me.moving && me.z > seat.front.z + 0.3 && me.position().sit === 0);
   // Reduced motion that is asked for halfway down ends on the seat.
-  me.sitOn(seat, []);
+  me.settleAt(seat, []);
   for (let i = 0; i < 300 && !me.position().sit; i++) me.advance(frame, []);
   me.dodge([]);
-  assert(me.seated && !me.moving);
+  assert(me.settled && !me.moving);
+});
+
+const nookOf = (ground, kind, site = 0) => ground.nooks.find((nook) => nook.kind === kind && nook.site === site);
+
+test("the creek and the flowers are walked to, and the tool comes out only there", () => {
+  for (const kind of ["fish", "water"]) {
+    const me = new Wanderer({ x: 0, z: 1 }, new Ground(forest("chop")));
+    const nook = nookOf(me.ground, kind);
+    me.settleAt(nook, []);
+    let before = 0;
+    walk(me, 10, [], () => {
+      const { pastime, sit, stride, face } = me.position();
+      assert.equal(sit, 0);
+      if (!pastime) return assert.equal(before, 0, "out only once");
+      assert(pastime.share >= before && pastime.nook === nook && !stride && gap(me, nook) < 0.02, kind);
+      assert(Math.abs(Math.sin(face - nook.face)) < 0.02, "turned to it first");
+      before = pastime.share;
+    });
+    assert.equal(before, 1);
+    assert(me.settled === kind && !me.led && !me.moving && me.ground.free(me));
+  }
+});
+
+test("whoever walks on puts the tool away first, and is held up only for a moment", () => {
+  for (const kind of ["fish", "water"]) {
+    for (const act of [(me) => me.steer({ x: -1, z: 0 }), (me) => me.goTo({ x: 0, z: 1 }, []), (me) => me.stop()]) {
+      const me = new Wanderer({ x: 0, z: 1 }, new Ground(forest("chop")));
+      const nook = nookOf(me.ground, kind);
+      me.settleAtOnce(nook);
+      walk(me, 3);
+      act(me);
+      assert.equal(me.settled, undefined);
+      let share = 1;
+      let away;
+      for (let time = 0; time < 2; time += frame) {
+        me.advance(frame, []);
+        const { pastime } = me.position();
+        if (!pastime) { away ??= time; continue; }
+        assert(away === undefined && pastime.share < share && gap(me, nook) < 1e-9, "stands while it goes");
+        share = pastime.share;
+      }
+      assert(away < 0.5, String(away));
+    }
+  }
+});
+
+test("the place at the creek and the flowers is left to whoever comes for it", () => {
+  for (const kind of ["fish", "water"]) {
+    const me = new Wanderer({ x: 0, z: 1 }, new Ground(forest("chop")));
+    const nook = nookOf(me.ground, kind);
+    me.settleAtOnce(nook);
+    const comes = (time) => ({ x: Math.max(nook.x, nook.x + 6 - time * 1.6), z: nook.z });
+    let least = Infinity;
+    let left;
+    for (let time = 0; time < 6; time += frame) {
+      const ahead = Array.from({ length: 20 }, (_, i) => comes(time + (i + 1) * aheadStep));
+      me.advance(frame, [{ ...comes(time), ahead }]);
+      if (!me.settled) left ??= time;
+      least = Math.min(least, gap(me, comes(time)));
+    }
+    assert(left > 0.5 && left < 2.5 && least > 0.5, `${kind}: ${left} ${least}`);
+    assert(!me.settled && !me.moving && !me.position().pastime && me.ground.free(me));
+    // Without movement too, and nobody begins where somebody is.
+    me.settleAtOnce(nook);
+    const there = still(nook.x + 0.3, nook.z);
+    assert.equal(me.dodge([there]), true);
+    assert(!me.settled && gap(me, there) >= room);
+    me.settleAt(nook, [there]);
+    walk(me, 6, [there]);
+    assert.equal(me.settled, undefined);
+  }
+  // Nobody walks through the water that is poured.
+  const me = new Wanderer({ x: 0, z: 1 }, new Ground(forest("chop")));
+  const nook = nookOf(me.ground, "water");
+  me.settleAtOnce(nook);
+  me.advance(frame, [still((nook.x + nook.target.x) / 2, nook.z - 0.5)]);
+  assert.equal(me.settled, undefined);
+});
+
+test("whoever fishes stops when a session begins to fish there", () => {
+  const me = new Wanderer({ x: 0, z: 1 }, new Ground());
+  const nook = nookOf(me.ground, "fish");
+  me.settleAtOnce(nook);
+  me.settle(new Ground(forest("water")));
+  assert.equal(me.settled, "fish", "the same creek");
+  me.settle(new Ground(forest("fish")));
+  walk(me, 2);
+  assert(!me.settled && !me.position().pastime && me.ground.free(me));
+});
+
+test("only the head turns while the hands are full", () => {
+  const me = new Wanderer({ x: 0, z: 1 }, new Ground(forest("chop")));
+  const nook = nookOf(me.ground, "water");
+  me.settleAtOnce(nook);
+  me.turnTo({ x: nook.x + Math.sin(nook.face + 0.8), z: nook.z + Math.cos(nook.face + 0.8) });
+  walk(me, 1);
+  assert(Math.abs(me.position().gaze - 0.8) < 0.01 && me.face === nook.face && me.settled === "water");
+});
+
+test("fishing and watering are drawn only while something moves", () => {
+  for (const [kind, seconds, most, longest] of [["fish", 12, 120, 6.8], ["water", 4.6, 42, 2.1]]) {
+    const me = new Wanderer({ x: 0, z: 1 }, new Ground(forest("chop")));
+    me.settleAtOnce(nookOf(me.ground, kind));
+    walk(me, seconds);
+    let drawn = 0;
+    let quiet = 0;
+    let lull = 0;
+    for (let time = 0; time < seconds; time += frame) {
+      const { idle } = me;
+      const picture = me.advance(frame, []);
+      drawn += picture;
+      quiet = picture ? 0 : quiet + frame;
+      lull = Math.max(lull, quiet);
+      if (picture) assert(idle <= frame + 1e-9, `${kind}: drawn ${idle} too early`);
+    }
+    assert(drawn > 20 && drawn < most, `${kind}: ${drawn} pictures`);
+    assert(Math.abs(lull - longest) < 0.15, `${kind}: still for ${lull}`);
+  }
+  const me = new Wanderer({ x: 0, z: 1 }, new Ground(forest("chop")));
+  assert.equal(me.idle, undefined);
+  me.settleAtOnce(me.ground.seats[1]);
+  assert.equal(me.idle, undefined, "whoever sits needs no picture at all");
 });
