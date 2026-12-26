@@ -126,6 +126,7 @@ export class OfficeScene {
   private lightCheck = true;
   private lightPending = true;
   private lightTimer = 0;
+  private lightAway = false;
   private wildlifeTimer = 0;
   private wildlifeDue = false;
   private sightings = 0;
@@ -185,10 +186,8 @@ export class OfficeScene {
       this.invalidate();
     });
     window.addEventListener("blur", () => {
-      if (this.stopFrames() && !document.hidden) {
-        this.dirty = true;
-        this.requestFrame();
-      }
+      if (this.stopFrames()) this.dirty = true;
+      this.wakeLight();
     });
     viewport.addEventListener("scroll", () => {
       // Programmatic navigation and resize already set the camera.
@@ -414,8 +413,10 @@ export class OfficeScene {
   }
 
   private visibilityChanged() {
-    if (document.hidden || !this.inView) this.stopFrames();
-    else {
+    if (document.hidden || !this.inView) {
+      this.stopFrames();
+      this.lightAway = true;
+    } else {
       this.wakeLight();
       this.invalidate();
     }
@@ -450,10 +451,15 @@ export class OfficeScene {
   }
 
   private updateLight(now: number) {
-    if (!this.lightPending || !document.hasFocus()) return false;
+    if (!this.lightPending) return false;
     this.lightPending = false;
+    // Behind another app the light follows the clock in single pictures, two a minute at most. Whoever
+    // comes back to the window finds the right light in the first picture.
+    const focused = document.hasFocus();
+    const steady = this.reduced || !focused || this.lightAway;
+    this.lightAway = false;
     if (this.lightCheck) this.light.retarget(now, this.alwaysDay);
-    const changed = this.light.advance(now, this.reduced);
+    const changed = this.light.advance(now, steady);
     if (changed) this.paintLight();
     const fading = this.light.fading;
     if (!fading && this.alwaysDay) return changed;
@@ -461,7 +467,7 @@ export class OfficeScene {
       this.lightPending = true;
       this.lightCheck = !fading;
       this.requestFrame();
-    }, fading ? 100 : 15_000);
+    }, fading ? 100 : focused ? 15_000 : 30_000);
     return changed;
   }
 

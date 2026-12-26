@@ -35,7 +35,7 @@ function blend(out: Paint, from: Paint, to: Paint, mix: number) {
   }
 }
 
-// A clock correction, returning from another window and the daylight switch all use the same fade.
+// A clock correction and the daylight switch use the same fade. A steady update takes the new light at once.
 export class ForestLight {
   readonly colors = empty();
   private readonly before = empty();

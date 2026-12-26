@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { open } from "./harness.mjs";
 
-const localTime = (hour) => new Date(Date.UTC(2026, 11, 26, hour));
+const localTime = (hour) => new Date(Date.UTC(2026, 11, 26) + hour * 3_600_000);
 const names = Array.from({ length: 24 }, (_, i) => `Grove ${i + 1}`);
 const nameplate = ".worksite[data-desk=w0] .desk-label";
 const residentNameplate = ".resident[data-desk=w0] .desk-label";
@@ -77,4 +77,126 @@ export async function daylightOverride() {
   assert((await canvas.screenshot()).equals(night), "reduced motion applies local time in a single update");
   await page.waitForTimeout(1900);
   assert((await canvas.screenshot()).equals(night), "the lighting stays still after that update");
+}
+
+// The forest's long timers run fifty times faster and take the clock along. Every picture is kept with
+// whether it was lit by lanterns.
+async function besideAt(hour) {
+  const p = await open({ timezoneId: "UTC", names, locale: "en-US" });
+  const { page } = p;
+  await p.wait(0, "permission");
+  await page.waitForSelector(".resident[data-desk=w0][data-waiting]:not([hidden])");
+  await page.evaluate((now) => {
+    window.clock = now;
+    const RealDate = Date;
+    window.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [window.clock])); }
+    };
+    const later = window.setTimeout;
+    window.setTimeout = (call, delay = 0, ...args) => delay < 15_000 ? later(call, delay, ...args)
+      : later(() => { window.clock += delay; call(); }, delay / 50);
+    window.pictures = [];
+    let last = 0;
+    const clear = WebGL2RenderingContext.prototype.clear;
+    WebGL2RenderingContext.prototype.clear = function (...args) {
+      // One picture clears more than once: its shadows first.
+      if (performance.now() - last > 5) pictures.push(document.querySelector("#placards").hasAttribute("data-lanterns"));
+      last = performance.now();
+      return clear.apply(this, args);
+    };
+  }, localTime(hour).getTime());
+  const front = (focused) => page.evaluate((focused) => {
+    document.hasFocus = () => focused;
+    window.dispatchEvent(new Event(focused ? "focus" : "blur"));
+  }, focused);
+  const seen = (visible) => page.evaluate((visible) => {
+    window.hiddenNow = !visible;
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, visible);
+  const set = (hour) => page.evaluate((now) => { window.clock = now; }, localTime(hour).getTime());
+  const pictures = () => page.evaluate(() => pictures.splice(0));
+  // Takes the light of the clock that was just put in place of the real one.
+  await front(true);
+  await page.waitForTimeout(2200);
+  return Object.assign(p, { front, seen, set, pictures });
+}
+
+// Longer than one long timer of a window behind another app.
+const turn = 1000;
+
+export async function daylightBeside() {
+  const p = await besideAt(12);
+  const { page } = p;
+  await p.front(false);
+  await page.waitForTimeout(turn);
+  await p.pictures();
+  const people = () => page.evaluate(() => [...document.querySelectorAll(".resident:not([hidden])")]
+    .map((one) => [one.dataset.desk, one.style.transform, one.dataset.waiting, one.textContent]));
+  const before = await people();
+  assert(before.some(([, , waiting]) => waiting === "Needs approval"));
+  await page.waitForTimeout(turn);
+  assert.deepEqual(await p.pictures(), [], "the same light is not drawn again");
+  await p.set(0);
+  await page.waitForTimeout(turn);
+  assert.deepEqual(await p.pictures(), [true], "night comes in one picture");
+  assert.deepEqual(await people(), before, "nobody moves behind another app");
+
+  // Dusk changes with every look at the clock.
+  await p.set(16.6);
+  await page.waitForTimeout(turn);
+  await p.pictures();
+  const began = await page.evaluate(() => clock);
+  await page.waitForTimeout(4000);
+  const minutes = (await page.evaluate(() => clock) - began) / 60_000;
+  const drawn = (await p.pictures()).length;
+  assert(drawn >= 3 && drawn / minutes <= 3, `${drawn} pictures in ${minutes} minutes`);
+
+  // Movement stopped by the user.
+  await page.evaluate(() => document.querySelector("#still").click());
+  await p.set(12);
+  await page.waitForTimeout(turn);
+  await p.pictures();
+  await p.set(0);
+  await page.waitForTimeout(turn);
+  assert.deepEqual(await p.pictures(), [true], "night comes while movement is stopped");
+
+  // Daylight that was asked for stays.
+  await page.evaluate(() => document.querySelector("#always-day").click());
+  await page.waitForTimeout(turn);
+  assert.equal((await p.pictures()).at(-1), false);
+  await p.set(18);
+  await page.waitForTimeout(turn);
+  assert.deepEqual(await p.pictures(), [], "daylight stays without another picture");
+}
+
+export async function daylightReturn() {
+  const p = await besideAt(12);
+  const { page } = p;
+  for (const focused of [false, true]) {
+    await p.front(false);
+    await p.set(12);
+    await page.waitForTimeout(turn);
+    await p.seen(false);
+    await page.waitForTimeout(300);
+    await p.pictures();
+    await p.set(0);
+    await page.waitForTimeout(2 * turn);
+    assert.deepEqual(await p.pictures(), [], "nothing is drawn out of sight");
+    if (focused) await p.front(true);
+    await p.seen(true);
+    await page.waitForTimeout(300);
+    const back = await p.pictures();
+    assert(back.length > 0 && back.every(Boolean), `focused ${focused}: the first picture is lit for the night: ${back}`);
+  }
+  // Leaving in the middle of a fade ends it at once.
+  await p.front(true);
+  await p.set(12);
+  await p.front(true);
+  await page.waitForTimeout(200);
+  assert.equal((await p.pictures()).at(-1), true, "the fade has only begun");
+  await p.front(false);
+  await page.waitForTimeout(300);
+  assert.equal((await p.pictures()).at(-1), false, "the fade ends when another app comes to the front");
+  await page.waitForTimeout(turn);
+  assert.deepEqual(await p.pictures(), []);
 }

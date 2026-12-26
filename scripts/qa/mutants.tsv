@@ -460,3 +460,7 @@ resident-colors	src/resident.ts	fabric.emissive.setHex(0xffffff);	fabric.emissiv
 resident-colors	src/resident.ts	totalEmissiveRadiance *= diffuseColor.rgb;	totalEmissiveRadiance *= vec3(1.0);	밤 주민의 모든 부분에 같은 베이지 빛을 더함
 resident-colors	src/resident.ts	fabric.emissiveIntensity = lamp * 0.24;	fabric.emissiveIntensity = lamp * 0.16;	밤 주민의 모든 부분에 같은 베이지 빛을 더함
 daylight	src/office.ts	this.overlay.toggleAttribute("data-lanterns", lamp > 0.15);	this.overlay.removeAttribute("data-lanterns");	등불 아래서 대기 표식 강조가 사라짐
+daylight	src/office.ts	if (!this.lightPending) return false;	if (!this.lightPending || !document.hasFocus()) return false;	다른 앱이 앞에 있으면 빛이 시각을 따라가지 않음
+daylight	src/office.ts	this.reduced || !focused || this.lightAway	this.reduced || this.lightAway	다른 앱 뒤에서도 빛을 여러 장으로 서서히 바꿈
+daylight	src/office.ts	this.reduced || !focused || this.lightAway	this.reduced || !focused	돌아온 첫 그림이 옛 빛임
+daylight	src/office.ts	focused ? 15_000 : 30_000	15_000	다른 앱 뒤에서 빛을 너무 자주 그림

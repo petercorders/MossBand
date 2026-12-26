@@ -1,4 +1,5 @@
-"""Capture the four local light periods and check drawing after a real app hide.
+"""Capture the four local light periods and check drawing after a real app hide. With --occluder it also
+counts pictures in front, behind another app and covered, which takes about 100 seconds more.
 
   python3 scripts/qa/forest_day_native.py <forest-window fixture Mossband.app> <new output folder>
 
@@ -96,6 +97,58 @@ def check_hidden(action):
     return after - before
 
 
+def set_clock(hour):
+    """The page's clock goes on from this hour at its usual speed."""
+    order(f"""{{
+        const RealDate = window.realClock ??= Date;
+        const ahead = new RealDate(2026, 11, 26, 0, {round(hour * 60)}).getTime() - RealDate.now();
+        window.Date = class extends RealDate {{
+          constructor(...args) {{ super(...(args.length ? args : [RealDate.now() + ahead])); }}
+        }};
+        true;
+    }}""")
+
+
+def check_beside(pid, tell):
+    """The window stays in sight while another app is in front."""
+    draws = lambda: order("mossbandPerf().draws")
+    lit = "document.querySelector('#placards').hasAttribute('data-lanterns')"
+    places = """[...document.querySelectorAll('.resident:not([hidden])')]
+      .map(one => [one.dataset.desk, one.style.transform, one.dataset.waiting, one.textContent])"""
+    order("front")
+    until(lambda: order("document.hasFocus() && !document.hidden"), "the window did not come to the front")
+    set_clock(12)
+    order("dispatchEvent(new Event('focus')); true")
+    time.sleep(3)
+    before = draws()
+    time.sleep(5)
+    result = {"frontDrawsIn5s": draws() - before}
+    assert result["frontDrawsIn5s"] > 5, "the forest did not move in front"
+    tell("small")
+    until(lambda: order("!document.hasFocus() && !document.hidden"), "the window was not in sight behind the other app")
+    time.sleep(1)
+    before, people = draws(), order(places)
+    set_clock(0)
+    began = time.monotonic()
+    while not order(lit) and time.monotonic() - began < 35:
+        time.sleep(.25)
+    result["besideNightAfterSeconds"] = round(time.monotonic() - began, 1)
+    assert order(lit), "night did not come behind the other app"
+    time.sleep(2)
+    result["besideNightDraws"] = draws() - before
+    assert result["besideNightDraws"] == 1, result
+    shot(pid, "beside-night")
+    # Dusk, when every look at the clock finds another light.
+    set_clock(17)
+    before = draws()
+    time.sleep(61)
+    result["besideDuskDrawsIn61s"] = draws() - before
+    assert 1 <= result["besideDuskDrawsIn61s"] <= 3, result
+    assert order(places) == people, "someone moved behind the other app"
+    assert order("!document.hasFocus() && !document.hidden"), "the window did not stay behind the other app"
+    return result
+
+
 def visit(index):
     before = order("mossbandPerf().draws")
     order(f"""(() => {{
@@ -186,11 +239,13 @@ with (out / "app.log").open("w") as log:
         if args.occluder:
             until(input_idle, "the Mac is in use")
             with subprocess.Popen([args.occluder.resolve()], stdin=subprocess.PIPE, text=True) as other:
-                def cover():
-                    other.stdin.write("cover\n")
+                def tell(place):
+                    other.stdin.write(f"{place}\n")
                     other.stdin.flush()
                 try:
-                    result["coveredDraws"] = check_hidden(cover)
+                    result.update(check_beside(app.pid, tell))
+                    order("front")
+                    result["coveredDraws"] = check_hidden(lambda: tell("cover"))
                 finally:
                     other.stdin.write("quit\n")
                     other.stdin.flush()
