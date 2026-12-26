@@ -85,6 +85,7 @@ rooms = [{"id": f"w{i}", "projectId": "p0", "name": name, "project": fixture["pr
           "path": str(home / f"w{i}"), "state": "running", "sessionId": i + 1} for i, name in enumerate(fixture["names"])]
 project = {"id": "p0", "name": fixture["project"], "path": str(home), "problem": None, "blocked": None}
 write(home / "snapshot.json", {"rooms": rooms, "projects": [project], "projectCount": 1, "warnings": []})
+write(home / "opened.json", {"w3": {"id": 4, "state": "running", "cols": 80, "rows": 24, "sent": 0, "failed": False}})
 write(home / "activity.json", {room["id"]: {"sessionId": room["sessionId"], "report": "test", "waiting": {
     "number": i + 1, "kind": "permission", "seconds": 65 - i,
 } if i % 3 == 0 else None} for i, room in enumerate(rooms)})
@@ -112,7 +113,7 @@ with (out / "app.log").open("w") as log:
             for state, action, ready in (
                 ("forest", "", "document.querySelector('.worksite[data-desk=w3]:not([hidden])') !== null"),
                 ("bubble", ".worksite[data-desk=w3]", "!document.querySelector('#robot-bubble').hidden"),
-                ("panel-bubble", "#robot-open", "!document.querySelector('#terminal-panel').hidden"),
+                ("panel-bubble", "#robot-open", "document.querySelector('#terminal-output').textContent.includes('Fixture session')"),
                 ("panel-list", "#attention-toggle", "!document.querySelector('#attention-list').hidden"),
             ):
                 if action:

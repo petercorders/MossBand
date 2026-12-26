@@ -77,18 +77,30 @@
 @@ -237,11 +288,8 @@
      app: tauri::AppHandle,
      worktree_id: String,
- ) -> Result<Option<Opened>, Fault> {
+-) -> Result<Option<Opened>, Fault> {
 -    blocking(move || {
 -        let tree = workspace(&app)?.resolve(&worktree_id)?;
 -        app.state::<Office>().terminal()?.attach(&tree)
 -    })
 -    .await
-+    let _ = (app, worktree_id);
-+    Ok(None)
++) -> Result<serde_json::Value, Fault> {
++    let _ = app;
++    Ok(made_up("opened.json").map(|sessions| sessions[worktree_id].clone()).unwrap_or_default())
  }
 
  #[tauri::command]
-@@ -274,7 +322,12 @@
+@@ -271,10 +319,23 @@
+     hidden: bool,
+ ) -> Result<Response, Fault> {
++    if made_up("opened.json").is_ok_and(|sessions| sessions[&worktree_id]["id"] == id) {
++        let text = b"Fixture session\r\n";
++        let start = from.min(text.len() as u64) as usize;
++        let mut bytes = vec![0];
++        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
++        bytes.extend_from_slice(&text[start..]);
++        return Ok(Response::new(bytes));
++    }
+     office.terminal()?.read(&worktree_id, id, from, hidden)
  }
 
  #[tauri::command]
@@ -102,7 +114,16 @@
      Ok(office.terminal()?.activity())
  }
 
-@@ -483,6 +536,11 @@
+@@ -315,5 +376,8 @@
+     cols: u16,
+     rows: u16,
+ ) -> Result<(), Fault> {
++    if made_up("opened.json").is_ok_and(|sessions| sessions[&worktree_id]["id"] == id) {
++        return Ok(());
++    }
+     office.terminal()?.resize(&worktree_id, id, cols, rows)
+ }
+@@ -483,6 +547,11 @@
                  .on_new_window(|_, _| NewWindowResponse::Deny)
                  // A page that loads again has no question open, no close under way and no file open.
                  .on_page_load(|window, payload| {
@@ -114,7 +135,7 @@
                      if payload.event() == PageLoadEvent::Started {
                          let office = window.state::<Office>();
                          if let Ok(mut terminal) = office.terminal() {
-@@ -496,6 +554,7 @@
+@@ -496,6 +565,7 @@
                  .build()?;
              #[cfg(target_os = "macos")]
              quit::guard_termination(app.handle());
