@@ -583,6 +583,32 @@ export function trailPebbles(parent: T.Group, origin: number, start: number, end
   }
 }
 
+interface Stem {
+  at: T.Vector3;
+  angle: number;
+  parts: { mesh: T.InstancedMesh; index: number; rest: T.Matrix4 }[];
+}
+
+// Keep the bend callback out of the batching scope. Only the instanced meshes and their
+// straight transforms need to survive, not the temporary source tree or its buckets.
+function swayStems(stems: ReadonlyMap<number, Stem>) {
+  const swing = new T.Matrix4();
+  const rest = new T.Matrix4();
+  const pivot = new T.Vector3();
+  return (id: number, angle: number) => {
+    const stem = stems.get(id);
+    if (!stem || stem.angle === angle) return;
+    stem.angle = angle;
+    swing.makeRotationZ(angle);
+    swing.setPosition(pivot.copy(stem.at).applyMatrix4(swing).negate().add(stem.at));
+    for (const { mesh, index, rest: straight } of stem.parts) {
+      mesh.setMatrixAt(index, rest.multiplyMatrices(swing, straight));
+      mesh.instanceMatrix.addUpdateRange(index * 16, 16);
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+  };
+}
+
 // Each parcel chunk shares draw calls across repeated scenery.
 export function batchStatic(source: T.Group, plants?: ReadonlyMap<T.Group, number>) {
   const batches = new Map<string, T.Mesh[]>();
@@ -595,10 +621,7 @@ export function batchStatic(source: T.Group, plants?: ReadonlyMap<T.Group, numbe
     else batches.set(key, [object]);
   });
   const result = new T.Group();
-  const stems = new Map<number, {
-    at: T.Vector3; angle: number;
-    parts: { mesh: T.InstancedMesh; index: number; rest: T.Matrix4 }[];
-  }>();
+  const stems = new Map<number, Stem>();
   for (const batch of batches.values()) {
     const first = batch[0];
     const copies = new T.InstancedMesh(first.geometry, first.material, batch.length);
@@ -621,22 +644,5 @@ export function batchStatic(source: T.Group, plants?: ReadonlyMap<T.Group, numbe
     });
     result.add(copies);
   }
-  const swing = new T.Matrix4();
-  const rest = new T.Matrix4();
-  const pivot = new T.Vector3();
-  return {
-    group: result,
-    sway(id: number, angle: number) {
-      const stem = stems.get(id);
-      if (!stem || stem.angle === angle) return;
-      stem.angle = angle;
-      swing.makeRotationZ(angle);
-      swing.setPosition(pivot.copy(stem.at).applyMatrix4(swing).negate().add(stem.at));
-      for (const { mesh, index, rest: straight } of stem.parts) {
-        mesh.setMatrixAt(index, rest.multiplyMatrices(swing, straight));
-        mesh.instanceMatrix.addUpdateRange(index * 16, 16);
-        mesh.instanceMatrix.needsUpdate = true;
-      }
-    },
-  };
+  return { group: result, sway: swayStems(stems) };
 }
