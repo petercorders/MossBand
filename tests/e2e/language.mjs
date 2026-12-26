@@ -287,7 +287,8 @@ const misfits = (page, within = "body") => page.evaluate((within) => {
     const raw = range.getBoundingClientRect();
     const own = one.getBoundingClientRect();
     const text = getComputedStyle(one).overflow === "visible" ? raw : own;
-    const details = one.closest("#robot-details[tabindex='0']")?.getBoundingClientRect();
+    const scrollport = one.closest("#robot-details");
+    const details = scrollport && getComputedStyle(scrollport).overflowY === "auto" ? scrollport.getBoundingClientRect() : null;
     return { left: text.left, right: text.right, top: Math.max(text.top, details?.top ?? text.top),
       bottom: Math.min(text.bottom, details?.bottom ?? text.bottom) };
   }
