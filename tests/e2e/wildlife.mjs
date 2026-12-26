@@ -33,7 +33,7 @@ export async function wildlifeYieldsToWait() {
   await page.waitForTimeout(7600);
   assert((await page.screenshot({ clip })).equals(flowers), "nothing flutters at the flowers while a resident waits");
   await wait(0, null);
-  await ok("the resident returns to work", async () => (await see(0)).mark, undefined);
+  await ok("the resident returns to work", async () => !(await see(0)).mark);
   const quiet = await page.screenshot({ clip });
   await ok("the butterfly visits after the wait", async () => !(await page.screenshot({ clip })).equals(quiet), true, 11_000);
 }

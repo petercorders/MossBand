@@ -54,6 +54,7 @@ lanternGlass.emissiveIntensity = 0;
 const lamplight = new T.MeshBasicMaterial({
   color: 0xffae59, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1,
 });
+const lanternHalo = new T.SpriteMaterial({ color: 0xffb569, opacity: 0, depthWrite: false, toneMapped: false });
 const soil = matte(0x72523d);
 const iron = matte(0x526064);
 const blooms = [matte(0xe8818c), matte(0xedb553), matte(0xf4dfaa), matte(0xbdb5e5)];
@@ -81,8 +82,9 @@ export function colorCreek(water: T.Color, shallows: T.Color, glint: T.Color) {
 
 export function lightLantern(amount: number) {
   lanternGlass.emissiveIntensity = amount * 1.4;
-  lamplight.opacity = amount * 0.55;
-  lamplight.visible = amount > 0;
+  lamplight.opacity = amount * 0.62;
+  lanternHalo.opacity = amount * 0.50;
+  lamplight.visible = lanternHalo.visible = amount > 0;
 }
 
 const groundTexture = (() => {
@@ -205,7 +207,7 @@ function shelter(parent: T.Group, light: T.Group) {
   }
   const lanternX = x - 0.75;
   piece(parent, cylinder, endgrain, [0.026, 0.28, 0.026], [lanternX, y + 2.03, roofZ + 0.60]);
-  piece(parent, cylinder, lanternGlass, [0.11, 0.23, 0.11], [lanternX, y + 1.82, roofZ + 0.60]);
+  piece(parent, cylinder, lanternGlass, [0.135, 0.23, 0.13], [lanternX, y + 1.82, roofZ + 0.60]);
   for (const height of [1.68, 1.97]) {
     piece(parent, cylinder, endgrain, [0.15, 0.065, 0.15], [lanternX, y + height, roofZ + 0.60]);
   }
@@ -219,10 +221,14 @@ function shelter(parent: T.Group, light: T.Group) {
     falloff.addColorStop(1, "#ffffff00");
     ink.fillStyle = falloff;
     ink.fillRect(0, 0, 64, 64);
-    lamplight.map = new T.CanvasTexture(canvas);
+    lamplight.map = lanternHalo.map = new T.CanvasTexture(canvas);
   }
-  const pool = piece(light, ground, lamplight, [4.0, 3.3, 1], [lanternX + 0.25, y + 0.028, z - 0.22], false);
+  const pool = piece(light, ground, lamplight, [4.0, 3.3, 1], [lanternX + 0.25, y + 0.028, z + 0.13], false);
   pool.rotation.x = -Math.PI / 2;
+  const glow = new T.Sprite(lanternHalo);
+  glow.position.set(lanternX, y + 1.82, roofZ + 0.73);
+  glow.scale.set(0.91, 0.91, 1);
+  light.add(glow);
 }
 
 export function signPosition(slot: WorkSlot): XYZ {
