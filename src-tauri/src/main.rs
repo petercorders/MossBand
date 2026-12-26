@@ -11,6 +11,7 @@ mod menu;
 mod output;
 #[cfg(target_os = "macos")]
 mod quit;
+mod record_file;
 mod setup;
 mod single;
 mod stuck;

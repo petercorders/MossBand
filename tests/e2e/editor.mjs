@@ -223,6 +223,19 @@ async function seedDraft(p) {
 
 const review = "dialog.editor-draft-review";
 
+export async function editorRecoveryWithoutProjects() {
+  const p = await open({ first: true, storageLost: true });
+  const { page } = p;
+  await page.locator("#notice-drafts").click({ timeout: 6000 });
+  await page.locator(".editor-draft-list button:visible").click();
+  assert.equal(await page.locator(`${review} textarea`).nth(1).inputValue(), "draft kept on disk");
+  assert.equal(await page.locator("#editor-draft-resume").isDisabled(), true);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.click("#notice-recovery");
+  assert.match(await page.locator("dialog[open] textarea").inputValue(), /\/app\/recovery\/previous/);
+}
+
 export async function editorDraftComparesAndNeverWritesUntilSave() {
   const p = await start();
   const { page } = p;

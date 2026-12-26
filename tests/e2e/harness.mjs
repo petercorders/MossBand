@@ -44,14 +44,14 @@ export function alone(scenario) {
 // `first` opens a forest with no project yet, as on the first run. `sessions` were there before the page.
 // The window speaks Korean unless `locale` says otherwise, and `names` are what its worktrees are called.
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
-export async function open({ first, sessions, slow, states, seats, names = korean, project = "숲", reduceTransparency = false, ...options } = {}) {
+export async function open({ first, sessions, slow, states, seats, storageLost, names = korean, project = "숲", reduceTransparency = false, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats]) => {
+  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost]) => {
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const fake = window.fake = {
       reduceTransparency,
@@ -75,6 +75,12 @@ export async function open({ first, sessions, slow, states, seats, names = korea
       projects: first ? 0 : 1, more: [], problem: null, blocked: null, pickedOther: false, keepsOld: false, registerErrors: [], registers: [], unregisters: [], unregisterErrors: [], checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
       readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" } },
     };
+    if (storageLost) {
+      fake.lost = { code: "storage" };
+      fake.drafts["w0/readme.txt"] = { id: "w0/readme.txt", original: "/x/0/readme.txt", worktreeId: "w0",
+        path: "readme.txt", text: "draft kept on disk", revision: "r1", base: "0", expired: false };
+      fake.recoveries = [{ original: "/x/0/readme.txt", path: "/app/recovery/previous", changed: true }];
+    }
     // Holds the next answers of one command for one worktree until it is released.
     window.gate = (name) => { fake.held[name] = new Promise((ok) => { fake.release[name] = () => { delete fake.held[name]; ok(); }; }); };
     if (slow) gate("first");
@@ -258,6 +264,7 @@ export async function open({ first, sessions, slow, states, seats, names = korea
           }
           throw new Error("unknown draft action");
         }
+        if (cmd === "editor_recovery") return { entries: structuredClone(fake.recoveries) };
         const sessionId = (id, i) => fake.sessions[id]?.id ?? i + 1;
         if (cmd === "office_snapshot") { if (fake.lost) throw fake.lost; if (typeof args.fresh !== "boolean") throw "fresh"; fake.fresh.push(args.fresh); await fake.held["snapshot"]; }
         if (cmd === "office_snapshot") {
@@ -383,9 +390,9 @@ export async function open({ first, sessions, slow, states, seats, names = korea
         return null;
       },
     };
-  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats]);
+  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost]);
   await page.goto(url);
-  const ready = first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
+  const ready = storageLost ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });
   await page.evaluate(() => { fake.found = true; });

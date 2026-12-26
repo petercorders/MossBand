@@ -178,7 +178,19 @@ impl Follower {
         if sessions.get(&self.key) != Some(&self.session) {
             return;
         }
-        let mut known = read(&self.data).unwrap_or_default();
+        let mut known = match read(&self.data) {
+            Ok(known) => known,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::InvalidData
+                    || crate::record_file::preserve(&self.data, FILE, "conversations-damaged-")
+                        .is_err()
+                {
+                    eprintln!("Mossband cannot read the conversation list: {error}");
+                    return;
+                }
+                Known::new()
+            }
+        };
         let thread = thread(&known).map(|thread| thread.to_string()).into();
         if known.get(&self.key) != Some(&thread) {
             known.insert(self.key.clone(), thread);
@@ -195,17 +207,15 @@ fn known_as(thread: &serde_json::Value) -> Option<Thread> {
 
 /// A file that is there and cannot be read may have known a conversation.
 fn read(data: &Path) -> io::Result<Known> {
-    match fs::read(data.join(FILE)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Known::new()),
-        Err(error) => Err(error),
-    }
+    crate::record_file::read(&data.join(FILE))
 }
 
 fn store(data: &Path, known: &Known) -> io::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(data)?;
     file.write_all(&serde_json::to_vec_pretty(known)?)?;
+    file.as_file().sync_all()?;
     file.persist(data.join(FILE))?;
+    fs::File::open(data)?.sync_all()?;
     Ok(())
 }
 
@@ -271,6 +281,25 @@ mod tests {
             parent: None,
             side: false,
         }
+    }
+
+    #[test]
+    fn preserves_a_damaged_conversation_file_before_writing_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let damaged = format!(r#"{{"b": "{ONE}", "#);
+        fs::write(data.join(FILE), &damaged).unwrap();
+        let all = Conversations::default();
+        let a = all.follow(data, "a".into(), Path::new("/a"), STARTING);
+        a.heard(talk(TWO, "/a", Some("/a")));
+        assert_eq!(all.of(data, "a"), Ok(Thread::parse(TWO)));
+        assert!(fs::read_dir(data).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("conversations-damaged-")
+                && fs::read_to_string(entry.path().join(FILE)).is_ok_and(|text| text == damaged)
+        }));
     }
 
     #[test]

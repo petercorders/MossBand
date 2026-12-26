@@ -10,6 +10,7 @@ pub enum Code {
     NoAnswer,
     System,
     Storage,
+    ProjectsUnreadable,
     // Projects and worktrees.
     WorktreeChanged,
     WorktreeMissing,
