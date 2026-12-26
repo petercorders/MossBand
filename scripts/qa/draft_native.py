@@ -356,7 +356,7 @@ def finder(app, out, volume):
         index, window = next((n, window) for n, window in enumerate(windows) if window.get("title") == lab.repo.name)
         window_id = window.get("id") or window.get("windowId")
         select = ["--window-id", str(window_id)] if window_id else ["--window-index", str(window.get("index", index))]
-        visible = computer("get-app-state", finder_app, *select, "--full-tree", screenshot=out / "finder-before.png")
+        visible = computer("get-app-state", finder_app, *select, screenshot=out / "finder-before.png")
         show_hidden = before.name not in visible["snapshot"]["treeText"]
         if show_hidden:
             computer("hotkey", finder_app, *select, "--key", "CmdOrCtrl+Shift+.")
@@ -366,7 +366,7 @@ def finder(app, out, volume):
             computer("paste-text", finder_app, *select, "--text", str(before))
             computer("press-key", finder_app, *select, "--key", "Return")
             computer("wait", finder_app, "--window-title", before.name)
-            result = computer("get-app-state", finder_app, *select, "--full-tree", screenshot=out / "finder-after.png")
+            result = computer("get-app-state", finder_app, *select, screenshot=out / "finder-after.png")
             assert "previous" in result["snapshot"]["treeText"]
         finally:
             if show_hidden:

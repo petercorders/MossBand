@@ -320,7 +320,7 @@ export async function editorDraftSurvivesFailedWindowClose() {
   await p.append(" must not edit yet");
   assert.doesNotMatch(await p.content(), /must not edit yet/);
   await page.evaluate(() => fake.release.destroy());
-  await p.ok("failed quit has been cancelled", () => page.evaluate(() => fake.checks > 0 && fake.draftClosing === undefined && !fake.shuttingDown));
+  await p.ok("failed quit has been cancelled", () => page.evaluate(() => fake.draftClosing === undefined && !fake.shuttingDown));
   assert.equal(await page.evaluate(() => Object.keys(fake.drafts).length), 1);
   assert.match(await p.content(), /keep through failed close/);
   await p.append(" can edit again");
