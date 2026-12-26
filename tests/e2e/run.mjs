@@ -14,13 +14,14 @@ import { alone, close } from "./harness.mjs";
 import * as output from "./output.mjs";
 import * as projects from "./projects.mjs";
 import * as quit from "./quit.mjs";
+import * as resume from "./resume.mjs";
 import * as search from "./search.mjs";
 import * as sessions from "./sessions.mjs";
 import * as setup from "./setup.mjs";
 import * as terminal from "./terminal.mjs";
 import * as walking from "./walking.mjs";
 
-const all = { ...access, ...attention, ...create, ...display, ...editor, ...hidden, ...keyboard, ...language, ...layout, ...lowered, ...many, ...output, ...projects, ...quit, ...search, ...sessions, ...setup, ...terminal, ...walking };
+const all = { ...access, ...attention, ...create, ...display, ...editor, ...hidden, ...keyboard, ...language, ...layout, ...lowered, ...many, ...output, ...projects, ...quit, ...resume, ...search, ...sessions, ...setup, ...terminal, ...walking };
 const names = process.argv.slice(2);
 for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 let failed = 0;

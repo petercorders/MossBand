@@ -67,9 +67,9 @@ const createCancel = element<HTMLButtonElement>("create-cancel");
 const createError = element("create-error");
 const waiting = element("waiting");
 const waitingList = element("waiting-list");
-// Seats belong to live PTYs: keep them through a page reload, but not after the app quits.
+// A worktree keeps the seat it earned after its PTY or the app closes.
 const seatsKey = "agent-office.resident-seats";
-// Like the seats: which waits were told or taken down stays true while their PTYs live.
+// Which waits were told or taken down stays true while their PTYs live.
 const waitsKey = "agent-office.waits";
 const stillKey = "agent-office.still";
 const systemStill = matchMedia("(prefers-reduced-motion: reduce)");
@@ -114,10 +114,27 @@ let editor: import("./editor").WorktreeEditor | undefined;
 
 function readSeats() {
   try {
-    return sessionStorage.getItem(seatsKey);
+    const saved = sessionStorage.getItem(seatsKey);
+    if (saved !== null) return saved;
+  } catch { /* Persistent storage may still be available. */ }
+  try {
+    return localStorage.getItem(seatsKey);
   } catch {
     return null;
   }
+}
+
+function writeSeats() {
+  const saved = JSON.stringify(reservations);
+  try {
+    if (localStorage.getItem(seatsKey) !== saved) localStorage.setItem(seatsKey, saved);
+  } catch {
+    try {
+      if (sessionStorage.getItem(seatsKey) !== saved) sessionStorage.setItem(seatsKey, saved);
+    } catch { /* Keep the seats in memory for this window. */ }
+    return;
+  }
+  try { sessionStorage.removeItem(seatsKey); } catch { /* This window may disallow session storage. */ }
 }
 
 function readWaits(): { lowered?: unknown; told?: [string, number][] } | null {
@@ -726,16 +743,14 @@ function renderSnapshot(data: Snapshot) {
   const wasSeated = !!findSection(locationId)?.slot;
   activity.watch(data.rooms.filter(({ state }) => state === "running").map(({ id }) => id));
   reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
-  try {
-    const saved = JSON.stringify(reservations);
-    if (sessionStorage.getItem(seatsKey) !== saved) sessionStorage.setItem(seatsKey, saved);
-  } catch { /* Storage may be disabled. */ }
-  const seated = new Set(reservations.map(({ id }) => id));
+  writeSeats();
+  const placed = reservations.flatMap((seat) => {
+    const room = incoming.get(seat.id);
+    return room && room.state !== "idle" ? [{ room, slot: workSlot(seat) }] : [];
+  });
+  const seated = new Set(placed.map(({ room }) => room.id));
   const ordered: { room: Room; slot?: Section["slot"] }[] = [
-    ...reservations.flatMap((seat) => {
-      const room = incoming.get(seat.id);
-      return room ? [{ room, slot: workSlot(seat) }] : [];
-    }),
+    ...placed,
     ...data.rooms.filter(({ id }) => !seated.has(id)).map((room) => ({ room })),
   ];
   if (selectedId && !incoming.has(selectedId)) {

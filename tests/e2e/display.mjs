@@ -162,7 +162,11 @@ async function matrix(locale) {
   await page.click("#large-text");
   await p.ok("larger text", () => pressed(p), "true");
   assert.equal(await rootFont(p), 20);
-  await page.evaluate(() => { fake.states[4] = "idle"; });
+  await page.evaluate(() => {
+    fake.states[4] = "idle";
+    fake.attach = null;
+    fake.offers.w4 = "ready";
+  });
   await page.click("#refresh");
   await p.ok("unstarted worktree", () => page.locator("#waiting-list [data-desk=w4]").isVisible());
   await p.wait(0, "permission", 61);
@@ -223,6 +227,32 @@ async function matrix(locale) {
       await p.shot(`${name}-create`);
       await page.click("#create-cancel");
     }
+    await page.click("#terminal-close");
+
+    // The idle worktree offers the conversation choices in the same display settings.
+    await page.locator("#waiting-list [data-desk=w4]").focus();
+    await page.keyboard.press("Enter");
+    await page.click("#robot-open");
+    await p.ok("idle worktree is open", () => text(p, "#terminal-cwd"), "/x/4");
+    await p.ok("resume choice", () => text(p, "#terminal-resume"), sentences[locale].resumeCodex);
+    await p.ok("new conversation choice", () => text(p, "#terminal-start"), sentences[locale].newCodex);
+    await p.ok("usage hint", () => text(p, "#terminal-status"), sentences[locale].resumeReady);
+    await p.ok("focus on start new", p.focus, "terminal-start");
+    for (const [key, id] of [["Shift+Tab", "terminal-resume"], ["Tab", "terminal-start"]]) {
+      await page.keyboard.press(key);
+      await p.ok("conversation choice has keyboard focus", p.focus, id);
+      const outline = await page.locator(`#${id}`).evaluate((button) => getComputedStyle(button).outlineColor);
+      assert.equal(outline, "rgb(255, 229, 170)", `${name} ${id} focus contrast`);
+    }
+    const choices = ["#terminal-resume", "#terminal-start"];
+    for (const selector of [...choices, "#terminal-status"]) {
+      assert.equal(await rootFont(p, selector), 15, `${name} ${selector} text at 125%`);
+    }
+    await inspect(page, `${name} conversation choices`, {
+      controls: [...terminal.controls, ...choices], labels: [...terminal.labels, ...choices],
+    });
+    await p.shot(`${name}-resume`);
+    assert.deepEqual(await page.evaluate(() => fake.starts), []);
     await page.click("#terminal-close");
   }
 }

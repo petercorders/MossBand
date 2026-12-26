@@ -42,6 +42,10 @@ pub struct Attention {
     scan: Scan,
     /// The wall clock counts the time a Mac spends asleep.
     waiting: Option<(u64, Kind, SystemTime)>,
+    /// Whether the session itself has reported anything. It does once it can take a request.
+    ready: bool,
+    /// When it first worked on a request.
+    worked: Option<SystemTime>,
 }
 
 impl Attention {
@@ -49,7 +53,17 @@ impl Attention {
         Self {
             scan: Scan::Text,
             waiting: None,
+            ready: false,
+            worked: None,
         }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
+    pub fn worked(&self) -> Option<SystemTime> {
+        self.worked
     }
 
     /// Takes the next output of the PTY, which may be empty or end in the middle of a sequence.
@@ -112,6 +126,12 @@ impl Attention {
             ("blocked" | "idle" | "working" | "done" | "error" | "clear", ..) => None,
             _ => return,
         };
+        if app == "codex" {
+            self.ready = true;
+            if state == "working" {
+                self.worked.get_or_insert(now);
+            }
+        }
         self.waiting = kind.map(|kind| match self.waiting {
             Some(same) if same.1 == kind => same,
             _ => (WAITS.fetch_add(1, Ordering::Relaxed) + 1, kind, now),

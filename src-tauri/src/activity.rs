@@ -3,16 +3,17 @@
 //! Codex runs this executable with `--codex-hook` for a few documented events. That short-lived
 //! process names the kind of event and sends only that to the PTY's own socket. Signals are made
 //! of fixed names and numbers, so there is no field that could carry a request, a command, a path
-//! or any output into the app.
+//! or any output into the app. One of the numbers is the id of the conversation.
 
+use crate::conversation::{number, Talk, Thread};
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    hash::{DefaultHasher, Hash, Hasher},
-    io::{self, Read},
+    fs::File,
+    io::{self, BufRead, BufReader, Read},
     os::unix::net::UnixDatagram,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -29,7 +30,8 @@ const EVENTS: [&str; 5] = [
     "Interrupt",
 ];
 const MAX_EVENT: u64 = 4 * 1024 * 1024;
-const MAX_SIGNAL: usize = 256;
+// A tool message with a fork parent can exceed 256 bytes when the numbers have 20 digits.
+const MAX_SIGNAL: usize = 320;
 /// A finished tool stays named briefly, because most tools end before anyone could read it.
 const LINGER: Duration = Duration::from_secs(5);
 /// Codex sends nothing when a turn ends in an error, so silence ends what is shown.
@@ -63,10 +65,22 @@ enum Signal {
     Interrupt { turn: u64 },
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    signal: Signal,
+    talk: Option<Talk>,
+}
+
 /// The request itself is not among the fields, so it is skipped while reading.
 #[derive(Deserialize)]
 struct Event {
     hook_event_name: String,
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    cwd: String,
+    transcript_path: Option<PathBuf>,
     #[serde(default)]
     turn_id: String,
     agent_id: Option<String>,
@@ -78,10 +92,28 @@ struct Event {
     tool_input: serde_json::Value,
 }
 
-fn number(id: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    id.hash(&mut hasher);
-    hasher.finish()
+/// The first line of a conversation's record says where it began. Only that line is parsed.
+#[derive(Deserialize)]
+struct Beginning {
+    r#type: String,
+    payload: Place,
+}
+
+#[derive(Deserialize)]
+struct Place {
+    id: String,
+    cwd: String,
+    forked_from_id: Option<String>,
+    thread_source: Option<String>,
+}
+
+fn beginning(record: &Path) -> Option<Place> {
+    let mut line = Vec::new();
+    BufReader::new(File::open(record).ok()?.take(MAX_EVENT))
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    let first: Beginning = serde_json::from_slice(&line).ok()?;
+    (first.r#type == "session_meta").then_some(first.payload)
 }
 
 impl Event {
@@ -105,6 +137,29 @@ impl Event {
             _ => return None,
         })
     }
+
+    fn talk(&self) -> Option<Talk> {
+        let thread = Thread::parse(&self.session_id)?;
+        let beginning = self
+            .transcript_path
+            .as_deref()
+            .and_then(beginning)
+            .filter(|one| Thread::parse(&one.id) == Some(thread));
+        let parent = beginning
+            .as_ref()
+            .and_then(|one| one.forked_from_id.as_deref());
+        Some(Talk {
+            thread,
+            folder: number(&self.cwd),
+            born: beginning.as_ref().map(|one| number(&one.cwd)),
+            // One that cannot be named still counts: nothing is split off from itself.
+            parent: parent.map(|id| Thread::parse(id).unwrap_or(thread)),
+            side: beginning
+                .as_ref()
+                .and_then(|one| one.thread_source.as_deref())
+                == Some("tui_side_chat"),
+        })
+    }
 }
 
 /// The hook process. It prints nothing and always succeeds, so it cannot steer the session or
@@ -123,10 +178,15 @@ fn forward(input: &mut impl Read, socket: &Path) {
     if input.take(MAX_EVENT).read_to_end(&mut bytes).is_err() {
         return;
     }
-    let signal = serde_json::from_slice::<Event>(&bytes)
+    let message = serde_json::from_slice::<Event>(&bytes)
         .ok()
-        .and_then(|event| event.signal());
-    if let Some(message) = signal.and_then(|signal| serde_json::to_vec(&signal).ok()) {
+        .and_then(|event| {
+            Some(Message {
+                signal: event.signal()?,
+                talk: event.talk(),
+            })
+        });
+    if let Some(message) = message.and_then(|message| serde_json::to_vec(&message).ok()) {
         if let Ok(sender) = UnixDatagram::unbound() {
             let _ = sender.set_nonblocking(true);
             let _ = sender.send_to(&message, socket);
@@ -179,14 +239,15 @@ impl Tracker {
         }
     }
 
-    fn apply(&mut self, signal: Signal, now: Instant) {
+    /// Whether it belongs to the turn that goes on, or to one that begins.
+    fn apply(&mut self, signal: Signal, now: Instant) -> bool {
         let (Signal::Prompt { turn }
         | Signal::Tool { turn, .. }
         | Signal::ToolDone { turn, .. }
         | Signal::Stop { turn }
         | Signal::Interrupt { turn }) = signal;
         if self.past.contains(&turn) {
-            return;
+            return false;
         }
         if turn != self.turn {
             // Codex can also start a turn by itself. Its first tool confirms new work, but only
@@ -195,7 +256,7 @@ impl Tracker {
             match signal {
                 Signal::Prompt { .. } => {}
                 Signal::Tool { .. } if ended => {}
-                _ => return,
+                _ => return false,
             }
             self.past.insert(self.turn);
             self.turn = turn;
@@ -229,6 +290,7 @@ impl Tracker {
             }
         }
         self.seen = now;
+        true
     }
 
     fn report(&self, now: Instant) -> Report {
@@ -256,7 +318,8 @@ pub struct Activity {
 }
 
 impl Activity {
-    pub fn listen() -> io::Result<Self> {
+    /// `heard` is told in which conversation the session is, from a thread of its own.
+    pub fn listen(heard: impl Fn(Talk) + Send + 'static) -> io::Result<Self> {
         let folder = tempfile::Builder::new().prefix("mossband-").tempdir()?;
         let socket = UnixDatagram::bind(folder.path().join("s"))?;
         socket.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -273,11 +336,16 @@ impl Activity {
                     let Some(tracker) = shared.upgrade() else {
                         return;
                     };
-                    if let Ok(signal) = serde_json::from_slice(&buffer[..length]) {
-                        if let Ok(mut tracker) = tracker.lock() {
-                            tracker.apply(signal, Instant::now());
-                        }
+                    let Ok(Message { signal, talk }) = serde_json::from_slice(&buffer[..length])
+                    else {
+                        continue;
                     };
+                    let current = tracker
+                        .lock()
+                        .is_ok_and(|mut tracker| tracker.apply(signal, Instant::now()));
+                    if let Some(talk) = talk.filter(|_| current) {
+                        heard(talk);
+                    }
                 }
             })?;
         Ok(Self { tracker, folder })
@@ -569,13 +637,16 @@ pub mod tests {
 
     #[test]
     fn a_socket_takes_only_known_signals() {
-        let activity = Activity::listen().unwrap();
+        let activity = Activity::listen(|_| panic!("nothing was said")).unwrap();
         let path = activity.folder.path().join("s");
         let sender = UnixDatagram::unbound().unwrap();
         for forged in [
             "hunter2",
-            r#"{"event":"prompt","turn":1,"text":"hunter2"}"#,
-            r#"{"event":"tool","turn":1,"id":1,"step":"hunter2"}"#,
+            r#"{"event":"prompt","turn":1}"#,
+            r#"{"signal":{"event":"prompt","turn":1,"text":"hunter2"},"talk":null}"#,
+            r#"{"signal":{"event":"prompt","turn":1},"talk":null,"text":"hunter2"}"#,
+            r#"{"signal":{"event":"prompt","turn":1},"talk":{"thread":"hunter2","folder":1,"born":1,"parent":null}}"#,
+            r#"{"signal":{"event":"tool","turn":1,"id":1,"step":"hunter2"},"talk":null}"#,
         ] {
             sender.send_to(forged.as_bytes(), &path).unwrap();
         }
@@ -584,5 +655,34 @@ pub mod tests {
         drop(activity);
         assert!(!path.exists());
         deliver(&path, event("UserPromptSubmit", "1", "", ""));
+    }
+
+    #[test]
+    fn a_socket_takes_the_whole_tool_signal_for_a_fork() {
+        let (send, received) = std::sync::mpsc::channel();
+        let activity = Activity::listen(move |talk| send.send(talk).unwrap()).unwrap();
+        let thread = Thread::parse("ffffffff-ffff-7fff-bfff-ffffffffffff").unwrap();
+        let talk = Talk {
+            thread,
+            folder: u64::MAX,
+            born: Some(u64::MAX),
+            parent: Thread::parse("ffffffff-ffff-7fff-bfff-fffffffffffe"),
+            side: false,
+        };
+        let message = Message {
+            signal: Signal::Tool {
+                turn: 0,
+                id: u64::MAX,
+                step: Step::Delegate,
+            },
+            talk: Some(talk),
+        };
+        let sender = UnixDatagram::unbound().unwrap();
+        let path = activity.folder.path().join("s");
+        sender
+            .send_to(&serde_json::to_vec(&message).unwrap(), path)
+            .unwrap();
+        assert_eq!(received.recv_timeout(Duration::from_secs(1)), Ok(talk));
+        assert_eq!(activity.report(), Some(Report::Using(Step::Delegate)));
     }
 }

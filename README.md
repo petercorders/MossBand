@@ -37,7 +37,7 @@
 
 ### One resident per session
 
-Start Codex in a worktree and a resident moves in, with a sign that carries the worktree's name. Up to four share a worksite, where they chop wood, carry it or water the flowers. When a site is full, the next one opens nearby.
+Start Codex in a worktree and a resident moves in, with a sign that carries the worktree's name. Up to four share a worksite, where they chop wood, carry it, water the flowers, or fish along the creek. When a site is full, the next one opens nearby. A worktree keeps its place and activity when you reopen the app.
 
 The chores are just for charm. The signs, marks and speech bubbles show what the session is really doing.
 
@@ -89,7 +89,7 @@ Open a session and the Codex CLI runs in a terminal on the right, with your own 
 
 ### A well-earned rest
 
-When Codex finishes its answer, the resident takes a seat on the log bench, strolls along the creek or crosses the bridge. Send the next request and they walk back to work.
+When Codex finishes its answer, the resident takes a seat on a log bench by the worksite or under a tree, or goes for a stroll and pauses to look at the flowers or the creek. Send the next request and they walk back to work.
 
 </td>
 <td width="50%">
@@ -145,13 +145,14 @@ open src-tauri/target/release/bundle/macos/Mossband.app
 
 1. Mossband checks that Git and Codex are ready. Press **Add a Git project** and choose the top folder of a repository.
 2. Pick a worktree in the **Not started** row, then **Open session** and **Start Codex**.
-3. The first time, Codex shows **Hooks need review**. Mossband adds five hooks to the sessions it starts, so that a bubble can say "editing files" or "running tests". They pass on only the kind of activity, never your prompts, commands or file names. If you do not trust them, sessions and raised hands still work, but bubbles cannot say what Codex is doing and residents only rest once their session ends.
+3. The first time, Codex shows **Hooks need review**. Mossband adds five hooks to the sessions it starts, so that a bubble can say "editing files" or "running tests". They pass on only the kind of activity and which conversation it is, never your prompts, commands or file names. If you do not trust them, sessions and raised hands still work, but bubbles cannot say what Codex is doing, residents only rest once their session ends, and Mossband cannot resume the conversation later.
 
 Good to know:
 
 - Each worktree runs one Codex session at a time. Mossband itself also runs once: opening it again brings the window you have to the front.
 - If Git keeps its data separately and Mossband cannot find the primary checkout from a linked worktree, register the primary checkout's top-level folder.
 - Sessions end when you quit Mossband, which asks first. Your files and branches stay.
+- If Mossband knows your last conversation, you can choose **Resume conversation** or **Start new**. Resuming a long conversation may use more of your Codex plan. Mossband remembers the conversation id for that worktree and resumes the main conversation after a `/side` question.
 - Removing a project from the list leaves its repository untouched.
 - Mossband does not edit your Codex configuration files.
 - Mossband follows the language of macOS: Korean, or English for every other language. To choose one yourself, open **Mossband › Language** in the menu bar. Sessions and unsaved edits stay as they are.

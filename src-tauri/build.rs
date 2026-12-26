@@ -1,6 +1,7 @@
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "display_preferences",
             "office_snapshot",
             "project_register",
             "project_unregister",
@@ -13,6 +14,7 @@ fn main() {
             "editor_save",
             "terminal_attach",
             "terminal_start",
+            "conversation_offer",
             "terminal_read",
             "terminal_activity",
             "terminal_write",

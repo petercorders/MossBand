@@ -67,11 +67,13 @@
          .manage(Office::default())
          .plugin(tauri_plugin_dialog::init())
          .menu(|app| {
-@@ -455,8 +457,9 @@
+@@ -455,10 +457,11 @@
              }
          })
          .setup(|app| {
 +            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+             #[cfg(target_os = "macos")]
+             display::watch(app.handle());
              let window = &app.config().app.windows[0];
 -            WebviewWindowBuilder::from_config(app, window)?
 +            let qa = WebviewWindowBuilder::from_config(app, window)?

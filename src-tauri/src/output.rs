@@ -15,7 +15,7 @@ use std::{
     },
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const MIB: usize = 1024 * 1024;
@@ -116,6 +116,12 @@ impl Output {
     /// Everything before this has been given to a window.
     pub fn sent(&self) -> u64 {
         self.shared.kept().sent
+    }
+
+    /// Whether the session got as far as taking requests, and since when it has worked on one.
+    pub fn progress(&self) -> (bool, Option<SystemTime>) {
+        let kept = self.shared.kept();
+        (kept.attention.ready(), kept.attention.worked())
     }
 
     /// Claimed only while the output is followed. After that the wait may be over.

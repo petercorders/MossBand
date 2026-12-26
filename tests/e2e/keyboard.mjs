@@ -57,7 +57,7 @@ export async function keyboardSeated() {
   await p.ok("offered", () => page.locator("#terminal-start").textContent(), "Codex 다시 시작");
   await page.click("#terminal-start");
   // The ended session is the one that is replaced.
-  await p.ok("restarted", () => page.evaluate(() => fake.starts), [{ worktreeId: "w0", previousId: 20, id: 2 }]);
+  await p.ok("restarted", () => page.evaluate(() => fake.starts), [{ worktreeId: "w0", previousId: 20, id: 2, resume: false }]);
   await p.ok("up again", () => p.seated(0), false);
   assert.equal(await p.seated(3), true);
 }

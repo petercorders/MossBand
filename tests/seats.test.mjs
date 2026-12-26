@@ -24,10 +24,10 @@ test("worktrees without a PTY take no seat, however many were registered first",
   const seats = byId(reserveSeats([], rooms, true));
   assert.deepEqual([...seats.keys()].sort(), ["app-10", "app-11", "app-12", "app-9"]);
   assert.deepEqual(seats.get("app-9"), ["chop", 0, 0]);
-  assert.deepEqual(seats.get("app-12"), ["chop", 0, 1]);
+  assert.deepEqual(seats.get("app-12"), ["fish", 1, 0]);
 });
 
-test("the three kinds stay even inside one project and across projects", () => {
+test("the four kinds stay even inside one project and across projects", () => {
   let saved = [];
   for (let count = 1; count <= 24; count++) {
     saved = reserveSeats(saved, worktrees(count), true);
@@ -35,19 +35,24 @@ test("the three kinds stay even inside one project and across projects", () => {
     assert(Math.max(...counts) - Math.min(...counts) <= 1);
   }
   const single = reserveSeats([], ["a", "b", "c"].flatMap((project) => worktrees(1, project)), true);
-  assert.deepEqual(spread(single), [1, 1, 1]);
+  assert.deepEqual(spread(single), [1, 1, 1, 0]);
 });
 
 test("the fifth resident of each kind opens the clearing next door and leaves the first four in place", () => {
-  const twelve = reserveSeats([], worktrees(12), true);
-  assert.deepEqual(spread(twelve), [4, 4, 4]);
-  assert.equal(new Set(twelve.map(({ site }) => site)).size, 3);
-  let saved = twelve;
+  const sixteen = reserveSeats([], worktrees(16), true);
+  assert.deepEqual(spread(sixteen), [4, 4, 4, 4]);
+  assert.equal(new Set(sixteen.map(({ site }) => site)).size, 4);
+  let saved = sixteen;
   for (const [index, kind] of workKinds.entries()) {
-    const next = reserveSeats(saved, worktrees(13 + index), true);
+    const next = reserveSeats(saved, worktrees(17 + index), true);
     for (const [id, seat] of byId(saved)) assert.deepEqual(byId(next).get(id), seat);
-    const [, site] = byId(twelve).get(`app-${index}`);
-    assert.deepEqual(byId(next).get(`app-${12 + index}`), [kind, site + 1, 0]);
+    const [, site] = byId(sixteen).get(`app-${index}`);
+    const taken = new Set(saved.map((entry) => entry.site));
+    const [actualKind, nextSite, nextSeat] = byId(next).get(`app-${16 + index}`);
+    assert.deepEqual([actualKind, nextSeat], [kind, 0]);
+    for (let near = kind === "fish" ? 1 : 0; near < site + Math.abs(nextSite - site); near++) {
+      if (Math.abs(near - site) < Math.abs(nextSite - site)) assert(taken.has(near));
+    }
     saved = next;
   }
   assertSites(saved);
@@ -68,24 +73,39 @@ test("no site exceeds four and no seat moves while many projects grow in turn", 
 });
 
 test("an exited resident keeps its seat, still counts, and restarts in the same place", () => {
-  const rooms = worktrees(12);
+  const rooms = worktrees(16);
   const saved = reserveSeats([], rooms, true);
   for (const state of ["exited", "unknown"]) {
     assert.deepEqual(reserveSeats(saved, withState(rooms, "app-3", state), true), saved);
   }
   // The newcomer comes first, so it would take the seat if an exit gave it up.
-  const thirteen = [...worktrees(1, "app", 12), ...withState(rooms, "app-3", "exited")];
-  const grown = reserveSeats(saved, thirteen, true);
-  assert.deepEqual(byId(grown).get("app-12"), ["chop", 1, 0]);
-  assert.deepEqual(reserveSeats(grown, withState(thirteen, "app-3", "running"), true), grown);
+  const seventeen = [...worktrees(1, "app", 16), ...withState(rooms, "app-4", "exited")];
+  const grown = reserveSeats(saved, seventeen, true);
+  assert.equal(byId(grown).get("app-16")[2], 0);
+  assert.notEqual(byId(grown).get("app-16")[1], byId(grown).get("app-4")[1]);
+  assert.deepEqual(reserveSeats(grown, withState(seventeen, "app-4", "running"), true), grown);
 });
 
-test("seats survive a page reload, and are given up once the app has no PTY for them", () => {
+test("seats survive an app restart, even when PTYs restart in reverse order", () => {
   const saved = reserveSeats([], worktrees(5), true);
   const reloaded = parseReservations(JSON.stringify(saved));
   assert.deepEqual(reserveSeats(reloaded, worktrees(5).toReversed(), true), saved);
-  assert.deepEqual(reserveSeats(reloaded, worktrees(5, "app", 0, "idle"), true), []);
-  assert.deepEqual(reserveSeats(reloaded, worktrees(5, "app", 0, "idle"), false), []);
+  const idle = worktrees(5, "app", 0, "idle");
+  assert.deepEqual(reserveSeats(reloaded, idle, true), saved);
+  assert.deepEqual(reserveSeats(reloaded, idle, false), saved);
+  for (const { id } of idle.toReversed()) {
+    assert.deepEqual(reserveSeats(reloaded, withState(idle, id, "running"), true), saved);
+  }
+});
+
+test("new fishing seats never move a reservation from the three original activities", () => {
+  const old = ["chop", "haul", "water"].map((kind, seat) => ({
+    id: `app-${seat}`, project: "app", kind, site: seat * 2, seat: 0,
+  }));
+  const reloaded = parseReservations(JSON.stringify(old));
+  const next = reserveSeats(reloaded, worktrees(4), true);
+  for (const [id, seat] of byId(old)) assert.deepEqual(byId(next).get(id), seat);
+  assert.deepEqual(byId(next).get("app-3"), ["fish", 1, 0]);
 });
 
 test("a removed worktree frees only its own seat, and the next resident of that kind uses it", () => {

@@ -113,5 +113,5 @@
   #placards .worksite .desk-label { background: #203c2b; border-block-color: #fff4d2; border-right-color: #fff4d2; }
   #terminal-panel, #terminal-output .xterm-viewport { background: #101c16; }
   .terminal-header { border-color: #aebeb0; }
-  #terminal-panel .icon-button:focus-visible { outline-color: #ffe5aa; }
+  #terminal-panel button:focus-visible { outline-color: #ffe5aa; }
 }

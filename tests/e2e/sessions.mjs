@@ -1,45 +1,9 @@
 // Sessions stay with their own worktree while the user looks and moves elsewhere.
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
-
-// A forest where nothing has been started yet, so that every session is one the scenario starts.
-async function start(options) {
-  const p = await open(options);
-  const { page } = p;
-  await page.evaluate(() => { fake.attach = null; fake.states.fill("idle"); });
-  await page.click("#refresh");
-  await page.waitForFunction(() => document.querySelector("#waiting-title").textContent === "시작 전 12");
-  const desk = (i) => page.locator(`#waiting-list [data-desk=w${i}], .worksite[data-desk=w${i}]`);
-  const look = async (i) => {
-    await page.selectOption("#room-select", "w" + i);
-    await desk(i).click();
-  };
-  const show = async (i) => {
-    await look(i);
-    await page.click("#robot-open");
-  };
-  const title = () => page.locator("#terminal-title").textContent();
-  const output = () => page.locator("#terminal-output").textContent();
-  const has = (what) => p.ok(`output has ${what}`, async () => (await output()).includes(what));
-  const inTerminal = () => page.evaluate(() => !!document.activeElement?.classList.contains("xterm-helper-textarea"));
-  const type = async (entry) => {
-    await p.ok("typing goes to the terminal", inTerminal);
-    await page.keyboard.type(entry);
-    await page.keyboard.press("Enter");
-    await has("ECHO " + entry);
-  };
-  const run = async (i) => {
-    await show(i);
-    await page.click("#terminal-start");
-    await has("SESSION w" + i);
-  };
-  const written = () => page.evaluate(() => fake.writes.map((one) => one.worktreeId + ":" + new TextDecoder().decode(Uint8Array.from(one.bytes))));
-  const starts = () => page.evaluate(() => fake.starts.map((one) => one.worktreeId));
-  return Object.assign(p, { desk, look, show, run, title, output, has, type, inTerminal, written, starts });
-}
+import { forest } from "./harness.mjs";
 
 export async function sessionBrowse() {
-  const p = await start();
+  const p = await forest();
   const { page } = p;
   await p.run(0);
   await p.type("first");
@@ -66,7 +30,7 @@ export async function sessionBrowse() {
 }
 
 export async function sessionLateStart() {
-  const p = await start();
+  const p = await forest();
   const { page } = p;
   await p.run(0);
   await p.type("primary");
@@ -95,7 +59,7 @@ export async function sessionLateStart() {
 }
 
 export async function sessionLateAttach() {
-  const p = await start();
+  const p = await forest();
   const { page } = p;
   await p.run(0);
   await p.type("primary");
@@ -115,7 +79,7 @@ export async function sessionLateAttach() {
 }
 
 export async function sessionReattach() {
-  const p = await start();
+  const p = await forest();
   const { page } = p;
   await p.run(0);
   await p.type("kept");
@@ -129,7 +93,7 @@ export async function sessionReattach() {
 }
 
 export async function sessionNewSite() {
-  const p = await start();
+  const p = await forest();
   const { page } = p;
   await p.run(0);
   await page.click("#terminal-create");

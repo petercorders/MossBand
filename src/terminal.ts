@@ -16,7 +16,12 @@ interface Opened {
   rows: number;
   // An earlier page was given the output before this position.
   sent: number;
+  // Codex ended before the earlier conversation was open.
+  failed: boolean;
 }
+
+// What conversation.rs knows of an earlier conversation in a worktree.
+type Offer = "none" | "ready" | "unsure";
 
 interface Session extends Opened {
   roomId: string;
@@ -45,6 +50,8 @@ interface Selection {
   checking: boolean;
   openingFiles: boolean;
   verified: boolean;
+  // Absent until the answer is there. No session can be started meanwhile.
+  offer?: Offer;
   error?: Said;
 }
 
@@ -62,10 +69,13 @@ export class WorktreeTerminal {
   private readonly filesButton = byId<HTMLButtonElement>("terminal-files");
   private readonly createButton = byId<HTMLButtonElement>("terminal-create");
   private readonly startButton = byId<HTMLButtonElement>("terminal-start");
+  private readonly resumeButton = byId<HTMLButtonElement>("terminal-resume");
   private readonly checkButton = byId<HTMLButtonElement>("terminal-check");
   private readonly sessions = new Map<string, Session>();
   private readonly starts = new Map<string, Promise<void>>();
   private selection?: Selection;
+  // Counts the questions about an earlier conversation. Only the last one is answered.
+  private asked = 0;
 
   constructor(
     private readonly restoreFocus: (desk: Desk) => void,
@@ -79,7 +89,8 @@ export class WorktreeTerminal {
       event.preventDefault();
       this.close();
     });
-    this.startButton.addEventListener("click", () => this.start());
+    this.startButton.addEventListener("click", () => this.start(false));
+    this.resumeButton.addEventListener("click", () => this.start(true));
     this.checkButton.addEventListener("click", () => {
       if (!this.selection) return;
       this.closeButton.focus({ preventScroll: true });
@@ -211,17 +222,39 @@ export class WorktreeTerminal {
     this.filesButton.hidden = this.createButton.hidden = !selection.verified;
     this.filesButton.ariaBusy = String(selection.openingFiles);
     this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");
-    this.startButton.hidden = busy || !selection.verified || (!!session && session.state !== "exited");
-    this.startButton.textContent = session || selection.error ? t.restartCodex : t.startCodex;
+    const { offer } = selection;
+    const startable = !busy && selection.verified && !!offer && (!session || session.state === "exited");
+    this.startButton.hidden = !startable;
+    const known = !!offer && offer !== "none";
+    this.startButton.textContent = known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
+    this.resumeButton.hidden = !startable || offer !== "ready";
+    // Why there is one button or two.
+    const choice = startable && known ? (offer === "ready" ? t.resumeReady : t.faults.conversationUnsure) : "";
     const state = session && {
       running: t.codexRunning,
-      exited: t.codexExited,
+      exited: session.failed ? t.resumeFailed : t.codexExited,
       unknown: t.codexUnknown,
     }[session.state];
     this.status.textContent = busy
       ? (selection.checking ? t.worktreeChecking : t.codexStarting)
-      : selection.error?.() || session?.error?.() || state && (session.skipped ? `${state} ${t.outputSkipped}` : state)
-        || t.codexReady;
+      : selection.error?.() || session?.error?.()
+        || state && [state, session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
+        || choice || t.codexReady;
+  }
+
+  // Asks whether an earlier conversation can go on. The answer is about the moment of the question, so
+  // a later question makes it void, and starting looks once more.
+  private async ask(selection: Selection) {
+    const asked = ++this.asked;
+    selection.offer = undefined;
+    this.render();
+    let offer: Offer = "none";
+    try {
+      offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.room.id });
+    } catch { /* A new conversation can start all the same. */ }
+    if (this.selection !== selection || asked !== this.asked) return;
+    selection.offer = offer;
+    this.render();
   }
 
   private async attach(selection: Selection) {
@@ -235,6 +268,7 @@ export class WorktreeTerminal {
       if (this.selection !== selection) return;
       selection.verified = true;
       if (opened) this.show(this.accept(selection.room.id, opened));
+      if (!opened || opened.state === "exited") await this.ask(selection);
     } catch (error) {
       if (this.selection === selection) {
         selection.verified = false;
@@ -249,28 +283,31 @@ export class WorktreeTerminal {
     }
   }
 
-  private start() {
+  private start(resume: boolean) {
     const selection = this.selection;
     if (!selection?.verified || this.starts.has(selection.room.id)) return;
     this.closeButton.focus({ preventScroll: true });
-    const task = this.launch(selection);
+    const task = this.launch(selection, resume);
     this.starts.set(selection.room.id, task);
     this.render();
   }
 
-  private async launch(selection: Selection) {
+  private async launch(selection: Selection, resume: boolean) {
     const worktreeId = selection.room.id;
     const previous = this.sessions.get(worktreeId);
     selection.error = undefined;
     try {
       const opened = await invoke<Opened>("terminal_start", {
-        worktreeId, previousId: previous?.id ?? null,
+        worktreeId, previousId: previous?.id ?? null, resume,
         cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
       });
       const session = this.accept(worktreeId, opened);
       if (this.selection === selection && selection.verified) this.show(session);
     } catch (error) {
-      if (this.selection?.room.id === worktreeId) this.selection.error = () => errorText(error);
+      if (this.selection?.room.id === worktreeId) {
+        this.selection.error = () => errorText(error);
+        await this.ask(this.selection);
+      }
     } finally {
       this.starts.delete(worktreeId);
       if (this.selection === selection) {
@@ -389,8 +426,9 @@ export class WorktreeTerminal {
         session.drained = true;
         session.state = "exited";
         session.error = undefined;
+        session.failed = !!(bytes[0] & 8);
         session.terminal.options.disableStdin = true;
-        if (this.visibleSession() === session) this.render();
+        if (this.selection && this.visibleSession() === session) void this.ask(this.selection);
         this.changed();
       } else if (output.length) {
         if (session.position < session.sent) {

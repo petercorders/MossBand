@@ -6,27 +6,27 @@ const nothingOpened = async (p) => assert.deepEqual(await p.page.evaluate(() => 
 export async function list() {
   const p = await open(); await p.page.waitForTimeout(800);
   assert.equal(await p.count(), null); await p.page.focus("#room-select");
-  await p.wait(3, "permission", 10); await p.wait(11, "question", 7500); await p.wait(2, "permission", 200);
+  await p.wait(3, "permission", 10); await p.wait(10, "question", 7500); await p.wait(2, "permission", 200);
   await p.ok("count", p.count, "확인 필요 3"); assert.equal(await p.focus(), "room-select", "focus was taken");
   assert.equal(await p.page.locator("#attention-list").isVisible(), false);
   assert.equal((await p.see(3)).mark, "승인 필요"); assert((await p.see(3)).label.includes("프로세스 실행 중, 승인 필요"));
   await p.page.waitForTimeout(400); await p.shot("wave-1-two-wave");
   await p.page.focus("#attention-toggle"); await p.page.keyboard.press("ArrowDown");
-  assert.deepEqual(await p.rows(), ["이슬 답변을 기다리는 중 · 2시간 5분째", "여울 승인을 기다리는 중 · 3분째", "고사리 승인을 기다리는 중 · 방금"]);
-  assert.equal(await p.focus(), "w11"); await p.page.keyboard.press("End"); assert.equal(await p.focus(), "w3");
+  assert.deepEqual(await p.rows(), ["나루 답변을 기다리는 중 · 2시간 5분째", "여울 승인을 기다리는 중 · 3분째", "고사리 승인을 기다리는 중 · 방금"]);
+  assert.equal(await p.focus(), "w10"); await p.page.keyboard.press("End"); assert.equal(await p.focus(), "w3");
   await p.page.keyboard.press("ArrowDown"); assert.equal(await p.focus(), "w3"); await p.page.keyboard.press("ArrowUp"); assert.equal(await p.focus(), "w2"); await p.shot("wave-2-list");
   // A longer waiter appears: the order changes under the focus, which stays on its row.
-  await p.wait(5, "question", 300); await p.ok("sorted", async () => (await p.rows()).map((r) => r.split(" ")[0]), ["이슬", "개울", "여울", "고사리"]); assert.equal(await p.focus(), "w2");
+  await p.wait(5, "question", 300); await p.ok("sorted", async () => (await p.rows()).map((r) => r.split(" ")[0]), ["나루", "개울", "여울", "고사리"]); assert.equal(await p.focus(), "w2");
   // The focused one is answered: focus goes to its neighbour, never elsewhere.
   await p.wait(2, null); await p.ok("gone", async () => (await p.rows()).length, 3); assert.equal(await p.focus(), "w3");
-  await p.page.keyboard.press("Home"); assert((await p.see(11)).hidden, "far one is out of view first"); await p.page.keyboard.press("Enter");
-  await p.ok("bubble", () => p.page.locator("#robot-bubble").isVisible()); assert.equal((await p.see(11)).hidden, false); assert.equal(await p.focus(), "robot-open");
+  await p.page.keyboard.press("Home"); assert((await p.see(10)).hidden, "far one is out of view first"); await p.page.keyboard.press("Enter");
+  await p.ok("bubble", () => p.page.locator("#robot-bubble").isVisible()); assert.equal((await p.see(10)).hidden, false); assert.equal(await p.focus(), "robot-open");
   assert.equal(await p.page.locator("#attention-list").isVisible(), false); const card = await p.page.locator("#robot-bubble").innerText();
-  assert(card.includes("이슬") && card.includes("확인 필요 · 2시간 5분째") && card.includes("답변을 기다리는 중") && !card.includes("테스트"), card); await p.page.waitForTimeout(300); await p.shot("wave-3-found-far");
+  assert(card.includes("나루") && card.includes("확인 필요 · 2시간 5분째") && card.includes("답변을 기다리는 중") && !card.includes("테스트"), card); await p.page.waitForTimeout(300); await p.shot("wave-3-found-far");
   await p.page.keyboard.press("Escape"); assert.equal(await p.focus(), "attention-toggle"); assert.equal(await p.page.locator("#robot-bubble").isVisible(), false);
   await nothingOpened(p); await p.page.keyboard.press("Enter"); assert.equal(await p.page.locator("#attention-list").isVisible(), true); await p.page.keyboard.press("Escape"); assert.equal(await p.page.locator("#attention-list").isVisible(), false);
   // Everything is answered while the list has focus.
-  await p.page.keyboard.press("ArrowDown"); for (const i of [3, 5, 11]) await p.wait(i, null); await p.ok("empty", p.count, null); assert.equal(await p.focus(), "room-select"); assert.equal((await p.see(11)).mark, undefined);
+  await p.page.keyboard.press("ArrowDown"); for (const i of [3, 5, 10]) await p.wait(i, null); await p.ok("empty", p.count, null); assert.equal(await p.focus(), "room-select"); assert.equal((await p.see(10)).mark, undefined);
 
 }
 export async function panel() {

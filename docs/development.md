@@ -38,7 +38,7 @@ MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
 
 뒤의 두 명령은 옛 동작이나 고장 난 동작을 복사본에 되살리고, 시험이 실패하는지 확인합니다. `mutants.py`에 넣는 변경은 `scripts/qa/mutants.tsv`에 있습니다. Rust 시험도 돌리므로 의존성을 미리 받아 두어야 합니다.
 
-`python3 scripts/qa/model_requests.py`는 같은 조작에서 일반 터미널의 Codex와 Mossband의 Codex가 보낸 모델 요청 수를 가짜 모델로 셉니다. 설치된 Codex CLI를 임시 홈에서 실행합니다. 쓰는 법은 파일 첫머리에 있고, 잰 값은 [mossband-model-requests.md](mossband-model-requests.md)에 있습니다.
+`python3 scripts/qa/model_requests.py`는 같은 조작에서 일반 터미널의 Codex와 Mossband의 Codex가 보낸 모델 요청 수를 가짜 모델로 셉니다. 설치된 Codex CLI를 임시 홈에서 실행합니다. 쓰는 법은 파일 첫머리에 있고, 잰 값은 [mossband-model-requests.md](mossband-model-requests.md)에 있습니다. `RESUME=1`을 주면 대화를 끝내고 잇는 조작도 셉니다.
 
 실제 Codex CLI를 모델과 계정 없이 시험할 때는 `python3 scripts/qa/fake_model.py <로그 파일>`이 이 기기 안에서만 응답하는 가짜 모델을 엽니다. 쓰는 법은 파일 첫머리에 있습니다.
 
@@ -48,7 +48,10 @@ MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
 patch -p1 < scripts/qa/background-window.patch && npx tauri build --bundles app
 python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
 python3 scripts/qa/dialog_tree.py <시험용 Mossband.app> "$(mktemp -d)"
+python3 scripts/qa/resume_native.py <시험용 Mossband.app> "$(mktemp -d)"
 ```
+
+`resume_native.py`는 설치된 Codex CLI와 가짜 모델로 이전 대화가 자기 워크트리에서만 열리는지 봅니다. 각 부분은 별도 `HOME`과 `CODEX_HOME`을 씁니다. 일부만 돌리려면 빈 폴더 뒤에 `swapped side spoiled2`처럼 부분 이름을 적습니다. 고른 까닭과 잰 표는 [mossband-codex-resume.md](mossband-codex-resume.md)에 있습니다.
 
 앱은 데이터 폴더마다 하나만 실행됩니다(`src-tauri/src/single.rs`). `npm run tauri dev`는 설치한 앱과 같은 데이터 폴더를 쓰므로, 앱이 실행 중이면 그 창을 앞으로 가져오고 끝납니다. 시험용 앱은 식별자가 달라 서로 막지 않습니다. 먼저 연 앱이 답하지 않으면 다음 실행은 창 없이 macOS의 알림만 띄우고 끝납니다(`src-tauri/src/stuck.rs`). 시험용 앱은 앞으로 나오지 않으므로 `quit_native.py`는 창이 다시 보이는지까지만 봅니다.
 
