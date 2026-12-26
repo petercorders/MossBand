@@ -140,8 +140,23 @@ with (out / "app.log").open("w") as log:
                 # The same fade used for a real clock correction.
                 time.sleep(2.1)
                 shot(app.pid, f"{name}-{width}")
+        visible = set()
+        for index in (0, 8, 16, 23, 0):
+            order(f"""(() => {{
+              const room = document.querySelector('#room-select');
+              room.value = 'w{index}';
+              room.dispatchEvent(new Event('change'));
+              return true;
+            }})()""")
+            until(lambda: order(f"!!document.querySelector('.resident[data-desk=w{index}]:not([hidden])')"),
+                  f"resident {index + 1} was missing on the night tour")
+            visible.update(order("[...document.querySelectorAll('.resident:not([hidden])')].map(room => room.dataset.desk)"))
+            if index != 0:
+                shot(app.pid, f"night-720-grove-{index + 1}")
+        assert len(visible) == len(rooms), f"only {len(visible)} residents appeared on the night tour"
         order("document.querySelector('#still').click(); true")
-        result = {"pictures": 8, "hiddenDraws": check_hidden(lambda: order("hide")), "residents": 24}
+        result = {"pictures": 8, "nightTourPictures": 3, "hiddenDraws": check_hidden(lambda: order("hide")),
+                  "residents": 24, "nightTourResidents": len(visible)}
         if args.information:
             assert order("""(() => {
               const sun = document.querySelector('#always-day');
