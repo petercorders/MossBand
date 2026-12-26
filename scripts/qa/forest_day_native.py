@@ -142,12 +142,14 @@ with (out / "app.log").open("w") as log:
                 shot(app.pid, f"{name}-{width}")
         visible = set()
         for index in (0, 8, 16, 23, 0):
+            before = order("mossbandPerf().draws")
             order(f"""(() => {{
               const room = document.querySelector('#room-select');
               room.value = 'w{index}';
               room.dispatchEvent(new Event('change'));
               return true;
             }})()""")
+            until(lambda: order(f"mossbandPerf().draws > {before}"), "the night tour did not draw the new view")
             until(lambda: order(f"!!document.querySelector('.resident[data-desk=w{index}]:not([hidden])')"),
                   f"resident {index + 1} was missing on the night tour")
             visible.update(order("[...document.querySelectorAll('.resident:not([hidden])')].map(room => room.dataset.desk)"))
