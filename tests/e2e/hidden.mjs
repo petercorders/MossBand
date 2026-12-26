@@ -38,6 +38,7 @@ export async function hiddenStops() {
   const at = await p.read();
   const where = await p.place();
   // Longer than both periods: activity every second and the workspace every four.
+  await page.setViewportSize({ width: 1100, height: 760 });
   await page.waitForTimeout(5600);
   assert.deepEqual(await p.read(), at);
   assert.deepEqual(await p.place(), where);

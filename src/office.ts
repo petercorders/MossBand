@@ -382,14 +382,11 @@ export class OfficeScene {
 
   private invalidate() {
     if (this.lost) return;
-    this.size = this.layout();
     this.dirty = true;
+    // The latest state can arrive while the window is covered. Lay it out when the window returns.
+    if (document.hidden) return;
+    this.size = this.layout();
     this.renderer.shadowMap.needsUpdate = true;
-    // An occluded macOS window may defer animation frames until it becomes visible.
-    if (this.size && (!this.inView || document.hidden)) {
-      this.draw(this.size);
-      return;
-    }
     this.requestFrame();
   }
 
