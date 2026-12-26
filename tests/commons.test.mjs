@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, restPlaces, siteLength,
+  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, foregroundTreeX, logBench, logPlace, restPlaces, siteLength,
   nearTreeWalk, stillRestPlace, trailZ, treeBench, treePlace, walkZ, workPlace, workSlot,
 } from "../src/commons.ts";
 import { clearance, fishingPose, Grove, pathBetween, waveSwing } from "../src/motion.ts";
@@ -126,6 +126,8 @@ test("fishing casts, waits and lifts in place, with a steady pose and a raised h
   const wait = fishingPose(5, 0, false);
   const lift = fishingPose(10.3, 0, false);
   assert(windup.pitch < wait.pitch && cast.pitch > wait.pitch);
+  assert(windup.lean < wait.lean && cast.lean > wait.lean && lift.lean < wait.lean);
+  assert(cast.roll < 0 && lift.roll < 0);
   assert(windup.rise > 0.3 && cast.rise > 0.3);
   assert.equal(wait.reach, 1);
   assert.equal(wait.rise, 0);
@@ -137,6 +139,20 @@ test("fishing casts, waits and lifts in place, with a steady pose and a raised h
   world.run(16, (positions) => assert.deepEqual(positions.slice(4), start));
   world.set(4, "waiting");
   assert.deepEqual(world.at(4), { ...start[0], face: 0, action: "wave" });
+});
+
+test("foreground trees use the site they stand in, including one drawn by the bridge chunk", () => {
+  const fishing = new Set([1, 4]);
+  const crown = 0.62;
+  assert.equal(foregroundTreeX(8.9, crown, fishing), undefined);
+  assert.equal(foregroundTreeX(siteLength / 2 + 0.1, crown, fishing), undefined);
+  assert.equal(foregroundTreeX(siteLength / 2 - 0.1, crown, fishing), siteLength / 2 - crown);
+  assert.equal(foregroundTreeX(siteLength * 2, crown, fishing), siteLength * 2);
+  assert(Math.abs(foregroundTreeX(siteLength * 1.5 + 0.3, crown, fishing) - (siteLength * 1.5 + crown)) < 1e-8);
+  assert.equal(foregroundTreeX(siteLength * 1.5 + 0.9, crown, fishing), siteLength * 1.5 + 0.9);
+  assert.equal(foregroundTreeX(siteLength * 4, crown, fishing), undefined);
+  assert.equal(foregroundTreeX(-8.3, crown, fishing), -8.3);
+  assert.equal(foregroundTreeX(8.9, crown, new Set()), 8.9);
 });
 
 test("the path stays on dry ground from one chunk to the next", () => {

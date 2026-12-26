@@ -20,6 +20,17 @@ export const workSites = {
 
 export const fishingSpots = [-3.24, -1.08, 1.08, 3.24];
 
+export function foregroundTreeX(x: number, crown: number, fishingSites: ReadonlySet<number>) {
+  const site = Math.round(x / siteLength);
+  if (fishingSites.has(site)) return undefined;
+  const origin = site * siteLength;
+  const reach = siteLength / 2 - crown;
+  // A neighboring tree can keep its height if the crown stays on its side of the seam.
+  const left = fishingSites.has(site - 1) ? origin - reach : -Infinity;
+  const right = fishingSites.has(site + 1) ? origin + reach : Infinity;
+  return Math.min(right, Math.max(left, x));
+}
+
 // The row beside the trail fills first. Bench places keep the two columns from crossing.
 const seats = [
   { side: -1, z: -2.12, bench: 0 },

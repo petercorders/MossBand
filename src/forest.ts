@@ -1,6 +1,6 @@
 import * as T from "three";
 import {
-  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots,
+  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
   logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, waysideFlowers, type WorkSlot,
 } from "./commons";
 
@@ -192,7 +192,7 @@ function shelter(parent: T.Group) {
 }
 
 export function signPosition(slot: WorkSlot): XYZ {
-  return [slot.x, slot.kind === "fish" ? 1.90 : 1.55, slot.z];
+  return [slot.x, slot.kind === "fish" ? 2.17 : 1.55, slot.z];
 }
 
 export function buildCommons(parent: T.Group) {
@@ -376,7 +376,14 @@ function flowerPatch(parent: T.Group, x: number, z: number, seed: number) {
   }
 }
 
-export function buildForestEdge(parent: T.Group, origin: number, start: number, end: number, hasBench: boolean) {
+export function buildForestEdge(
+  parent: T.Group, origin: number, start: number, end: number, hasBench: boolean, fishingSites: ReadonlySet<number>,
+) {
+  const foregroundTree = (x: number, z: number, scale: number, seed: number) => {
+    const position = foregroundTreeX(origin + x, 1.51 * scale + 0.08, fishingSites);
+    if (position === undefined) fern(parent, x, z, scale, seed);
+    else groveTree(parent, position - origin, z, scale, seed);
+  };
   for (let index = Math.ceil(start / 1.88); index * 1.88 < end; index++) {
     const seed = index * 11;
     const x = index * 1.88 - origin;
@@ -389,13 +396,13 @@ export function buildForestEdge(parent: T.Group, origin: number, start: number, 
       else pine(parent, x, z, scale, seed);
     }
     // Leave the front of the shared shelter open so residents resting there can be seen.
-    if (index % 3 === 1 && index !== 1) groveTree(parent, x + 0.6, 7.7 + random(seed + 1) * 1.2, scale * 0.68, seed + 5);
+    if (index % 3 === 1 && index !== 1) foregroundTree(x + 0.6, 7.7 + random(seed + 1) * 1.2, scale * 0.68, seed + 5);
   }
   if (origin === 0) {
     pine(parent, -9.3, -2.6, 1.11, 34);
     groveTree(parent, -11.2, 0.1, 1.12, 14);
     pine(parent, -8.3, 6.7, 0.88, 72);
-    groveTree(parent, 8.9, 6.9, 0.89, 59);
+    foregroundTree(8.9, 6.9, 0.89, 59);
   }
 
   for (let index = Math.ceil(start / 0.61); index * 0.61 < end; index++) {

@@ -41,8 +41,10 @@ export function fishingPose(elapsed: number, index: number, steady: boolean) {
   const reach = smooth((time - 0.76) / 0.72) * (1 - smooth((time - 8.8) / 1.32));
   const arc = 4 * reach * (1 - reach) * (time < 3 ? 0.42 : 0.11);
   return {
-    pitch: 0.94 - windup * 0.67 + cast * 0.39 - lift * 0.54,
-    grip: 0.18 + windup * 0.15 + lift * 0.17,
+    pitch: 0.73 - windup * 0.41 + cast * 0.38 - lift * 0.45,
+    grip: 0.18 + windup * 0.12 + cast * 0.06 + lift * 0.20,
+    lean: 0.04 - windup * 0.14 + cast * 0.17 - lift * 0.18,
+    roll: windup * 0.06 - cast * 0.08 - lift * 0.10,
     reach, rise: arc + (1 - reach) * 0.36 + lift * 0.89, catch: time >= 9.4 && time < 11.4,
   };
 }

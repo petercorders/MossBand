@@ -22,7 +22,6 @@ const water = matte(0x9ed9df);
 const canHandle = new T.TorusGeometry(0.135, 0.028, 5, 9, Math.PI);
 const down = new T.Vector3(0, -1, 0);
 const fishingLine = new T.LineBasicMaterial({ color: 0xe1d6ba, transparent: true, opacity: 0.78, depthWrite: false });
-const rodLength = 1.20;
 
 function axe(group: T.Group) {
   piece(group, cylinder, handleWood, [0.035, 0.89, 0.033], [0, 0.24, 0]);
@@ -59,6 +58,17 @@ function chopLift(phase: number) {
 type XYZ = [number, number, number];
 type Piece = [T.BufferGeometry, number, XYZ, XYZ, number?];
 const meshes = new Map<string, T.BufferGeometry>();
+const rodSpine = [
+  [-0.16, 0, 0.037], [0.22, 0, 0.035], [0.77, 0.027, 0.025],
+  [1.30, 0.115, 0.021], [1.73, 0.265, 0.017], [2.04, 0.46, 0.012], [2.23, 0.67, 0.009],
+];
+const rodSegments: Piece[] = rodSpine.slice(1).map(([y, z, radius], index) => {
+  const [startY, startZ, startRadius] = rodSpine[index];
+  const length = Math.hypot(y - startY, z - startZ);
+  const shape = new T.CylinderGeometry(radius, startRadius, 1, 6);
+  return [shape, index === 0 ? shoes : index < 3 ? 0xa9794c : 0xbd995f,
+    [1, length, 1], [0, (startY + y) / 2, (startZ + z) / 2], Math.atan2(z - startZ, y - startY)];
+});
 
 function part(parent: T.Object3D, key: string, pieces: Piece[]) {
   let geometry = meshes.get(key);
@@ -89,13 +99,15 @@ function joint(parent: T.Group, x: number, y: number, z: number) {
   return group;
 }
 
-function fishingTackle(root: T.Group, tool: T.Group, slot: WorkSlot) {
+function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, slot: WorkSlot) {
   part(tool, "fishingRod", [
-    [cylinder, shoes, [0.032, 0.29, 0.032], [0, 0.016, 0]],
-    [cylinder, 0xa9794c, [0.018, 0.67, 0.018], [0, 0.43, 0]],
-    [cylinder, 0xbd995f, [0.012, 0.47, 0.012], [0, 0.965, 0], 0.09],
-    [oval, 0x716d63, [0.049, 0.059, 0.041], [0.025, 0.113, 0.024]],
+    ...rodSegments,
+    [oval, 0x716d63, [0.072, 0.076, 0.055], [0.028, 0.126, 0.044]],
   ]);
+  const [tipY, tipZ] = rodSpine.at(-1)!;
+  const tip = new T.Vector3();
+  const support = new T.Vector3();
+  const rodTilt = slot.seat === 3 ? 0.035 : -0.22;
   const lineShape = new T.BufferGeometry();
   const points = new T.BufferAttribute(new Float32Array(9), 3).setUsage(T.DynamicDrawUsage);
   lineShape.setAttribute("position", points);
@@ -113,20 +125,22 @@ function fishingTackle(root: T.Group, tool: T.Group, slot: WorkSlot) {
   ]);
   const distance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
   return {
+    support,
     dispose: () => lineShape.dispose(),
     pose(visible: boolean, elapsed: number, steady: boolean) {
       line.visible = float.visible = visible;
       if (!visible) return;
-      const { pitch, grip, reach, rise, catch: caught } = fishingPose(elapsed, slot.index, steady);
-      tool.position.set(0.35, grip, 0.34);
-      tool.rotation.x = pitch;
-      const tipY = 0.69 + grip + rodLength * Math.cos(pitch) - 0.02 * Math.sin(pitch);
-      const tipZ = 0.34 + rodLength * Math.sin(pitch) + 0.02 * Math.cos(pitch);
+      const { pitch, grip, lean, roll, reach, rise, catch: caught } = fishingPose(elapsed, slot.index, steady);
+      upper.rotation.set(lean, 0, roll);
+      tool.position.set(0.15, grip, 0.29);
+      tool.rotation.set(pitch, 0, rodTilt);
+      support.set(-0.025, -0.065, -0.015).applyEuler(tool.rotation).add(tool.position);
+      tip.set(0, tipY, tipZ).applyEuler(tool.rotation).add(tool.position).applyEuler(upper.rotation).add(upper.position);
       float.position.set(0.35 - reach * 0.29, 0.045 + rise, T.MathUtils.lerp(0.83, distance, reach));
       fish.visible = caught;
       fish.rotation.z = 0.15 * Math.sin(elapsed * 3);
-      points.setXYZ(0, 0.35, tipY, tipZ);
-      points.setXYZ(1, (0.35 + float.position.x) / 2, (tipY + float.position.y) / 2 - 0.09, (tipZ + float.position.z) / 2);
+      points.setXYZ(0, tip.x, tip.y, tip.z);
+      points.setXYZ(1, (tip.x + float.position.x) / 2, (tip.y + float.position.y) / 2 - 0.09, (tip.z + float.position.z) / 2);
       points.setXYZ(2, float.position.x, float.position.y + 0.08, float.position.z);
       points.needsUpdate = true;
     },
@@ -192,7 +206,7 @@ export function buildResident(slot: WorkSlot) {
   if (slot.kind === "chop") axe(tool);
   else if (slot.kind === "haul") armful(tool);
   else if (slot.kind === "water") wateringCan(tool);
-  const tackle = slot.kind === "fish" ? fishingTackle(root, tool, slot) : undefined;
+  const tackle = slot.kind === "fish" ? fishingTackle(root, upper, tool, slot) : undefined;
   const drops = slot.kind === "water" ? Array.from({ length: 8 }, () =>
     piece(root, oval, water, [0.029, 0.057, 0.028], [0, 0, 0], false)) : [];
   const direction = new T.Vector3();
@@ -216,7 +230,7 @@ export function buildResident(slot: WorkSlot) {
       contact.position.set(x, forestFloor + (resting ? 0 : y) + 0.035, z);
       root.position.set(x, forestFloor + y + Math.abs(stride) * 0.088, z);
       root.rotation.y = face;
-      upper.rotation.x = resting ? 0.07 : 0;
+      upper.rotation.set(resting ? 0.07 : 0, 0, 0);
       head.rotation.x = resting ? -0.08 : 0;
       if (!waving && look) head.rotation.x = look === "flowers" ? 0.26 : 0.11;
       head.rotation.y = resting && !steady ? Math.sin(time * 0.75 + offset) * 0.17 : 0;
@@ -240,8 +254,10 @@ export function buildResident(slot: WorkSlot) {
           tool.rotation.x = 0;
           aim(left, -0.24, 0.145, 0.34);
           aim(right, 0.24, 0.145, 0.34);
-        } else if (slot.kind === "fish") {
-          head.rotation.x = 0.13;
+        } else if (tackle) {
+          head.rotation.x = 0.13 - upper.rotation.x * 0.50;
+          const { support } = tackle;
+          aim(left, support.x, support.y, support.z);
           aim(right, tool.position.x, tool.position.y, tool.position.z);
         } else {
           const pour = steady ? 0 : ease(phase * 6 - 0.6) * ease(4.6 - phase * 6);

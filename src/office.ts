@@ -372,13 +372,18 @@ export class OfficeScene {
     }
 
     const size = { width, height, halfWidth, minTarget };
+    const fishingSites = new Set(this.layoutParcels.flatMap(({ section: { slot } }) => slot.kind === "fish" ? [slot.site] : []));
     for (let index = firstVisible; index <= lastVisible; index++) {
       const parcels = this.layoutParcels.filter(({ section }) => section.slot.site === index);
-      const key = JSON.stringify(parcels.map(({ section: { room, slot } }) => [room.id, slot.seat, slot.kind]));
+      // Foreground canopies reach across the seams, including the one beside the bridge.
+      const key = JSON.stringify([
+        fishingSites.has(index - 1), fishingSites.has(index + 1),
+        parcels.map(({ section: { room, slot } }) => [room.id, slot.seat, slot.kind]),
+      ]);
       let square = this.squares.get(index);
       if (square?.key !== key) {
         if (square) dispose(square);
-        square = this.buildSquare(index, key, parcels);
+        square = this.buildSquare(index, key, parcels, fishingSites);
         this.squares.set(index, square);
       }
 
@@ -390,7 +395,7 @@ export class OfficeScene {
     return size;
   }
 
-  private buildSquare(index: number, key: string, parcels: Parcel[]): Square {
+  private buildSquare(index: number, key: string, parcels: Parcel[], fishingSites: ReadonlySet<number>): Square {
     const distance = index * siteLength;
     const start = distance - siteLength / 2;
     const end = distance + siteLength / 2;
@@ -404,7 +409,7 @@ export class OfficeScene {
       buildWorkArea(scenery, parcels.map(({ section }) => section.slot));
       buildTreeBench(scenery, index);
     }
-    buildForestEdge(scenery, distance, start, end, parcels.length > 0);
+    buildForestEdge(scenery, distance, start, end, parcels.length > 0, fishingSites);
     decorateCreek(scenery, distance, start, end, fishing);
     trailPebbles(scenery, distance, start, end);
     group.add(batchStatic(scenery));
