@@ -365,3 +365,11 @@ search	src/search.ts	(event.target as Element | null)?.closest?.("#terminal-pane
 search	src/search.ts	kept ?? (newQuery ? options[0] : undefined)	kept ?? options[0]	사라진 결과를 첫 줄로 바꿈
 search	src/search.ts	const target = this.find(id);	const target = this.find(id) ?? this.rooms.find(({ id }) => id === "replacement");	사라진 대상을 다른 워크트리로 바꿈
 search	src/search.ts	if (request.signal.aborted) return;	if (request.signal.aborted && !this.dialog.open) return;	다시 연 검색으로 취소한 응답이 들어옴
+display	src/display.css	:root[data-large-text] { font-size: 125%; }	:root[data-large-text] { font-size: 100%; }	앱 글자 크기 그대로
+display	src/display.ts	localStorage.setItem(sizeKey, String(large));	localStorage.removeItem(sizeKey);	글자 크기를 다음 실행에 잊음
+display	src/terminal.ts	for (const session of this.sessions.values()) session.terminal.options = appearance;	void appearance;	열린 터미널 글자 크기 그대로
+display	src/display.css	@media (prefers-contrast: more) {	@media (prefers-contrast: less) {	대비 증가 규칙 누락
+display	src/display.css	[data-reduce-transparency] { --dialog-backdrop: #26382f; }	[data-reduce-transparency] { --dialog-backdrop: #26382f80; }	투명도 줄이기에서 창 뒤가 비침
+display	src/display.ts	latest++;\n      fromMac(payload);	void payload;	macOS 투명도 변경 알림 누락
+display	src/display.ts	}).then(read, read);	});	열 때 macOS 투명도 설정을 읽지 않음
+display	src/main.ts	if (scrolls) robotDetails.tabIndex = 0;	if (scrolls) robotDetails.removeAttribute("tabindex");	긴 말풍선의 키보드 스크롤 누락

@@ -13,7 +13,7 @@
   max-height: none;
 }
 .editor[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-.editor::backdrop, .editor-prompt::backdrop { background: #162b2266; }
+.editor::backdrop, .editor-prompt::backdrop { background: var(--dialog-backdrop, #162b2266); }
 .editor-header, .editor-footer {
   display: flex;
   align-items: center;
@@ -25,8 +25,8 @@
 .editor-footer { border-top: 1px solid var(--line); padding-block: 8px; }
 .editor-heading { min-width: 0; }
 .editor-heading h2, .editor-heading p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.editor-heading h2 { margin: 0 0 4px; font-size: 19px; }
-.editor-heading p, .editor-footer p { margin: 0; font-size: 12px; color: var(--muted); }
+.editor-heading h2 { margin: 0 0 4px; font-size: 1.1875rem; }
+.editor-heading p, .editor-footer p { margin: 0; font-size: 0.75rem; color: var(--muted); }
 .editor-heading p { font-family: Menlo, monospace; }
 .editor-actions { display: flex; align-items: center; justify-content: end; gap: 8px; }
 .editor-header .editor-actions, .editor-footer button { flex: none; }
@@ -37,7 +37,7 @@
   border-radius: 6px;
   background: #fffcf4;
   color: #293e33;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .editor button:hover:not(:disabled), .editor-prompt button:hover:not(:disabled) { background: #e8eee2; }
 .editor button.editor-primary, .editor-prompt button.editor-primary { border-color: #254b39; background: #254b39; color: #fffdf4; }
@@ -47,8 +47,8 @@
 .editor-files { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: #eeefe5; border-right: 1px solid #d5dbcc; }
 .editor-file-tools { padding: 10px 10px 0; }
 .editor-folder-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
-.editor-folder-row button { padding-inline: 0; width: 30px; font-size: 15px; }
-#editor-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 650; }
+.editor-folder-row button { padding-inline: 0; width: 30px; font-size: 0.9375rem; }
+#editor-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; font-weight: 650; }
 #editor-filter {
   width: 100%;
   min-height: 33px;
@@ -57,11 +57,11 @@
   border: 1px solid #c1cbbb;
   border-radius: 6px;
   font: inherit;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: inherit;
   background: #fffcf4;
 }
-#editor-list-note { margin: 7px 1px 3px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+#editor-list-note { margin: 7px 1px 3px; font-size: 0.6875rem; color: var(--muted); overflow-wrap: anywhere; }
 #editor-list { list-style: none; margin: 0; padding: 3px 8px 9px; overflow: auto; }
 .editor button.editor-entry {
   display: flex;
@@ -83,8 +83,8 @@
 .editor-document { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #fffcf6; }
 #editor-content { flex: 1; min-height: 0; padding-top: 10px; }
 #editor-content:empty { flex: none; padding-top: 0; }
-#editor-empty { margin: auto; padding: 16px; color: var(--muted); font-size: 14px; }
-.editor .cm-editor { height: 100%; font-size: 13px; }
+#editor-empty { margin: auto; padding: 16px; color: var(--muted); font-size: 0.875rem; }
+.editor .cm-editor { height: 100%; font-size: 0.8125rem; }
 .editor .cm-editor.cm-focused { outline: 2px solid #287a63; outline-offset: -2px; }
 .editor .cm-scroller { font-family: Menlo, Monaco, "Apple SD Gothic Neo", monospace; line-height: 1.55; }
 .editor .cm-content { padding-block: 0; }
@@ -92,11 +92,21 @@
 .editor .cm-gutters { color: #5e6c61; background: #f1f2e8; border-color: #dde1d4; }
 .editor .cm-activeLine { background: #ebf1e7; }
 .editor .cm-activeLineGutter { background: #e4ebdf; color: #294f3c; }
-.editor-alert { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; color: #5b3c1e; background: #f6e8cc; border-bottom: 1px solid #dfcba8; font-size: 12px; }
+.editor-alert { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; color: #5b3c1e; background: #f6e8cc; border-bottom: 1px solid #dfcba8; font-size: 0.75rem; }
 .editor-alert p { flex: 1 1 240px; margin: 0; overflow-wrap: anywhere; }
 .editor-alert > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .editor-prompt { width: min(460px, calc(100vw - 52px)); }
 .editor-prompt form { padding: 19px; }
-.editor-prompt h2 { margin: 0 0 8px; font-size: 17px; }
-.editor-prompt p { margin: 0 0 15px; font-size: 13px; overflow-wrap: anywhere; }
-.editor-prompt textarea { width: 100%; min-height: 130px; margin-bottom: 10px; font: 12px Menlo, monospace; }
+.editor-prompt h2 { margin: 0 0 8px; font-size: 1.0625rem; }
+.editor-prompt p { margin: 0 0 15px; font-size: 0.8125rem; overflow-wrap: anywhere; }
+.editor-prompt textarea { width: 100%; min-height: 130px; margin-bottom: 10px; font: 0.75rem Menlo, monospace; }
+
+[data-large-text] .editor-heading :is(h2, p) { white-space: normal; overflow-wrap: anywhere; }
+[data-large-text] .editor-actions { flex-wrap: wrap; }
+[data-large-text] #editor-folder { white-space: normal; overflow-wrap: anywhere; }
+[data-large-text] .editor-entry span:last-child { white-space: normal; overflow-wrap: anywhere; }
+@media (prefers-contrast: more) {
+  .editor button:not(.editor-primary), .editor-prompt button:not(.editor-primary) { border-color: #4d6053; }
+  .editor button.editor-entry:not([aria-current]) { border-color: transparent; }
+  .editor .cm-content, .editor .cm-content span { color: #17251d; }
+}

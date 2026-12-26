@@ -9,6 +9,7 @@ import {
 } from "./activity";
 import { Announcer } from "./announce";
 import { AttentionList } from "./attention";
+import { watchDisplay } from "./display";
 import { onLanguage } from "./language";
 import {
   branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState,
@@ -25,6 +26,7 @@ import { parseReservations, reserveSeats } from "./seats";
 import { WorktreeTerminal } from "./terminal";
 import { language, t } from "./text";
 import "./style.css";
+import "./display.css";
 
 function element<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T;
@@ -46,6 +48,7 @@ const register = element<HTMLButtonElement>("register");
 const projectsButton = element<HTMLButtonElement>("projects");
 const noticeProjects = element<HTMLButtonElement>("notice-projects");
 const bubble = element("robot-bubble");
+const robotDetails = element("robot-details");
 const robotTitle = element("robot-title");
 const robotStatus = element("robot-status");
 const robotDot = element("robot-dot");
@@ -180,6 +183,7 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
   });
   if (isCurrent()) editor.open(room);
 }, openCreate, () => void update());
+watchDisplay(element<HTMLButtonElement>("large-text"), () => terminal.displayChanged());
 
 const quit = new QuitGuard(
   () => invoke<EndingSession[]>("quit_check"),
@@ -317,7 +321,8 @@ function placeBubble() {
   const x = anchor.left + anchor.width / 2 - bounds.left;
   const y = anchor.top - bounds.top;
   const edge = 8;
-  if (y < edge || y > bounds.height - edge || x < edge || x > bounds.width - edge) {
+  const large = document.documentElement.hasAttribute("data-large-text");
+  if (y + (large ? anchor.height : 0) < edge || y > bounds.height - edge || x < edge || x > bounds.width - edge) {
     button.setAttribute("aria-expanded", "false");
     if (bubble.contains(document.activeElement)) picker.focus({ preventScroll: true });
     bubble.hidden = true;
@@ -351,11 +356,16 @@ function placeBubble() {
   button.setAttribute("aria-expanded", "true");
 
   // Clamp the card independently of its tail so the tip stays on the resident.
+  const bottomEdge = bounds.height - (large ? element("waiting").offsetHeight : 0);
+  if (large) bubble.style.setProperty("--bubble-space", `${Math.max(0, bottomEdge - 2 * edge)}px`);
+  const scrolls = large && robotDetails.scrollHeight > robotDetails.clientHeight;
+  if (scrolls) robotDetails.tabIndex = 0;
+  else robotDetails.removeAttribute("tabindex");
   const width = bubble.offsetWidth;
   const height = bubble.offsetHeight + 10;
   const below = y - height < edge;
   const bottom = anchor.bottom - bounds.top;
-  if (below && (!resident || bottom + height > bounds.height - edge)) {
+  if (below && (!resident || bottom + height > bottomEdge - edge)) {
     const toLeft = anchor.left - bounds.left - width - 10;
     const toRight = anchor.right - bounds.left + 10;
     const fitsLeft = toLeft >= edge;
@@ -363,7 +373,7 @@ function placeBubble() {
     if (fitsLeft || fitsRight) {
       const leftward = fitsLeft && (!fitsRight || x < bounds.width / 2);
       const centerY = (y + bottom) / 2;
-      const top = Math.max(edge, Math.min(centerY - bubble.offsetHeight / 2, bounds.height - bubble.offsetHeight - edge));
+      const top = Math.max(edge, Math.min(centerY - bubble.offsetHeight / 2, bottomEdge - bubble.offsetHeight - edge));
       bubble.style.left = `${leftward ? toLeft : toRight}px`;
       bubble.style.top = `${top}px`;
       bubble.style.setProperty("--tail-y", `${centerY - top}px`);
@@ -373,7 +383,7 @@ function placeBubble() {
   }
   const tip = below ? bottom : y;
   const left = Math.max(edge, Math.min(x - width / 2, bounds.width - width - edge));
-  const top = Math.max(edge, Math.min(below ? tip + 10 : tip - height, bounds.height - bubble.offsetHeight - edge));
+  const top = Math.max(edge, Math.min(below ? tip + 10 : tip - height, bottomEdge - bubble.offsetHeight - edge));
   bubble.style.left = `${left}px`;
   bubble.style.top = `${top}px`;
   bubble.style.setProperty("--tail-x", `${x - left}px`);

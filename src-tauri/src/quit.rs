@@ -2,8 +2,9 @@
 //! they would skip the questions the window asks. AppKit asks the application delegate first, but
 //! the delegate of the window library has no answer. This adds one.
 
+use crate::appkit::{class_addMethod, objc_getClass, sel_registerName};
 use std::{
-    ffi::{c_char, c_void, CStr},
+    ffi::{c_void, CStr},
     sync::OnceLock,
 };
 use tauri::AppHandle;
@@ -12,20 +13,6 @@ const CANCEL: usize = 0;
 const NOW: usize = 1;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
-
-type ShouldTerminate = extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> usize;
-
-#[link(name = "objc")]
-extern "C" {
-    fn objc_getClass(name: *const c_char) -> *mut c_void;
-    fn sel_registerName(name: *const c_char) -> *mut c_void;
-    fn class_addMethod(
-        class: *mut c_void,
-        name: *mut c_void,
-        method: ShouldTerminate,
-        types: *const c_char,
-    ) -> bool;
-}
 
 const DELEGATE: &CStr = c"TaoAppDelegateParent";
 
@@ -49,9 +36,10 @@ pub fn guard_termination(app: &AppHandle) {
             && class_addMethod(
                 class,
                 sel_registerName(c"applicationShouldTerminate:".as_ptr()),
-                should_terminate,
+                should_terminate as *const c_void,
                 c"Q@:@".as_ptr(),
-            )
+            ) as i8
+                != 0
     };
     if !added {
         eprintln!("Mossband cannot ask before the system quits it.");

@@ -44,15 +44,16 @@ export function alone(scenario) {
 // `first` opens a forest with no project yet, as on the first run. `sessions` were there before the page.
 // The window speaks Korean unless `locale` says otherwise, and `names` are what its worktrees are called.
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
-export async function open({ first, sessions, slow, names = korean, project = "ìˆ²", ...options } = {}) {
+export async function open({ first, sessions, slow, names = korean, project = "ìˆ²", reduceTransparency = false, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, project, first, sessions, slow]) => {
+  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency]) => {
     const fake = window.fake = {
+      reduceTransparency,
       calls: 0, fail: false, states: names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null), waited: 0,
       log: [], hold: null,
       // What the app would do on quit. `ending` lists the sessions, `agreed` what the user accepted.
@@ -80,15 +81,26 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
     const callbacks = [];
     const closing = [];
     const choosing = [];
+    const display = [];
     // What the menu bar does when a language is chosen there.
     window.chooseLanguage = (choice) => { for (const id of choosing) callbacks[id]({ event: "language", id, payload: choice }); };
+    window.changeDisplay = (reduced) => {
+      fake.reduceTransparency = reduced;
+      for (const id of display) callbacks[id]({ event: "display-preferences", id, payload: reduced });
+    };
     window.requestClose = () => { for (const id of closing) callbacks[id]({ event: "tauri://close-requested", id, payload: null }); return closing.length; };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: "office" }, currentWebview: { windowLabel: "office", label: "office" } },
       transformCallback: (callback) => callbacks.push(callback) - 1,
       invoke: async (cmd, args) => {
-        if (cmd === "plugin:event|listen") { if (args.event === "tauri://close-requested") closing.push(args.handler); if (args.event === "language") choosing.push(args.handler); return args.handler; }
+        if (cmd === "plugin:event|listen") {
+          if (args.event === "tauri://close-requested") closing.push(args.handler);
+          if (args.event === "language") choosing.push(args.handler);
+          if (args.event === "display-preferences") display.push(args.handler);
+          return args.handler;
+        }
         if (cmd === "language_set") { fake.menus.push(structuredClone(args)); return null; }
+        if (cmd === "display_preferences") return !!fake.reduceTransparency;
         if (cmd === "plugin:window|destroy") { if (fake.destroyFails) throw "destroy failed"; fake.closed++; return null; }
         if (cmd === "quit_check") {
           fake.checks++;
@@ -246,7 +258,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
         return null;
       },
     };
-  }, [names, project, !!first, sessions, slow]);
+  }, [names, project, !!first, sessions, slow, reduceTransparency]);
   await page.goto(url);
   await page.waitForSelector(first ? "#setup:not([hidden])" : ".resident:not([hidden])", { state: "attached" });
   await page.evaluate(() => { fake.found = true; });

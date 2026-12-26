@@ -1,5 +1,8 @@
 mod activity;
+#[cfg(target_os = "macos")]
+mod appkit;
 mod attention;
+mod display;
 mod editor;
 mod fault;
 mod menu;
@@ -468,6 +471,8 @@ fn main() {
             }
         })
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            display::watch(app.handle());
             let window = &app.config().app.windows[0];
             WebviewWindowBuilder::from_config(app, window)?
                 .on_navigation(|url| {
@@ -494,6 +499,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            display::display_preferences,
             office_snapshot,
             project_register,
             project_unregister,

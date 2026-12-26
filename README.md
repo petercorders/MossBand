@@ -167,6 +167,10 @@ Good to know:
 The button with two bars below the forest stops all movement. Mossband also follows the Reduce Motion setting of macOS.
 The magnifying glass next to the worktree picker also opens search. Results include worktrees you have yet to start.
 
+### Display
+
+The **Larger text** button (Aa) enlarges text in the forest, terminal, and editor. Mossband remembers your choice and follows the Increase Contrast and Reduce Transparency settings in macOS.
+
 ## Development
 
 ```sh
