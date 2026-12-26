@@ -273,23 +273,25 @@ const misfits = (page, within = "body") => page.evaluate((within) => {
   for (const one of [...root.querySelectorAll("[data-t], #connection, #counts, #robot-task-text, #robot-task-label, #robot-status, #terminal-status, #waiting-title, #legend span")].filter(seen)) {
     if (scrolled(one)) continue;
     if (getComputedStyle(one).textOverflow === "ellipsis" && one.scrollWidth > one.clientWidth) found.push(`shortened: ${name(one)}`);
-    const range = document.createRange();
-    range.selectNodeContents(one);
-    const { left, right, top, bottom } = range.getBoundingClientRect();
+    const { left, right, top, bottom } = box(one);
     const bar = one.closest(".topbar")?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight };
     if (left < -0.5 || right > innerWidth + 0.5 || top < bar.top - 0.5 || bottom > bar.bottom + 0.5) found.push(`runs out: ${name(one)}`);
   }
   // Text beside text: neighbors in one row or column never share a place.
   const texts = [...root.querySelectorAll("h1, h2, h3, p, span, button, select, input, label, code")].filter((one) => seen(one) && !scrolled(one) &&
     (one.matches("button, select, input") || [...one.childNodes].some((node) => node.nodeType === 3 && node.data.trim())));
-  const box = (one) => {
+  function box(one) {
     if (one.matches("button, select, input")) return one.getBoundingClientRect();
     const range = document.createRange();
     range.selectNodeContents(one);
-    const { left, right, top, bottom } = range.getBoundingClientRect();
+    const raw = range.getBoundingClientRect();
     const own = one.getBoundingClientRect();
-    return getComputedStyle(one).overflow === "visible" ? { left, right, top, bottom } : own;
-  };
+    const text = getComputedStyle(one).overflow === "visible" ? raw : own;
+    const scrollport = one.closest("#robot-details");
+    const details = scrollport && getComputedStyle(scrollport).overflowY === "auto" ? scrollport.getBoundingClientRect() : null;
+    return { left: text.left, right: text.right, top: Math.max(text.top, details?.top ?? text.top),
+      bottom: Math.min(text.bottom, details?.bottom ?? text.bottom) };
+  }
   const floating = (one) => one.closest("#robot-bubble, #attention, #waiting, #setup, #empty, dialog, #terminal-panel") ?? null;
   texts.forEach((a, index) => {
     for (const b of texts.slice(index + 1)) {
@@ -340,10 +342,23 @@ async function fits(locale, long = false) {
       await check(side);
       await p.wait(3, "permission", 3700);
       await p.ok("called", async () => !!(await p.count()));
-      // The bubble of the first one may lie over this one.
-      await page.locator(".worksite[data-desk=w3]").focus();
-      await page.keyboard.press("Enter");
+      await page.evaluate(() => new Promise((ready) => requestAnimationFrame(() => requestAnimationFrame(ready))));
+      // This worktree's nameplate may have given way to the first worktree's bubble.
+      const worksite = page.locator(".worksite[data-desk=w3]");
+      if (await worksite.isVisible()) {
+        await worksite.focus();
+        await page.keyboard.press("Enter");
+      } else {
+        await page.click("#attention-toggle");
+        await page.locator("[data-caller=w3]").click();
+      }
+      await p.ok("the waiting resident was opened", () => page.locator("#robot-title").textContent(),
+        await worksite.locator(".desk-label > :last-child").textContent());
       await p.ok("bubble", () => page.locator("#robot-lower").isVisible());
+      if (panel && width <= 840) {
+        const details = await page.locator("#robot-details").evaluate((node) => node.clientHeight);
+        assert(details >= 16, `${where(`${side}-bubble`)} has room for the first line of details`);
+      }
       await check(`${side}-bubble`);
       await p.wait(3, null);
       await p.ok("not called", p.count, null);

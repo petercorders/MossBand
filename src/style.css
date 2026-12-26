@@ -14,7 +14,7 @@
 body { margin: 0; height: 100dvh; display: grid; grid-template: 58px minmax(0, 1fr) / minmax(0, 1fr); }
 body:has(#terminal-panel:not([hidden])) { grid-template-columns: minmax(0, 1fr) clamp(380px, 46vw, 680px); }
 button, select { font: inherit; }
-button { cursor: pointer; }
+button { cursor: pointer; min-width: 24px; min-height: 24px; }
 button:disabled { cursor: default; opacity: .43; }
 :focus-visible { outline: 3px solid #287a63; outline-offset: 3px; }
 .topbar {
@@ -83,11 +83,13 @@ button:disabled { cursor: default; opacity: .43; }
 body:has(#terminal-panel:not([hidden])) .office { container-type: inline-size; }
 .office-toolbar, .floor-footer { display: flex; align-items: center; justify-content: space-between; }
 .office-toolbar { padding: 12px 32px 10px; gap: 12px; }
+.office-toolbar > :first-child { flex: none; max-width: 30%; }
 .office-toolbar h2 { margin: 0 0 4px; font-size: 2rem; letter-spacing: -.065em; line-height: 1.13; }
 .office-toolbar p, .floor-footer p { color: var(--muted); margin: 0; font-size: 0.75rem; }
 .office-actions { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .room-picker {
   display: flex;
+  min-width: 0;
   align-items: center;
   font-size: 0.75rem;
   font-weight: 650;
@@ -97,9 +99,10 @@ body:has(#terminal-panel:not([hidden])) .office { container-type: inline-size; }
   border-radius: 10px;
   background: #faf7ee;
 }
+.room-picker > span { flex: none; }
 .room-picker select {
   max-width: min(33vw, 340px);
-  min-width: 105px;
+  min-width: 0;
   padding: 5px;
   border: 0;
   color: #2d4337;
@@ -108,15 +111,17 @@ body:has(#terminal-panel:not([hidden])) .office { container-type: inline-size; }
 body:has(#terminal-panel:not([hidden])) .room-picker { min-width: 0; white-space: nowrap; }
 body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-width: min(24vw, 220px); }
 #search-worktrees { flex: none; }
-#search-worktrees span {
+#search-worktrees:has(#hidden-sign-count:not([hidden])) { display: flex; width: auto; gap: 8px; padding-inline: 8px; }
+#search-worktrees > :first-child {
   position: relative;
   width: 12px;
   height: 12px;
   border: 2px solid currentColor;
   border-radius: 50%;
   margin: -3px 3px 0 0;
+  flex: none;
 }
-#search-worktrees span::after {
+#search-worktrees > :first-child::after {
   content: "";
   position: absolute;
   width: 7px;
@@ -126,6 +131,11 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   left: 7px;
   transform: rotate(45deg);
   transform-origin: left;
+}
+#hidden-sign-count {
+  font-size: 0.6875rem;
+  font-weight: 650;
+  white-space: nowrap;
 }
 #search-dialog {
   width: min(410px, calc(100vw - 32px));
@@ -232,12 +242,23 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   left: 0;
 }
 #placards .worksite {
+  width: max-content;
   transform: translate(-50%, -100%);
   z-index: 2000;
 }
+#placards .worksite::after {
+  content: "";
+  position: absolute;
+  inset: 100% auto auto calc(50% - 1px);
+  width: 2px;
+  height: var(--sign-lift, 0px);
+  background: #fff2d2;
+  box-shadow: 0 0 2px #253a30;
+  pointer-events: none;
+}
 #placards .worksite .desk-label {
   min-height: 31px;
-  max-width: min(152px, 24vw, var(--worksite-label-width, 152px));
+  max-width: min(152px, 24vw, max(var(--nameplate-min, 88px), var(--worksite-label-width, 152px)));
   border: 1px solid #bfab78;
   border-left: 4px solid var(--department-color);
   border-radius: 8px;
@@ -245,13 +266,26 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   color: #fff5da;
   box-shadow: 0 2px 5px #48352155;
 }
+#placards .worksite .desk-label[data-waiting] {
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 5px;
+  row-gap: 2px;
+  --nameplate-min: 120px;
+}
+#placards .worksite .desk-label[data-waiting]::before {
+  content: attr(data-waiting);
+  grid-column: 1 / -1;
+  color: #ffdb94;
+  font-size: 0.625rem;
+  white-space: normal;
+}
 #placards .resident .desk-label {
-  display: none;
   position: absolute;
   top: 100%;
   left: 50%;
+  width: max-content;
   transform: translateX(-50%);
-  pointer-events: none;
   padding: 3px 6px;
   min-height: 19px;
   max-width: min(115px, 20vw);
@@ -259,35 +293,52 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   box-shadow: 0 2px 5px #48352140;
 }
 #placards .desk-label > :last-child { overflow: hidden; text-overflow: ellipsis; }
-#placards .resident:is(:hover, :focus-visible, [data-outing]) .desk-label { display: inline-flex; }
+#placards .desk-label[data-compact] > :last-child { display: none; }
+#placards .desk-label[data-compact]::after {
+  content: attr(data-compact);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#placards [data-sign-hidden] { visibility: hidden; }
+#sign-preview {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 2001;
+  width: max-content;
+  max-width: min(380px, calc(100% - 16px));
+  padding: 5px 9px;
+  border: 1px solid #a79b7e;
+  border-radius: 8px;
+  background: #fff9eb;
+  color: #253a30;
+  font-size: 0.75rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+#placards .resident[data-highlighted] { outline: 2px solid #ffdf9f; outline-offset: 1px; }
 #placards .worksite:is(:hover, :focus-visible) .desk-label { background: #3f654c; }
 #placards .worksite[aria-current] .desk-label { border-color: #f6cf92; border-left-color: var(--department-color); }
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
 #placards .resident[aria-expanded=true] .desk-label { visibility: hidden; }
 .desk[aria-expanded=true] { box-shadow: 0 0 0 2px #36664c, 0 0 0 4px #fff3d591; }
-/* Readable without any motion. It stands beside the raised hand, because the sign of the worksite
-   is right above the head. */
-#placards .resident[data-waiting]::before {
-  content: attr(data-waiting);
-  position: absolute;
-  top: 1px;
-  left: calc(100% + 7px);
-  padding: 2px 7px;
-  border: 1px solid #7a4a10;
-  border-radius: 8px;
+/* The reason belongs to the nameplate, alongside the resident's raised hand. */
+#placards .resident .desk-label[data-waiting] {
+  max-width: min(176px, 28vw);
+  border-color: #7a4a10;
   background: #ffd98a;
   color: #44290a;
-  box-shadow: 0 2px 5px #48352155;
-  font-size: 0.6875rem;
-  pointer-events: none;
 }
-#placards .resident[data-waiting][aria-expanded=true]::before { visibility: hidden; }
-/* Takes no height of its own, so the forest does not jump when someone starts to wait. */
-.attention { position: relative; z-index: 4; flex: none; height: 0; }
-#attention-toggle, #attention-list { position: absolute; left: 32px; border: 1px solid #7a4a10; box-shadow: 0 2px 6px #48352155; }
-.attention[data-end] :is(#attention-toggle, #attention-list) { left: auto; right: 32px; }
+#placards .resident .desk-label[data-waiting]::before {
+  content: attr(data-waiting);
+  flex: none;
+}
+.attention { flex: none; display: flex; align-items: start; gap: 8px; padding: 0 32px 6px; }
+#attention-toggle, #attention-list { border: 1px solid #7a4a10; box-shadow: 0 2px 6px #48352133; }
 #attention-toggle {
-  top: 8px;
+  flex: none;
+  max-width: 100%;
   min-height: 30px;
   padding: 4px 11px;
   border-radius: 15px;
@@ -295,14 +346,14 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   color: #44290a;
   font-size: 0.75rem;
   font-weight: 700;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 #attention-toggle::after { content: " ▾"; }
 #attention-toggle[aria-expanded=true]::after { content: " ▴"; }
 #attention-toggle:hover { background: #ffe3a6; }
 #attention-list {
-  top: 43px;
-  width: min(250px, calc(100% - 44px));
+  min-width: 0;
+  width: min(300px, 100%);
   max-height: min(236px, 40dvh);
   margin: 0;
   padding: 4px;
@@ -345,7 +396,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .robot-bubble {
   position: absolute;
   z-index: 3;
-  width: min(var(--large-bubble-width, var(--bubble-width, 216px)), calc(100% - 16px));
+  width: min(var(--large-bubble-width, var(--bubble-width, 216px)), var(--bubble-limit, calc(100% - 16px)));
   color: #253a30;
   isolation: isolate;
 }
@@ -354,6 +405,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
+  max-height: var(--bubble-space);
   padding: 10px;
   border: 1px solid #a09472;
   border-radius: 11px;
@@ -361,7 +413,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   box-shadow: 0 5px 14px #48352140;
 }
 #robot-details { display: contents; }
-.robot-card h3 { margin: 0; font-size: 0.875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.18; }
+.robot-card h3 { margin: 0; font-size: 0.875rem; overflow-wrap: anywhere; line-height: 1.18; }
 .robot-status { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 0.6875rem; color: #405344; }
 .robot-place { margin: -3px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.6875rem; color: #5a6553; }
 .robot-task { margin: 0; padding-top: 6px; border-top: 1px solid #ddd0ab; font-size: 0.75rem; line-height: 1.3; }
@@ -416,6 +468,31 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .robot-bubble[data-side=left] .robot-tail { top: var(--tail-y); left: calc(100% - 7px); transform: translateY(-50%) rotate(-45deg); }
 .robot-bubble[data-side=right] .robot-tail { top: var(--tail-y); left: -7px; transform: translateY(-50%) rotate(135deg); }
 .robot-bubble[data-side=below] .robot-card { box-shadow: 0 4px 12px #48352136; }
+/* Keep both actions in reach when idle worktrees leave the card only a short strip. */
+:root #robot-bubble[data-short] .robot-card {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 3px;
+  padding: 4px 7px;
+}
+:root #robot-bubble[data-short] #robot-details {
+  display: grid;
+  min-height: 0;
+  overflow: auto;
+}
+:root #robot-bubble[data-short] #robot-details > h3 { grid-column: 1 / -1; }
+:root #robot-bubble[data-short] .robot-card > .robot-actions {
+  grid-column: 1;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  justify-content: stretch;
+}
+#robot-bubble[data-short] :is(#robot-open, #robot-lower) {
+  flex: 1 1 auto;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+  padding-block: 2px;
+}
 .desk-list { flex: 1; min-height: 0; overflow: auto; padding: 42px 32px 16px; }
 .desk-list section { margin-bottom: 16px; padding: 0 15px 15px; border: 1px solid #b3c0b2; border-radius: 10px; background: #f9f8ed; }
 .desk-list .desk { margin-right: 10px; margin-bottom: 8px; }
@@ -531,6 +608,7 @@ kbd {
 .terminal-toolbar { padding: 7px 16px; min-height: 43px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .terminal-toolbar p { min-width: 0; color: #c3cec0; font-size: 0.75rem; margin: 0; overflow-wrap: anywhere; }
 .terminal-toolbar button {
+  min-height: 28px;
   padding: 5px 8px;
   border: 1px solid #90a390;
   border-radius: 5px;
@@ -542,9 +620,8 @@ kbd {
 #terminal-output .xterm { height: 100%; }
 #terminal-output .xterm-viewport { background-color: #15251d; }
 @media (max-width: 940px) {
-  .topbar, .office-toolbar, .floor-footer, .desk-list { padding-inline: 22px; }
-  .notice, #attention-toggle, #attention-list { left: 22px; }
-  .attention[data-end] :is(#attention-toggle, #attention-list) { left: auto; right: 22px; }
+  .topbar, .office-toolbar, .floor-footer, .desk-list, .attention { padding-inline: 22px; }
+  .notice { left: 22px; }
 }
 @media (max-width: 1120px), (max-height: 790px) {
   #placards .desk-label { justify-content: center; min-width: 39px; padding-inline: 5px; font-size: 0.6875rem; gap: 3px; }
@@ -572,6 +649,9 @@ kbd {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 58px minmax(235px, 49fr) minmax(225px, 51fr);
   }
+  :root:not([data-large-text]) body:has(#terminal-panel:not([hidden])):has(#waiting:not([hidden])) {
+    grid-template-rows: 58px minmax(260px, 55fr) minmax(200px, 45fr);
+  }
   #terminal-panel { border-inline-start: 0; border-top: 1px solid #5a7162; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar { padding-block: 6px; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar h2 { font-size: 1.5625rem; }
@@ -580,15 +660,42 @@ kbd {
   /* The forest is only a strip above the panel, so the bubble spreads sideways. */
   body:has(#terminal-panel:not([hidden])) .robot-bubble { --bubble-width: 290px; }
   :root:lang(en) body:has(#terminal-panel:not([hidden])) .robot-bubble { --bubble-width: 340px; }
-  body:has(#terminal-panel:not([hidden])) .robot-card { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 8px 10px; }
-  body:has(#terminal-panel:not([hidden])) .robot-card :is(h3, .robot-task, .robot-actions) { grid-column: 1 / -1; }
+  body:has(#terminal-panel:not([hidden])) .robot-card {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr);
+    gap: 4px 10px;
+    padding: 8px 10px;
+  }
+  body:has(#terminal-panel:not([hidden])) .robot-actions { flex-direction: column; justify-content: center; }
+  body:has(#terminal-panel:not([hidden])) #robot-open { flex: none; }
+  body:has(#terminal-panel:not([hidden])) #robot-details {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 4px 10px;
+    overflow: auto;
+  }
+  body:has(#terminal-panel:not([hidden])) #robot-details :is(h3, .robot-task) { grid-column: 1 / -1; }
   body:has(#terminal-panel:not([hidden])) .robot-place { margin: 0; }
-  body:has(#terminal-panel:not([hidden])) .robot-task { display: flex; align-items: baseline; gap: 6px; padding-top: 4px; }
+  body:has(#terminal-panel:not([hidden])) .robot-task { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding-top: 4px; }
   body:has(#terminal-panel:not([hidden])) .robot-task[hidden] { display: none; }
   body:has(#terminal-panel:not([hidden])) #robot-task-label { flex: none; }
-  body:has(#terminal-panel:not([hidden])) #robot-task-text { min-width: 0; }
-  /* The list may cover the strip of forest, but never reaches the session below it. */
-  body:has(#terminal-panel:not([hidden])) #attention-list { max-height: calc(max(235px, 49dvh - 29px) - 130px); }
+  body:has(#terminal-panel:not([hidden])) #robot-task-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  body:has(#terminal-panel:not([hidden])) .office:has(#attention-list:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, min(34%, 260px)) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+  .office-toolbar, .floor-footer { grid-column: 1 / -1; }
+  body:has(#terminal-panel:not([hidden])) .attention:has(#attention-list:not([hidden])) {
+    grid-area: 2 / 1;
+    flex-direction: column;
+    align-items: start;
+    min-height: 0;
+    padding-inline-end: 8px;
+  }
+  body:has(#terminal-panel:not([hidden])) .office:has(#attention-list:not([hidden])) .stage { grid-area: 2 / 2; }
+  body:has(#terminal-panel:not([hidden])) #attention-list { flex: 1; max-height: none; min-height: 0; }
   .terminal-header { padding-block: 8px; }
   .terminal-toolbar { min-height: 37px; }
   #terminal-output { margin-bottom: 8px; }

@@ -10,7 +10,7 @@
 [data-large-text] .topbar { min-height: 58px; flex-wrap: wrap; gap: 4px 10px; padding-block: 6px; }
 [data-large-text] .connection { flex-wrap: wrap; justify-content: end; gap: 6px 8px; margin-inline-start: auto; }
 [data-large-text] .office-toolbar > :first-child { min-width: 0; }
-[data-large-text] .office-actions { flex: none; justify-content: end; }
+[data-large-text] .office-actions { flex: 0 1 auto; justify-content: end; }
 [data-large-text] .room-picker select { max-width: min(23vw, 315px); }
 [data-large-text] .floor-footer { grid-template-columns: minmax(0, 1fr) auto; }
 [data-large-text] .tip { grid-column: 1 / -1; }
@@ -57,18 +57,11 @@
 [data-large-text] #waiting-list .desk-label > :last-child {
   max-width: min(35vw, 260px);
 }
-/* A second line reveals more of each name on a sign; the bubble and search show it in full. */
-[data-large-text] :is(#placards, #waiting-list) .desk-label > :last-child {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
+[data-large-text] #placards .worksite .desk-label { --nameplate-min: 104px; }
 
 [data-reduce-transparency] { --dialog-backdrop: #26382f; }
 [data-reduce-transparency] :is(dialog, .robot-card, #placards .desk-label),
-[data-reduce-transparency] #placards .resident[data-waiting]::before {
+[data-reduce-transparency] #placards .worksite::after {
   box-shadow: none;
 }
 [data-reduce-transparency] .desk[aria-expanded=true] { box-shadow: 0 0 0 2px #36664c, 0 0 0 4px #fff3d5; }

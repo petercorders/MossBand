@@ -1,4 +1,15 @@
 # check	file	old	new	name
+signs	src/signs.ts	b.priority - a.priority	a.priority - b.priority	이름표 우선순위 반대
+signs	src/signs.ts	sign.lift ? [raise, 0] : [0, raise]	[0, raise]	올라간 이름표가 빈 곳으로 되돌아감
+signs	src/signs.ts	occupied.some((other) => touches(placed, other, gap))	false	이미 채운 이름표나 말풍선 위에 배치
+signs	src/signs.ts	placed.left < edge	false	숲 가장자리를 고려하지 않음
+signs	src/signs.ts	sign.shown ? gutter : 2 * gutter	gutter	움직이는 이름표가 여유 없이 재등장
+signs	src/signs.ts	prefix < 6	prefix >= 6	공통 앞부분으로 이름이 다시 잘림
+signs	src/signs.ts	if (group.length < 2) continue;	if (group.length >= 2) continue;	다른 이름을 같은 축약으로 표시
+narrow	src/main.ts	hiddenSigns.toggleAttribute("hidden", count === 0)	hiddenSigns.toggleAttribute("hidden", true)	가린 이름표 수를 숨김
+narrow	src/office.ts	this.preview.hidden = !area;	this.preview.hidden = true;	포커스와 호버에서 전체 이름을 숨김
+narrow	src/office.ts	this.previewPointer ? pointed ?? focused : focused ?? pointed	focused ?? pointed	다른 이름표에 마우스를 올려도 포커스 이름만 표시
+narrow	src/style.css	#attention-list {\n  min-width: 0;	#attention-list {\n  position: absolute; inset: 110px auto auto 22px; z-index: 4;\n  min-width: 0;	확인 목록으로 숲을 가림
 activity	src/activity.ts	(state === "running" && answered && !waiting)	state === "running"	실행 중이면 늘 휴식
 activity	src/activity.ts	(state === "running" && answered && !waiting)	(answered && !waiting)	상태 미확인도 휴식
 activity	src/activity.ts	entry.answered = activity === "done"	entry.answered = activity === "done" || activity === "interrupted"	중단을 완료로

@@ -24,6 +24,7 @@ import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
 import { WorktreeSearch } from "./search";
 import { parseReservations, reserveSeats } from "./seats";
+import type { SignBox } from "./signs";
 import { WorktreeTerminal } from "./terminal";
 import { language, t } from "./text";
 import "./style.css";
@@ -60,6 +61,8 @@ const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
 const robotLower = element<HTMLButtonElement>("robot-lower");
+const searchButton = element<HTMLButtonElement>("search-worktrees");
+const hiddenSigns = element("hidden-sign-count");
 const still = element<HTMLButtonElement>("still");
 const createDialog = element<HTMLDialogElement>("create-dialog");
 const createForm = element<HTMLFormElement>("create-form");
@@ -180,7 +183,7 @@ const checkFocus = keepFocus((lost) => {
   else (picker.disabled ? register : picker).focus({ preventScroll: true });
 });
 
-function restoreDeskFocus(desk?: Desk) {
+function restoreDeskFocus(desk?: Desk, anchor?: HTMLButtonElement) {
   if (desk && selectedId === desk.id) {
     if (bubble.hidden) {
       goToRoom(sections.findIndex(({ room }) => room.id === desk.id));
@@ -191,8 +194,8 @@ function restoreDeskFocus(desk?: Desk) {
       return;
     }
   }
-  const button = desk && findButton(desk.id);
-  (button && !button.hidden ? button : picker.disabled ? register : picker).focus({ preventScroll: true });
+  const button = anchor?.isConnected && !anchor.hidden ? anchor : desk && findButton(desk.id);
+  (button && !button.hidden && !button.hasAttribute("data-sign-hidden") ? button : picker.disabled ? register : picker).focus({ preventScroll: true });
 }
 
 async function getEditor() {
@@ -257,13 +260,15 @@ const activity = new ActivityWatch(
   () => document.hidden,
 );
 
-const attention = new AttentionList(element("attention"), element<HTMLButtonElement>("attention-toggle"),
-  element("attention-list"), findResident,
+const attentionRoot = element("attention");
+const attentionRows = element("attention-list");
+const attention = new AttentionList(attentionRoot, element<HTMLButtonElement>("attention-toggle"),
+  attentionRows, findResident,
   () => (picker.disabled ? register : picker).focus({ preventScroll: true }),
-  // The list and the bubble would share the top of the forest.
+  // Opening the list gives the selected resident's space back to the forest.
   () => clearSelection());
 
-const search = new WorktreeSearch(element<HTMLButtonElement>("search-worktrees"),
+const search = new WorktreeSearch(searchButton,
   () => (picker.disabled ? register : picker).focus({ preventScroll: true }),
   async () => {
     fresh = true;
@@ -292,6 +297,7 @@ function findResident(id: string, fromAttention = true) {
 
 function selectDesk(id: string, anchor?: HTMLButtonElement) {
   if (!findSection(id)) return;
+  if (selectedId !== id) robotDetails.scrollTop = 0;
   if (selectedId) findButton(selectedId)?.setAttribute("aria-expanded", "false");
   selectedResident?.setAttribute("aria-expanded", "false");
   selectedResident = anchor;
@@ -305,19 +311,21 @@ function selectDesk(id: string, anchor?: HTMLButtonElement) {
 
 function clearSelection(restoreFocus = false) {
   const section = findSection(selectedId);
+  const anchor = selectedResident;
   if (selectedId) findButton(selectedId)?.setAttribute("aria-expanded", "false");
   selectedResident?.setAttribute("aria-expanded", "false");
   selectedResident = undefined;
   selectedId = undefined;
   scene?.stopFollowing();
   bubble.hidden = true;
-  if (restoreFocus && !(selectedFromList && attention.focus())) restoreDeskFocus(section?.desk);
+  if (restoreFocus && !(selectedFromList && attention.focus())) restoreDeskFocus(section?.desk, anchor);
+  showHiddenSigns(gridFallback ? 0 : scene?.arrangeSigns(undefined, undefined) ?? 0);
 }
 
 function renderSelection() {
   checkFocus();
-  placeBubble();
-  placeCallers();
+  const obstacle = placeBubble();
+  showHiddenSigns(gridFallback ? 0 : scene?.arrangeSigns(selectedId, selectedResident?.hidden ? undefined : selectedResident, obstacle) ?? 0);
   if (!searchFocus) return;
   if (searchFocus.id !== selectedId || searchFocus.from !== document.activeElement || document.querySelector("dialog[open]")) {
     searchFocus = undefined;
@@ -327,19 +335,16 @@ function renderSelection() {
   }
 }
 
-// The button of the waiting residents moves to the other corner while the bubble needs its own.
-// It stays put while its list is open.
-function placeCallers() {
-  if (!element("attention-list").hidden) return;
-  const callers = element("attention");
-  callers.removeAttribute("data-end");
-  const a = element("attention-toggle").getBoundingClientRect();
-  const b = bubble.getBoundingClientRect();
-  callers.toggleAttribute("data-end",
-    a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+function showHiddenSigns(count: number) {
+  const label = count ? t.hiddenSigns(count) : t.searchWorktrees;
+  const title = count ? label : t.searchShortcut;
+  if (searchButton.ariaLabel !== label) searchButton.ariaLabel = label;
+  if (searchButton.title !== title) searchButton.title = title;
+  hiddenSigns.toggleAttribute("hidden", count === 0);
+  if (count) setText(hiddenSigns, t.hiddenSignCount(count));
 }
 
-function placeBubble() {
+function placeBubble(): SignBox | undefined {
   const section = findSection(selectedId);
   const desk = section && findButton(section.room.id);
   const resident = selectedResident?.isConnected && !selectedResident.hidden ? selectedResident : undefined;
@@ -357,9 +362,9 @@ function placeBubble() {
   const anchor = button.getBoundingClientRect();
   const x = anchor.left + anchor.width / 2 - bounds.left;
   const y = anchor.top - bounds.top;
+  const bottom = anchor.bottom - bounds.top;
   const edge = 8;
-  const large = document.documentElement.hasAttribute("data-large-text");
-  if (y + (large ? anchor.height : 0) < edge || y > bounds.height - edge || x < edge || x > bounds.width - edge) {
+  if (bottom < edge || y > bounds.height - edge || x < edge || x > bounds.width - edge) {
     button.setAttribute("aria-expanded", "false");
     if (bubble.contains(document.activeElement)) picker.focus({ preventScroll: true });
     bubble.hidden = true;
@@ -392,16 +397,26 @@ function placeBubble() {
   bubble.hidden = false;
   button.setAttribute("aria-expanded", "true");
 
-  // Clamp the card independently of its tail so the tip stays on the resident.
-  const bottomEdge = bounds.height - (large ? element("waiting").offsetHeight : 0);
-  if (large) bubble.style.setProperty("--bubble-space", `${Math.max(0, bottomEdge - 2 * edge)}px`);
-  const scrolls = large && robotDetails.scrollHeight > robotDetails.clientHeight;
+  // The tail follows the anchor. The card stays in the forest above the row of idle worktrees.
+  const bottomEdge = bounds.height - element("waiting").offsetHeight;
+  const leftSpace = anchor.left - bounds.left - edge - 10;
+  const rightSpace = bounds.right - anchor.right - edge - 10;
+  const limit = bottomEdge < 230 && y < bottomEdge ? Math.max(leftSpace, rightSpace) : bounds.width - 2 * edge;
+  const setSize = (name: string, value: number) => {
+    const px = `${Math.floor(value)}px`;
+    if (bubble.style.getPropertyValue(name) !== px) bubble.style.setProperty(name, px);
+  };
+  const cardSpace = Math.max(0, bottomEdge - 2 * edge);
+  setSize("--bubble-space", cardSpace);
+  bubble.toggleAttribute("data-short", cardSpace < 120);
+  setSize("--bubble-limit", limit);
+  const scrolls = robotDetails.clientHeight > 0 && robotDetails.scrollHeight > robotDetails.clientHeight;
   if (scrolls) robotDetails.tabIndex = 0;
   else robotDetails.removeAttribute("tabindex");
   const width = bubble.offsetWidth;
-  const height = bubble.offsetHeight + 10;
+  const cardHeight = bubble.offsetHeight;
+  const height = cardHeight + 10;
   const below = y - height < edge;
-  const bottom = anchor.bottom - bounds.top;
   if (below && (!resident || bottom + height > bottomEdge - edge)) {
     const toLeft = anchor.left - bounds.left - width - 10;
     const toRight = anchor.right - bounds.left + 10;
@@ -410,21 +425,23 @@ function placeBubble() {
     if (fitsLeft || fitsRight) {
       const leftward = fitsLeft && (!fitsRight || x < bounds.width / 2);
       const centerY = (y + bottom) / 2;
-      const top = Math.max(edge, Math.min(centerY - bubble.offsetHeight / 2, bottomEdge - bubble.offsetHeight - edge));
-      bubble.style.left = `${leftward ? toLeft : toRight}px`;
+      const left = leftward ? toLeft : toRight;
+      const top = Math.max(edge, Math.min(centerY - cardHeight / 2, bottomEdge - cardHeight - edge));
+      bubble.style.left = `${left}px`;
       bubble.style.top = `${top}px`;
       bubble.style.setProperty("--tail-y", `${centerY - top}px`);
       bubble.dataset.side = leftward ? "left" : "right";
-      return;
+      return { left, top, right: left + width, bottom: top + cardHeight };
     }
   }
   const tip = below ? bottom : y;
   const left = Math.max(edge, Math.min(x - width / 2, bounds.width - width - edge));
-  const top = Math.max(edge, Math.min(below ? tip + 10 : tip - height, bottomEdge - bubble.offsetHeight - edge));
+  const top = Math.max(edge, Math.min(below ? tip + 10 : tip - height, bottomEdge - cardHeight - edge));
   bubble.style.left = `${left}px`;
   bubble.style.top = `${top}px`;
   bubble.style.setProperty("--tail-x", `${x - left}px`);
   bubble.dataset.side = below ? "below" : "above";
+  return { left, top, right: left + width, bottom: top + cardHeight };
 }
 
 // ⌘1 leaves a session for the resident it belongs to, or the seat after it when they are gone.
@@ -500,7 +517,6 @@ deskList.addEventListener("scroll", renderSelection);
 waitingList.addEventListener("scroll", renderSelection);
 new ResizeObserver(renderSelection).observe(stage);
 new ResizeObserver(renderSelection).observe(bubble);
-for (const id of ["attention-toggle", "attention-list"]) new ResizeObserver(placeCallers).observe(element(id));
 
 function setFallback(enabled: boolean) {
   const focused = bubble.contains(document.activeElement) || !!(document.activeElement as HTMLElement | null)?.dataset.desk;
@@ -524,7 +540,7 @@ try {
         renderNavigation();
       }
       renderSelection();
-    });
+    }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0);
 } catch (error) {
   console.warn("WebGL unavailable", error);
   setFallback(true);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import path from "node:path";
+import { windowSizes } from "./geometry.mjs";
 import { open, shots } from "./harness.mjs";
 
 const contents = JSON.stringify({
@@ -115,7 +116,7 @@ export async function diagnosticsLanguageAndSizes() {
       }
       await page.screenshot({ path: path.join(shots, ["information", locale, width, height, view].join("-") + ".png") });
     };
-    for (const [width, height] of [[720, 560], [840, 600], [1024, 720], [1280, 840]]) {
+    for (const [width, height] of windowSizes) {
       await page.setViewportSize({ width, height });
       assert(await page.locator("#information").evaluate(controlFits, 24), [locale, width, height, "information"].join(" "));
       await page.click("#information");
