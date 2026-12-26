@@ -110,8 +110,12 @@ async fn editor_save(
     version: String,
     text: String,
 ) -> Result<String, Fault> {
+    let data = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
     editor_operation(app, worktree_id, move |office, root| {
-        office.editor.save(root, &path, &version, &text)
+        office.editor.save(&data, root, &path, &version, &text)
     })
     .await
 }
@@ -161,6 +165,17 @@ async fn office_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace
     blocking(move || {
         let mut snapshot = workspace(&app)?.snapshot(fresh)?;
         let office = app.state::<Office>();
+        match app
+            .path()
+            .app_data_dir()
+            .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))
+            .and_then(|data| office.editor.recoveries(&data))
+        {
+            Ok(recoveries) => snapshot.recoveries = recoveries,
+            Err(error) => {
+                snapshot.recovery_fault = Some(Fault::because(Code::RecoveryUnavailable, error))
+            }
+        }
         let mut terminals = office.terminal()?;
         for room in &mut snapshot.rooms {
             terminals.check_room(room);
@@ -233,12 +248,21 @@ async fn project_unregister(app: tauri::AppHandle, project_id: String) -> Result
 }
 
 #[tauri::command]
+async fn worktree_start(
+    app: tauri::AppHandle,
+    worktree_id: String,
+) -> Result<workspace::Start, Fault> {
+    blocking(move || workspace(&app)?.start(&worktree_id)).await
+}
+
+#[tauri::command]
 async fn worktree_create(
     app: tauri::AppHandle,
     worktree_id: String,
     name: String,
+    expected: workspace::Start,
 ) -> Result<workspace::Room, Fault> {
-    blocking(move || workspace(&app)?.create(&worktree_id, &name)).await
+    blocking(move || workspace(&app)?.create_confirmed(&worktree_id, &name, &expected)).await
 }
 
 #[tauri::command]
@@ -547,6 +571,7 @@ fn main() {
             project_unregister,
             readiness,
             worktree_create,
+            worktree_start,
             editor_list,
             editor_read,
             editor_version,

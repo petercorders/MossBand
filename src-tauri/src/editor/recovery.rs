@@ -1,0 +1,757 @@
+//! Keep a private history of the file displaced by an editor save.
+
+use super::{identity, snapshot, Snapshot, DIRECTORY};
+use crate::fault::{Code, Fault};
+use rustix::fs::{self, AtFlags, Dir, FileType, FlockOperation, Mode, OFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::{c_int, c_void, CStr, OsStr},
+    fs::File,
+    io::{self, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime},
+};
+
+const FOLDER: &str = "editor-recovery";
+const PREVIOUS: &str = "previous";
+const RECORD: &str = "record.json";
+const COUNT_LIMIT: usize = 16;
+const BYTE_LIMIT: u64 = 16 * 1024 * 1024;
+const AGE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const STAGE_GRACE: Duration = Duration::from_secs(120);
+const RECORD_LIMIT: u64 = 64 * 1024;
+pub(super) const WATCH_LIMIT: usize = COUNT_LIMIT;
+const WATCH_AGE: Duration = Duration::from_secs(30);
+
+#[derive(Serialize)]
+pub struct Recovery {
+    original: PathBuf,
+    path: Option<PathBuf>,
+    changed: bool,
+    interrupted: bool,
+    unreadable: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Record {
+    original: PathBuf,
+    fingerprint: String,
+    replacement: (u64, u64),
+    prepared: String,
+}
+
+pub(super) struct Store {
+    path: PathBuf,
+    dir: File,
+}
+
+impl Store {
+    fn open_at(path: PathBuf, base: &File, name: &OsStr) -> Result<Self, Fault> {
+        let dir = check_private(File::from(fs::openat(
+            base,
+            name,
+            DIRECTORY,
+            Mode::empty(),
+        )?))?;
+        Ok(Self { path, dir })
+    }
+
+    pub fn location(data: &Path, fallback: bool) -> PathBuf {
+        if fallback {
+            let key = Sha256::digest(data.as_os_str().as_bytes());
+            let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            std::env::temp_dir().join(format!("mossband-editor-recovery-{key}"))
+        } else {
+            data.join(FOLDER)
+        }
+    }
+
+    pub fn for_save(path: &Path, root: &File) -> Result<Self, Fault> {
+        let name = path.file_name().ok_or(Code::RecoveryUnavailable)?;
+        let base_path = path
+            .parent()
+            .ok_or(Code::RecoveryUnavailable)?
+            .canonicalize()?;
+        let base = File::from(fs::open(&base_path, DIRECTORY, Mode::empty())?);
+        if inside(&base, identity(&root.metadata()?))? {
+            return Err(Code::RecoveryUnavailable.into());
+        }
+        match fs::mkdirat(&base, name, Mode::RWXU) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+            Err(error) => return Err(error.into()),
+        }
+        let store = Self::open_at(base_path.join(name), &base, name)?;
+        if inside(&store.dir, identity(&root.metadata()?))? {
+            return Err(Code::RecoveryUnavailable.into());
+        }
+        store.sweep(SystemTime::now(), false)?;
+        Ok(store)
+    }
+
+    pub fn read(data: &Path) -> Result<Vec<Recovery>, Fault> {
+        let mut recovery = Vec::new();
+        let mut trouble = None;
+        let mut readable = false;
+        for fallback in [false, true] {
+            let path = Self::location(data, fallback);
+            let result = (|| {
+                let name = path.file_name().ok_or(Code::RecoveryUnavailable)?;
+                let base_path = path
+                    .parent()
+                    .ok_or(Code::RecoveryUnavailable)?
+                    .canonicalize()?;
+                let base = File::from(fs::open(&base_path, DIRECTORY, Mode::empty())?);
+                Self::open_at(base_path.join(name), &base, name)?.sweep(SystemTime::now(), true)
+            })();
+            match result {
+                Ok(entries) => {
+                    readable = true;
+                    recovery.extend(entries);
+                }
+                Err(error) if error.code == Code::FileMissing => (),
+                Err(error) => trouble = Some(error),
+            }
+        }
+        match trouble {
+            Some(error) if !readable => Err(error),
+            _ => Ok(recovery),
+        }
+    }
+
+    pub fn stage(&self) -> Result<Stage, Fault> {
+        Stage::create(&self.dir, "save-", Some(self.path.clone()))
+    }
+
+    pub fn sweep(&self, now: SystemTime, report: bool) -> Result<Vec<Recovery>, Fault> {
+        let mut entries = Vec::new();
+        for entry in Dir::read_from(&self.dir)?.filter_map(Result::ok) {
+            let name = entry.file_name();
+            if !name.to_bytes().starts_with(b"save-") {
+                continue;
+            }
+            let Ok(dir) = fs::openat(&self.dir, name, DIRECTORY, Mode::empty()) else {
+                continue;
+            };
+            let Ok(dir) = check_private(File::from(dir)) else {
+                continue;
+            };
+            if fs::flock(&dir, FlockOperation::NonBlockingLockExclusive).is_err() {
+                continue;
+            }
+            let Ok(created) = dir.metadata().and_then(|metadata| metadata.created()) else {
+                continue;
+            };
+            entries.push((created, name.to_owned(), dir));
+        }
+        entries.sort_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
+        let mut used = 0;
+        let mut count = 0;
+        let mut recovery = Vec::new();
+        for (created, name, dir) in entries {
+            // A concurrent process may have made the directory but not
+            // opened and locked it yet. Give unrecorded stages time to finish.
+            if now.duration_since(created).unwrap_or_default() < STAGE_GRACE
+                && matches!(read_record(&dir), Ok(None))
+            {
+                continue;
+            }
+            if count == COUNT_LIMIT
+                || now
+                    .duration_since(created)
+                    .is_ok_and(|age| age >= AGE_LIMIT)
+            {
+                let _ = remove(&self.dir, &name, &dir);
+                continue;
+            }
+            let stat = match fs::statat(&dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(rustix::io::Errno::NOENT) => {
+                    let record = read_record(&dir);
+                    if let Ok(Some(record)) = record {
+                        count += 1;
+                        if report {
+                            recovery.push(Recovery {
+                                original: record.original,
+                                path: None,
+                                changed: true,
+                                interrupted: false,
+                                unreadable: false,
+                            });
+                        }
+                    } else if matches!(record, Ok(None)) {
+                        let _ = remove(&self.dir, &name, &dir);
+                    }
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            // A path may have been replaced by a directory during an exchange. Leave it alone.
+            if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+                continue;
+            }
+            let bytes = payload_bytes(&stat);
+            if bytes > BYTE_LIMIT {
+                let record = read_record(&dir);
+                if let Ok(Some(record)) = record {
+                    if fs::unlinkat(&dir, PREVIOUS, AtFlags::empty()).is_err() {
+                        continue;
+                    }
+                    count += 1;
+                    if report {
+                        recovery.push(Recovery {
+                            original: record.original,
+                            path: None,
+                            changed: true,
+                            interrupted: false,
+                            unreadable: false,
+                        });
+                    }
+                } else if matches!(record, Ok(None)) {
+                    let _ = remove(&self.dir, &name, &dir);
+                }
+                continue;
+            }
+            if bytes > BYTE_LIMIT - used {
+                let _ = remove(&self.dir, &name, &dir);
+                continue;
+            }
+            used += bytes;
+            count += 1;
+            if report {
+                if let Ok(Some(record)) = read_record(&dir) {
+                    // The prepared file may be the only surviving draft if the app stopped
+                    // before the swap. Show it in history without calling it a late write.
+                    let prepared = record.replacement == (stat.st_dev as u64, stat.st_ino);
+                    let baseline = if prepared {
+                        record.prepared
+                    } else {
+                        record.fingerprint
+                    };
+                    let checked = snapshot(&dir, PREVIOUS, OFlags::RDONLY)
+                        .and_then(|file| fingerprint(&file));
+                    let unreadable = checked.is_err();
+                    let changed = checked.is_ok_and(|value| value != baseline);
+                    let Ok(name) = name.to_str() else { continue };
+                    recovery.push(Recovery {
+                        original: record.original,
+                        path: Some(self.path.join(name).join(PREVIOUS)),
+                        changed,
+                        interrupted: prepared && !changed && !unreadable,
+                        unreadable,
+                    });
+                }
+            }
+        }
+        Ok(recovery)
+    }
+}
+
+fn remove(parent: &File, name: &CStr, dir: &File) -> Result<(), Fault> {
+    // Only remove entries this app creates, even in a malformed history folder.
+    for entry in [PREVIOUS, RECORD, "pending", "record-pending"] {
+        match fs::unlinkat(dir, entry, AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    fs::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+    Ok(())
+}
+
+fn payload_bytes(stat: &fs::Stat) -> u64 {
+    (stat.st_size as u64).max((stat.st_blocks as u64).saturating_mul(512))
+}
+
+fn inside(dir: &File, root: (u64, u64)) -> Result<bool, Fault> {
+    let mut dir = dir.try_clone()?;
+    for _ in 0..1024 {
+        let here = identity(&dir.metadata()?);
+        if here == root {
+            return Ok(true);
+        }
+        dir = File::from(fs::openat(&dir, "..", DIRECTORY, Mode::empty())?);
+        if here == identity(&dir.metadata()?) {
+            return Ok(false);
+        }
+    }
+    Err(Code::RecoveryUnavailable.into())
+}
+
+fn read_record(dir: &File) -> Result<Option<Record>, Fault> {
+    let file = match fs::openat(
+        dir,
+        RECORD,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(file) => File::from(file),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > RECORD_LIMIT {
+        return Err(Code::RecoveryUnavailable.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(RECORD_LIMIT + 1).read_to_end(&mut bytes)?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))
+}
+
+pub(super) struct Stage {
+    parent: File,
+    history: Option<PathBuf>,
+    name: std::ffi::CString,
+    pub dir: File,
+    keep: bool,
+}
+
+impl Stage {
+    pub fn local(parent: &File) -> Result<Self, Fault> {
+        Self::create(parent, ".agent-office-recovery-", None)
+    }
+
+    fn create(parent: &File, prefix: &str, history: Option<PathBuf>) -> Result<Self, Fault> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let parent = parent.try_clone()?;
+        for _ in 0..64 {
+            let name = std::ffi::CString::new(format!(
+                "{prefix}{}-{:020}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ))
+            .expect("generated name");
+            match fs::mkdirat(&parent, &*name, Mode::RWXU) {
+                Ok(()) => (),
+                Err(rustix::io::Errno::EXIST) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            let dir = fs::openat(&parent, &*name, DIRECTORY, Mode::empty())
+                .map(File::from)
+                .map_err(Fault::from)
+                .and_then(check_private)
+                .and_then(|dir| {
+                    if history.is_some() {
+                        fs::flock(&dir, FlockOperation::LockExclusive)?;
+                    }
+                    Ok(dir)
+                });
+            return match dir {
+                Ok(dir) => Ok(Self {
+                    parent,
+                    history,
+                    name,
+                    dir,
+                    keep: false,
+                }),
+                Err(error) => {
+                    let _ = fs::unlinkat(&parent, &*name, AtFlags::REMOVEDIR);
+                    Err(error)
+                }
+            };
+        }
+        Err(Code::RecoveryUnavailable.into())
+    }
+
+    pub fn record(
+        &self,
+        original: &Path,
+        fingerprint: String,
+        replacement: (u64, u64),
+        prepared: String,
+    ) -> Result<(), Fault> {
+        let record = Record {
+            original: original.into(),
+            fingerprint,
+            replacement,
+            prepared,
+        };
+        let bytes = serde_json::to_vec(&record)
+            .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
+        let mut file = File::from(fs::openat(
+            &self.dir,
+            "record-pending",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::renameat(&self.dir, "record-pending", &self.dir, RECORD)?;
+        self.dir.sync_all()?;
+        self.parent.sync_all()?;
+        Ok(())
+    }
+
+    pub fn keep(&mut self) {
+        self.keep = true;
+    }
+
+    pub fn discard(&mut self) -> Result<(), Fault> {
+        remove(&self.parent, &self.name, &self.dir)
+    }
+
+    pub fn swap(&mut self, parent: &File, name: &CStr) -> Result<(), Fault> {
+        if unsafe {
+            libc::renameatx_np(
+                self.dir.as_raw_fd(),
+                c"previous".as_ptr(),
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::RENAME_SWAP,
+            )
+        } != 0
+        {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ENOTSUP) {
+                return Err(Code::FileExchangeUnsupported.into());
+            }
+            return Err(error.into());
+        }
+        self.keep = true;
+        Ok(())
+    }
+
+    pub fn recovery(&self) -> Fault {
+        match fs::statat(&self.dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if self.history.is_some() && payload_bytes(&stat) > BYTE_LIMIT => {
+                return Code::RecoveryTooLarge.into();
+            }
+            Ok(_) => (),
+            Err(_) => return Code::SaveUnknown.into(),
+        }
+        let mut path = [0; libc::PATH_MAX as usize];
+        if unsafe { libc::fcntl(self.dir.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } == 0 {
+            let path = unsafe { CStr::from_ptr(path.as_ptr()) }.to_bytes();
+            let path = Path::new(OsStr::from_bytes(path)).join(PREVIOUS);
+            Fault::with(Code::SaveOverlapped, path.display())
+        } else {
+            Fault::from(Code::SaveUnknown)
+        }
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = self.discard();
+        }
+        if let Some(path) = self.history.take() {
+            let _ = fs::flock(&self.dir, FlockOperation::Unlock);
+            if let Ok(dir) = self.parent.try_clone() {
+                let _ = Store { path, dir }.sweep(SystemTime::now(), false);
+            }
+        }
+    }
+}
+
+pub(super) fn copy_version(dir: &File, source: &Snapshot, baseline: &str) -> Result<String, Fault> {
+    let result = (|| {
+        super::write_version(dir, "pending", source, &source.document.text)?;
+        let copy = snapshot(dir, "pending", OFlags::RDONLY)?;
+        let permissions =
+            |metadata: &std::fs::Metadata| (metadata.mode(), metadata.uid(), metadata.gid());
+        if copy.document.text != source.document.text
+            || permissions(&copy.metadata) != permissions(&source.metadata)
+            || attributes(&copy.file)? != attributes(&source.file)?
+        {
+            return Err(Code::RecoveryUnavailable.into());
+        }
+        let after = super::snapshot_open(source.file.try_clone()?, source.metadata.nlink())?;
+        if fingerprint(&after)? != baseline {
+            return Err(Code::FileChanged.into());
+        }
+        fs::renameat(dir, "pending", dir, PREVIOUS)?;
+        dir.sync_all()?;
+        fingerprint(&snapshot(dir, PREVIOUS, OFlags::RDONLY)?)
+    })();
+    if result.is_err() {
+        let _ = fs::unlinkat(dir, "pending", AtFlags::empty());
+    }
+    result
+}
+
+#[derive(Debug)]
+pub(super) struct Watch {
+    source: File,
+    backup: File,
+    deadline: Instant,
+    last_copy: String,
+    observed: Option<(i64, i64)>,
+}
+
+impl Watch {
+    pub fn new(source: File, backup: File, last_copy: String) -> Self {
+        Self {
+            source,
+            backup,
+            deadline: Instant::now() + WATCH_AGE,
+            last_copy,
+            observed: None,
+        }
+    }
+
+    pub fn start(&mut self) {
+        self.deadline = Instant::now() + WATCH_AGE;
+    }
+
+    pub fn refresh(&mut self) -> bool {
+        if fs::flock(&self.backup, FlockOperation::NonBlockingLockExclusive).is_err() {
+            return Instant::now() < self.deadline;
+        }
+        let retain = self.refresh_locked();
+        let _ = fs::flock(&self.backup, FlockOperation::Unlock);
+        retain
+    }
+
+    fn refresh_locked(&mut self) -> bool {
+        if !fs::statat(&self.backup, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
+        {
+            return false;
+        }
+        let _ = self.capture();
+        Instant::now() < self.deadline
+    }
+
+    fn capture(&mut self) -> Result<(), Fault> {
+        let meta = self.source.metadata()?;
+        let stamp = (meta.ctime(), meta.ctime_nsec());
+        if self.observed == Some(stamp) {
+            return Ok(());
+        }
+        let source = super::snapshot_open(self.source.try_clone()?, meta.nlink())?;
+        let current = fingerprint(&source)?;
+        if current != self.last_copy {
+            copy_version(&self.backup, &source, &current)?;
+            self.last_copy = current;
+        }
+        self.observed = Some((source.metadata.ctime(), source.metadata.ctime_nsec()));
+        Ok(())
+    }
+}
+
+fn check_private(dir: File) -> Result<File, Fault> {
+    let meta = dir.metadata()?;
+    if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } || acl(&dir)?.is_some()
+    {
+        return Err(Code::RecoveryUnavailable.into());
+    }
+    Ok(dir)
+}
+
+// Darwin's ACL is separate from the POSIX mode and from the listed xattrs.
+extern "C" {
+    fn acl_get_fd(fd: c_int) -> *mut c_void;
+    fn acl_size(acl: *mut c_void) -> isize;
+    fn acl_copy_ext(buffer: *mut c_void, acl: *mut c_void, size: isize) -> isize;
+    fn acl_free(acl: *mut c_void) -> c_int;
+}
+
+fn acl(file: &File) -> io::Result<Option<Vec<u8>>> {
+    let acl = unsafe { acl_get_fd(file.as_raw_fd()) };
+    if acl.is_null() {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTSUP) => Ok(None),
+            _ => Err(error),
+        };
+    }
+    let result = (|| {
+        let size = checked(unsafe { acl_size(acl) })?;
+        let mut bytes = vec![0; size];
+        checked(unsafe { acl_copy_ext(bytes.as_mut_ptr().cast(), acl, size as isize) })?;
+        Ok(Some(bytes))
+    })();
+    unsafe { acl_free(acl) };
+    result
+}
+
+fn checked(size: isize) -> io::Result<usize> {
+    usize::try_from(size).map_err(|_| io::Error::last_os_error())
+}
+
+fn attributes(file: &File) -> Result<Vec<u8>, Fault> {
+    let fd = file.as_raw_fd();
+    let list = |buffer: &mut [u8]| {
+        checked(unsafe { libc::flistxattr(fd, buffer.as_mut_ptr().cast(), buffer.len(), 0) })
+    };
+    let mut names = vec![0; list(&mut [])?];
+    let count = list(&mut names)?;
+    names.truncate(count);
+    let mut names: Vec<_> = names.split_inclusive(|byte| *byte == 0).collect();
+    names.sort_unstable();
+    let mut hash = Sha256::new();
+    for name in names {
+        let name = CStr::from_bytes_with_nul(name).map_err(|_| Code::FileChanged)?;
+        let get = |buffer: &mut [u8]| {
+            checked(unsafe {
+                libc::fgetxattr(
+                    fd,
+                    name.as_ptr(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    0,
+                    0,
+                )
+            })
+        };
+        let size = get(&mut [])?;
+        if size as u64 > BYTE_LIMIT {
+            return Err(Code::RecoveryUnavailable.into());
+        }
+        let mut value = vec![0; size];
+        if get(&mut value)? != size {
+            return Err(Code::FileChanged.into());
+        }
+        hash.update(name.to_bytes_with_nul());
+        hash.update((size as u64).to_le_bytes());
+        hash.update(value);
+    }
+    let stat = fs::fstat(file)?;
+    hash.update(stat.st_flags.to_le_bytes());
+    if let Some(bytes) = acl(file)? {
+        hash.update(bytes);
+    }
+    Ok(hash.finalize().to_vec())
+}
+
+pub(super) fn fingerprint(file: &Snapshot) -> Result<String, Fault> {
+    let hash = attributes(&file.file)?;
+    let current = file.file.metadata()?;
+    if identity(&current) != identity(&file.metadata)
+        || (current.ctime(), current.ctime_nsec())
+            != (file.metadata.ctime(), file.metadata.ctime_nsec())
+    {
+        return Err(Code::FileChanged.into());
+    }
+    Ok(format!("{}:{:02x?}", file.content_version, hash))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{Editor, Root};
+
+    #[test]
+    fn enforces_recovery_limits_and_reports_a_late_write_that_outgrows_them() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let path = root.join("file.txt");
+        std::fs::write(&path, "first").unwrap();
+        let editor = Editor::default();
+        let save = |text: &str| {
+            let root = Root::fixture(&root);
+            let version = crate::editor::read(root, "file.txt").unwrap().version;
+            editor
+                .save(data.path(), root, "file.txt", &version, text)
+                .unwrap();
+        };
+        for n in 0..COUNT_LIMIT + 2 {
+            save(&format!("draft {n}"));
+        }
+        let history = Store::read(data.path()).unwrap();
+        assert_eq!(history.len(), COUNT_LIMIT);
+        let previous = history.first().unwrap().path.as_ref().unwrap();
+        let outside = std::fs::OpenOptions::new()
+            .write(true)
+            .open(previous)
+            .unwrap();
+        outside.set_len(BYTE_LIMIT + 1).unwrap();
+        let history = Store::read(data.path()).unwrap();
+        assert!(history[0].changed && history[0].path.is_none());
+        assert!(!previous.exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft 17");
+        assert!(Store::read(data.path()).unwrap()[0].path.is_none());
+
+        let base = File::open(data.path()).unwrap();
+        let store = Store::open_at(data.path().join(FOLDER), &base, OsStr::new(FOLDER)).unwrap();
+        assert!(store
+            .sweep(SystemTime::now() + AGE_LIMIT, true)
+            .unwrap()
+            .is_empty());
+        assert_eq!(Dir::read_from(&store.dir).unwrap().count(), 2); // "." and ".."
+    }
+
+    #[test]
+    fn keeps_the_verified_copy_if_the_source_changes_before_the_next_copy_finishes() {
+        let source = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let path = source.path().join("old.txt");
+        std::fs::write(&path, "initial text").unwrap();
+        std::fs::write(backup.path().join(PREVIOUS), "verified copy").unwrap();
+        let source = snapshot(
+            &File::open(source.path()).unwrap(),
+            "old.txt",
+            OFlags::RDONLY,
+        )
+        .unwrap();
+        let baseline = fingerprint(&source).unwrap();
+        std::fs::write(path, "changed outside Mossband").unwrap();
+        let backup_dir = File::open(backup.path()).unwrap();
+        let error = copy_version(&backup_dir, &source, &baseline).unwrap_err();
+        assert_eq!(error.code, Code::FileChanged);
+        assert_eq!(
+            std::fs::read_to_string(backup.path().join(PREVIOUS)).unwrap(),
+            "verified copy",
+        );
+        assert!(!backup.path().join("pending").exists());
+    }
+
+    #[test]
+    fn skips_active_stages_and_isolates_a_corrupt_record() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let checkout = File::open(root.path()).unwrap();
+        let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
+        let mut stage = store.stage().unwrap();
+        let folder = store.path.join(stage.name.to_str().unwrap());
+        std::fs::write(folder.join("pending"), "copy in progress").unwrap();
+        assert!(store
+            .sweep(SystemTime::now() + AGE_LIMIT, true)
+            .unwrap()
+            .is_empty());
+        assert!(folder.join("pending").is_file());
+        stage.keep();
+        drop(stage);
+
+        std::fs::write(folder.join(PREVIOUS), "unlisted recovery").unwrap();
+        std::fs::write(folder.join(RECORD), "damaged record").unwrap();
+        let source = root.path().join("file.txt");
+        std::fs::write(&source, "original").unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let root = Root::fixture(&path);
+        let version = crate::editor::read(root, "file.txt").unwrap().version;
+        let editor = Editor::default();
+        editor
+            .save(data.path(), root, "file.txt", &version, "draft")
+            .unwrap();
+        assert_eq!(editor.recoveries(data.path()).unwrap().len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(folder.join(PREVIOUS)).unwrap(),
+            "unlisted recovery"
+        );
+        assert_eq!(std::fs::read_to_string(source).unwrap(), "draft");
+    }
+
+    #[test]
+    fn refuses_to_stage_inside_the_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        let checkout = File::open(root.path()).unwrap();
+        assert!(
+            matches!(Store::for_save(&root.path().join(FOLDER), &checkout), Err(error) if error.code == Code::RecoveryUnavailable)
+        );
+        assert!(!root.path().join(FOLDER).exists());
+        assert_eq!(
+            Fault::from(io::Error::from_raw_os_error(libc::ENOSPC)).code,
+            Code::DiskFull
+        );
+    }
+}

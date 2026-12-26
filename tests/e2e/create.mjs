@@ -69,7 +69,7 @@ export async function createAccepted() {
   for (const id of ["#create-submit", "#create-cancel", "#create-name"]) assert.equal(await page.locator(id).isDisabled(), true, id);
   await page.evaluate(() => fake.release.create());
   await p.ok("closed", p.asked, false);
-  assert.deepEqual(await p.creates(), [{ worktreeId: "w1", name: "fern" }]);
+  assert.deepEqual(await p.creates(), [{ worktreeId: "w1", name: "fern", expected: { branch: "b1", commit: "2".repeat(40) } }]);
   assert.equal(await page.locator("#terminal-panel").isVisible(), false);
   assert.equal(await page.locator("#room-select").inputValue(), "w12");
   assert.deepEqual(await p.rooms(), [...before.slice(0, 12), "w12"]);
@@ -78,6 +78,30 @@ export async function createAccepted() {
   // Nothing has started there, so no resident stands at a site yet.
   assert.equal(await page.locator(".resident[data-desk=w12]").count(), 0);
   assert.equal(await page.locator("#waiting-list [data-desk=w12]").count(), 1);
+}
+
+export async function createConfirmsChangedStart() {
+  const p = await start();
+  const { page } = p;
+  await page.locator(".worksite[data-desk=w0]").click();
+  await page.click("#robot-open");
+  // The session panel was opened with an older branch than the one Git reports now.
+  await page.evaluate(() => { fake.bases.w0 = { branch: "outside", commit: "a".repeat(40) }; });
+  await page.click("#terminal-create");
+  await p.ok("fresh starting point", () => page.locator("#create-base").getAttribute("title"), "a".repeat(40));
+  assert.match(await page.locator("#create-base").textContent(), /outside/);
+  await page.fill("#create-name", "fern");
+  await page.evaluate(() => {
+    fake.bases.w0 = { branch: "outside", commit: "b".repeat(40) };
+    fake.createErrors.push({ code: "worktreeBaseChanged" });
+  });
+  await page.click("#create-submit");
+  await p.ok("changed commit shown for confirmation", () => page.locator("#create-base").getAttribute("title"), "b".repeat(40));
+  assert.equal(await page.inputValue("#create-name"), "fern");
+  assert.equal((await p.creates()).length, 1);
+  await page.click("#create-submit");
+  await p.ok("closed", p.asked, false);
+  assert.deepEqual((await p.creates()).map(({ expected }) => expected.commit), ["a".repeat(40), "b".repeat(40)]);
 }
 
 // Escape while the worktree is being made must not close the question: the reason of a refusal is

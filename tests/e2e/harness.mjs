@@ -44,17 +44,17 @@ export function alone(scenario) {
 // `first` opens a forest with no project yet, as on the first run. `sessions` were there before the page.
 // The window speaks Korean unless `locale` says otherwise, and `names` are what its worktrees are called.
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
-export async function open({ first, sessions, slow, names = korean, project = "ìˆ²", reduceTransparency = false, ...options } = {}) {
+export async function open({ first, sessions, slow, states, names = korean, project = "ìˆ²", reduceTransparency = false, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency]) => {
+  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states]) => {
     const fake = window.fake = {
       reduceTransparency,
-      calls: 0, fail: false, states: names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null), waited: 0,
+      calls: 0, fail: false, states: states ?? names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null), waited: 0,
       log: [], hold: null,
       // What the app would do on quit. `ending` lists the sessions, `agreed` what the user accepted.
       ending: [], unreadable: false, holdEnding: null, agreed: null, checks: 0, closed: 0, saved: [], unsaved: [],
@@ -65,7 +65,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
       // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
       offers: {}, asked: [], failsToResume: false,
-      files: {}, versions: {}, saves: [], added: [], createErrors: [], creates: [],
+      files: {}, versions: {}, saves: [], recoveries: [], added: [], bases: {}, createErrors: [], creates: [],
       // What the page told the menu bar.
       menus: [],
       readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
@@ -151,9 +151,13 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           else fake.more = fake.more.filter(({ id }) => id !== args.projectId);
           return null;
         }
-        if (cmd === "editor_list") return { entries: [{ name: "readme.txt", directory: false }], limited: false };
+        if (cmd === "editor_list") return fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
         const version = () => fake.versions[args.worktreeId] ?? "1";
-        if (cmd === "editor_read") return { text: fake.files[args.worktreeId] ?? "hello\n", version: version() };
+        if (cmd === "editor_read") {
+          const text = fake.files[args.worktreeId] ?? "hello\n";
+          const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
+          return { text, version: version(), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
+        }
         if (cmd === "editor_version") return version();
         if (cmd === "editor_save") {
           if (fake.holdSave) await fake.holdSave;
@@ -171,14 +175,19 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           // `p0` holds the usual worktrees and `more` lists projects without any.
           const listed = [...(fake.projects ? [{ id: "p0", name: project, path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
           return { projects: structuredClone(listed), projectCount: listed.length,
+            recoveries: structuredClone(fake.recoveries),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one, i) => {
               const state = fake.sessions[one.id]?.state ?? one.state;
               return { ...one, state, sessionId: state === "idle" ? null : sessionId(one.id, i) };
             }) };
         }
+        if (cmd === "worktree_start") {
+          const index = Number(args.worktreeId.slice(1));
+          return fake.bases[args.worktreeId] ?? { branch: "b" + index, commit: (index + 1).toString(16).slice(-1).repeat(40) };
+        }
         if (cmd === "worktree_create") {
-          fake.creates.push({ worktreeId: args.worktreeId, name: args.name });
+          fake.creates.push({ worktreeId: args.worktreeId, name: args.name, expected: args.expected });
           await fake.held["create"];
           if (fake.createErrors.length) throw fake.createErrors.shift();
           const id = "w" + (names.length + fake.added.length);
@@ -283,9 +292,11 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
         return null;
       },
     };
-  }, [names, project, !!first, sessions, slow, reduceTransparency]);
+  }, [names, project, !!first, sessions, slow, reduceTransparency, states]);
   await page.goto(url);
-  await page.waitForSelector(first ? "#setup:not([hidden])" : ".resident:not([hidden])", { state: "attached" });
+  const ready = first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
+    ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
+  await page.waitForSelector(ready, { state: "attached" });
   await page.evaluate(() => { fake.found = true; });
   const p = {
     page,

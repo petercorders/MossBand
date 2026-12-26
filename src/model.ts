@@ -77,11 +77,21 @@ export interface Warning {
 // A sentence that stays on the screen is kept as this, and read again when the language changes.
 export type Said = () => string;
 
+export interface Recovery {
+  original: string;
+  path: string | null;
+  changed: boolean;
+  interrupted: boolean;
+  unreadable?: boolean;
+}
+
 export interface Snapshot {
   rooms: Room[];
   projects: Project[];
   projectCount: number;
   warnings: Warning[];
+  recoveries?: Recovery[];
+  recoveryFault?: Fault | null;
 }
 
 export function sectionName({ room }: Section) {

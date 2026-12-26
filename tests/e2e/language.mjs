@@ -80,7 +80,8 @@ export async function languageEnglishDay() {
   await page.click("#editor-discard");
   await page.evaluate(() => { fake.createErrors = [{ code: "worktreeExists" }]; });
   await page.click("#terminal-create");
-  await p.ok("the base", () => p.text("#create-base"), "From the current HEAD of b0 in moss");
+  await p.ok("the base", () => p.text("#create-base"), "From commit 111111111111 on b0 in moss");
+  assert.equal(await page.locator("#create-base").getAttribute("title"), "1".repeat(40));
   await page.fill("#create-name", "b0");
   await page.click("#create-submit");
   await p.ok("refused", () => p.text("#create-error"), "A worktree with this name already exists. Refresh the list or use another name.");
