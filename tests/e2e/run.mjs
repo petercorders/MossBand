@@ -2,6 +2,7 @@
 import * as access from "./access.mjs";
 import * as attention from "./attention.mjs";
 import * as create from "./create.mjs";
+import * as daylight from "./daylight.mjs";
 import * as display from "./display.mjs";
 import * as editor from "./editor.mjs";
 import * as hidden from "./hidden.mjs";
@@ -17,14 +18,16 @@ import { alone, close } from "./harness.mjs";
 import * as output from "./output.mjs";
 import * as projects from "./projects.mjs";
 import * as quit from "./quit.mjs";
+import * as residentColors from "./resident-colors.mjs";
 import * as resume from "./resume.mjs";
 import * as search from "./search.mjs";
 import * as sessions from "./sessions.mjs";
 import * as setup from "./setup.mjs";
 import * as terminal from "./terminal.mjs";
 import * as walking from "./walking.mjs";
+import * as wildlife from "./wildlife.mjs";
 
-const all = { ...access, ...attention, ...create, ...display, ...editor, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...resume, ...search, ...sessions, ...setup, ...terminal, ...walking };
+const all = { ...access, ...attention, ...create, ...daylight, ...display, ...editor, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...residentColors, ...resume, ...search, ...sessions, ...setup, ...terminal, ...walking, ...wildlife };
 const names = process.argv.slice(2);
 for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 let failed = 0;

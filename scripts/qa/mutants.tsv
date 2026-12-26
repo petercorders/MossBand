@@ -29,7 +29,7 @@ activity	src/activity.ts	confirmed(conditions?.[id]?.waiting)	conditions ? confi
 activity	src/activity.ts	if (this.watched.get(id) !== entry) continue;	entry; const now = this.watched.get(id); if (now) now.waiting = confirmed(conditions?.[id]?.waiting); if (now !== entry) continue;	늦은 답이 다음 세션으로
 commons	src/motion.ts	if (resting !== walker.resting || (!resting && (state !== walker.state || waiting !== walker.waiting))) {	if (resting !== walker.resting || state !== walker.state) {	종료가 산책을 끊음
 commons	src/motion.ts	if (resting !== walker.resting || (!resting && (state !== walker.state || waiting !== walker.waiting))) {	if (state !== walker.state) {	옛 구조: 프로세스 상태만
-commons	src/motion.ts	        this.leaveWork(walker, time);\n        walker.goal = resting	        walker.goal = resting	나르던 자리에서 건너뜀
+commons	src/motion.ts	        this.leaveWork(walker, time);	        // Skip returning from the middle of a haul.	나르던 자리에서 건너뜀
 commons	src/motion.ts	const place = walker.resting ? stillRestPlace	const place = walker.state === "exited" ? stillRestPlace	모션 감소에서 완료 무시
 commons	src/motion.ts	 || waiting !== walker.waiting		대기가 이동을 바꾸지 않음
 commons	src/motion.ts	!resting && !waiting && !goal	!resting && !goal	대기 중 공용 쉼터 방문
@@ -349,10 +349,10 @@ rust	src-tauri/src/single.rs	Ok(count) if window(bytes[..count].contains(&SHOW))
 rust	src-tauri/src/single.rs	Ok(found) if found.file_type().is_fifo() => {}	Ok(_) => {}	파이프 자리의 다른 파일을 그대로 씀
 rust	src-tauri/src/single.rs	_ if begun.elapsed() >= patience =>	_ if begun.elapsed() >= patience || true =>	첫 앱을 기다리지 않음
 rust	src-tauri/src/single.rs	let before = answers(&lock);	let before = 0;	지난 답을 새 답으로 봄
-hidden	src/office.ts	elapsed >= frameInterval - early	elapsed >= frameInterval - 1	세 프레임마다 그림
-hidden	src/office.ts	elapsed >= frameInterval - early	elapsed >= frameInterval / 2 - early	프레임마다 그림
+hidden	src/office.ts	elapsed < frameInterval - early	elapsed < frameInterval - 1	세 프레임마다 그림
+hidden	src/office.ts	elapsed < frameInterval - early	elapsed < frameInterval / 2 - early	프레임마다 그림
 hidden	src/main.ts	    scene?.hold(answer);\n		돌아온 첫 장면에 끝난 대기가 손을 듦
-hidden	src/office.ts	{ if (!document.hidden) this.invalidate(); }	this.invalidate()	보이기 전에 옛 상태를 그림
+hidden	src/office.ts	if (document.hidden) return;\n      this.wakeLight();	if (document.hidden && this.size) this.draw(this.size);\n      this.wakeLight();	보이기 전에 옛 상태를 그림
 hidden	src/office.ts	    window.setTimeout(release, patience);\n		답이 없으면 그리지 않음
 hidden	src/activity.ts	    if (this.asking) this.again = true;\n    else void this.poll();\n    return done;	    if (this.asking) this.again = true;\n    else void this.poll();\n    return Promise.resolve();	답을 기다리지 않고 그림
 activity	src/activity.ts	    const waiters = this.waiters.splice(0);	    const waiters = this.waiters;	앞 질문의 답으로 기다림을 끝냄
@@ -448,3 +448,15 @@ nudge	src/nudge.ts	hour.hidden = today.hidden = muted;	hour.hidden = today.hidde
 nudge	src/nudge.ts	(resume.hidden ? hour : resume)	(resume.hidden ? hour : today)	잠시 끈 뒤 포커스가 숨은 버튼으로 감
 nudge	src/nudge.css	accent-color: var(--green);	accent-color: auto;	체크 상자의 앱 색을 무시함
 nudge	index.html	<div class="information-actions information-footer nudge-footer">	<div class="nudge-footer">	알림 닫기 버튼이 기본 스타일로 돌아감
+daylight	src/daylight.ts	const hour = date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;	const hour = 12;	지역 시각과 관계없이 낮을 그림
+daylight	src/main.ts	localStorage.setItem(daylightKey, String(day));	localStorage.setItem(daylightKey, "false");	다시 열 때 늘 낮 설정을 잊음
+commons	src/motion.ts	return gap >= clearance && gap <= 2.9;	return false;	가까이 멈춘 주민들이 마주 보지 않음
+commons	src/motion.ts	if (steady) return { pour: 0, flow: 0, sway: 0 };	if (false) return { pour: 0, flow: 0, sway: 0 };	동작 줄이기에서도 물방울과 꽃이 움직임
+wildlife	src/office.ts	focused && !this.reduced && !caller	focused && !this.reduced	대기 주민 옆에서도 나비가 날아다님
+wildlife	src/office.ts	focused && !this.reduced && !caller	focused && !caller	동작 줄이기에서도 작은 생물이 움직임
+wildlife-motion	src/wildlife-motion.ts	opacity: Math.min(1, t * 5, (1 - t) * 6) * (0.13 + 0.48 * Math.sin(t * Math.PI * 2) ** 2),	opacity: 0.62,	반딧불이 갑자기 켜지고 꺼짐
+information	index.html	data-t-title="alwaysDayHelp"	data-t-title="alwaysDay"	해 모양 버튼의 도움말이 사라짐
+resident-colors	src/resident.ts	fabric.emissive.setHex(0xffffff);	fabric.emissive.setHex(0xbd9c82);	밤 주민의 모든 부분에 같은 베이지 빛을 더함
+resident-colors	src/resident.ts	totalEmissiveRadiance *= diffuseColor.rgb;	totalEmissiveRadiance *= vec3(1.0);	밤 주민의 모든 부분에 같은 베이지 빛을 더함
+resident-colors	src/resident.ts	fabric.emissiveIntensity = lamp * 0.24;	fabric.emissiveIntensity = lamp * 0.16;	밤 주민의 모든 부분에 같은 베이지 빛을 더함
+daylight	src/office.ts	this.overlay.toggleAttribute("data-lanterns", lamp > 0.15);	this.overlay.removeAttribute("data-lanterns");	등불 아래서 대기 표식 강조가 사라짐

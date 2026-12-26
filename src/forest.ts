@@ -1,7 +1,8 @@
 import * as T from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
-  logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, waysideFlowers, type WorkSlot,
+  logBench, nearTreeWalk, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, type WorkSlot,
 } from "./commons";
 
 export const box = new T.BoxGeometry();
@@ -46,8 +47,23 @@ const trail = matte(0xc4a475);
 const bank = matte(0x92966e);
 const creekEdge = matte(0x60928e);
 const creek = matte(0x3c8588);
-const ripple = [matte(0x7aa9a1), matte(0x52928e), matte(0x92b6a9)];
+const creekSky = { value: new T.Color() };
+const creekReflection = { value: 0 };
+creek.onBeforeCompile = (shader) => {
+  shader.uniforms.creekSky = creekSky;
+  shader.uniforms.creekReflection = creekReflection;
+  shader.vertexShader = `attribute float reflection; varying float reflected;\n${shader.vertexShader}`
+    .replace("#include <color_vertex>", "#include <color_vertex>\nreflected = reflection;");
+  shader.fragmentShader = `uniform vec3 creekSky; uniform float creekReflection; varying float reflected;\n${shader.fragmentShader}`
+    .replace("#include <color_fragment>",
+      "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, creekSky, creekReflection * reflected);");
+};
+const ripple = matte(0x92b6a9);
+const rippleTints = [new T.Color(0.72, 0.85, 0.87), new T.Color(0.46, 0.68, 0.73), new T.Color(1, 1, 1)];
 const workGround = matte(0xa5966a);
+const lanternGlass = matte(0xb7a17b);
+lanternGlass.emissive.setHex(0xffab51);
+lanternGlass.emissiveIntensity = 0;
 const soil = matte(0x72523d);
 const iron = matte(0x526064);
 const blooms = [matte(0xe8818c), matte(0xedb553), matte(0xf4dfaa), matte(0xbdb5e5)];
@@ -63,6 +79,18 @@ for (let index = 1; index < edgePoints.count; index++) {
 function random(seed: number) {
   const value = Math.sin(seed * 27.183 + 16) * 43758.5453;
   return value - Math.floor(value);
+}
+
+export function colorCreek(water: T.Color, shallows: T.Color, glint: T.Color, reflection: number) {
+  creek.color.copy(water);
+  creekEdge.color.copy(shallows);
+  ripple.color.copy(glint);
+  creekSky.value.copy(glint);
+  creekReflection.value = reflection;
+}
+
+export function lightLantern(amount: number) {
+  lanternGlass.emissiveIntensity = amount * 2.15;
 }
 
 const groundTexture = (() => {
@@ -185,7 +213,7 @@ function shelter(parent: T.Group) {
   }
   const lanternX = x - 0.75;
   piece(parent, cylinder, endgrain, [0.026, 0.28, 0.026], [lanternX, y + 2.03, roofZ + 0.60]);
-  piece(parent, cylinder, blooms[2], [0.11, 0.23, 0.11], [lanternX, y + 1.82, roofZ + 0.60]);
+  piece(parent, cylinder, lanternGlass, [0.135, 0.23, 0.13], [lanternX, y + 1.82, roofZ + 0.60]);
   for (const height of [1.68, 1.97]) {
     piece(parent, cylinder, endgrain, [0.15, 0.065, 0.15], [lanternX, y + height, roofZ + 0.60]);
   }
@@ -258,6 +286,7 @@ export function buildTreeBench(parent: T.Group, site: number) {
 
 // The props in the middle are shared. Each reserved seat adds its own block, logs or flowers.
 export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
+  const plants = new Map<T.Group, number>();
   const [{ kind, origin, site }] = slots;
   const { x, z } = siteCenter;
   const y = forestFloor;
@@ -269,7 +298,7 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
       piece(parent, stone, rocks[index % rocks.length], [0.24, 0.13, 0.19],
         [worker.x - 0.56, y + 0.08, worker.z + 0.25]).rotation.y = index;
     }
-    return;
+    return plants;
   }
   piece(parent, clearingShape, workGround, [3.62, 1, 2.02], [x, y + 0.012, z], false);
   if (kind === "chop") woodStore(parent, x, z, 3);
@@ -288,7 +317,11 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
       const side = Math.sign(worker.x);
       firewood(parent, worker.x + side * 0.26, y + 0.13, worker.z - 0.55, 0.91, 0.13, side * 1.17);
       firewood(parent, worker.x + side * 0.16, y + 0.31, worker.z - 0.61, 0.79, 0.12, side * 1.48);
-    } else flowerPatch(parent, target.x * 0.78, target.z * 0.7 + z * 0.3, index);
+    } else {
+      const { x, z, stem } = wateringFlower(slot);
+      const plant = flowerPatch(parent, x, z, index, stem)!;
+      plants.set(plant, index);
+    }
   }
   for (const side of [-1, 1]) {
     fern(parent, x + side * 3.14, z - 3.22, 0.63, site + side);
@@ -301,6 +334,7 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
         .rotation.y = random(site * 7 + step) * 2.2;
     }
   }
+  return plants;
 }
 
 function choppingBlock(parent: T.Group, x: number, z: number, seed: number) {
@@ -369,11 +403,25 @@ function flowerBed(parent: T.Group, x: number, z: number) {
   piece(parent, cylinder, creekEdge, [0.225, 0.025, 0.225], [x, y + 0.40, barrelZ]);
 }
 
-function flowerPatch(parent: T.Group, x: number, z: number, seed: number) {
+export function patchFlowerHeight(seed: number, index: number) {
+  return 0.29 + random(seed + index) * 0.30;
+}
+
+function flowerPatch(parent: T.Group, x: number, z: number, seed: number, bending?: number) {
+  let plant: T.Group | undefined;
   for (let index = 0; index < 6; index++) {
-    flower(parent, x + (index % 3 - 1) * 0.36, forestFloor + 0.29 + random(seed + index) * 0.30,
-      z + (index < 3 ? -0.2 : 0.2), 0.11, (seed + Math.floor(index / 3)) % blooms.length);
+    const stemX = x + (index % 3 - 1) * 0.36;
+    const stemZ = z + (index < 3 ? -0.2 : 0.2);
+    const top = forestFloor + patchFlowerHeight(seed, index);
+    const color = (seed + Math.floor(index / 3)) % blooms.length;
+    if (index === bending) {
+      plant = new T.Group();
+      plant.position.set(stemX, 0, stemZ);
+      parent.add(plant);
+      flower(plant, 0, top, 0, 0.11, color);
+    } else flower(parent, stemX, top, stemZ, 0.11, color);
   }
+  return plant;
 }
 
 export function buildForestEdge(
@@ -425,13 +473,17 @@ export function buildForestEdge(
 function ribbon(
   parent: T.Group, material: T.Material, steps: number,
   edge: (fraction: number, side: number) => number[],
+  bands = [-1, 1],
 ) {
   const coords: number[] = [];
   for (let index = 0; index < steps; index++) {
     const t = index / steps;
     const next = (index + 1) / steps;
-    const a = edge(t, -1), b = edge(t, 1), c = edge(next, -1), d = edge(next, 1);
-    coords.push(...a, ...b, ...c, ...b, ...d, ...c);
+    for (let row = 1; row < bands.length; row++) {
+      const low = bands[row - 1], high = bands[row];
+      const a = edge(t, low), b = edge(t, high), c = edge(next, low), d = edge(next, high);
+      coords.push(...a, ...b, ...c, ...b, ...d, ...c);
+    }
   }
   const geometry = new T.BufferGeometry();
   geometry.setAttribute("position", new T.Float32BufferAttribute(coords, 3));
@@ -442,18 +494,29 @@ function ribbon(
 
 export function buildForestPaths(parent: T.Group, origin: number, start: number, end: number, fishing: boolean) {
   // Width and centerline are sampled in world coordinates on both sides of each chunk seam.
-  const across = (material: T.Material, center: (x: number) => number, width: (x: number) => number, rise: number) =>
+  const across = (material: T.Material, center: (x: number) => number, width: (x: number) => number, rise: number, bands?: number[]) =>
     ribbon(parent, material, Math.ceil((end - start) / 0.16), (fraction, side) => {
       const x = T.MathUtils.lerp(start, end, fraction);
       return [x - origin, forestFloor + rise, center(x) + side * width(x)];
-    });
+    }, bands);
   const channel = fishing ? (x: number) => fishingCreekZ(x, origin) : creekZ;
+  const waterWidth = (x: number) => creekWidth(x) * 0.77;
+  const path = across(trail, trailZ, (x) => 0.59 + 0.057 * Math.sin(x * 2.6), 0.017);
   const paths = [
     across(bank, channel, (x) => creekWidth(x) + 0.22 + 0.07 * Math.sin(x * 3.1), 0.008),
     across(creekEdge, channel, creekWidth, 0.015),
-    across(creek, channel, (x) => creekWidth(x) * 0.77, 0.020),
-    across(trail, trailZ, (x) => 0.59 + 0.057 * Math.sin(x * 2.6), 0.017),
+    across(creek, channel, waterWidth, 0.020, [-1, -0.48, 0.08, 0.62, 1]),
   ];
+  const surface = paths[2];
+  const vertices = surface.getAttribute("position");
+  const reflections = new Float32Array(vertices.count);
+  for (let index = 0; index < vertices.count; index++) {
+    const x = vertices.getX(index) + origin;
+    const bank = (vertices.getZ(index) - channel(x)) / waterWidth(x);
+    const patch = Math.max(0, 1 - Math.abs(bank - Math.sin(x * 0.84) * 0.51) / 0.68);
+    reflections[index] = patch * (0.35 + 0.65 * Math.sin(x * 0.59 + 1) ** 2);
+  }
+  surface.setAttribute("reflection", new T.BufferAttribute(reflections, 1));
   if (origin === 0) {
     const south = ribbon(parent, trail, 60, (fraction, side) => {
       const x = T.MathUtils.lerp(-6.75, 7.15, fraction);
@@ -470,8 +533,17 @@ export function buildForestPaths(parent: T.Group, origin: number, start: number,
       bridgeX - side * 0.70, forestFloor + 0.021,
       T.MathUtils.lerp(creekZ(bridgeX) + 1.32, southTrailZ(bridgeX), fraction),
     ]);
-    paths.push(south, approach, exit);
-  }
+    const walks = [path, south, approach, exit];
+    const joined = mergeGeometries(walks)!;
+    for (const child of [...parent.children]) {
+      if (child instanceof T.Mesh && walks.includes(child.geometry)) {
+        child.geometry.dispose();
+        child.removeFromParent();
+      }
+    }
+    piece(parent, joined, trail, [1, 1, 1], [0, 0, 0], false);
+    paths.push(joined);
+  } else paths.push(path);
   return paths;
 }
 
@@ -483,10 +555,11 @@ export function decorateCreek(parent: T.Group, origin: number, start: number, en
     const width = creekWidth(worldX);
     const sample = random(index * 2) - 0.5;
     const tone = Math.abs(index % 3);
-    const glint = piece(parent, oval, ripple[tone],
+    const glint = piece(parent, oval, ripple,
       [0.10 + 0.27 * random(index * 3), 0.004, 0.019 + 0.046 * random(index + 51)],
       [x, forestFloor + 0.025, center + sample * width * 1.42], false);
     glint.rotation.y = -0.18 * Math.cos(worldX * 0.27);
+    glint.userData.tint = rippleTints[tone];
     if (Math.abs(worldX - bridgeX) < 1.15) continue;
     const side = index % 2 ? 1 : -1;
     if (fishing && side < 0 && fishingSpots.some((spot) => Math.abs(spot - x) < 0.67)) continue;
@@ -510,8 +583,34 @@ export function trailPebbles(parent: T.Group, origin: number, start: number, end
   }
 }
 
+interface Stem {
+  at: T.Vector3;
+  angle: number;
+  parts: { mesh: T.InstancedMesh; index: number; rest: T.Matrix4 }[];
+}
+
+// Keep the bend callback out of the batching scope. Only the instanced meshes and their
+// straight transforms need to survive, not the temporary source tree or its buckets.
+function swayStems(stems: ReadonlyMap<number, Stem>) {
+  const swing = new T.Matrix4();
+  const rest = new T.Matrix4();
+  const pivot = new T.Vector3();
+  return (id: number, angle: number) => {
+    const stem = stems.get(id);
+    if (!stem || stem.angle === angle) return;
+    stem.angle = angle;
+    swing.makeRotationZ(angle);
+    swing.setPosition(pivot.copy(stem.at).applyMatrix4(swing).negate().add(stem.at));
+    for (const { mesh, index, rest: straight } of stem.parts) {
+      mesh.setMatrixAt(index, rest.multiplyMatrices(swing, straight));
+      mesh.instanceMatrix.addUpdateRange(index * 16, 16);
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+  };
+}
+
 // Each parcel chunk shares draw calls across repeated scenery.
-export function batchStatic(source: T.Group) {
+export function batchStatic(source: T.Group, plants?: ReadonlyMap<T.Group, number>) {
   const batches = new Map<string, T.Mesh[]>();
   source.updateMatrixWorld(true);
   source.traverse((object) => {
@@ -522,13 +621,28 @@ export function batchStatic(source: T.Group) {
     else batches.set(key, [object]);
   });
   const result = new T.Group();
+  const stems = new Map<number, Stem>();
   for (const batch of batches.values()) {
     const first = batch[0];
     const copies = new T.InstancedMesh(first.geometry, first.material, batch.length);
     copies.castShadow = first.castShadow;
     copies.receiveShadow = first.receiveShadow;
-    batch.forEach((object, index) => copies.setMatrixAt(index, object.matrixWorld));
+    batch.forEach((object, index) => {
+      copies.setMatrixAt(index, object.matrixWorld);
+      if (object.material === ripple) copies.setColorAt(index, object.userData.tint);
+      const parent = object.parent;
+      if (!(parent instanceof T.Group)) return;
+      const id = plants?.get(parent);
+      if (id === undefined) return;
+      let stem = stems.get(id);
+      if (!stem) {
+        stem = { at: new T.Vector3(parent.position.x, forestFloor, parent.position.z), angle: 0, parts: [] };
+        stems.set(id, stem);
+      }
+      copies.instanceMatrix.setUsage(T.DynamicDrawUsage);
+      stem.parts.push({ mesh: copies, index, rest: object.matrixWorld.clone() });
+    });
     result.add(copies);
   }
-  return result;
+  return { group: result, sway: swayStems(stems) };
 }

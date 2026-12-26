@@ -13,8 +13,10 @@ rsync -a --exclude node_modules --exclude src-tauri/target --exclude dist --excl
 ln -s "$here/node_modules" "$out/source/node_modules"
 cd "$out/source"
 patch -s -p1 < scripts/qa/forest-window.patch
+# The shipped configuration is part of the notices fingerprint.
 VITE_MOSSBAND_PERF=1 VITE_MOSSBAND_PERF_WINDOW=1 VITE_MOSSBAND_PERF_WARMUP=0 \
-  CARGO_TARGET_DIR="${MOSSBAND_TARGET:-$out/target}" npx tauri build --bundles app
+  CARGO_TARGET_DIR="${MOSSBAND_TARGET:-$out/target}" npx tauri build --bundles app --no-sign --no-binary-patching \
+  --config '{"identifier":"local.agentoffice.qa"}'
 swiftc -O -o "$out/other" scripts/qa/other_window.swift
 if [ -n "${MOSSBAND_TARGET:-}" ]; then
   mkdir -p "$out/target/release/bundle/macos"

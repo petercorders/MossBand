@@ -91,7 +91,9 @@ Open a session and the Codex CLI runs in a terminal on the right, with your own 
 
 ### A well-earned rest
 
-When Codex finishes its answer, the resident takes a seat on a log bench by the worksite or under a tree, or goes for a stroll and pauses to look at the flowers or the creek. Send the next request and they walk back to work.
+When Codex finishes its answer, the resident takes a seat on a log bench by the worksite or under a tree, or goes for a stroll and pauses to look at the flowers or the creek. Neighbors who stop nearby may turn to face each other for a moment. Send the next request and they walk back to work.
+
+Sometimes a butterfly visits the flowers or a fish makes a small ring in the creek. These movements pause when a resident in view needs you.
 
 </td>
 <td width="50%">
@@ -176,6 +178,7 @@ Good to know:
 | <kbd>⌘S</kbd> | Save the open file in the editor |
 
 The button with two bars below the forest stops all movement. Mossband also follows the Reduce Motion setting of macOS.
+The forest's light follows your Mac's clock. The creek reflects the dusk sky in patches, and lanterns come on one by one around the shelter, bridge, path and worksite. On quiet nights you may see a firefly. Choose **Always show daylight** (☀) below the forest to keep it in daylight. Mossband remembers your choice.
 The magnifying glass next to the worktree picker also opens search. Results include worktrees you have yet to start.
 
 ### Display

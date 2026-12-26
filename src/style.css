@@ -280,6 +280,11 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   font-size: 0.625rem;
   white-space: normal;
 }
+#placards[data-lanterns] .worksite .desk-label[data-waiting] {
+  background: #ffd98a;
+  color: #44290a;
+}
+#placards[data-lanterns] .worksite .desk-label[data-waiting]::before { color: inherit; }
 #placards .resident .desk-label {
   position: absolute;
   top: 100%;
@@ -555,7 +560,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .legend span { gap: 5px; white-space: nowrap; }
 .map-controls { gap: 10px; }
 #still { font-size: 0.5625rem; }
-#still[aria-pressed=true] { border-color: #31583e; background: #31583e; color: #fff7e4; }
+:is(#still, #always-day)[aria-pressed=true] { border-color: #31583e; background: #31583e; color: #fff7e4; }
 #map-position { min-width: 48px; text-align: center; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .tip { justify-self: end; }
 kbd {

@@ -44,12 +44,19 @@ export function alone(scenario) {
 // `first` opens a forest with no project yet, as on the first run. `sessions` were there before the page.
 // The window speaks Korean unless `locale` says otherwise, and `names` are what its worktrees are called.
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
-export async function open({ first, sessions, slow, states, seats, storageLost, names = korean, project = "숲", reduceTransparency = false, ...options } = {}) {
+export async function open({ first, sessions, slow, states, seats, storageLost, names = korean, project = "숲", reduceTransparency = false,
+  forestTime, forestSeed, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
+  if (forestTime) await page.clock.setFixedTime(forestTime);
+  if (forestSeed !== undefined) {
+    await page.addInitScript((seed) => {
+      Math.random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) | 0) >>> 0) / 2 ** 32;
+    }, forestSeed);
+  }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
   await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost]) => {
     Object.defineProperty(navigator, "platform", { value: "MacIntel" });
@@ -219,7 +226,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (active.claimed && fake.drafts[active.id]?.revision === active.claimed) delete fake.drafts[active.id];
           active.claimed = undefined;
         };
-        if (cmd === "editor_read") return disk(args.worktreeId);
+        if (cmd === "editor_read") {
+          // The native PTY measurement has its own control file. Browser fixtures only simulate the forest.
+          if (args.path === "control.json" && !(args.worktreeId in fake.files)) throw { code: "fileMissing" };
+          return disk(args.worktreeId);
+        }
         if (cmd === "editor_open") {
           if (fake.editorMissing) throw { code: "fileMissing" };
           const active = args.discard && getActive(args.discard);

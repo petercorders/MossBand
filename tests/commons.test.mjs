@@ -4,7 +4,7 @@ import {
   benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, foregroundTreeX, logBench, logPlace, restPlaces, siteLength,
   nearTreeWalk, stillRestPlace, trailZ, treeBench, treePlace, walkZ, workPlace, workSlot,
 } from "../src/commons.ts";
-import { clearance, fishingPose, Grove, pathBetween, waveSwing } from "../src/motion.ts";
+import { clearance, fishingPose, Grove, pathBetween, wateringPose, waveSwing } from "../src/motion.ts";
 import { reserveSeats, seatsPerSite, workKinds } from "../src/seats.ts";
 
 const slotAt = (index, kind = "chop") =>
@@ -498,6 +498,35 @@ test("confirmed rest includes short stops facing flowers and the creek, then the
     if (position.look) assert.equal(position.action, "stand");
   });
   assert.deepEqual([...glances].sort(), ["creek", "flowers"]);
+});
+
+test("neighbors can face each other briefly at a flower patch, and a wait interrupts the encounter", () => {
+  const world = forest(["answered", "exited"]);
+  const spots = restPlaces([0]).filter(({ key }) => key === "side/0/1" || key === "trail/1");
+  assert.equal(spots.length, 2);
+  const [one, other] = [...world.grove.walkers.values()];
+  world.grove.stop(one, spots[0], 0);
+  world.grove.stop(other, spots[1], 0);
+  world.run(1);
+  const [a, b] = world.all();
+  assert.equal(a.look, "company");
+  assert.equal(b.look, "company");
+  assert(Math.cos(a.face - Math.atan2(b.x - a.x, b.z - a.z)) > 0.99);
+  assert(Math.cos(b.face - Math.atan2(a.x - b.x, a.z - b.z)) > 0.99);
+  assertApart([a, b]);
+  world.set(0, "waiting");
+  assert.notEqual(world.at(0).look, "company");
+  assert.notEqual(world.at(1).look, "company");
+  assert(world.run(20, ([position]) => position.action === "wave" ? "stop" : undefined));
+});
+
+test("watering falls before the flowers bend, and both are still with reduced motion", () => {
+  const at = (phase, steady = false) => wateringPose(phase * 2.8, 0, steady);
+  assert(at(0.31).pour > 0.9);
+  assert.equal(at(0.31).sway, 0);
+  assert(at(0.49).sway > 0.04);
+  assert.equal(at(0.94).sway, 0);
+  assert.deepEqual(at(0.49, true), { pour: 0, flow: 0, sway: 0 });
 });
 
 test("a resident turns to the user when a blocked way delays their return from a glance", () => {

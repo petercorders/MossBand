@@ -1,4 +1,4 @@
-// Records what the forest costs to draw with 12, 100 or 200 residents, and what happens while it is hidden.
+// Records what the forest costs to draw with a synthetic load and what happens while it is hidden.
 // Only states are made up: no PTY and no Codex. Headless Chromium, so none of this is the macOS app.
 //   VITE_MOSSBAND_PERF=1 VITE_MOSSBAND_PERF_WARMUP=60 npx vite build --outDir <folder>
 //   MOSSBAND_DIST=<folder> MOSSBAND_PLAYWRIGHT=<…> node scripts/qa/perf_forest.mjs <residents> <seconds>
@@ -12,14 +12,20 @@ const [residents, seconds] = process.argv.slice(2).map(Number);
 assert(residents >= 12 && seconds > 0, "usage: perf_forest.mjs <residents, 12 or more> <seconds>");
 const { open, close } = await import("../../tests/e2e/harness.mjs");
 
-const p = await open();
+const p = await open({ forestTime: new Date("2026-12-26T00:00:00Z"), timezoneId: "UTC", forestSeed: 41 });
 const { page } = p;
+const cdp = await page.context().newCDPSession(page);
+await cdp.send("Performance.enable");
+const metrics = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map(
+  ({ name, value }) => [name, value],
+));
+const heapMiB = (bytes) => Math.round(bytes / 2 ** 20 * 10) / 10;
 // One in ten waits and three in ten rest; the others work. Twelve residents are L12: 6, 3 and 3.
 const [waits, rests] = residents === 12 ? [3, 3] : [Math.round(residents / 10), Math.round(residents * 0.3)];
 await page.evaluate(([residents, waits, rests]) => {
   const role = (i) => i < waits ? "wait" : i < waits + rests ? "rest" : "work";
   // Spread the three roles evenly over the sites.
-  const order = [...Array(residents).keys()].map((i) => (i * 7) % residents);
+  const order = [...Array(residents).keys()].map((i) => (i * (residents % 7 ? 7 : residents - 1)) % residents);
   const roles = Object.fromEntries(order.map((i, at) => ["w" + i, role(at)]));
   for (let i = 12; i < residents; i++) {
     fake.added.push({ id: "w" + i, name: "숲" + i, project: "숲", branch: "b" + i, path: "/x/" + i, state: "running" });
@@ -35,8 +41,19 @@ await page.click("#refresh");
 await page.waitForFunction((n) => document.querySelectorAll("#room-select option").length === n, residents);
 
 const summary = () => page.evaluate(() => mossbandPerf());
-await page.waitForFunction((ms) => mossbandPerf().measuredMs >= ms, seconds * 1000, { timeout: (seconds + 90) * 1000, polling: 1000 });
+await page.waitForFunction(() => mossbandPerf().measuredMs > 0, undefined, { timeout: 90_000 });
+await cdp.send("HeapProfiler.collectGarbage");
+const first = await metrics();
+const firstDraw = (await summary()).draws;
+let heapMax = first.JSHeapUsedSize;
+for (let second = 0; second < seconds; second++) {
+  await page.waitForTimeout(1_000);
+  heapMax = Math.max(heapMax, (await metrics()).JSHeapUsedSize);
+}
+const last = await metrics();
 const front = await summary();
+await cdp.send("HeapProfiler.collectGarbage");
+const retained = await metrics();
 
 // Hidden the way the window tells the page. macOS occlusion itself is not reproduced here.
 const hide = (hidden) => page.evaluate((hidden) => {
@@ -59,12 +76,15 @@ const backMs = await page.evaluate(() => new Promise((ok) => {
 
 const run = (command, ...args) => execFileSync(command, args, { encoding: "utf8" }).trim();
 console.log(JSON.stringify({
-  commit: run("git", "rev-parse", "HEAD"), changed: run("git", "status", "--porcelain", "--", "src") !== "",
+  commit: process.env.MOSSBAND_SOURCE_REV ?? run("git", "rev-parse", "HEAD"),
+  changed: !process.env.MOSSBAND_SOURCE_REV && run("git", "status", "--porcelain", "--", "src") !== "",
   machine: `${run("sysctl", "-n", "hw.model")}, ${os.cpus()[0].model}, ${os.totalmem() / 2 ** 30}GB`,
   macos: run("sw_vers", "-productVersion"), power: run("pmset", "-g", "batt").split("\n")[0],
   browser: await page.evaluate(() => navigator.userAgent), viewport: "1280x840 at 1x",
   load: { residents, waits, rests, works: residents - waits - rests },
   front,
+  scriptMsPerFrame: Math.round((last.ScriptDuration - first.ScriptDuration) * 100_000 / (front.draws - firstDraw)) / 100,
+  jsHeapMiB: { max: heapMiB(heapMax), end: heapMiB(last.JSHeapUsedSize), live: heapMiB(retained.JSHeapUsedSize) },
   hidden: { seconds: 10, draws: hiddenDraws, firstDrawAfterReturnMs: Math.round(backMs * 10) / 10 },
 }));
 await close();

@@ -1,16 +1,19 @@
 import * as T from "three";
 import { states, type SeatedSection, type Section } from "./model";
-import { buildResident } from "./resident";
+import { buildResident, colorResidentLight } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWorkArea,
-  decorateCreek, signPosition, trailPebbles,
+  colorCreek, decorateCreek, lightLantern, signPosition, trailPebbles,
 } from "./forest";
+import { ForestLight } from "./forest-light";
 import { departmentColors, siteLength } from "./commons";
-import { Grove } from "./motion";
+import { Grove, residentReach } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
 import { compactNames, fitSigns, namePreviewBox, type SignBox } from "./signs";
+import { buildWildlife } from "./wildlife";
+import { buildForestLanterns } from "./forest-lanterns";
 
 // The bridge, shelter and tree line of the first site reach past its own chunk.
 const halfSiteBounds = siteLength / 2 + 8;
@@ -30,6 +33,7 @@ interface Parcel {
   residentLabel: HTMLElement;
   worksite?: SignBox;
   resident?: { x: number; bottom: number };
+  residentInView?: boolean;
   lift: number;
   model?: ReturnType<typeof buildResident>;
 }
@@ -38,6 +42,9 @@ interface Square {
   key: string;
   group: T.Group;
   paths: T.BufferGeometry[];
+  sway: (slot: number, angle: number) => void;
+  fishing: boolean;
+  flowers: boolean;
 }
 
 interface ViewSize {
@@ -63,11 +70,16 @@ export class OfficeScene {
   private readonly heading: number;
   private readonly meadow = buildMeadow();
   private readonly sun = new T.DirectionalLight(0xffe1b1, 2.25);
-  private readonly sunPosition = new T.Vector3(-10, 14, -6);
+  private readonly fill = new T.HemisphereLight();
+  private readonly sky = new T.Color();
+  private readonly haze = new T.Fog(this.sky, 24, 57);
+  private readonly light: ForestLight;
   private readonly squares = new Map<number, Square>();
   private readonly parcels = new Map<string, Parcel>();
   private readonly grove = new Grove();
   private readonly residents = new T.Group();
+  private readonly lanterns = buildForestLanterns();
+  private readonly wildlife = buildWildlife(this.lanterns.firefly);
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly point = new T.Vector3();
   private placed = new Set<Parcel>();
@@ -94,6 +106,7 @@ export class OfficeScene {
     this.moved();
   });
   private layoutParcels: Parcel[] = [];
+  private motionParcels: Parcel[] = [];
   private size?: ViewSize;
   private pixelsPerUnit = 1;
   private appliedScroll = 0;
@@ -110,6 +123,12 @@ export class OfficeScene {
   private reduced = false;
   private lost = false;
   private held?: object;
+  private lightCheck = true;
+  private lightPending = true;
+  private lightTimer = 0;
+  private wildlifeTimer = 0;
+  private wildlifeDue = false;
+  private sightings = 0;
 
   constructor(
     private readonly viewport: HTMLElement,
@@ -120,6 +139,7 @@ export class OfficeScene {
     private readonly fallback: (enabled: boolean) => void,
     private readonly moved: (site?: number) => void,
     private readonly attentionHeight: () => number,
+    private alwaysDay: boolean,
   ) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
     this.renderer.shadowMap.enabled = true;
@@ -133,20 +153,22 @@ export class OfficeScene {
     this.camera.updateMatrixWorld();
     this.right.setFromMatrixColumn(this.camera.matrixWorld, 0);
     this.heading = Math.atan2(-this.right.z, this.right.x);
-    this.scene.background = new T.Color(0x708263);
-    this.scene.add(new T.HemisphereLight(0xfff0da, 0x729187, 1.88));
-    this.sun.position.copy(this.sunPosition);
+    this.light = new ForestLight(alwaysDay);
+    this.scene.background = this.sky;
+    this.scene.fog = this.haze;
+    this.paintLight();
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(1536, 1536);
     Object.assign(this.sun.shadow.camera, { left: -17, right: 17, top: 13, bottom: -13, far: 44 });
     this.sun.shadow.normalBias = 0.025;
     this.sun.shadow.bias = -0.0003;
-    this.scene.add(this.sun, this.sun.target, this.meadow.group, this.residents);
+    this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents, this.wildlife.group, this.lanterns.group);
     this.preview.id = "sign-preview";
     this.preview.hidden = true;
     this.preview.ariaHidden = "true";
     overlay.append(this.preview);
-    this.meadow.group.rotation.y = this.residents.rotation.y = this.heading;
+    this.meadow.group.rotation.y = this.residents.rotation.y = this.wildlife.group.rotation.y = this.heading;
+    this.lanterns.group.rotation.y = this.heading;
     new ResizeObserver(() => this.invalidate()).observe(canvas);
     const updateSignFocus = () => queueMicrotask(() => this.moved());
     overlay.addEventListener("focusin", () => { this.previewPointer = false; updateSignFocus(); });
@@ -157,8 +179,17 @@ export class OfficeScene {
     }).observe(canvas);
     this.reduceMotion.addEventListener("change", () => this.checkMotion());
     // macOS gives a window the focus before it says that the window is seen again. That draws it.
-    window.addEventListener("focus", () => { if (!document.hidden) this.invalidate(); });
-    window.addEventListener("blur", () => this.stopFrames());
+    window.addEventListener("focus", () => {
+      if (document.hidden) return;
+      this.wakeLight();
+      this.invalidate();
+    });
+    window.addEventListener("blur", () => {
+      if (this.stopFrames() && !document.hidden) {
+        this.dirty = true;
+        this.requestFrame();
+      }
+    });
     viewport.addEventListener("scroll", () => {
       // Programmatic navigation and resize already set the camera.
       const left = viewport.scrollLeft;
@@ -293,6 +324,11 @@ export class OfficeScene {
     this.checkMotion();
   }
 
+  setAlwaysDay(alwaysDay: boolean) {
+    this.alwaysDay = alwaysDay;
+    this.wakeLight();
+  }
+
   // While the window was out of sight nobody asked who waits. The picture from before stays until the
   // answer is there, so that no hand is raised for a wait that is over.
   hold(answer: Promise<void>) {
@@ -325,6 +361,10 @@ export class OfficeScene {
   }
 
   private removeModel(parcel: Parcel) {
+    parcel.residentInView = false;
+    if (!parcel.model) return;
+    const { slot } = parcel.section;
+    if (slot.kind === "water") this.squares.get(slot.site)?.sway(slot.index, 0);
     parcel.model?.group.removeFromParent();
     parcel.model?.dispose();
     parcel.model = undefined;
@@ -347,14 +387,11 @@ export class OfficeScene {
 
   private invalidate() {
     if (this.lost) return;
-    this.size = this.layout();
     this.dirty = true;
+    // The latest state can arrive while the window is covered. Lay it out when the window returns.
+    if (document.hidden) return;
+    this.size = this.layout();
     this.renderer.shadowMap.needsUpdate = true;
-    // An occluded macOS window may defer animation frames until it becomes visible.
-    if (this.size && (!this.inView || document.hidden)) {
-      this.draw(this.size);
-      return;
-    }
     this.requestFrame();
   }
 
@@ -364,6 +401,7 @@ export class OfficeScene {
     if (reduced === this.reduced) return;
     this.reduced = reduced;
     if (reduced) this.grove.settle(this.time);
+    this.wakeLight();
     this.invalidate();
   }
 
@@ -371,11 +409,92 @@ export class OfficeScene {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.lastDraw = undefined;
+    window.clearTimeout(this.lightTimer);
+    return this.stopWildlife();
   }
 
   private visibilityChanged() {
     if (document.hidden || !this.inView) this.stopFrames();
-    else this.invalidate();
+    else {
+      this.wakeLight();
+      this.invalidate();
+    }
+  }
+
+  private wakeLight() {
+    window.clearTimeout(this.lightTimer);
+    this.lightPending = this.lightCheck = true;
+    this.requestFrame();
+  }
+
+  private paintLight() {
+    const { sky, fill, ground, sun, water, bank, glint, fillStrength, sunStrength, lamp, direction,
+      reflection, shadow, hazeNear, hazeFar } = this.light.colors;
+    this.sky.copy(sky);
+    this.haze.color.copy(sky);
+    this.haze.near = hazeNear;
+    this.haze.far = hazeFar;
+    this.fill.color.copy(fill);
+    this.fill.groundColor.copy(ground);
+    this.fill.intensity = fillStrength;
+    this.sun.color.copy(sun);
+    this.sun.intensity = sunStrength;
+    this.sun.shadow.intensity = shadow;
+    this.sun.position.copy(direction).add(this.sun.target.position);
+    colorCreek(water, bank, glint, reflection);
+    lightLantern(lamp);
+    this.lanterns.light(lamp);
+    colorResidentLight(lamp);
+    this.overlay.toggleAttribute("data-lanterns", lamp > 0.15);
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  private updateLight(now: number) {
+    if (!this.lightPending || !document.hasFocus()) return false;
+    this.lightPending = false;
+    if (this.lightCheck) this.light.retarget(now, this.alwaysDay);
+    const changed = this.light.advance(now, this.reduced);
+    if (changed) this.paintLight();
+    const fading = this.light.fading;
+    if (!fading && this.alwaysDay) return changed;
+    this.lightTimer = window.setTimeout(() => {
+      this.lightPending = true;
+      this.lightCheck = !fading;
+      this.requestFrame();
+    }, fading ? 100 : 15_000);
+    return changed;
+  }
+
+  private stopWildlife() {
+    if (this.wildlifeTimer) window.clearTimeout(this.wildlifeTimer);
+    this.wildlifeTimer = 0;
+    this.wildlifeDue = false;
+    return this.wildlife.stop();
+  }
+
+  private updateWildlife(now: number, halfWidth: number, allowed: boolean) {
+    if (!allowed) return this.stopWildlife();
+    const index = Math.round(this.offset / siteLength);
+    if (this.wildlifeDue) {
+      this.wildlifeDue = false;
+      const square = this.squares.get(index);
+      if (square) {
+        const lamp = this.light.colors.lamp;
+        const sighting = this.sightings++;
+        const kind = lamp > 0.77 && sighting % 3 === 1 ? "firefly"
+          : lamp < 0.5 && square.flowers && sighting % 2 === 0 ? "butterfly" : "ripple";
+        this.wildlife.start(kind, now, index, square.fishing);
+      }
+    }
+    const changed = this.wildlife.update(now, this.offset - halfWidth, this.offset + halfWidth);
+    if (!this.wildlife.active && !this.wildlifeTimer) {
+      this.wildlifeTimer = window.setTimeout(() => {
+        this.wildlifeTimer = 0;
+        this.wildlifeDue = true;
+        this.requestFrame();
+      }, this.sightings ? 14_000 + this.sightings % 4 * 1700 : 7000);
+    }
+    return changed;
   }
 
   private requestFrame() {
@@ -417,7 +536,7 @@ export class OfficeScene {
     );
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
-    this.sun.position.copy(this.sunPosition).add(shift);
+    this.sun.position.copy(this.light.colors.direction).add(shift);
     this.sun.target.position.copy(shift);
     this.sun.target.updateMatrixWorld();
 
@@ -439,6 +558,15 @@ export class OfficeScene {
     }
 
     const size = { width, height, halfWidth, minTarget };
+    const candidates = this.layoutParcels.filter(({ section: { slot: { origin } } }) =>
+      Math.abs(origin - this.offset) <= halfWidth + 3 + residentReach);
+    const stillNear = new Set(candidates);
+    for (const parcel of this.motionParcels) {
+      if (stillNear.has(parcel)) continue;
+      this.removeModel(parcel);
+      this.hideResident(parcel);
+    }
+    this.motionParcels = candidates;
     const fishingSites = new Set(this.layoutParcels.flatMap(({ section: { slot } }) => slot.kind === "fish" ? [slot.site] : []));
     for (let index = firstVisible; index <= lastVisible; index++) {
       const parcels = this.layoutParcels.filter(({ section }) => section.slot.site === index);
@@ -473,18 +601,19 @@ export class OfficeScene {
     const paths = buildForestPaths(group, distance, start, end, fishing);
     if (index === 0) buildCommons(scenery);
     if (index === 0 || parcels.length) buildLogBench(scenery);
+    const plants = parcels.length ? buildWorkArea(scenery, parcels.map(({ section }) => section.slot)) : undefined;
     if (parcels.length) {
-      buildWorkArea(scenery, parcels.map(({ section }) => section.slot));
       buildTreeBench(scenery, index);
     }
     buildForestEdge(scenery, distance, start, end, parcels.length > 0, fishingSites);
     decorateCreek(scenery, distance, start, end, fishing);
     trailPebbles(scenery, distance, start, end);
-    group.add(batchStatic(scenery));
+    const batch = batchStatic(scenery, plants);
+    group.add(batch.group);
     group.position.copy(this.right).multiplyScalar(distance);
     group.rotation.y = this.heading;
     this.scene.add(group);
-    return { key, group, paths };
+    return { key, group, paths, sway: batch.sway, fishing, flowers: parcels.length > 0 };
   }
 
   private placeWorksite(parcel: Parcel, point: T.Vector3, size: { width: number; height: number }) {
@@ -599,7 +728,7 @@ export class OfficeScene {
   // Only residents near the view have a model. Walkers come and go without a new layout.
   private positionResidents({ width, height, halfWidth, minTarget }: ViewSize) {
     const steady = this.reduced;
-    for (const parcel of this.layoutParcels) {
+    for (const parcel of this.motionParcels) {
       const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting, lowered }, slot } } = parcel;
       const position = this.grove.position(id, this.time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
@@ -612,7 +741,8 @@ export class OfficeScene {
         this.residents.add(parcel.model.group);
       }
       const { model } = parcel;
-      model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
+      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
+      if (slot.kind === "water") this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave";
       const seated = resting && position.action === "rest";
       const showOuting = outing && !seated;
@@ -639,6 +769,8 @@ export class OfficeScene {
       const bottom = (1 - feet.y) * height / 2;
       const targetWidth = Math.max(minTarget, (seated ? 0.88 : 1.02) * this.pixelsPerUnit);
       const targetHeight = Math.min(height, Math.max(minTarget, bottom - y));
+      // A visible sliver can still raise a hand, even when its full click target must be hidden.
+      parcel.residentInView = x >= -targetWidth / 2 && x <= width + targetWidth / 2 && bottom >= 0 && y <= height;
       if (x < targetWidth / 2 || x > width - targetWidth / 2 || y < 0 || y > height - 12) {
         this.hideResident(parcel);
         continue;
@@ -672,23 +804,30 @@ export class OfficeScene {
   }
 
   private isNear({ section: { room: { id }, slot } }: Parcel, reach: number) {
-    return Math.abs(this.grove.position(id, this.time).x - this.offset) < reach ||
-      Math.abs(slot.origin - this.offset) < reach;
+    return Math.abs(slot.origin - this.offset) < reach ||
+      Math.abs(this.grove.position(id, this.time).x - this.offset) < reach;
   }
 
   private render = (now: number) => {
     this.frame = 0;
     if (!this.size || !this.inView || document.hidden || this.lost || this.held) return;
     this.checkMotion();
+    const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
+    if (!this.dirty && this.lastDraw !== undefined && elapsed < frameInterval - early) {
+      this.requestFrame();
+      return;
+    }
     const reach = this.size.halfWidth + 3;
-    const near = this.reduced || !document.hasFocus() ? []
-      : this.layoutParcels.filter((parcel) => this.isNear(parcel, reach));
+    const focused = document.hasFocus();
+    const near = this.reduced || !focused ? []
+      : this.motionParcels.filter((parcel) => this.isNear(parcel, reach));
     const active = ({ section: { room: { id }, desk: { state, resting } } }: Parcel) =>
       (state === "running" && !resting) || this.grove.moving(id, this.time);
-    const animate = near.some((parcel) => parcel.section.desk.resting || active(parcel));
-    const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
-    if (this.dirty || (animate && elapsed >= frameInterval - early)) {
-      if (animate) {
+    const animateResidents = near.some((parcel) => parcel.section.desk.resting || active(parcel));
+    const animate = animateResidents || this.wildlife.active || this.wildlifeDue;
+    if (this.dirty || animate || this.lightPending) {
+      const lightChanged = this.updateLight(now);
+      if (animateResidents) {
         this.time += Math.min(elapsed, 100) / 1000;
         const ids = new Set(near.map(({ section }) => section.room.id));
         this.grove.advance(this.time, (id) => ids.has(id));
@@ -696,15 +835,18 @@ export class OfficeScene {
       // While everyone in view sits or stands still, the last picture stays on screen.
       const wasBusy = this.busy;
       this.busy = near.some(active);
-      if (animate && (this.busy || wasBusy || this.dirty)) this.followResident(this.size);
+      if (animateResidents && (this.busy || wasBusy || this.dirty)) this.followResident(this.size);
+      const caller = near.some(({ section: { desk }, residentInView, button }) =>
+        desk.waiting && !desk.lowered && (residentInView || !button.hidden));
+      const wildlifeChanged = this.updateWildlife(now, this.size.halfWidth, focused && !this.reduced && !caller);
       this.lastDraw = now;
-      if (this.dirty || this.busy || wasBusy) {
+      if (this.dirty || this.busy || wasBusy || lightChanged || wildlifeChanged) {
         if (import.meta.env.VITE_MOSSBAND_PERF) recordInterval(elapsed);
         this.draw(this.size);
       }
       this.dirty = false;
     }
-    if (animate) this.requestFrame();
+    if (animateResidents || this.wildlife.active || this.wildlifeDue) this.requestFrame();
     else this.lastDraw = undefined;
   };
 
