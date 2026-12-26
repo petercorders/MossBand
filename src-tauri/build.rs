@@ -2,6 +2,9 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "display_preferences",
+            "nudge_settings",
+            "nudge_lower",
+            "nudge_take_open",
             "diagnostics_preview",
             "diagnostics_save",
             "office_snapshot",

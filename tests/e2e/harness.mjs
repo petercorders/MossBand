@@ -52,6 +52,7 @@ export async function open({ first, sessions, slow, states, seats, names = korea
   const page = await context.newPage();
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
   await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats]) => {
+    Object.defineProperty(navigator, "platform", { value: "MacIntel" });
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const fake = window.fake = {
       reduceTransparency,
@@ -70,6 +71,8 @@ export async function open({ first, sessions, slow, states, seats, names = korea
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: null, editorMissing: false,
       // What the page told the menu bar.
       menus: [],
+      nudges: { badge: true, alerts: false, muted: false, authorization: "undecided" },
+      nudgeActions: [], nudgeLowered: [], nudgeOpen: null,
       readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
       // The first run: how many projects there are, what Git and Codex answer, and the folder picker.
       projects: first ? 0 : 1, more: [], problem: null, blocked: null, pickedOther: false, keepsOld: false, registerErrors: [], registers: [], unregisters: [], unregisterErrors: [], checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
@@ -86,6 +89,7 @@ export async function open({ first, sessions, slow, states, seats, names = korea
     const closing = [];
     const choosing = [];
     const display = [];
+    const nudges = [];
     // What the menu bar does when a language is chosen there.
     window.chooseLanguage = (choice) => { for (const id of choosing) callbacks[id]({ event: "language", id, payload: choice }); };
     window.changeDisplay = (reduced) => {
@@ -93,6 +97,10 @@ export async function open({ first, sessions, slow, states, seats, names = korea
       for (const id of display) callbacks[id]({ event: "display-preferences", id, payload: reduced });
     };
     window.requestClose = () => { for (const id of closing) callbacks[id]({ event: "tauri://close-requested", id, payload: null }); return closing.length; };
+    window.clickNudge = (target) => {
+      fake.nudgeOpen = { target };
+      for (const id of nudges) callbacks[id]({ event: "nudge-open", id, payload: null });
+    };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: "office" }, currentWebview: { windowLabel: "office", label: "office" } },
       transformCallback: (callback) => callbacks.push(callback) - 1,
@@ -101,10 +109,27 @@ export async function open({ first, sessions, slow, states, seats, names = korea
           if (args.event === "tauri://close-requested") closing.push(args.handler);
           if (args.event === "language") choosing.push(args.handler);
           if (args.event === "display-preferences") display.push(args.handler);
+          if (args.event === "nudge-open") nudges.push(args.handler);
           return args.handler;
         }
         if (cmd === "language_set") { fake.menus.push(structuredClone(args)); return null; }
         if (cmd === "display_preferences") return !!fake.reduceTransparency;
+        if (cmd === "nudge_settings") {
+          const action = args.action;
+          if (action) {
+            fake.nudgeActions.push(action);
+            if (action.kind === "badge" || action.kind === "alerts") fake.nudges[action.kind] = action.on;
+            else fake.nudges.muted = action.kind !== "resume";
+          }
+          await fake.held.nudgeSettings;
+          return structuredClone(fake.nudges);
+        }
+        if (cmd === "nudge_take_open") {
+          const open = fake.nudgeOpen;
+          fake.nudgeOpen = null;
+          return open;
+        }
+        if (cmd === "nudge_lower") { fake.nudgeLowered.push(args); return null; }
         if (cmd === "plugin:window|destroy") {
           fake.destroyRequests++;
           await fake.held["destroy"];

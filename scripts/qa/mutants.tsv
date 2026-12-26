@@ -431,3 +431,14 @@ display	src/main.ts	if (scrolls) robotDetails.tabIndex = 0;	if (scrolls) robotDe
 display	src/display.css	#terminal-panel button:focus-visible	#terminal-panel .icon-button:focus-visible	재개와 새로 시작의 고대비 포커스가 어두움
 commons	src/motion.ts	const fishingCycle = 12;	const fishingCycle = 13;	낚싯대 동작 주기가 어긋남
 commons	src/commons.ts	if (bench === 1 || bench === 2) return treePlace	if (bench === -1) return treePlace	동작 줄이기에서 나무 의자를 쓰지 않음
+nudge-rust	src-tauri/src/nudge/policy.rs	|| wait.seconds <= WAIT	|| wait.seconds < WAIT	30초째 너무 일찍 알림
+nudge-rust	src-tauri/src/nudge/policy.rs	if front\n                || quiet	if false\n                || quiet	앞에서도 macOS 알림
+nudge-rust	src-tauri/src/nudge/policy.rs	settings.quiet_until > 0 && now.saturating_sub(wait.seconds + 1) < settings.quiet_until	settings.quiet_until > now && now.saturating_sub(wait.seconds + 1) < settings.quiet_until	끄기 뒤 밀린 알림
+nudge-rust	src-tauri/src/nudge/policy.rs	const LIMIT: usize = 4;	const LIMIT: usize = 5;	시간당 알림 다섯 번
+nudge-rust	src-tauri/src/nudge/policy.rs	const MERGE: u64 = 60;	const MERGE: u64 = 10;	60초 묶기를 어김
+nudge-rust	src-tauri/src/nudge/policy.rs	Lowered::Never => Lowered::Until(now + LOWER),	Lowered::Never => Lowered::Until(now + LOWER - 1),	내리기 너무 일찍 끝남
+nudge-rust	src-tauri/src/nudge/policy.rs	seen.consumed |= pending.batch.contains(&seen.number);	seen.consumed |= seen.number == 0;	확인된 알림의 중복 방지 없음
+nudge-rust	src-tauri/src/nudge/policy.rs	let Some(waits) = confirmed else {\n            return false;\n        };	let waits = confirmed.unwrap_or_default();	실패한 제출이 한도를 사용
+nudge-rust	src-tauri/src/nudge/policy.rs	.all(|number| target(waits, *number).is_some())	.any(|number| target(waits, *number).is_none())	끝난 대기에 늦게 도착한 알림을 남김
+nudge	src/main.ts	activity.waiting(target.id)?.number === target.number	!!activity.waiting(target.id)	옛 알림을 눌러 새 질문을 고름
+nudge	src/nudge.ts	void update({ kind: "alerts", on: alerts.checked })	void update()	설정에서 macOS 알림을 켤 수 없음

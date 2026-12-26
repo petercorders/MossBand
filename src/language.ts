@@ -41,7 +41,11 @@ function apply() {
     for (const again of spoken) again();
   }
   // Also without a change: macOS has already moved the check mark of the menu item.
-  if (isTauri()) void invoke("language_set", { choice, words: t.menu }).catch(() => { /* The old menu stays. */ });
+  if (isTauri()) void invoke("language_set", {
+    choice,
+    words: t.menu,
+    nudgeWords: [t.nudgeBody(1), t.nudgeBody("{count}")],
+  }).catch(() => { /* The old menu stays. */ });
 }
 
 speak(resolve(choice, navigator.language));

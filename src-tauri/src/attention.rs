@@ -30,6 +30,13 @@ pub struct Waiting {
     seconds: u64,
 }
 
+#[cfg(test)]
+impl Waiting {
+    pub fn number(self) -> u64 {
+        self.number
+    }
+}
+
 enum Scan {
     Text,
     Escape,
@@ -73,6 +80,11 @@ impl Attention {
 
     pub fn waiting(&self) -> Option<Waiting> {
         self.waiting_at(SystemTime::now())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn wait_number(&self) -> Option<u64> {
+        self.waiting.map(|(number, _, _)| number)
     }
 
     fn read_at(&mut self, bytes: &[u8], now: SystemTime) {

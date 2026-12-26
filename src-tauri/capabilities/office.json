@@ -4,6 +4,9 @@
   "windows": ["office"],
   "permissions": [
     "allow-display-preferences",
+    "allow-nudge-settings",
+    "allow-nudge-lower",
+    "allow-nudge-take-open",
     "allow-diagnostics-preview",
     "allow-diagnostics-save",
     "allow-office-snapshot",

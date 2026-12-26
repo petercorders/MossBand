@@ -181,7 +181,10 @@ impl Output {
             .thread
             .as_ref()
             .is_some_and(|thread| !thread.is_finished());
-        self.shared.kept().attention.waiting().filter(|_| followed)
+        let kept = self.shared.kept();
+        kept.attention
+            .waiting()
+            .filter(|_| followed && kept.end.is_none())
     }
 
     #[cfg(test)]
@@ -282,6 +285,8 @@ impl Shared {
         drop(kept.drain.take());
         kept.wake.take();
         kept.end = Some(end);
+        #[cfg(target_os = "macos")]
+        crate::nudge::changed();
     }
 }
 
@@ -346,7 +351,13 @@ impl Kept {
     }
 
     fn add(&mut self, bytes: &[u8]) {
+        #[cfg(target_os = "macos")]
+        let before = self.attention.wait_number();
         self.attention.read(bytes);
+        #[cfg(target_os = "macos")]
+        if before != self.attention.wait_number() {
+            crate::nudge::changed();
+        }
         // Room grows with the output, but not to twice of what can ever be there.
         let needed = self.bytes.len() + bytes.len();
         if needed > self.bytes.capacity() {

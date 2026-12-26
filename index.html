@@ -139,6 +139,7 @@
         <section id="information-about">
           <p data-t="informationLocal"></p>
           <p data-t="informationCodex"></p>
+          <button id="nudge-settings" type="button" aria-haspopup="dialog" data-t="nudgeSettings" hidden></button>
           <h3 data-t="informationStorage"></h3>
           <p data-t="informationAppData"></p>
           <ul>
@@ -146,6 +147,7 @@
             <li data-t="informationConversations"></li>
             <li data-t="informationRecovery"></li>
             <li data-t="informationDrafts"></li>
+            <li data-t="informationNudges"></li>
             <li data-t="informationInstance"></li>
           </ul>
           <p data-t="informationWebkit"></p>
@@ -176,6 +178,27 @@
         <button id="diagnostics-retry" type="button" data-t="informationRetry" hidden></button>
         <button id="diagnostics-save" type="button" data-t="diagnosticsChoose" hidden></button>
         <button id="information-close" type="button" data-t="close"></button>
+      </div>
+    </dialog>
+    <dialog id="nudge-dialog" aria-labelledby="nudge-title">
+      <h2 id="nudge-title" tabindex="-1" data-t="nudgeSettings"></h2>
+      <p data-t="nudgeAbout"></p>
+      <div id="nudge-options">
+        <label><input id="nudge-badge" type="checkbox" disabled /><span data-t="nudgeBadge"></span></label>
+        <label><input id="nudge-alerts" type="checkbox" disabled /><span data-t="nudgeAlerts"></span></label>
+      </div>
+      <fieldset id="nudge-pause" disabled>
+        <legend data-t="nudgePause"></legend>
+        <div>
+          <button id="nudge-hour" type="button" data-t="nudgeHour"></button>
+          <button id="nudge-today" type="button" data-t="nudgeToday"></button>
+          <button id="nudge-resume" type="button" data-t="nudgeResume" hidden></button>
+        </div>
+      </fieldset>
+      <p id="nudge-status" role="status"></p>
+      <div class="nudge-footer">
+        <button id="nudge-retry" type="button" data-t="informationRetry" hidden></button>
+        <button id="nudge-close" type="button" data-t="close"></button>
       </div>
     </dialog>
     <dialog id="search-dialog" aria-labelledby="search-title">

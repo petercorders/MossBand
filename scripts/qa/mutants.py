@@ -13,7 +13,7 @@ sys.dont_write_bytecode = True
 from mutation import copy, empty_folder, failures, replace, root, screens, web
 
 out = empty_folder(sys.argv[1])
-target = str(out / "cargo-target")
+target = os.environ.get("CARGO_TARGET_DIR", str(out / "cargo-target"))
 rows = [line.split("\t") for line in (pathlib.Path(__file__).parent / "mutants.tsv").read_text().splitlines()
         if line and not line.startswith("#")]
 checks = sys.argv[2:] or list(dict.fromkeys(row[0] for row in rows))
@@ -24,16 +24,17 @@ rows = [row for row in rows if row[0] in checks]
 def test(check, folder):
     if (root / f"tests/e2e/{check}.mjs").exists():
         return screens(folder, check)
-    if check == "rust":
-        return failures(["cargo", "test", "--offline", "--locked", "--manifest-path", str(folder / "src-tauri/Cargo.toml")],
+    if check in ("rust", "nudge-rust"):
+        scope = ["nudge::tests"] if check == "nudge-rust" else []
+        return failures(["cargo", "test", "--offline", "--locked", "--manifest-path", str(folder / "src-tauri/Cargo.toml"), *scope],
                         r"^test (\S+) \.\.\. FAILED", env={**os.environ, "CARGO_TARGET_DIR": target})
     return failures(["node", "--test", "--test-timeout=30000", "--test-reporter=tap", f"tests/{check}.test.mjs"], r"^ *not ok \d+ - (.*)$", cwd=folder)
 
 
 def prepare(check, folder):
-    copy(folder, web + {"rust": ["src-tauri"], "text": ["src-tauri", "tests"]}.get(check, ["tests"]))
+    copy(folder, web + {"rust": ["src-tauri"], "nudge-rust": ["src-tauri"], "text": ["src-tauri", "tests"]}.get(check, ["tests"]))
     # The app's build script needs a built window to exist, not a current one.
-    if check == "rust":
+    if check in ("rust", "nudge-rust"):
         (folder / "dist").mkdir()
         (folder / "dist/index.html").write_text("")
 

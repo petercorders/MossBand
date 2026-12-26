@@ -19,6 +19,7 @@ import { workSlot } from "./commons";
 import { keepFocus } from "./focus";
 import "./information";
 import { Lowered } from "./lowered";
+import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
 import { openModal } from "./modal";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
@@ -498,9 +499,11 @@ robotLower.addEventListener("keydown", (event) => {
   if (event.repeat) event.preventDefault();
 });
 robotLower.addEventListener("click", () => {
-  const waiting = selectedId && activity.waiting(selectedId);
-  if (!waiting) return;
-  lowered.lower(selectedId!, waiting);
+  const id = selectedId;
+  const waiting = id && activity.waiting(id);
+  if (!id || !waiting || lowered.has(id, waiting)) return;
+  lowered.lower(id, waiting);
+  lowerOutside(id, waiting.number);
   renderActivity();
 });
 document.addEventListener("keydown", (event) => {
@@ -1038,6 +1041,18 @@ function relabel() {
 }
 
 onLanguage(relabel);
+watchNudges(async (target) => {
+  await update();
+  await activity.refresh();
+  if (!canOpenNudge()) return false;
+  if (target && workspaceState !== "failed" && activity.waiting(target.id)?.number === target.number && findSection(target.id)) {
+    findResident(target.id, false);
+  } else {
+    terminal.close();
+    focusForest();
+  }
+  return true;
+});
 renderLegend();
 renderConnection();
 renderWithoutSnapshot();

@@ -1,6 +1,8 @@
 use crate::fault::{Code, Fault};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "macos")]
+use std::collections::HashSet;
 use std::{
     collections::HashMap,
     fs::{self, File, Metadata, OpenOptions},
@@ -256,9 +258,12 @@ struct Entry {
     last: Mutex<Option<Seen>>,
 }
 
-/// The entry of each project, by its id.
 #[derive(Clone, Default)]
-pub struct Known(Arc<Mutex<HashMap<String, Arc<Entry>>>>);
+pub struct Known {
+    projects: Arc<Mutex<HashMap<String, Arc<Entry>>>>,
+    #[cfg(target_os = "macos")]
+    sessions: Arc<Mutex<HashMap<String, Worktree>>>,
+}
 
 struct Listed {
     path: PathBuf,
@@ -478,7 +483,11 @@ impl Workspace {
     fn listing(&self, project: &Project, fresh: bool) -> Result<Listing, Fault> {
         project.verify()?;
         let entry = {
-            let mut known = self.known.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut known = self
+                .known
+                .projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             Arc::clone(known.entry(project.id.clone()).or_default())
         };
         let begun = entry.looks.load(Ordering::SeqCst);
@@ -633,7 +642,7 @@ impl Workspace {
     pub fn snapshot(&self, fresh: bool) -> Result<Snapshot, Fault> {
         let projects = self.projects()?;
         self.known
-            .0
+            .projects
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|id, _| projects.iter().any(|project| &project.id == id));
@@ -671,6 +680,39 @@ impl Workspace {
             return Err(CHANGED.into());
         }
         self.resolve_matching(|tree| tree.id == id)
+    }
+
+    /// Keep the identity that was verified when the PTY was started. A later Git refresh can
+    /// briefly have no listing, including for worktrees that are still there.
+    #[cfg(target_os = "macos")]
+    pub fn track_session(&self, tree: Worktree) {
+        self.known
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(tree.id.clone(), tree);
+    }
+
+    /// Verify a PTY's worktree without waiting for another Git process or reusing a stale path.
+    #[cfg(target_os = "macos")]
+    pub fn confirmed_rooms(&self, wanted: &HashSet<&str>) -> Result<HashSet<String>, Fault> {
+        let projects = self.projects()?;
+        let trees: Vec<_> = {
+            let sessions = self
+                .known
+                .sessions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            wanted
+                .iter()
+                .filter_map(|id| sessions.get(*id).cloned())
+                .collect()
+        };
+        Ok(trees
+            .into_iter()
+            .filter(|tree| projects.contains(&tree.project) && tree.verify().is_ok())
+            .map(|tree| tree.id)
+            .collect())
     }
 
     pub fn resolve_checkout(&self, checkout: &str) -> Result<Worktree, Fault> {
@@ -1004,6 +1046,46 @@ pub mod tests {
         pub repo: PathBuf,
         pub data: PathBuf,
         known: Known,
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn confirms_a_waiting_tree_without_looking_at_git_and_drops_it_after_removal() {
+        let fixture = Fixture::new(true);
+        let branch = fixture.repo.parent().unwrap().join("linked");
+        fixture_git(
+            &fixture.repo,
+            &["worktree", "add", "--detach", branch.to_str().unwrap()],
+        );
+        let workspace = fixture.workspace();
+        let project = workspace.register(&fixture.repo).unwrap();
+        let found = workspace.snapshot(false).unwrap();
+        let room = found.rooms.iter().find(|room| room.path == branch).unwrap();
+        workspace.track_session(workspace.resolve(&room.id).unwrap());
+        let wanted = HashSet::from([room.id.as_str()]);
+        assert_eq!(
+            workspace.confirmed_rooms(&wanted).unwrap(),
+            HashSet::from([room.id.clone()])
+        );
+        let entry = fixture
+            .known
+            .projects
+            .lock()
+            .unwrap()
+            .get(&project)
+            .unwrap()
+            .clone();
+        let looking = entry.last.lock().unwrap();
+        assert_eq!(
+            workspace.confirmed_rooms(&wanted).unwrap(),
+            HashSet::from([room.id.clone()])
+        );
+        drop(looking);
+        fixture_git(
+            &fixture.repo,
+            &["worktree", "remove", branch.to_str().unwrap()],
+        );
+        assert!(workspace.confirmed_rooms(&wanted).unwrap().is_empty());
     }
 
     impl Fixture {
@@ -1842,7 +1924,7 @@ pub mod tests {
         fs::write(f.repo.join(".git/config"), "[nonsense").unwrap();
         let workspace = f.workspace();
         workspace.snapshot(false).unwrap();
-        let entry = Arc::clone(&workspace.known.0.lock().unwrap()[&id]);
+        let entry = Arc::clone(&workspace.known.projects.lock().unwrap()[&id]);
         // An earlier look is still under way when they come.
         let held = entry.last.lock().unwrap();
         let asked: usize = thread::scope(|scope| {

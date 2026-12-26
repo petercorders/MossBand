@@ -8,6 +8,8 @@ mod display;
 mod editor;
 mod fault;
 mod menu;
+#[cfg(target_os = "macos")]
+mod nudge;
 mod output;
 #[cfg(target_os = "macos")]
 mod quit;
@@ -357,9 +359,14 @@ async fn terminal_start(
     let started = blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
-        app.state::<Office>()
-            .terminal()?
-            .start(&workspace, tree, previous_id, resume, cols, rows)
+        let office = app.state::<Office>();
+        let mut terminal = office.terminal()?;
+        #[cfg(target_os = "macos")]
+        let verified = tree.clone();
+        let opened = terminal.start(&workspace, tree, previous_id, resume, cols, rows)?;
+        #[cfg(target_os = "macos")]
+        workspace.track_session(verified);
+        Ok(opened)
     });
     diagnostics.measure(Action::TerminalStart, started).await
 }
@@ -447,7 +454,18 @@ fn quit_unsaved(office: State<Office>, project_id: Option<String>) -> Result<(),
 /// The page speaks another language now, or says at its start which one it speaks. Nothing else
 /// changes. Runs on the main thread, as the menu bar needs.
 #[tauri::command]
-fn language_set(app: tauri::AppHandle, choice: String, words: menu::Words) -> Result<(), Fault> {
+fn language_set(
+    app: tauri::AppHandle,
+    choice: String,
+    words: menu::Words,
+    nudge_words: Option<[String; 2]>,
+) -> Result<(), Fault> {
+    #[cfg(target_os = "macos")]
+    if let Some(words) = nudge_words {
+        nudge::words(&app, words);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = nudge_words;
     let menu = menu::build(&app, &choice, &words).and_then(|menu| app.set_menu(menu));
     // For a later start that finds this app stuck. Without them it speaks English.
     if let Ok(data) = app.path().app_data_dir() {
@@ -597,6 +615,10 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, WindowEvent::Focused(_) | WindowEvent::Destroyed) {
+                nudge::wake();
+            }
             if matches!(event, WindowEvent::Destroyed) {
                 if let Ok(data) = window.app_handle().path().app_data_dir() {
                     window.state::<Office>().drafts.window_closed(&data);
@@ -641,6 +663,12 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             display::display_preferences,
+            #[cfg(target_os = "macos")]
+            nudge::nudge_settings,
+            #[cfg(target_os = "macos")]
+            nudge::nudge_lower,
+            #[cfg(target_os = "macos")]
+            nudge::nudge_take_open,
             diagnostics::diagnostics_preview,
             diagnostics::diagnostics_save,
             office_snapshot,
@@ -674,8 +702,14 @@ fn main() {
     if !is_first(app.handle()) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    nudge::start(app.handle());
     app.run(|app, event| {
         app.state::<Office>().finish_exit(&event);
+        #[cfg(target_os = "macos")]
+        if matches!(event, RunEvent::Exit) {
+            nudge::stop(app);
+        }
         // macOS sends this instead of starting an app that runs already, and for the Dock icon.
         #[cfg(target_os = "macos")]
         if matches!(event, RunEvent::Reopen { .. }) {

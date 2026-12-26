@@ -55,6 +55,8 @@ When Codex stops for an approval or a question, its resident turns to you and wa
 
 Not now? Lower the hand for ten minutes from the speech bubble. Mossband never answers for you.
 
+The Dock badge counts residents who need you while Mossband is in the background. In **About → Notification settings**, you can turn on quiet macOS notifications or pause alerts outside the forest.
+
 </td>
 <td width="50%">
   <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/en/raise-hand-still.webp" /><img src="docs/assets/readme/en/raise-hand.webp" alt="A resident stops chopping wood, turns around and waves under a mark that says approval needed, then goes back to work" width="100%" /></picture>
