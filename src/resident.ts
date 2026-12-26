@@ -5,11 +5,16 @@ import { departmentColors, wateringFlower, type WorkSlot } from "./commons";
 import { fishingPose, wateringPose, waveSwing, type ResidentPosition } from "./motion";
 
 const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
-fabric.emissive.setHex(0xbd9c82);
+fabric.emissive.setHex(0xffffff);
 fabric.emissiveIntensity = 0;
+fabric.onBeforeCompile = (shader) => {
+  // The same vertex colors already in diffuseColor keep the different parts distinct in low light.
+  shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>",
+    "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= diffuseColor.rgb;");
+};
 
 export function colorResidentLight(lamp: number) {
-  fabric.emissiveIntensity = lamp * 0.16;
+  fabric.emissiveIntensity = lamp * 0.24;
 }
 const skinColors = [0xe5b391, 0xa46a4c, 0xc38a62, 0xf2c09b];
 const trouser = 0x363e49;
