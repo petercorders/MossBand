@@ -100,7 +100,9 @@ let queuedRefresh = false;
 // The next list has to come from Git itself.
 let fresh = false;
 let creating = false;
-let createBase: Room | undefined;
+interface WorktreeStart { branch: string | null; commit: string }
+interface CreateBase { room: Room; start?: WorktreeStart }
+let createBase: CreateBase | undefined;
 let refreshTimer: number | undefined;
 let problem: Said | undefined;
 let eventMessage: Said | undefined;
@@ -693,7 +695,14 @@ function renderConnection() {
 }
 
 function renderCreate() {
-  if (createBase) element("create-base").textContent = t.createBase(createBase.name, branchName(createBase));
+  if (createBase) {
+    const { room, start } = createBase;
+    const label = element("create-base");
+    label.textContent = start ? t.createBase(room.name, start.branch ?? t.detached, start.commit.slice(0, 12))
+      : createMessage ? room.name : t.createBaseChecking(room.name);
+    label.title = start?.commit ?? "";
+  }
+  createSubmit.disabled = creating || !createBase?.start;
   setText(createError, createMessage?.() ?? "");
 }
 
@@ -815,12 +824,25 @@ async function refreshWorkspace() {
 
 function openCreate(room: Room) {
   if (createDialog.open) return;
-  createBase = room;
+  const base = createBase = { room };
   createName.value = "";
   createMessage = undefined;
   renderCreate();
   openModal(createDialog);
   createName.focus();
+  void readCreateStart(base);
+}
+
+async function readCreateStart(base: CreateBase) {
+  const current = () => createDialog.open && createBase === base;
+  try {
+    const start = await invoke<WorktreeStart>("worktree_start", { worktreeId: base.room.id });
+    if (current()) base.start = start;
+  } catch (error) {
+    if (current()) createMessage = () => errorText(error);
+  } finally {
+    if (current()) renderCreate();
+  }
 }
 
 addDesk.addEventListener("click", () => {
@@ -837,11 +859,11 @@ createDialog.addEventListener("cancel", (event) => {
 createDialog.addEventListener("keydown", (event) => {
   if (creating && event.key === "Escape") event.preventDefault();
 });
-createDialog.addEventListener("close", () => { createBase = undefined; });
+createDialog.addEventListener("close", () => { if (!createDialog.open) createBase = undefined; });
 createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const worktree = createBase;
-  if (!worktree || creating) return;
+  const base = createBase;
+  if (!base?.start || creating) return;
   creating = true;
   createCancel.disabled = createName.disabled = createSubmit.disabled = true;
   createMessage = () => t.creating;
@@ -849,7 +871,9 @@ createForm.addEventListener("submit", async (event) => {
   // The disabled controls drop the focus, and Escape would not reach the listener above.
   createDialog.focus();
   try {
-    const room = await invoke<Room>("worktree_create", { worktreeId: worktree.id, name: createName.value.trim() });
+    const room = await invoke<Room>("worktree_create", {
+      worktreeId: base.room.id, name: createName.value.trim(), expected: base.start,
+    });
     createDialog.close();
     terminal.close();
     clearSelection();
@@ -869,11 +893,17 @@ createForm.addEventListener("submit", async (event) => {
     void update();
   } catch (error) {
     createMessage = () => errorText(error);
+    if (isFault(error) && error.code === "worktreeBaseChanged") {
+      base.start = undefined;
+      renderCreate();
+      await readCreateStart(base);
+    }
     renderCreate();
     void update();
   } finally {
     creating = false;
-    createCancel.disabled = createName.disabled = createSubmit.disabled = false;
+    createCancel.disabled = createName.disabled = false;
+    renderCreate();
     if (createDialog.open) createName.focus();
   }
 });

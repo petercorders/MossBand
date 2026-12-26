@@ -101,7 +101,7 @@ When Codex finishes its answer, the resident takes a seat on the log bench, stro
 
 ### A new worktree in one step
 
-Type a branch name and Mossband creates a Git worktree from the current commit of the one you selected. It waits in the **Not started** row until you start Codex there.
+Type a branch name and confirm the starting branch and commit. If the starting point changes, Mossband asks you to confirm it again. The new Git worktree waits in the **Not started** row until you start Codex there.
 
 </td>
 <td width="50%">

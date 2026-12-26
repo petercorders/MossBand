@@ -63,7 +63,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
       // Sessions, files and worktrees per id, as terminal.rs and editor.rs keep them. `attach` answers
       // for a worktree with no session here; scenarios that start their own set it to null.
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
-      files: {}, versions: {}, saves: [], recoveries: [], added: [], createErrors: [], creates: [],
+      files: {}, versions: {}, saves: [], recoveries: [], added: [], bases: {}, createErrors: [], creates: [],
       // What the page told the menu bar.
       menus: [],
       readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
@@ -172,8 +172,12 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
         }
+        if (cmd === "worktree_start") {
+          const index = Number(args.worktreeId.slice(1));
+          return fake.bases[args.worktreeId] ?? { branch: "b" + index, commit: (index + 1).toString(16).slice(-1).repeat(40) };
+        }
         if (cmd === "worktree_create") {
-          fake.creates.push({ worktreeId: args.worktreeId, name: args.name });
+          fake.creates.push({ worktreeId: args.worktreeId, name: args.name, expected: args.expected });
           await fake.held["create"];
           if (fake.createErrors.length) throw fake.createErrors.shift();
           const id = "w" + (names.length + fake.added.length);

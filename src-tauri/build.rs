@@ -6,6 +6,7 @@ fn main() {
             "project_unregister",
             "readiness",
             "worktree_create",
+            "worktree_start",
             "editor_list",
             "editor_read",
             "editor_version",

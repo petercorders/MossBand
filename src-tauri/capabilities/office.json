@@ -8,6 +8,7 @@
     "allow-project-unregister",
     "allow-readiness",
     "allow-worktree-create",
+    "allow-worktree-start",
     "allow-editor-list",
     "allow-editor-read",
     "allow-editor-version",
