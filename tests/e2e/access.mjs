@@ -1,7 +1,67 @@
 // What assistive technology finds and hears, whether the focus survives changes, and the user's
 // tasks from beginning to end with the keyboard alone.
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { forest, open } from "./harness.mjs";
+
+export async function accessTerminalOutput() {
+  const p = await forest();
+  const { page } = p;
+  await p.run(0);
+  const approval = "Review the command before approving.";
+  await page.evaluate((approval) => fake.sessions.w0.queue.push("\r\n" + approval), approval);
+  await p.has(approval);
+  const tree = await page.context().newCDPSession(page);
+  const readable = async () => {
+    const { nodes } = await tree.send("Accessibility.getFullAXTree");
+    const list = nodes.find(({ ignored, name, role }) => !ignored && role.value === "list" && name?.value === "터미널 출력");
+    if (!list) return false;
+    const entries = new Map(nodes.map((entry) => [entry.nodeId, entry]));
+    return nodes.some((node) => {
+      if (node.ignored || !node.name?.value?.includes(approval)) return false;
+      for (let parent = node.parentId; parent; parent = entries.get(parent)?.parentId) {
+        if (parent === list.nodeId) return true;
+      }
+      return false;
+    });
+  };
+  await p.ok("approval context exposed in the accessibility tree", readable);
+  await page.keyboard.press("Tab");
+  await p.ok("Tab still goes to Codex", async () => (await p.written()).includes("w0:\t"));
+  await p.ok("focus stays in the terminal", p.inTerminal);
+  await page.keyboard.press("Meta+1");
+  await p.ok("forest shortcut leaves the terminal", p.inTerminal, false);
+  await p.ok("the approval remains readable after leaving the terminal input", readable);
+}
+
+export async function accessTerminalDirectInput() {
+  const p = await forest();
+  const { page } = p;
+  await p.run(0);
+  await p.type("latin");
+  const sent = () => page.evaluate(() => new TextDecoder().decode(Uint8Array.from(fake.writes.flatMap(({ bytes }) => bytes))));
+  await p.ok("a normal key is sent once", sent, "latin\r");
+  await page.evaluate(() => {
+    const input = document.activeElement;
+    input.value += "🌿";
+    input.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "🌿", bubbles: true, composed: true }));
+  });
+  await p.ok("text inserted without a key reaches the PTY", sent, "latin\r🌿");
+  await page.evaluate(() => {
+    const input = document.activeElement;
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.value += "한";
+    input.dispatchEvent(new CompositionEvent("compositionend", { data: "한", bubbles: true }));
+    input.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "한", bubbles: true, composed: true }));
+  });
+  await p.ok("composition and its input event reach the PTY only once", sent, "latin\r🌿한");
+  await page.evaluate(() => {
+    const input = document.activeElement;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", keyCode: 229, bubbles: true, cancelable: true }));
+    input.value += "글";
+    input.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "글", bubbles: true, composed: true }));
+  });
+  await p.ok("an IME key without composition reaches the PTY once", sent, "latin\r🌿한글");
+}
 
 async function start(options = {}) {
   const p = await open({ reducedMotion: "reduce", ...options });
@@ -63,10 +123,11 @@ export async function accessNames() {
   const check = async (place) => {
     const cdp = await page.context().newCDPSession(page);
     const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    const outputLists = new Set(nodes.filter(({ role, name }) => role.value === "list" && name?.value === "터미널 출력").map(({ nodeId }) => nodeId));
     const controls = new Set(["button", "textbox", "searchbox", "combobox", "region", "group", "dialog", "alertdialog", "navigation", "list", "log", "complementary"]);
     const wrong = [];
     let found = 0;
-    for (const { ignored, role, name, properties = [], backendDOMNodeId } of nodes) {
+    for (const { ignored, role, name, properties = [], backendDOMNodeId, parentId } of nodes) {
       if (ignored || role.value === "RootWebArea") continue;
       const focusable = properties.some((one) => one.name === "focusable" && one.value.value);
       if (!focusable && !controls.has(role.value)) continue;
@@ -75,7 +136,9 @@ export async function accessNames() {
       const { node } = await cdp.send("DOM.describeNode", { backendNodeId: backendDOMNodeId });
       const written = (node.attributes ?? []).join(" ");
       // CodeMirror's own scroller: a mouse can focus it, Tab cannot, and the text inside has its name.
-      if (!written.includes("cm-scroller")) wrong.push(`${role.value} ${node.nodeName} ${written}`);
+      // xterm's list rows are programmatically focusable and expose their text and position.
+      const outputRow = role.value === "listitem" && outputLists.has(parentId) && written.includes("tabindex -1");
+      if (!written.includes("cm-scroller") && !outputRow) wrong.push(`${role.value} ${node.nodeName} ${written}`);
     }
     assert(found >= 3, `${place} ${found}`);
     const loose = await page.evaluate(() => [...document.querySelectorAll(":is(div, span, p)[aria-label]:not([role])")]

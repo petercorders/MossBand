@@ -131,6 +131,7 @@ const ko = {
 
   // A session.
   terminalInput: "터미널 입력",
+  terminalOutput: "터미널 출력",
   terminalTooMuch: "읽어 줄 출력이 너무 많습니다. 줄을 직접 옮겨 가며 읽어 주세요.",
   toForest: "숲으로",
   newWorktree: "새 워크트리",
@@ -440,6 +441,7 @@ const en: Sentences = {
   codexBroken: "Codex is installed but does not run. If checking again does not help, reinstall it in Terminal.",
 
   terminalInput: "Terminal input",
+  terminalOutput: "Terminal output",
   terminalTooMuch: "Too much output to read aloud. Move through the lines to read it.",
   toForest: "Forest",
   newWorktree: "New worktree",

@@ -134,8 +134,15 @@ export class WorktreeTerminal {
   private relabel() {
     Terminal.strings.promptLabel = t.terminalInput;
     Terminal.strings.tooMuchOutput = t.terminalTooMuch;
-    for (const { terminal } of this.sessions.values()) terminal.textarea?.setAttribute("aria-label", t.terminalInput);
+    for (const { terminal } of this.sessions.values()) {
+      terminal.textarea?.setAttribute("aria-label", t.terminalInput);
+      this.labelOutput(terminal);
+    }
     this.render();
+  }
+
+  private labelOutput(terminal: Terminal) {
+    terminal.element?.querySelector(".xterm-accessibility-tree")?.setAttribute("aria-label", t.terminalOutput);
   }
 
   displayChanged() {
@@ -416,6 +423,7 @@ export class WorktreeTerminal {
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 3000,
+      screenReaderMode: true,
       disableStdin: true,
       linkHandler: { activate: () => undefined },
     });
@@ -423,6 +431,13 @@ export class WorktreeTerminal {
     const host = document.createElement("div");
     host.className = "terminal-screen";
     terminal.loadAddon(fit);
+    terminal.attachCustomKeyEventHandler((event) => {
+      // With screen reading on, xterm expects the browser to handle a key after sending it.
+      if (event.type === "keydown" && event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+      }
+      return true;
+    });
     const session: Session = {
       ...opened, roomId, projectId: room.projectId, terminal, fit, host, reading: false, position: 0, skipped: false, incomplete: false, drained: false, unavailable: false,
       pending: [], pendingBytes: 0, writing: false,
@@ -444,8 +459,47 @@ export class WorktreeTerminal {
 
   private show(session: Session) {
     if (session.host.parentElement !== this.output) this.output.replaceChildren(session.host);
-    if (!session.terminal.element) session.terminal.open(session.host);
+    if (!session.terminal.element) {
+      session.terminal.open(session.host);
+      this.labelOutput(session.terminal);
+      this.listenForInsertedText(session.terminal);
+    }
     this.fit(session);
+  }
+
+  // Screen reader mode leaves the textarea's input events alone. Forward text the browser inserts
+  // directly, while xterm handles keystrokes and IME composition.
+  private listenForInsertedText(terminal: Terminal) {
+    const textarea = terminal.textarea;
+    if (!textarea) return;
+    let key: string | undefined;
+    let keyTimer: number | undefined;
+    let composing = false;
+    let compositionTimer: number | undefined;
+    const waitForComposition = () => {
+      clearTimeout(compositionTimer);
+      composing = true;
+      compositionTimer = window.setTimeout(() => { composing = false; });
+    };
+    terminal.onKey(({ key: sent }) => {
+      key = sent;
+      clearTimeout(keyTimer);
+      keyTimer = window.setTimeout(() => { key = undefined; });
+    });
+    textarea.addEventListener("compositionstart", () => {
+      clearTimeout(compositionTimer);
+      composing = true;
+    });
+    // xterm also reads the textarea on the next turn after an IME key without a composition.
+    textarea.addEventListener("keydown", (event) => {
+      if (event.keyCode === 229 && !composing) waitForComposition();
+    });
+    textarea.addEventListener("compositionend", waitForComposition);
+    textarea.addEventListener("input", (event) => {
+      if (!(event instanceof InputEvent) || event.inputType !== "insertText" || !event.data || event.isComposing || composing) return;
+      if (event.data === key) key = undefined;
+      else terminal.input(event.data, true);
+    });
   }
 
   // Output that is repeated belongs to the size it was written for.
