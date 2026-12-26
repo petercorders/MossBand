@@ -164,6 +164,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           return fake.versions[args.worktreeId] = String(Number(version()) + 1);
         }
         const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i, path: "/x/" + i, state: fake.states[i] });
+        const sessionId = (id, i) => fake.sessions[id]?.id ?? i + 1;
         if (cmd === "office_snapshot") { if (fake.lost) throw fake.lost; if (typeof args.fresh !== "boolean") throw "fresh"; fake.fresh.push(args.fresh); await fake.held["snapshot"]; }
         if (cmd === "office_snapshot") {
           fake.snapshots++;
@@ -171,7 +172,10 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
           const listed = [...(fake.projects ? [{ id: "p0", name: project, path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
           return { projects: structuredClone(listed), projectCount: listed.length,
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
-            rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one) => ({ ...one, state: fake.sessions[one.id]?.state ?? one.state })) };
+            rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added]).map((one, i) => {
+              const state = fake.sessions[one.id]?.state ?? one.state;
+              return { ...one, state, sessionId: state === "idle" ? null : sessionId(one.id, i) };
+            }) };
         }
         if (cmd === "worktree_create") {
           fake.creates.push({ worktreeId: args.worktreeId, name: args.name });
@@ -185,7 +189,7 @@ export async function open({ first, sessions, slow, names = korean, project = "ì
         if (cmd === "terminal_activity") {
           fake.calls++;
           if (fake.fail) throw "lost";
-          const now = Object.fromEntries([...names, ...fake.added].map((_, i) => ["w" + i, { report: fake.reports[i], waiting: fake.waits[i] && { number: fake.waits[i][3], kind: fake.waits[i][0], seconds: Math.floor(fake.waits[i][1] + (performance.now() - fake.waits[i][2]) / 1000) } }]).filter((_, i) => i < names.length || fake.waits[i]));
+          const now = Object.fromEntries([...names, ...fake.added].map((_, i) => ["w" + i, { sessionId: sessionId("w" + i, i), report: fake.reports[i], waiting: fake.waits[i] && { number: fake.waits[i][3], kind: fake.waits[i][0], seconds: Math.floor(fake.waits[i][1] + (performance.now() - fake.waits[i][2]) / 1000) } }]).filter((_, i) => i < names.length || fake.waits[i]));
           if (fake.hold) await fake.hold;
           return now;
         }

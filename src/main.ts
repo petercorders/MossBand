@@ -182,7 +182,10 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
     else restoreDeskFocus();
   });
   if (isCurrent()) editor.open(room);
-}, openCreate, () => void update());
+}, openCreate, (recheck = false) => {
+  fresh ||= recheck;
+  void update();
+});
 watchDisplay(element<HTMLButtonElement>("large-text"), () => terminal.displayChanged());
 
 const quit = new QuitGuard(
@@ -707,7 +710,7 @@ function renderSnapshot(data: Snapshot) {
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
   if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
   const wasSeated = !!findSection(locationId)?.slot;
-  activity.watch(data.rooms.filter(({ state }) => state === "running").map(({ id }) => id));
+  activity.watch(data.rooms.filter(({ state }) => state === "running"));
   reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
   try {
     const saved = JSON.stringify(reservations);
@@ -779,12 +782,10 @@ async function refreshWorkspace() {
       try {
         const data = await invoke<Snapshot>("office_snapshot", asked);
         if (queuedRefresh) continue;
-        if (!snapshot) terminal.resume(data.rooms.filter(({ state }) => state === "running" || state === "unknown").map(({ id }) => id));
         snapshot = data;
         problem = undefined;
-        const worktreeIds = new Set(data.rooms.map((room) => room.id));
-        terminal.verify(worktreeIds);
-        editor?.verify(worktreeIds);
+        terminal.verify(data.rooms);
+        editor?.verify(new Set(data.rooms.map((room) => room.id)));
         workspaceState = data.warnings.length ? "partly" : "ready";
         renderConnection();
         renderSnapshot(data);

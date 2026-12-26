@@ -79,6 +79,51 @@ export async function resumeTwice() {
   assert.equal(await page.evaluate(() => fake.log.filter((one) => one === "terminal_start").length), 1);
 }
 
+export async function resumeWhileWorktreeIsMissing() {
+  const p = await stage();
+  const { page } = p;
+  await p.offers({ w0: "ready" });
+  await p.show(0);
+  await p.ok("both", p.choices, [again, "새로 시작"]);
+  await page.evaluate(() => gate("start w0"));
+  await page.click("#terminal-resume");
+  await p.ok("Codex started", p.started, [["w0", true]]);
+  await page.evaluate(() => { fake.problem = { code: "repositoryMissing" }; });
+  await page.click("#refresh");
+  const listed = () => page.locator("#room-select option[value=w0]").count();
+  await p.ok("worktree missing", listed, 0);
+  const snapshots = await page.evaluate(() => fake.snapshots);
+  await page.evaluate(() => fake.release["start w0"]());
+  await p.ok("new snapshot after start", () => page.evaluate((before) => fake.snapshots > before, snapshots));
+  assert.equal(await page.evaluate(() => fake.reads.some(({ worktreeId }) => worktreeId === "w0")), false);
+  assert.equal(await page.locator("#terminal-files").isVisible(), false);
+  await page.evaluate(() => { fake.problem = null; });
+  await page.click("#refresh");
+  await p.ok("worktree returned", listed, 1);
+  await p.has("RESUMED w0");
+  assert.deepEqual(await p.started(), [["w0", true]]);
+}
+
+export async function resumeOfferRecoversBetweenSnapshots() {
+  const p = await stage();
+  const { page } = p;
+  await p.offers({ w0: "ready" });
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+      if (cmd === "conversation_offer" && args.worktreeId === "w0" && !window.offerRefused) {
+        window.offerRefused = true;
+        return Promise.reject({ code: "worktreeChanged" });
+      }
+      return invoke(cmd, args);
+    };
+  });
+  await p.show(0);
+  await p.ok("the path changed during the offer", () => page.evaluate(() => window.offerRefused));
+  await page.click("#refresh");
+  await p.ok("the same worktree offers its conversation again", p.choices, [again, "새로 시작"]);
+}
+
 export async function resumeFails() {
   const p = await stage();
   const { page } = p;

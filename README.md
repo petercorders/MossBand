@@ -151,6 +151,7 @@ Good to know:
 - Mossband asks before quitting with a running session, including when you quit from the Dock. Once quitting is approved, no new session starts. Your files and branches stay.
 - If Mossband knows your last conversation, you can choose **Resume conversation** or **Start new**. Resuming a long conversation may use more of your Codex plan. Mossband remembers the conversation id for that worktree and resumes the main conversation after a `/side` question.
 - When Codex ends, the terminal shows its last output before offering to start again.
+- If a worktree reappears in the list, Mossband reconnects its terminal.
 - Removing a project from the list leaves its repository untouched.
 - Mossband does not edit your Codex configuration files.
 - Mossband follows the language of macOS: Korean, or English for every other language. To choose one yourself, open **Mossband › Language** in the menu bar. Sessions and unsaved edits stay as they are.

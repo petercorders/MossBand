@@ -34,6 +34,7 @@ export interface Room {
   branch: string | null;
   path: string;
   state: SessionState;
+  sessionId: number | null;
 }
 
 export interface Section {

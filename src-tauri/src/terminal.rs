@@ -66,7 +66,9 @@ pub struct Opened {
 
 /// What the window may know about a session: fixed names and a number of seconds.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Condition {
+    session_id: u32,
     /// Absent where no signal can arrive.
     report: Option<Report>,
     waiting: Option<Waiting>,
@@ -112,7 +114,15 @@ impl Session {
 }
 
 impl Terminals {
-    pub fn status(&mut self, worktree_id: &str) -> Status {
+    pub fn check_room(&mut self, room: &mut crate::workspace::Room) {
+        if let Some(session) = self.sessions.get_mut(&room.id) {
+            room.session_id = Some(session.id);
+            room.state = session.opened().state;
+        }
+    }
+
+    #[cfg(test)]
+    fn status(&mut self, worktree_id: &str) -> Status {
         self.sessions
             .get_mut(worktree_id)
             .map_or(Status::Idle, |session| session.opened().state)
@@ -290,6 +300,7 @@ impl Terminals {
                 // Codex cannot take back its last status when it is killed.
                 let running = matches!(session.opened().state, Status::Running);
                 let condition = Condition {
+                    session_id: session.id,
                     report: session.activity.as_ref().and_then(Activity::report),
                     waiting: session.pty.output.waiting().filter(|_| running),
                 };
@@ -1280,6 +1291,10 @@ done
             .start_with(resolve(&room.id), Some(one.id), 80, 24, launch)
             .unwrap();
         assert_ne!(restarted.id, one.id);
+        let mut snapshot_room = resolve(&room.id).room();
+        terminals.check_room(&mut snapshot_room);
+        assert_eq!(snapshot_room.session_id, Some(restarted.id));
+        assert_eq!(terminals.activity()[&room.id].session_id, restarted.id);
         deliver(&first, event("UserPromptSubmit", "3", "", ""));
         assert_eq!(shown(&mut terminals, &room.id), "none");
         assert!(waiting(&mut terminals, &room.id).is_null());

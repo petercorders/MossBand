@@ -48,6 +48,7 @@ interface Selection {
   room: Room;
   desk: Desk;
   checking: boolean;
+  attachment?: object;
   openingFiles: boolean;
   verified: boolean;
   // Absent until the answer is there. No session can be started meanwhile.
@@ -73,6 +74,9 @@ export class WorktreeTerminal {
   private readonly checkButton = byId<HTMLButtonElement>("terminal-check");
   private readonly sessions = new Map<string, Session>();
   private readonly starts = new Map<string, Promise<void>>();
+  // A room from an uninterrupted run of snapshots in which the worktree is present.
+  private worktrees = new Map<string, Room>();
+  private readonly retry = new Set<Room>();
   private selection?: Selection;
   // Counts the questions about an earlier conversation. Only the last one is answered.
   private asked = 0;
@@ -81,7 +85,7 @@ export class WorktreeTerminal {
     private readonly restoreFocus: (desk: Desk) => void,
     openFiles: (room: Room, isCurrent: () => boolean) => Promise<void>,
     openCreate: (room: Room) => void,
-    private readonly changed: () => void,
+    private readonly changed: (fresh?: boolean) => void,
   ) {
     this.closeButton.addEventListener("click", () => this.close());
     this.panel.addEventListener("keydown", (event) => {
@@ -94,7 +98,8 @@ export class WorktreeTerminal {
     this.checkButton.addEventListener("click", () => {
       if (!this.selection) return;
       this.closeButton.focus({ preventScroll: true });
-      void this.attach(this.selection);
+      if (this.worktrees.has(this.selection.room.id)) void this.attach(this.selection);
+      else this.changed(true);
     });
     this.filesButton.addEventListener("click", async () => {
       const selection = this.selection;
@@ -180,24 +185,47 @@ export class WorktreeTerminal {
   }
 
   // Takes up the sessions that were there before this page, so that their output has a reader.
-  resume(worktreeIds: string[]) {
-    for (const worktreeId of worktreeIds) {
-      void invoke<Opened | null>("terminal_attach", { worktreeId }).then((opened) => {
-        // The panel may have been faster.
-        if (opened && !this.sessions.has(worktreeId) && !this.starts.has(worktreeId)) this.accept(worktreeId, opened);
-      }).catch(() => { /* Opening the panel tries again and says why. */ });
+  private async follow(room: Room) {
+    const worktreeId = room.id;
+    if (this.starts.has(worktreeId)) await this.starts.get(worktreeId);
+    if (this.worktrees.get(worktreeId) !== room) return;
+    const previous = this.sessions.get(worktreeId);
+    try {
+      const opened = await invoke<Opened | null>("terminal_attach", { worktreeId });
+      // The panel may have attached while this background request was waiting.
+      if (opened && this.worktrees.get(worktreeId) === room && this.sessions.get(worktreeId) === previous
+          && (!previous || previous.unavailable) && !this.starts.has(worktreeId)) this.accept(worktreeId, opened);
+    } catch (error) {
+      this.retryAfterSnapshot(room, error);
     }
   }
 
-  verify(valid: ReadonlySet<string>) {
+  verify(rooms: Room[]) {
+    const previous = this.worktrees;
+    this.worktrees = new Map(rooms.map((room) => [room.id, previous.get(room.id) ?? room]));
+    for (const room of this.retry) {
+      if (this.worktrees.get(room.id) !== room) this.retry.delete(room);
+    }
     for (const session of this.sessions.values()) {
-      if (!valid.has(session.roomId)) this.suspend(session);
+      if (previous.has(session.roomId) && !this.worktrees.has(session.roomId)) this.suspend(session);
     }
     const selection = this.selection;
-    if (selection?.verified && !valid.has(selection.room.id)) {
+    if (selection && previous.has(selection.room.id) && !this.worktrees.has(selection.room.id)) {
+      selection.checking = false;
       selection.verified = false;
+      selection.offer = undefined;
       selection.error = () => t.worktreeGoneSession;
       this.render();
+    }
+    for (const room of rooms) {
+      const version = previous.get(room.id);
+      if (version && !this.retry.delete(version)) continue;
+      if (selection?.room.id === room.id) {
+        if (document.activeElement === this.checkButton) this.closeButton.focus({ preventScroll: true });
+        void this.attach(selection);
+      } else if (this.sessions.has(room.id) || this.starts.has(room.id) || room.state === "running" || room.state === "unknown") {
+        void this.follow(version ?? room);
+      }
     }
   }
 
@@ -224,7 +252,7 @@ export class WorktreeTerminal {
     const selection = this.selection;
     if (!selection) return;
     const session = this.visibleSession();
-    const busy = selection.checking || this.starts.has(selection.room.id);
+    const busy = selection.checking || (selection.verified && this.starts.has(selection.room.id));
     this.filesButton.hidden = this.createButton.hidden = !selection.verified;
     this.filesButton.ariaBusy = String(selection.openingFiles);
     this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");
@@ -251,37 +279,60 @@ export class WorktreeTerminal {
   // Asks whether an earlier conversation can go on. The answer is about the moment of the question, so
   // a later question makes it void, and starting looks once more.
   private async ask(selection: Selection) {
+    const room = this.worktrees.get(selection.room.id);
+    if (!room) return;
     const asked = ++this.asked;
+    const current = () => this.selection === selection && this.worktrees.get(selection.room.id) === room && asked === this.asked;
     selection.offer = undefined;
     this.render();
     let offer: Offer = "none";
     try {
       offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.room.id });
-    } catch { /* A new conversation can start all the same. */ }
-    if (this.selection !== selection || asked !== this.asked) return;
+    } catch (error) {
+      if (!current()) return;
+      if (this.retryAfterSnapshot(room, error)) {
+        selection.verified = false;
+        selection.error = () => errorText(error);
+        this.render();
+        return;
+      }
+    }
+    if (!current()) return;
     selection.offer = offer;
     this.render();
   }
 
   private async attach(selection: Selection) {
+    const worktreeId = selection.room.id;
+    const room = this.worktrees.get(worktreeId);
+    if (!room) {
+      selection.checking = false;
+      selection.error = () => t.worktreeGoneSession;
+      this.render();
+      this.focusAction();
+      return;
+    }
+    const attachment = selection.attachment = {};
+    const current = () => this.selection === selection && selection.attachment === attachment && this.worktrees.get(worktreeId) === room;
     selection.checking = true;
     selection.error = undefined;
     this.render();
     try {
-      await this.starts.get(selection.room.id);
-      if (this.selection !== selection) return;
-      const opened = await invoke<Opened | null>("terminal_attach", { worktreeId: selection.room.id });
-      if (this.selection !== selection) return;
+      await this.starts.get(worktreeId);
+      if (!current()) return;
+      const opened = await invoke<Opened | null>("terminal_attach", { worktreeId });
+      if (!current()) return;
       selection.verified = true;
-      if (opened) this.show(this.accept(selection.room.id, opened));
+      if (opened) this.show(this.accept(worktreeId, opened));
       if (!opened || opened.state === "exited") await this.ask(selection);
     } catch (error) {
-      if (this.selection === selection) {
+      if (current()) {
+        this.retryAfterSnapshot(room, error);
         selection.verified = false;
         selection.error = () => errorText(error);
       }
     } finally {
-      if (this.selection === selection) {
+      if (current()) {
         selection.checking = false;
         this.render();
         this.focusAction();
@@ -300,6 +351,7 @@ export class WorktreeTerminal {
 
   private async launch(selection: Selection, resume: boolean) {
     const worktreeId = selection.room.id;
+    const room = this.worktrees.get(worktreeId);
     const previous = this.sessions.get(worktreeId);
     selection.error = undefined;
     try {
@@ -307,10 +359,11 @@ export class WorktreeTerminal {
         worktreeId, previousId: previous?.id ?? null, resume,
         cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
       });
+      if (this.worktrees.get(worktreeId) !== room) return;
       const session = this.accept(worktreeId, opened);
       if (this.selection === selection && selection.verified) this.show(session);
     } catch (error) {
-      if (this.selection?.room.id === worktreeId) {
+      if (this.selection?.room.id === worktreeId && this.worktrees.get(worktreeId) === room) {
         this.selection.error = () => errorText(error);
         await this.ask(this.selection);
       }
@@ -372,8 +425,9 @@ export class WorktreeTerminal {
 
   private sendSize(session: Session, cols: number, rows: number) {
     if (session.state !== "running" || session.unavailable) return;
+    const room = this.worktrees.get(session.roomId);
     void invoke("terminal_resize", { id: session.id, worktreeId: session.roomId, cols, rows }).catch((error: unknown) => {
-      this.report(session, error);
+      if (this.worktrees.get(session.roomId) === room) this.report(session, error);
     });
   }
 
@@ -413,14 +467,16 @@ export class WorktreeTerminal {
   }
 
   private async read(session: Session) {
-    if (session.unavailable || this.sessions.get(session.roomId) !== session) return;
+    const room = this.worktrees.get(session.roomId);
+    const current = () => this.sessions.get(session.roomId) === session && this.worktrees.get(session.roomId) === room;
+    if (!room || session.unavailable || !current()) return;
     session.reading = true;
     let nextRead = document.hidden ? 200 : this.visibleSession() === session ? 40 : 120;
     try {
       const bytes = new Uint8Array(await invoke<ArrayBuffer>("terminal_read", {
         id: session.id, worktreeId: session.roomId, from: session.position, hidden: document.hidden,
       }));
-      if (this.sessions.get(session.roomId) !== session) return;
+      if (!current()) return;
       const next = Number(new DataView(bytes.buffer).getBigUint64(1, true));
       const output = bytes.subarray(9);
       if (bytes[0] & 2) {
@@ -442,10 +498,12 @@ export class WorktreeTerminal {
           await this.showOutput(session, output.subarray(output.length - live));
         } else await this.showOutput(session, output);
         session.position = next;
-        if (session.incomplete && next >= session.sent) this.redraw(session);
+        if (current() && session.incomplete && next >= session.sent) this.redraw(session);
         nextRead = 0;
       }
     } catch (error) {
+      if (!current()) return;
+      this.retryAfterSnapshot(room, error);
       this.report(session, error);
       if (isFault(error) && error.code === "outputUnreadable") this.finish(session);
       else this.suspend(session);
@@ -463,13 +521,22 @@ export class WorktreeTerminal {
     this.changed();
   }
 
+  private retryAfterSnapshot(room: Room, error: unknown) {
+    if (this.worktrees.get(room.id) !== room || !isFault(error)) return false;
+    if (error.code !== "worktreeChanged" && error.code !== "worktreeMissing" && error.code !== "worktreeNotFound") return false;
+    this.retry.add(room);
+    return true;
+  }
+
   // Codex draws only what changes, except for a new size.
   private redraw(session: Session) {
+    const room = this.worktrees.get(session.roomId);
     session.incomplete = false;
     const { cols, rows } = session.terminal;
     const other = rows > 2 ? rows - 1 : rows + 1;
     session.terminal.resize(cols, other);
     setTimeout(() => {
+      if (this.sessions.get(session.roomId) !== session || this.worktrees.get(session.roomId) !== room) return;
       if (session.terminal.cols === cols && session.terminal.rows === other) session.terminal.resize(cols, rows);
       this.fit(session);
     }, 100);
@@ -508,6 +575,7 @@ export class WorktreeTerminal {
 
   private async write(session: Session) {
     session.writing = true;
+    const room = this.worktrees.get(session.roomId);
     try {
       while (!session.unavailable && session.pending.length) {
         const bytes = session.pending[0];
@@ -521,6 +589,7 @@ export class WorktreeTerminal {
         if (written === 0) await new Promise((resolve) => setTimeout(resolve, 25));
       }
     } catch (error) {
+      if (this.worktrees.get(session.roomId) !== room) return;
       session.pending.length = 0;
       session.pendingBytes = 0;
       this.report(session, error);

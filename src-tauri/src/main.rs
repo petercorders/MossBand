@@ -159,7 +159,7 @@ async fn office_snapshot(app: tauri::AppHandle, fresh: bool) -> Result<workspace
         let office = app.state::<Office>();
         let mut terminals = office.terminal()?;
         for room in &mut snapshot.rooms {
-            room.state = terminals.status(&room.id);
+            terminals.check_room(room);
         }
         for project in &mut snapshot.projects {
             project.blocked = office.blocked(&mut terminals, &project.id);

@@ -114,15 +114,15 @@ export async function setupKeyboardToSession() {
   await p.ok("dropped", p.focus, "BODY");
   await page.evaluate(() => fake.release["register"]());
   await p.ok("back", p.focus, "setup-register");
-  await page.evaluate(() => { fake.pickCancels = false; });
+  await page.evaluate(() => { fake.pickCancels = false; fake.attach = null; fake.states.fill("idle"); });
   await page.keyboard.press("Enter");
   await p.ok("card gone", () => page.locator("#setup").isVisible(), false);
   await p.ok("focus moved", p.focus, "room-select");
   assert.equal(await page.evaluate(() => fake.registered), 1);
   // And the first session starts from there.
-  await page.evaluate(() => { fake.attach = null; });
-  await page.focus("#map");
-  await page.keyboard.press("Tab");
+  const worktree = () => page.evaluate(() => document.activeElement.dataset.desk);
+  for (let presses = 0; presses < 12 && await worktree() !== "w0"; presses++) await page.keyboard.press("Tab");
+  assert.equal(await worktree(), "w0");
   await page.keyboard.press("Enter");
   await p.ok("bubble", p.focus, "robot-open");
   await page.keyboard.press("Enter");
