@@ -4,7 +4,7 @@ import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight, piece } fro
 import { departmentColors, potRing, wateringFlower, type WorkSlot } from "./commons";
 import {
   armLength, crouched, fishingPose, gatheringPose, hips, ladle, shoulders, stirringPose, thighLength, wateringPose, waveSwing,
-  type Reach, type ResidentPosition,
+  type Glance, type Reach, type ResidentPosition,
 } from "./motion";
 
 export const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
@@ -243,7 +243,8 @@ export function buildResident(slot: WorkSlot) {
     [oval, coat, [0.23, 0.050, 0.18], [0, 0.407, 0.215], 0.12],
     [box, linen, [0.088, 0.071, 0.025], [0.13, 0.412, 0.288]],
   ]);
-  const crown = joint(head, 0, 0.70, 0);
+  const crownHeight = 0.70;
+  const crown = joint(head, 0, crownHeight, 0);
   const feet = joint(group, 0, forestFloor + 0.03, 0);
   const left = joint(upper, -shoulders.x, shoulders.y, shoulders.z);
   const right = joint(upper, shoulders.x, shoulders.y, shoulders.z);
@@ -297,6 +298,8 @@ export function buildResident(slot: WorkSlot) {
   };
   const hold = new T.Vector3();
   const shaft = new T.Vector3();
+  const looking = new T.Quaternion();
+  const lookAngles = new T.Euler(0, 0, 0, "YXZ");
 
   return {
     group, crown, feet,
@@ -305,10 +308,14 @@ export function buildResident(slot: WorkSlot) {
       drops?.dispose();
       steam?.dispose();
     },
-    pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false) {
+    pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false, met?: Glance) {
       const { x, y, z, face, action, stride = 0, carrying, lift = 0, stoop = 0, seat,
         sit = 0, doze = 0, nod = 0, tilt = 0, gaze = 0, swing = 0 } = position;
       const working = action === "work";
+      // A raised hand has nothing over it, not even an answer to the user's own resident.
+      const glance = waving ? undefined : met;
+      // Whoever swings an axe or pours water stops for as long as they look away.
+      const busy = 1 - (glance?.share ?? 0);
       const gathering = handful && working && !waving ? gatheringPose(time - started, slot.index, steady) : undefined;
       const crouch = gathering?.crouch ?? position.crouch ?? 0;
       const underTree = seat === "tree";
@@ -321,7 +328,7 @@ export function buildResident(slot: WorkSlot) {
       contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
       root.position.set(x - Math.sin(face) * back, forestFloor + y + Math.abs(stride) * 0.088 - stoop * 0.094 - drop,
         z - Math.cos(face) * back);
-      root.rotation.y = face;
+      root.rotation.y = face + (glance ? glance.body * glance.share : 0);
       upper.rotation.set((underTree ? -0.13 : 0.11) * sit + tip + stoop * 0.35, 0, underTree ? 0.07 * sit : 0);
       head.rotation.set((underTree ? 0.13 : 0.09) * sit - tip * 0.5 + stoop * 0.18, underTree && !waving ? -0.19 * sit : 0, 0);
       const lookDown = waving ? 0 : tilt;
@@ -347,7 +354,7 @@ export function buildResident(slot: WorkSlot) {
       if (handful) handful.visible = !!gathering?.berries;
       if (tool.visible) {
         if (slot.kind === "chop") {
-          const lift = steady ? 0.18 : chopLift(phase);
+          const lift = (steady ? 0.18 : chopLift(phase)) * busy;
           upper.rotation.x = 0.20 - 0.29 * lift;
           head.rotation.x = 0.16 - 0.17 * lift;
           tool.position.set(0.01, 0.16 + 0.59 * lift, 0.42 - 0.36 * lift);
@@ -399,8 +406,9 @@ export function buildResident(slot: WorkSlot) {
           aim(left, support.x, support.y, support.z);
           aim(right, hold.x, hold.y, hold.z);
         } else if (drops) {
-          const { pour, flow, sway: bend } = wateringPose(time - started, slot.index, steady);
-          sway = bend;
+          const watering = wateringPose(time - started, slot.index, steady);
+          const [pour, flow] = [watering.pour * busy, watering.flow * busy];
+          sway = watering.sway * busy;
           upper.rotation.x = 0.21 * pour;
           head.rotation.x = 0.23 * pour;
           tool.position.set(0.16 - pour * 0.08, 0.16 + 0.07 * pour, 0.34 + 0.11 * pour);
@@ -429,6 +437,15 @@ export function buildResident(slot: WorkSlot) {
             drops.instanceMatrix.needsUpdate = true;
           }
         }
+      }
+      crown.position.set(0, crownHeight, 0);
+      if (glance) {
+        // The bubble hangs from the crown and is read meanwhile, so it does not nod along.
+        crown.position.applyQuaternion(head.quaternion);
+        // Given from the feet, so that the head is level whichever way the body leans.
+        looking.setFromEuler(lookAngles.set(glance.nod, glance.head, 0));
+        head.quaternion.slerp(looking.premultiply(turned.copy(upper.quaternion).conjugate()), glance.share);
+        crown.position.applyQuaternion(turned.copy(head.quaternion).conjugate());
       }
       if (waving) {
         // Also on the way back to work, so nobody has to arrive before they are noticed.

@@ -1,11 +1,14 @@
 import {
-  benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, siteLength, treeBench, waysideFlowers, type WorkSlot,
+  benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, siteLength, treeBench, waysideFlowers, type WorkSlot,
 } from "./commons.ts";
 import type { WorkKind } from "./seats";
 
 // Where the user's own resident can set foot, and the way from one place to another. The residents of
 // the sessions follow the fixed ways of commons.ts instead.
 export interface Spot { x: number; z: number }
+
+// A place on a log bench, and where to stand before sitting down on it.
+export interface Seat extends Spot { key: string; site: number; front: Spot }
 
 // How far the middle of the body stays from anything solid.
 const girth = 0.3;
@@ -20,6 +23,7 @@ const south = 7;
 const yard = 8;
 // Beyond the creek there is only the path that leads past the shelter.
 const farBank = { west: -7, east: 7.4 };
+const benchPlaces = [0, 1, 2, 3];
 const pine = { x: -9.3, z: -2.6, radius: 1.1 };
 
 // What stands on a worksite and who works there, from its middle to the side, and its front and rear.
@@ -40,6 +44,7 @@ const within = (x: number, z: number, side: number, front: number, rear: number)
 export class Ground {
   readonly west = -margin;
   readonly east: number;
+  readonly seats: readonly Seat[];
   private readonly sites = new Map<number, { kind: WorkKind; workers: Spot[] }>();
 
   constructor(slots: readonly WorkSlot[] = []) {
@@ -48,6 +53,13 @@ export class Ground {
       this.sites.get(site)!.workers.push({ x: origin + worker.x, z: worker.z });
     }
     this.east = Math.max(0, ...this.sites.keys()) * siteLength + margin;
+    // The first bench is there before anybody works beside it.
+    this.seats = [...new Set([0, ...this.sites.keys()])].flatMap((site) => benchPlaces.map((bench) => {
+      const { key, approach } = logPlace(site, bench);
+      const { x, z } = approach.at(-1)!;
+      // Further forward than the others sit, because of the pack on the back.
+      return { key, site, x, z: z + 0.12, front: { x, z: z + 0.62 } };
+    }));
   }
 
   private channel(x: number) {

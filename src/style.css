@@ -84,7 +84,7 @@ body:has(#terminal-panel:not([hidden])) .office { container-type: inline-size; }
 .office-toolbar, .floor-footer { display: flex; align-items: center; justify-content: space-between; }
 .office-toolbar { padding: 12px 32px 10px; gap: 12px; }
 .office-toolbar > :first-child { flex: none; max-width: 30%; }
-.office-toolbar h2 { margin: 0 0 4px; font-size: 2rem; letter-spacing: -.065em; line-height: 1.13; }
+.office-toolbar h2 { margin: 0 0 4px; font-size: 2rem; letter-spacing: -.045em; word-spacing: .1em; line-height: 1.13; }
 .office-toolbar p, .floor-footer p { color: var(--muted); margin: 0; font-size: 0.75rem; }
 .office-actions { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .room-picker {
@@ -681,7 +681,7 @@ kbd {
   }
   #terminal-panel { border-inline-start: 0; border-top: 1px solid #5a7162; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar { padding-block: 6px; }
-  body:has(#terminal-panel:not([hidden])) .office-toolbar h2 { font-size: 1.5625rem; }
+  body:has(#terminal-panel:not([hidden])) .office-toolbar h2 { font-size: 1.5rem; }
   body:has(#terminal-panel:not([hidden])) .floor-footer { padding-block: 4px; }
   /* The forest is only a strip above the panel, so the bubble spreads sideways. */
   body:has(#terminal-panel:not([hidden])) .robot-bubble { --bubble-width: 290px; }

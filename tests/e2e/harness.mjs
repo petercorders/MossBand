@@ -35,6 +35,15 @@ export function alone(scenario) {
   return running.run(own, async () => {
     try {
       await scenario();
+    } catch (error) {
+      // What the window looked like then, for a failure that does not come back.
+      const page = own.context?.pages()[0];
+      await page?.screenshot({ path: path.join(shots, `failed-${scenario.name}.png`), timeout: 5000 }).catch(() => {});
+      const state = await page?.evaluate(() => JSON.stringify({
+        focus: document.activeElement?.outerHTML.slice(0, 300), size: [innerWidth, innerHeight], fake, html: document.body.outerHTML,
+      })).catch(String);
+      if (state) fs.writeFileSync(path.join(shots, `failed-${scenario.name}.json`), state);
+      throw error;
     } finally {
       await own.context?.close();
     }

@@ -140,6 +140,7 @@ export async function strollClick() {
   await p.ok("told once", async () => (await p.news()).split("개울 건너 숲길에 왔습니다.").length - 1, 1);
   await page.waitForTimeout(700);
   assert.equal((await p.news()).split("왔습니다").length - 1, 1);
+  assert(Math.abs((await p.rests()).x - goal) < 20, "stays at the free place closest to the click");
   // Small steps at the same place are no news.
   await page.focus("#map");
   await page.keyboard.press("ArrowRight");
@@ -274,4 +275,171 @@ export async function strollFirst() {
     assert((await page.locator("#" + help).textContent()).startsWith("Use the arrow keys"));
     await p.ok("told", async () => (await p.news()).includes("You are at the forest path."));
   }
+}
+
+// The places on the first bench, and where the feet of whoever sits there are, whatever their sign says.
+const seatX = (index) => 569 + index * 56;
+const feet = (page) => page.evaluate(() => {
+  const box = document.querySelector("#self-sign").getBoundingClientRect();
+  return box.x + box.width / 2;
+});
+const countDraws = (page) => page.evaluate(() => {
+  window.draws = 0;
+  const real = WebGL2RenderingContext.prototype.clear;
+  WebGL2RenderingContext.prototype.clear = function (...args) { window.draws++; return real.apply(this, args); };
+});
+
+// On a log bench by a click and by Enter, down slowly and then without another picture.
+export async function strollSit() {
+  const p = await start({
+    reducedMotion: "no-preference", states: ["unknown", "unknown", "unknown", "unknown"],
+    // At noon the light does not change either.
+    forestTime: new Date("2026-12-26T12:00:00Z"), timezoneId: "UTC",
+  });
+  const { page } = p;
+  await countDraws(page);
+  await p.ground(0.48, 0.475);
+  await p.ok("told", async () => (await p.news()).includes("통나무 의자에 앉았습니다. 방향키를 누르면 일어납니다."), true, 12000);
+  const sits = await p.rests();
+  assert(Math.abs(await feet(page) - seatX(1)) < 8, String(await feet(page)));
+  assert.equal(sits.sign, "나");
+  // A butterfly may come by, but in between the last picture stays.
+  let last;
+  let quiet = 0;
+  for (const end = Date.now() + 12_000; quiet < 8;) {
+    assert(Date.now() < end, "drawn while nothing moves");
+    await page.waitForTimeout(150);
+    const now = await page.evaluate(() => window.draws);
+    quiet = now === last ? quiet + 1 : 0;
+    last = now;
+  }
+  assert.equal(await p.at().then(({ x }) => x), sits.x);
+  await p.shot("stroll-4-sits");
+  // The forest changes around them, and they stay.
+  await page.click("#refresh");
+  await page.waitForTimeout(300);
+  assert.equal((await p.at()).x, sits.x);
+  // Any key that walks gets them up, and Enter in front of the bench sits down again.
+  await page.focus("#map");
+  assert((await p.pressed("ArrowDown"))[1] > 10);
+  // Long enough to push against the bench until the view has come to rest too: nothing is drawn any more.
+  await page.keyboard.press("ArrowUp", { delay: 2500 });
+  await p.ok("offered", async () => (await p.at()).sign, "↵ 앉아서 쉬기");
+  await p.ok("offer told", async () => (await p.news()).includes("통나무 의자 앞입니다. Enter로 앉습니다."));
+  await page.keyboard.press("Enter");
+  assert.equal(await p.title(), null);
+  await p.ok("sits again", async () => (await p.at()).sign, "나");
+  await p.ok("told again", async () => (await p.news()).split("의자에 앉았습니다").length - 1, 2);
+  assert.equal(await page.evaluate(() => fake.log.filter((name) => name.startsWith("terminal_")).length), 0, "no session was touched");
+}
+
+// What stands closest ahead is what Enter means, and the sign says it before.
+export async function strollOrder() {
+  const p = await start({ reducedMotion: "reduce", seats: four.map((seat) => ({ ...seat, kind: "fish", site: 1 })) });
+  const { page } = p;
+  await page.selectOption("#room-select", "w1");
+  await p.rests();
+  // Between the signs that stand in front of the bench here.
+  await p.ground(0.515, 0.475);
+  for (const key of ["ArrowDown", "ArrowUp"]) await page.keyboard.press(key);
+  await p.ok("the bench is ahead", async () => (await p.at()).sign, "↵ 앉아서 쉬기");
+  await page.keyboard.press("ArrowDown");
+  await p.ok("somebody who fishes is ahead", async () => (await p.at()).sign.endsWith("에게 말 걸기"));
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  assert.equal(await p.title(), null);
+  await p.ok("sits", async () => (await p.news()).includes("통나무 의자에 앉았습니다."));
+  for (const key of ["ArrowDown", "ArrowDown", "Enter"]) await page.keyboard.press(key);
+  assert(["물레", "여울"].includes(await p.title()));
+}
+
+// The resident whose place it is comes to rest, and finds it free.
+export async function strollYield() {
+  const p = await start({ reducedMotion: "no-preference" });
+  const { page } = p;
+  await p.ground(0.436, 0.475);
+  await p.ok("sits", async () => (await p.news()).includes("의자에 앉았습니다"), true, 12000);
+  const sits = await p.rests();
+  assert(Math.abs(await feet(page) - seatX(0)) < 8, String(await feet(page)));
+  await p.set(0, "done");
+  await p.ok("gets up for them", async () => (await p.news()).includes("통나무 의자에서 일어나 자리를 비켰습니다."), true, 15000);
+  await p.until(0, (seen) => seen.log);
+  const gone = await p.rests();
+  assert(Math.hypot(gone.x - sits.x, gone.y - sits.y) > 20, JSON.stringify([sits, gone]));
+  const theirs = await page.evaluate(() => { const box = document.querySelector(".resident[data-desk=w0]").getBoundingClientRect(); return box.x + box.width / 2; });
+  assert(Math.abs(theirs - seatX(0)) < 8, String(theirs));
+  await p.shot("stroll-5-made-room");
+}
+
+// Whoever waits for the user is not made to nod, and calls as before.
+export async function strollMeet() {
+  const p = await start({ reducedMotion: "no-preference" });
+  const { page } = p;
+  await p.wait(0, "permission");
+  await p.ground(0.33, 0.41);
+  await p.ok("beside", async () => (await p.at()).sign, "↵ 이끼에게 말 걸기", 12000);
+  await page.keyboard.press("Enter");
+  assert.equal(await p.title(), "이끼");
+  await page.waitForTimeout(600);
+  assert(!(await p.news()).includes("끄덕입니다"));
+  assert.equal((await p.see(0)).mark, "승인 필요");
+  await page.keyboard.press("Escape");
+  await p.wait(0, null);
+  await p.ok("answered", async () => !(await p.see(0)).mark);
+  await page.focus("#map");
+  await page.keyboard.press("Enter");
+  assert.equal(await p.title(), "이끼");
+  await p.ok("nods", async () => (await p.news()).includes("이끼: 나를 보고 고개를 끄덕입니다."));
+  // From somewhere else a click on the sign is no talk between the two.
+  await page.locator(".worksite[data-desk=w1]").click();
+  assert.equal(await p.title(), "물레");
+  await page.waitForTimeout(200);
+  assert(!(await p.news()).includes("물레: 나를"));
+}
+
+// The same without movement, and in English.
+export async function strollSitStill() {
+  const p = await start({ reducedMotion: "reduce", locale: "en-US" });
+  const { page } = p;
+  await countDraws(page);
+  await p.ground(0.48, 0.475);
+  const sits = await p.at();
+  assert(Math.abs(await feet(page) - seatX(1)) < 8, String(await feet(page)));
+  await p.ok("told", async () => (await p.news()).includes("You are sitting on the log bench. Press an arrow key to get up."));
+  const before = await page.evaluate(() => window.draws);
+  await page.waitForTimeout(1200);
+  assert.equal(await page.evaluate(() => window.draws), before);
+  await page.focus("#map");
+  await page.keyboard.press("ArrowDown");
+  const up = await p.at();
+  assert(up.y - sits.y > 20, JSON.stringify([sits, up]));
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await p.ok("offered", async () => (await p.at()).sign, "↵ Sit down");
+  await page.keyboard.press("Enter");
+  assert.equal((await p.at()).x, sits.x);
+  // Somebody who comes to rest takes their place at once here.
+  await p.set(0, "done");
+  await p.until(0, (seen) => seen.log);
+  assert(Math.abs(await feet(page) - seatX(1)) < 8, "another place on the bench is no reason to get up");
+  // From the bench Enter only talks, and nobody gets up for it.
+  await p.ok("may talk", async () => (await p.at()).sign, "↵ Talk to 이끼");
+  await page.keyboard.press("Enter");
+  assert.equal(await p.title(), "이끼");
+  await p.ok("nods", async () => (await p.news()).includes("이끼 looks at you and nods."));
+  assert(Math.abs(await feet(page) - seatX(1)) < 8);
+  await page.keyboard.press("Escape");
+  await p.ground(0.436, 0.475);
+  assert(Math.abs(await feet(page) - seatX(0)) > 28, "their place is taken");
+  // Back at work they leave it free, and coming again they get it at once.
+  await p.set(0, "test");
+  await p.until(0, (seen) => !seen.log);
+  await p.ground(0.436, 0.475);
+  assert(Math.abs(await feet(page) - seatX(0)) < 8, String(await feet(page)));
+  await p.set(0, "done");
+  await p.until(0, (seen) => seen.log);
+  assert.equal((await p.at()).sign.endsWith("이끼"), true);
+  assert((await p.at()).y > sits.y + 4, "stands in front of the bench");
+  await p.ok("told to make room", async () => (await p.news()).includes("You got up from the log bench to make room."));
 }

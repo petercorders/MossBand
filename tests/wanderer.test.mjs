@@ -111,6 +111,7 @@ test("in a busy forest nobody is touched, and nobody notices", () => {
     for (const one of [grove, alone]) one.update(residents, 0, false);
     const spots = [{ x: bridgeX, z: creekZ(bridgeX) }, { x: 0.5, z: 1.1 }, { x: 9.6, z: 1.1 }, { x: 3, z: 7.4 }, { x: 14.4, z: 1.2 }];
     let closest = Infinity;
+    let sat = 0;
     for (let at = 1; at < 30 * 60; at++) {
       const time = at * frame;
       for (const one of [grove, alone]) one.advance(time, () => true);
@@ -120,8 +121,14 @@ test("in a busy forest nobody is touched, and nobody notices", () => {
         for (const one of [grove, alone]) one.update(residents, time, false);
       }
       const crowd = grove.around(me.x, 7, time, 2.5, aheadStep);
-      if (at % 240 === 1) me.goTo(spots[Math.floor(random() * spots.length)], crowd);
+      if (at % 240 === 1) {
+        const seats = ground.seats.filter((seat) => !grove.seatTaken(seat, time));
+        const pick = (all) => all[Math.floor(random() * all.length)];
+        if (at % 480 === 1 && seats.length) me.sitOn(pick(seats), crowd);
+        else me.goTo(pick(spots), crowd);
+      }
       me.advance(frame, crowd);
+      sat += me.seated;
       for (const { id } of residents) {
         const position = grove.position(id, time, false);
         closest = Math.min(closest, gap(position, me));
@@ -130,6 +137,7 @@ test("in a busy forest nobody is touched, and nobody notices", () => {
       }
     }
     assert(closest > 0.4, `${kind}: ${closest}`);
+    assert(sat > 60, `${kind}: sat for ${sat} pictures`);
   }
 });
 
@@ -154,4 +162,145 @@ test("without movement every step is done at once", () => {
   assert.equal(me.dodge([still(-6.1, 0)]), true);
   assert(gap(me, { x: -6.1, z: 0 }) > 0.6 && !me.moving);
   assert.equal(me.dodge([still(-6.1, 0)]), false);
+});
+
+const bench = (ground, index = 1) => ground.seats[index];
+
+function seatedOn(index = 1) {
+  const me = new Wanderer({ x: -6, z: 1 }, new Ground(forest("chop")));
+  const seat = bench(me.ground, index);
+  me.sitOn(seat, []);
+  walk(me, 8);
+  assert.equal(me.seated, true);
+  return { me, seat };
+}
+
+test("a seat is walked to, sat down on facing the front, and then nothing moves", () => {
+  const me = new Wanderer({ x: -6, z: 1 }, new Ground(forest("chop")));
+  const seat = bench(me.ground);
+  me.sitOn(seat, []);
+  assert(me.led);
+  let far = 0;
+  let before = { x: me.x, z: me.z };
+  let down = 0;
+  walk(me, 8, [], () => {
+    far = Math.max(far, gap(before, me));
+    before = { x: me.x, z: me.z };
+    const { sit, face, stride } = me.position();
+    assert(sit >= down, "goes down only");
+    down = sit;
+    if (sit) assert(Math.abs(Math.sin(face)) < 0.02 && Math.cos(face) > 0 && !stride, "turned around first");
+  });
+  assert(far < 0.2, `no jump: ${far}`);
+  assert(gap(me, seat) < 0.01 && me.seated && !me.led && !me.moving);
+  assert.equal(me.position().sit, 1);
+  assert.equal(me.advance(frame, []), false, "nothing to draw");
+});
+
+test("whoever walks on gets up first", () => {
+  for (const act of [(me) => me.steer({ x: -1, z: 0 }), (me) => me.goTo({ x: -5, z: 1 }, [])]) {
+    const { me, seat } = seatedOn();
+    act(me);
+    assert.equal(me.seated, false);
+    walk(me, 2, [], () => { if (me.position().sit) assert.equal(me.x, seat.x); });
+    assert(me.x < seat.x - 1 && !me.position().sit, String(me.x));
+    assert(me.ground.free(me));
+  }
+  // From one seat to another.
+  const { me } = seatedOn(0);
+  me.sitOn(bench(me.ground, 3), []);
+  assert(me.led && me.moving);
+  walk(me, 8);
+  assert(me.seated && gap(me, bench(me.ground, 3)) < 0.01);
+});
+
+// Somebody walks along the trail, turns to the bench and sits down, as motion.ts has them do it.
+function visitor(seat, start = 0) {
+  const at = (time) => {
+    const gone = Math.max(0, time - start) * 1.6;
+    if (gone < 6) return { x: seat.x - 6 + gone, z: 1.05 };
+    return { x: seat.x, z: Math.max(0.03, 1.05 - (gone - 6)) };
+  };
+  return (time) => ({ ...at(time), ahead: Array.from({ length: 20 }, (_, i) => at(time + (i + 1) * aheadStep)) });
+}
+
+test("the seat is given up before the resident who comes for it is there", () => {
+  const { me, seat } = seatedOn();
+  const comes = visitor(seat);
+  let least = Infinity;
+  let left;
+  for (let time = 0; time < 8; time += frame) {
+    const other = comes(time);
+    me.advance(frame, [other]);
+    if (!me.seated) left ??= time;
+    least = Math.min(least, gap(me, other));
+  }
+  assert(left > 1.2 && left < 2, `in time, but not long before: ${left}`);
+  assert(least > 0.5, `never touched: ${least}`);
+  assert(!me.seated && !me.led && !me.moving && me.ground.free(me));
+  // Nor does anybody sit down where somebody is about to.
+  const late = new Wanderer({ x: seat.x, z: 1.2 }, new Ground(forest("chop")));
+  late.sitOn(late.ground.seats[1], []);
+  for (let time = 2.5; time < 8; time += frame) late.advance(frame, [comes(time)]);
+  assert.equal(late.seated, false);
+});
+
+test("passers-by and neighbors on the bench disturb nobody", () => {
+  const { me, seat } = seatedOn();
+  const passes = (time) => ({ x: seat.x - 5 + time * 1.4, z: 1.05 });
+  const beside = still(seat.x + 1.16, 0.03);
+  for (let time = 0; time < 7; time += frame) {
+    const ahead = Array.from({ length: 20 }, (_, i) => passes(time + (i + 1) * aheadStep));
+    assert.equal(me.advance(frame, [{ ...passes(time), ahead }, beside]), false);
+  }
+  assert(me.seated);
+});
+
+test("a bench that goes away and somebody who is suddenly on it leave the user standing", () => {
+  const me = new Wanderer({ x: 9.6, z: 1.2 }, new Ground(forest("chop", "chop")));
+  me.sitAtOnce(bench(me.ground, 5));
+  me.settle(new Ground(forest("chop", "chop")));
+  assert(me.seated, "a new forest with the same bench");
+  me.settle(new Ground(forest("chop")));
+  assert(!me.seated && !me.position().sit && me.ground.free(me));
+  const { me: other, seat } = seatedOn();
+  const suddenly = still(seat.x, 0.03);
+  other.advance(frame, [suddenly]);
+  assert(!other.seated && gap(other, suddenly) > 0.6 && other.ground.free(other));
+});
+
+test("someone who sits turns only the head to whoever they talk to", () => {
+  const { me, seat } = seatedOn();
+  me.turnTo({ x: seat.x + 1.16, z: seat.z });
+  walk(me, 1);
+  assert(me.position().gaze > 1 && me.position().gaze < 1.3 && me.face === 0 && me.seated && !me.moving);
+  me.lookAhead();
+  assert.equal(me.advance(frame, []), true);
+  walk(me, 1);
+  assert(me.position().gaze === 0 && !me.moving);
+  me.steer({ x: 0, z: 1 });
+  me.steer(undefined);
+  walk(me, 1);
+  me.turnTo({ x: me.x + 1, z: me.z });
+  walk(me, 1);
+  assert(Math.abs(me.face - Math.PI / 2) < 0.01 && !me.position().gaze && !me.moving);
+});
+
+test("without movement sitting down and getting up are done at once", () => {
+  const me = new Wanderer({ x: -6, z: 0 }, new Ground(forest("chop")));
+  const seat = bench(me.ground);
+  me.sitAtOnce(seat);
+  assert(me.seated && !me.moving && gap(me, seat) < 0.01);
+  assert.equal(me.dodge([still(seat.x + 1.16, 0.03)]), false);
+  assert(me.seated, "the neighbor needs no room");
+  assert.equal(me.dodge([still(seat.x, 0.03)]), true);
+  assert(!me.seated && !me.moving && gap(me, still(seat.x, 0.03)) > 0.6);
+  me.sitAtOnce(seat);
+  me.hop({ x: 0, z: 1 }, []);
+  assert(!me.seated && !me.moving && me.z > seat.front.z + 0.3 && me.position().sit === 0);
+  // Reduced motion that is asked for halfway down ends on the seat.
+  me.sitOn(seat, []);
+  for (let i = 0; i < 300 && !me.position().sit; i++) me.advance(frame, []);
+  me.dodge([]);
+  assert(me.seated && !me.moving);
 });

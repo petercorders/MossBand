@@ -6,9 +6,9 @@ import {
   colorCreek, decorateCreek, forestFloor, lightLantern, signPosition, trailPebbles,
 } from "./forest";
 import { ForestLight } from "./forest-light";
-import { departmentColors, siteLength, walkZ } from "./commons";
-import { Ground, type Landmark, type Spot } from "./ground";
-import { Grove, residentReach } from "./motion";
+import { departmentColors, logBench, siteLength, walkZ } from "./commons";
+import { Ground, type Landmark, type Seat, type Spot } from "./ground";
+import { Glance, Grove, residentReach, type ResidentPosition } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
@@ -37,6 +37,8 @@ const crowdReach = 7;
 const lookAhead = 2.5;
 // The shortest time between two steps without movement while a key is held.
 const hopTime = 150;
+// How close to a log bench Enter sits down on it.
+const seatReach = 1.35;
 
 interface Parcel {
   section: SeatedSection;
@@ -49,6 +51,8 @@ interface Parcel {
   residentInView?: boolean;
   lift: number;
   model?: ReturnType<typeof buildResident>;
+  // While they answer the user's own resident.
+  glance?: Glance;
 }
 
 interface Square {
@@ -62,6 +66,8 @@ interface Square {
 
 export interface Stop {
   beside?: string;
+  // In front of a free one, on it, or got up because somebody else came for it.
+  seat?: "free" | "taken" | "left";
   place: Landmark;
 }
 
@@ -122,7 +128,7 @@ export class OfficeScene {
   private namesKey = "";
   private shortNames = new Map<string, string>();
   private signsDirty = true;
-  private signOffer?: Parcel;
+  private signOffer?: Parcel | Seat;
   private signFocus?: Element | null;
   private signSelection?: string;
   private signResident?: HTMLButtonElement;
@@ -319,12 +325,14 @@ export class OfficeScene {
       parcel.residentButton.remove();
       this.signSizes.unobserve(parcel.residentLabel);
       this.nearby.delete(parcel);
+      this.motionParcels = this.motionParcels.filter((one) => one !== parcel);
       if (this.hovered === parcel.residentButton || this.hovered === parcel.button) this.hovered = undefined;
       this.removeModel(parcel);
       this.parcels.delete(id);
     }
     this.grove.update(sections.map(({ room: { id }, slot, desk: { state, resting, waiting } }) => ({ id, slot, state, resting, waiting: !!waiting })),
       this.time, this.reduced);
+    const { led, seated } = this.self;
     this.self.settle(new Ground(sections.map(({ slot }) => slot)));
     if (this.reduced) this.self.dodge(this.crowd());
     this.layoutParcels = sections.map(({ room }) => this.parcels.get(room.id)!);
@@ -335,6 +343,7 @@ export class OfficeScene {
     this.requestedOffset = Math.min(this.requestedOffset, this.travel);
     this.meadow.group.position.copy(this.right).multiplyScalar(this.travel / 2);
     this.invalidate();
+    if (this.reduced) this.announceChange(led, seated);
   }
 
   goTo(id: string, reveal = false) {
@@ -424,6 +433,7 @@ export class OfficeScene {
     const box = this.canvas.getBoundingClientRect();
     const eye = new T.Vector3((clientX - box.left) / box.width * 2 - 1, 1 - (clientY - box.top) / box.height * 2, -1).unproject(this.camera);
     const look = this.camera.getWorldDirection(this.point);
+    const bench = this.benchAt(eye, look);
     eye.addScaledVector(look, (forestFloor - eye.y) / look.y);
     const { x, z } = this.selfModel.group.worldToLocal(eye);
     // Whoever is far away comes in from the side of the view, and nobody waits for them.
@@ -432,6 +442,10 @@ export class OfficeScene {
     if (Math.abs(away) > edge) {
       const side = this.offset + Math.sign(away) * edge;
       this.self.enter({ x: side, z: walkZ(side) });
+    }
+    if (bench) {
+      this.sitOn(bench);
+      return;
     }
     this.follow();
     if (!this.reduced) {
@@ -443,15 +457,84 @@ export class OfficeScene {
     this.arriveAtOnce();
   }
 
-  // The resident beside the user's own, who turns to them.
+  // What Enter does here: talk to the resident beside the user's own, or sit down.
   greet() {
-    const parcel = this.companion();
-    if (!parcel) return undefined;
-    const { id } = parcel.section.room;
-    this.self.stop();
-    this.self.turnTo(this.grove.position(id, this.time, this.reduced));
+    const offer = this.offered();
+    if (!offer || "front" in offer) return undefined;
+    // In the middle of a walk they stop for it.
+    if (this.self.led) this.self.stop();
+    return { id: offer.section.room.id, button: offer.residentButton };
+  }
+
+  sitDown() {
+    const offer = this.offered();
+    if (!offer || !("front" in offer)) return false;
+    this.sitOn(offer);
+    return true;
+  }
+
+  // The user talks to somebody. If their own resident is beside them, the two look at each other.
+  // Answers whether the other one does, for whoever cannot see it.
+  meet(id: string) {
+    this.part();
+    const parcel = this.parcels.get(id);
+    if (!parcel || this.lost || this.self.led || !this.motionParcels.includes(parcel)) return false;
+    const at = this.grove.position(id, this.time, this.reduced);
+    if (Math.hypot(at.x - this.self.x, at.z - this.self.z) > talkReach) return false;
+    this.self.turnTo(at, this.reduced);
+    // Whoever waits for the user goes on waving.
+    const answers = !callsOut(parcel);
+    if (answers && parcel.glance) parcel.glance.again();
+    else if (answers) parcel.glance = new Glance(this.time);
     this.invalidate();
-    return { id, button: parcel.residentButton };
+    return answers;
+  }
+
+  // The talk is over.
+  part() {
+    this.self.lookAhead(this.reduced);
+    if (this.reduced) this.endGlances();
+    if (this.self.seated || this.reduced) this.invalidate();
+  }
+
+  private endGlances() {
+    for (const parcel of this.parcels.values()) parcel.glance = undefined;
+  }
+
+  private sitOn(seat: Seat) {
+    this.follow();
+    if (!this.reduced) {
+      this.self.sitOn(seat, this.crowd());
+      this.requestFrame();
+      return;
+    }
+    this.self.sitAtOnce(seat);
+    this.arriveAtOnce();
+  }
+
+  private isFree(seat: Seat) {
+    return !this.grove.seatTaken(seat, this.time);
+  }
+
+  // The free seat closest to where somebody points at a bench.
+  private benchAt(eye: T.Vector3, look: T.Vector3) {
+    const { group } = this.selfModel;
+    const ray = new T.Ray(eye.clone(), look.clone()).applyMatrix4(group.matrixWorld.clone().invert());
+    let closest: Seat | undefined;
+    let least = Infinity;
+    for (const site of new Set(this.self.ground.seats.map(({ site }) => site))) {
+      const x = site * siteLength + logBench.x;
+      const bench = new T.Box3(new T.Vector3(x - logBench.length / 2, forestFloor, logBench.z - 0.5),
+        new T.Vector3(x + logBench.length / 2, forestFloor + 0.9, logBench.z + 0.27));
+      const hit = ray.intersectBox(bench, new T.Vector3());
+      if (!hit) continue;
+      for (const seat of this.self.ground.seats) {
+        if (seat.site !== site || Math.abs(seat.x - hit.x) >= least || !this.isFree(seat)) continue;
+        closest = seat;
+        least = Math.abs(seat.x - hit.x);
+      }
+    }
+    return closest;
   }
 
   private follow() {
@@ -465,17 +548,26 @@ export class OfficeScene {
     return this.grove.around(this.self.x, crowdReach, this.time, lookAhead, aheadStep);
   }
 
-  private companion() {
+  // The closest resident to talk to or free seat to sit on. Someone who sits already only talks.
+  private offered(): Parcel | Seat | undefined {
     if (this.lost) return undefined;
-    const { x, z, face } = this.self;
-    let closest: Parcel | undefined;
+    const { x, z, face, seated } = this.self;
+    let closest: Parcel | Seat | undefined;
     let least = Infinity;
+    // Of two that are about as close, the one ahead.
+    const orderOf = (at: Spot, gap: number) => gap - 0.4 * Math.cos(Math.atan2(at.x - x, at.z - z) - face);
+    for (const seat of seated ? [] : this.self.ground.seats) {
+      const gap = Math.hypot(seat.x - x, seat.z - z);
+      // Not over the back of the bench.
+      if (gap > seatReach || z < seat.z || orderOf(seat, gap) >= least || !this.isFree(seat)) continue;
+      closest = seat;
+      least = orderOf(seat, gap);
+    }
     for (const parcel of this.motionParcels) {
       const at = this.grove.position(parcel.section.room.id, this.time, this.reduced);
       const gap = Math.hypot(at.x - x, at.z - z);
       if (gap > talkReach) continue;
-      // Of two who are about as close, the one ahead.
-      const order = gap - 0.4 * Math.cos(Math.atan2(at.x - x, at.z - z) - face);
+      const order = orderOf(at, gap);
       if (order < least) {
         closest = parcel;
         least = order;
@@ -492,13 +584,27 @@ export class OfficeScene {
     this.announceStop();
   }
 
-  private announceStop() {
+  // Whoever cannot see it has to hear that the seat is gone.
+  private announceChange(led: boolean, seated: boolean) {
+    const left = seated && !this.self.seated && !this.self.led;
+    if (left || (led && !this.self.led)) this.announceStop(left);
+  }
+
+  private announceStop(left = false) {
+    // Whoever pushes against a bench stops without another picture, but may sit down now.
+    this.moved();
     window.clearTimeout(this.stopTimer);
     this.stopTimer = window.setTimeout(() => {
       if (this.self.led) return;
       if (this.panned) this.moved(this.closestSite());
       this.panned = false;
-      this.stopped({ beside: this.companion()?.section.room.id, place: this.self.ground.landmark(this.self) });
+      const offer = this.offered();
+      const sits = offer && "front" in offer;
+      this.stopped({
+        beside: offer && !sits ? offer.section.room.id : undefined,
+        seat: left ? "left" : this.self.seated ? "taken" : sits ? "free" : undefined,
+        place: this.self.ground.landmark(this.self),
+      });
     }, stopTime);
   }
 
@@ -580,12 +686,15 @@ export class OfficeScene {
     const reduced = this.reduceMotion.matches || this.still;
     if (reduced === this.reduced) return;
     this.reduced = reduced;
+    this.endGlances();
+    const { led, seated } = this.self;
     if (reduced) {
       this.grove.settle(this.time);
       this.self.dodge(this.crowd());
     }
     this.wakeLight();
     this.invalidate();
+    if (reduced) this.announceChange(led, seated);
   }
 
   private stopFrames() {
@@ -866,7 +975,7 @@ export class OfficeScene {
     const focus = document.activeElement;
     const old = this.signObstacle;
     // Somebody may come near or leave while the user's resident stands.
-    const offer = this.listening() && !this.self.led ? this.companion() : undefined;
+    const offer = this.listening() && !this.self.led ? this.offered() : undefined;
     if (!this.signsDirty && offer === this.signOffer && focus === this.signFocus && selected === this.signSelection && resident === this.signResident &&
         bubble?.left === old?.left && bubble?.top === old?.top && bubble?.right === old?.right && bubble?.bottom === old?.bottom) return this.hiddenSigns;
     this.signsDirty = false;
@@ -925,15 +1034,16 @@ export class OfficeScene {
   private measureSelfSign() {
     const { selfAnchor: anchor, selfSign: node } = this;
     if (!anchor) return undefined;
-    const name = this.signOffer?.section.room.name;
-    const text = name ? t.talkTo(this.shortNames.get(name) ?? name) : t.self;
+    const { signOffer: offer } = this;
+    const name = offer && "section" in offer ? offer.section.room.name : undefined;
+    const text = name ? t.talkTo(this.shortNames.get(name) ?? name) : offer ? t.sitDown : t.self;
     if (node.textContent !== text) node.textContent = text;
-    node.toggleAttribute("data-talk", !!name);
+    node.toggleAttribute("data-talk", !!offer);
     const half = node.offsetWidth / 2;
     const { x, bottom } = anchor;
     return {
       node, box: { left: x - half, top: bottom, right: x + half, bottom: bottom + node.offsetHeight },
-      priority: name ? 4 : -1, lift: 0, canLift: false, shown: !node.hasAttribute("data-sign-hidden"),
+      priority: name ? 4 : offer ? 1 : -1, lift: 0, canLift: false, shown: !node.hasAttribute("data-sign-hidden"),
     };
   }
 
@@ -959,7 +1069,7 @@ export class OfficeScene {
   private positionResidents({ width, height, halfWidth, minTarget }: ViewSize) {
     const steady = this.reduced;
     for (const parcel of this.motionParcels) {
-      const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting, lowered }, slot } } = parcel;
+      const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting }, slot } } = parcel;
       const position = this.grove.position(id, this.time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
         this.removeModel(parcel);
@@ -971,12 +1081,14 @@ export class OfficeScene {
         this.residents.add(parcel.model.group);
       }
       const { model } = parcel;
-      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", !!waiting && !lowered);
+      const calls = callsOut(parcel);
+      this.lookAtSelf(parcel, position);
+      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", calls, parcel.glance);
       this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave";
       const seated = resting && position.action === "rest";
       const showOuting = outing && !seated;
-      const mark = waiting && !lowered ? describeWait(waiting).mark : undefined;
+      const mark = calls ? describeWait(waiting!).mark : undefined;
       if (showOuting !== button.hasAttribute("data-outing") || mark !== button.dataset.waiting) {
         this.signsDirty = true;
         button.toggleAttribute("data-outing", showOuting);
@@ -1025,6 +1137,16 @@ export class OfficeScene {
     this.moved();
   }
 
+  private lookAtSelf(parcel: Parcel, { x, z, face, action, crouch }: ResidentPosition) {
+    const { glance } = parcel;
+    if (!glance) return;
+    const toward = Math.atan2(this.self.x - x, this.self.z - z);
+    const free = action === "stand" && !crouch;
+    if (callsOut(parcel)) parcel.glance = undefined;
+    else if (this.reduced) glance.hold(face, toward, free);
+    else if (!glance.advance(this.time, face, toward, free)) parcel.glance = undefined;
+  }
+
   private hideResident(parcel: Parcel) {
     if (parcel.residentButton.hidden) return;
     parcel.residentButton.hidden = true;
@@ -1051,8 +1173,8 @@ export class OfficeScene {
     const focused = document.hasFocus();
     const near = this.reduced || !focused ? []
       : this.motionParcels.filter((parcel) => this.isNear(parcel, reach));
-    const active = ({ section: { room: { id }, desk: { state, resting } } }: Parcel) =>
-      (state === "running" && !resting) || this.grove.moving(id, this.time);
+    const active = ({ section: { room: { id }, desk: { state, resting } }, glance }: Parcel) =>
+      (state === "running" && !resting) || !!glance || this.grove.moving(id, this.time);
     const animateResidents = near.some((parcel) => parcel.section.desk.resting || active(parcel));
     const strolls = () => focused && !this.reduced && (this.self.moving || (this.following && this.panning));
     const animate = animateResidents || strolls() || this.wildlife.active || this.wildlifeDue;
@@ -1084,9 +1206,9 @@ export class OfficeScene {
   };
 
   private stroll(seconds: number) {
-    const led = this.self.led;
+    const { led, seated } = this.self;
     const walked = this.self.advance(seconds, this.crowd());
-    if (led && !this.self.led) this.announceStop();
+    this.announceChange(led, seated);
     const share = 1 - Math.exp(-seconds * 5);
     // Both, so no shortcut.
     this.panning = this.following && [this.panTo(share), this.sinkTo(share)].some(Boolean);
@@ -1122,6 +1244,11 @@ export class OfficeScene {
       recordDraw(this.renderer.info.render, this.residents.children.length, performance.now() - start);
     }
   }
+}
+
+// Whether the resident raises a hand for the user.
+function callsOut({ section: { desk: { waiting, lowered } } }: Parcel) {
+  return !!waiting && !lowered;
 }
 
 export function deskButton(id: string, select: (id: string) => void) {

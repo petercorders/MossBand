@@ -160,6 +160,67 @@ export function stirringPose(elapsed: number, clock: number, index: number, face
   };
 }
 
+// How far the head goes to either side while the body stays with its work.
+const headTurn = 1.2;
+const glanceTurnSpeed = 9;
+const glanceSeconds = 0.3;
+const glanceStays = 2.1;
+
+// How a resident answers the user's own: they look up, nod, and go on. It lies over whatever they do and
+// is known to nobody else here, so no work, walk or seat depends on it.
+export class Glance {
+  // From 0 to 1: how much of the attention is with the user's resident.
+  share = 0;
+  // Which way the head and the body turn from where the body faces, and how far the head is down.
+  head = 0;
+  body = 0;
+  nod = 0;
+  private attention = 0;
+  private time: number;
+  private since: number;
+  private turned = false;
+
+  constructor(time: number) {
+    this.time = this.since = time;
+  }
+
+  // Spoken to once more before it was over.
+  again() {
+    this.since = this.time;
+  }
+
+  // `free` is somebody whose hands are empty and who stands: they turn as a whole. Answers whether it goes on.
+  advance(time: number, face: number, toward: number, free: boolean) {
+    const seconds = Math.max(0, time - this.time);
+    this.time = time;
+    const stays = time - this.since < glanceStays;
+    this.attention = Math.min(1, Math.max(0, this.attention + (stays ? seconds : -seconds) / glanceSeconds));
+    this.share = smooth(this.attention);
+    this.turn(face, toward, free, this.turned ? glanceTurnSpeed * seconds : Infinity);
+    const spoken = time - this.since - glanceSeconds;
+    this.nod = (once(spoken / 0.6) + once((spoken - 0.5) / 0.5) * 0.6) * 0.42;
+    return stays || this.attention > 0;
+  }
+
+  // One picture of it, for whoever asked for less movement.
+  hold(face: number, toward: number, free: boolean) {
+    this.share = 1;
+    this.nod = 0.12;
+    this.turn(face, toward, free, Infinity);
+  }
+
+  private turn(face: number, toward: number, free: boolean, most: number) {
+    const whole = turnOf(face, toward);
+    const close = (from: number, to: number) => from + Math.sign(to - from) * Math.min(Math.abs(to - from), most);
+    this.body = close(this.body, free ? this.body + turnOf(this.body, whole) : 0);
+    const rest = turnOf(this.body, whole);
+    // Someone right behind is seen over the shoulder that the user can see too.
+    const side = Math.abs(rest) < 2.4 ? Math.sign(rest) : Math.cos(face + headTurn) > Math.cos(face - headTurn) ? 1 : -1;
+    this.head = close(this.head, Math.abs(rest) > headTurn ? side * headTurn : rest);
+    this.turned = true;
+  }
+}
+
 // Closest that two residents may come, including while one passes in front of a log seat.
 export const clearance = 0.95;
 const sampleSeconds = 0.1;
@@ -388,7 +449,7 @@ function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: n
   };
 }
 
-const seatHeight = (kind: "log" | "tree" | "shelter") =>
+export const seatHeight = (kind: "log" | "tree" | "shelter") =>
   (kind === "tree" ? treeBench : kind === "log" ? logBench : benchSpot).height - 0.66;
 
 function atPlace({ kind, face, look }: Place, { x, z }: Step, waiting = false): ResidentPosition {
@@ -558,6 +619,15 @@ export class Grove {
       near.push({ id, x: here, z, ahead });
     }
     return near;
+  }
+
+  // Whether somebody sits here or is on the way.
+  seatTaken({ key, x, z }: { key: string; x: number; z: number }, time: number) {
+    for (const { frames } of this.walkers.values()) {
+      const at = pointAt(frames, legAt(frames, time), time);
+      if (frames.at(-1)!.place!.key === key || Math.hypot(at.x - x, at.z - z) < clearance * 0.7) return true;
+    }
+    return false;
   }
 
   workStarted(id: string) {

@@ -343,6 +343,7 @@ function selectDesk(id: string, anchor?: HTMLButtonElement) {
   renderNavigation();
   renderSelection();
   robotOpen.focus({ preventScroll: true });
+  if (scene?.meet(id)) announcer.say(() => t.nods(findSection(id)?.room.name ?? ""), "stop");
 }
 
 function clearSelection(restoreFocus = false) {
@@ -353,6 +354,7 @@ function clearSelection(restoreFocus = false) {
   selectedResident = undefined;
   selectedId = undefined;
   scene?.stopFollowing();
+  scene?.part();
   bubble.hidden = true;
   if (restoreFocus && !(selectedFromList && attention.focus())) restoreDeskFocus(section?.desk, anchor);
   showHiddenSigns(gridFallback ? 0 : scene?.arrangeSigns(undefined, undefined) ?? 0);
@@ -561,7 +563,7 @@ watchWalkKeys((direction, key) => {
 }, () => {
   const met = scene?.greet();
   if (met) selectDesk(met.id, met.button);
-  return !!met;
+  return !!met || !!scene?.sitDown();
 });
 // The sign of the user's resident offers Enter only where Enter is heard.
 for (const type of ["focusin", "focusout"]) document.addEventListener(type, () => queueMicrotask(renderSelection));
@@ -612,9 +614,12 @@ try {
       }
       renderSelection();
     }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0, daylightButton.ariaPressed === "true",
-    forestListens, ({ beside, place }) => {
+    forestListens, ({ beside, seat, place }) => {
       const name = findSection(beside)?.room.name;
-      const text = () => name ? t.stoppedBeside(name) : t.stoppedAt(t.places[place]);
+      const text = () => [
+        ...seat === "taken" ? [t.satDown] : seat === "left" ? [t.leftSeat] : [],
+        ...name ? [t.stoppedBeside(name)] : seat === "free" ? [t.stoppedBySeat] : seat ? [] : [t.stoppedAt(t.places[place])],
+      ].join(" ");
       // Small steps at one place are no news.
       if (text() === lastStop) return;
       lastStop = text();

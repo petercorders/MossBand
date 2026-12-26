@@ -70,18 +70,34 @@ export function buildSelf() {
   });
   const legs = buildLegs(root);
 
-  // Standing still is one piece, which costs one call to draw instead of nine.
-  root.updateMatrixWorld(true);
-  const back = root.matrixWorld.clone().invert();
-  const pieces: T.BufferGeometry[] = [];
-  root.traverse((object) => {
-    if (object instanceof T.Mesh) pieces.push(object.geometry.clone().applyMatrix4(object.matrixWorld).applyMatrix4(back));
-  });
-  const still = new T.Mesh(mergeGeometries(pieces)!, fabric);
-  still.receiveShadow = true;
-  for (const piece of pieces) piece.dispose();
+  const bend = (sit: number, gaze: number, stride: number, speed: number) => {
+    // Leans into a run, and forward over the feet halfway down to a seat.
+    const tip = Math.sin(sit * Math.PI) * 0.40;
+    upper.rotation.set(0.03 * speed + 0.07 * sit + tip, stride * 0.10, 0);
+    head.rotation.set(-0.018 * speed + 0.05 * sit - tip * 0.5, stride * -0.08 + gaze, 0);
+    arms.forEach((arm, index) => { arm.rotation.x = T.MathUtils.lerp(index ? -stride : stride, -0.62, sit); });
+    legs.forEach(({ hip, shin }, index) => {
+      const step = index ? stride : -stride;
+      hip.rotation.x = T.MathUtils.lerp(step, -1.48, sit);
+      shin.rotation.x = T.MathUtils.lerp(Math.max(0, -step) * 0.85, 1.42, sit);
+    });
+  };
+  // Someone who does not move is one piece, which costs one call to draw instead of nine.
   const moving = [...root.children];
-  root.add(still);
+  const [standing, seated] = [0, 1].map((sit) => {
+    bend(sit, 0, 0, 0);
+    root.updateMatrixWorld(true);
+    const back = root.matrixWorld.clone().invert();
+    const pieces: T.BufferGeometry[] = [];
+    for (const child of moving) child.traverse((object) => {
+      if (object instanceof T.Mesh) pieces.push(object.geometry.clone().applyMatrix4(object.matrixWorld).applyMatrix4(back));
+    });
+    const whole = new T.Mesh(mergeGeometries(pieces)!, fabric);
+    whole.receiveShadow = true;
+    for (const piece of pieces) piece.dispose();
+    root.add(whole);
+    return whole;
+  });
 
   // Where a click sends the resident.
   const mark = new T.Mesh(new T.RingGeometry(0.20, 0.285, 20).rotateX(-Math.PI / 2),
@@ -91,23 +107,17 @@ export function buildSelf() {
 
   return {
     group, crown, feet, mark,
-    pose({ x, y, z, face, stride, speed }: WandererPosition) {
-      contact.position.set(x, forestFloor + y + 0.035, z);
-      feet.position.set(x, forestFloor + y + 0.03, z);
+    pose({ x, y, z, face, stride, speed, sit, gaze }: WandererPosition) {
+      contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
+      feet.position.set(x + Math.sin(face) * 0.38 * sit, forestFloor + y + 0.03 + 0.275 * sit, z + Math.cos(face) * 0.38 * sit);
       root.position.set(x, forestFloor + y + Math.abs(stride) * 0.09, z);
       root.rotation.y = face;
-      const walks = Math.abs(stride) > 0.01 || speed > 0.05;
-      still.visible = !walks;
-      for (const child of moving) child.visible = walks;
-      // Leans into a run.
-      upper.rotation.set(walks ? 0.03 * speed : 0, stride * 0.10, 0);
-      head.rotation.set(walks ? -0.018 * speed : 0, stride * -0.08, 0);
-      arms.forEach((arm, index) => { arm.rotation.x = index ? -stride : stride; });
-      legs.forEach(({ hip, shin }, index) => {
-        const step = index ? stride : -stride;
-        hip.rotation.x = step;
-        shin.rotation.x = Math.max(0, -step) * 0.85;
-      });
+      const still = Math.abs(stride) <= 0.01 && speed <= 0.05 && !gaze;
+      standing.visible = still && !sit;
+      seated.visible = still && sit === 1;
+      const moves = !standing.visible && !seated.visible;
+      for (const child of moving) child.visible = moves;
+      if (moves) bend(sit, gaze, stride, speed);
     },
   };
 }

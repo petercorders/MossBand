@@ -36,6 +36,8 @@ MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
 
 화면 시험은 따로 정하지 않으면 한국어 화면을 엽니다. 영어 흐름과 두 언어의 배치는 `language` 시나리오가 봅니다.
 
+시나리오가 실패하면 그때의 화면과 상태가 `src-tauri/target/qa/e2e`(또는 `MOSSBAND_SHOTS`)에 `failed-<이름>.png`와 `failed-<이름>.json`으로 남습니다. 가끔만 실패하는 시험은 다시 돌리기 전에 이것부터 봅니다.
+
 화면과 메뉴의 문장은 모두 `src/text.ts`에 한국어와 영어로 있습니다. Rust는 문장 대신 `src-tauri/src/fault.rs`의 코드와 값을 보냅니다. `tests/text.test.mjs`는 한쪽에만 있거나 쓰지 않는 문장, 다른 파일에 적은 한국어, 문장이 없는 Rust 코드를 찾으면 실패합니다.
 
 `scripts/qa`의 패치는 실제 앱 시험용 복사본에 적용합니다. `src-tauri`를 고쳐 패치가 맞지 않게 되면 `tests/patches.test.mjs`가 실패하므로, 그때 패치를 지금 소스에 맞춰 다시 만듭니다.

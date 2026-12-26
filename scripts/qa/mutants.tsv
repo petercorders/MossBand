@@ -214,8 +214,8 @@ activity	src/lowered.ts	    if (this.has(id, waiting)) return;\n		두 번 눌러
 activity	src/lowered.ts	this.returned(id, waiting) ? "over" : "down"	"down"	두 번 내려도 다시 듦
 activity	src/lowered.ts	if (entry?.number !== waiting.number) return	if (!entry) return	새 질문도 내려 둠
 activity	src/lowered.ts	entry.state = "up"	entry.state = "over"	10분 뒤에도 들지 않음
-lowered	src/office.ts	state !== "running", !!waiting && !lowered);	state !== "running", !!waiting);	내렸는데 손을 듦
-lowered	src/office.ts	const mark = waiting && !lowered ?	const mark = waiting ?	내렸는데 표식이 남음
+lowered	src/office.ts	state !== "running", calls, parcel.glance);	state !== "running", !!waiting, parcel.glance);	내렸는데 손을 듦
+lowered	src/office.ts	const mark = calls ?	const mark = waiting ?	내렸는데 표식이 남음
 lowered	src/attention.ts	...(caller.lowered ? [t.lowered] : [])		목록이 내린 것을 말하지 않음
 lowered	src/main.ts	  lowerOutside(id, waiting.number);\n  renderActivity();	  lowerOutside(id, waiting.number);	다음 응답까지 손이 남음
 lowered	src/lowered.ts	if (entry?.number !== waiting.number) return	if (!entry) return	겹친 새 질문을 내려 둠
@@ -362,7 +362,7 @@ many	src/office.ts	if (Math.abs(position.x - this.offset) > halfWidth + 3) {	if 
 many	src/office.ts	const halfSiteBounds = siteLength / 2 + 8;	const halfSiteBounds = siteLength / 2 - 2;	가장자리에 걸친 일터가 사라짐
 hidden	src/office.ts	const patience = 300;	const patience = 1000;	답이 없을 때 오래 멈춰 있음
 hidden	src/office.ts	      this.held = undefined;\n      this.requestFrame();	      this.requestFrame();	답이 온 뒤에도 그리지 않음
-many	src/office.ts	const mark = waiting && !lowered ?	const mark = waiting && !lowered && slot.origin < 300 ?	먼 주민의 대기 표시가 없음
+many	src/office.ts	const mark = calls ?	const mark = calls && slot.origin < 300 ?	먼 주민의 대기 표시가 없음
 many	src/office.ts	if (x < targetWidth / 2 ||	if (slot.origin > 300 || x < targetWidth / 2 ||	먼 주민을 누를 자리가 없음
 hidden	src/office.ts	      if (this.held !== held) return;\n		앞선 기다림이 끝나면 다음 것도 끝남
 activity	src/activity.ts	if (!this.watched.size) return tell();	if (!this.watched.size) return;	아무도 없을 때 답을 끝없이 기다림
@@ -671,3 +671,38 @@ stroll	src/office.ts	    if (!this.reduced) {\n      this.self.goTo({ x, z }, th
 stroll	src/office.ts	const home = { x: -9.6, z: walkZ(-9.6) };	const home = { x: 0, z: walkZ(0) };	첫 화면에서 준비 카드와 겹침
 stroll	src/office.ts	key === "release" || (key === "repeat"	(key === "repeat"	움직임을 줄였을 때 방향키 하나를 떼면 한 걸음 더 감
 stroll	src/office.ts	offer === this.signOffer && 		서 있는 동안 다가오거나 떠난 주민에게 말 걸기 표시가 맞지 않음
+ground	src/ground.ts	[...new Set([0, ...this.sites.keys()])].flatMap	[...this.sites.keys()].flatMap	일하는 사람이 없으면 첫 의자에 앉지 못함
+ground	src/ground.ts	front: { x, z: z + 0.62 } };	front: { x, z: z + 0.4 } };	의자 앞에 설 수 없는 곳을 앞자리로 삼음
+wanderer	src/wanderer.ts	    if (this.seat && this.claimed(this.seat, crowd)) this.stop();\n		쉬러 온 주민에게 자리를 내주지 않음
+wanderer	src/wanderer.ts	distance(one, seat) < room || one.ahead.some((spot) => distance(spot, seat) < room)	distance(one, seat) < room	쉬러 온 주민이 닿은 뒤에야 일어남
+wanderer	src/wanderer.ts	one.ahead.some((spot) => distance(spot, seat) < room)	one.ahead.some((spot) => distance(spot, seat) < 1.1)	지나가는 주민 때문에 일어남
+wanderer	src/wanderer.ts	      this.goal = this.seat = this.heading = undefined;	      this.goal = this.heading = undefined;	걸어도 일어나지 않음
+wanderer	src/wanderer.ts	    if (this.on) return this.rest(seconds, crowd);	    if (this.on && this.seat) return this.rest(seconds, crowd);	앉은 채 미끄러져 감
+wanderer	src/wanderer.ts	Math.abs(turnOf(this.face, 0)) < 0.01	true	등을 돌리지 않고 앉음
+wanderer	src/wanderer.ts	(this.seat ? !this.seated : this.on));	!!(this.seat || this.on));	앉아 있는 동안 계속 그림
+wanderer	src/wanderer.ts	if (!kept(this.on)) this.stand();		사라진 의자에 앉아 있음
+wanderer	src/wanderer.ts	    if (crowd.some((one) => distance(one, on) < room / 2)) return this.dodge(crowd);\n		자리에 갑자기 나타난 주민과 겹침
+wanderer	src/wanderer.ts	    if (this.on && this.seat && !this.claimed(this.on, crowd)) {	    if (this.on && this.seat) {	움직임을 줄이면 자리를 비키지 않음
+wanderer	src/wanderer.ts	    if (this.on) this.look = 	    if (false) this.look = 	앉아서 말을 걸면 상대를 보지 않음
+resident	src/resident.ts	      const glance = waving ? undefined : met;	      const glance = met;	반응이 손 흔들기를 가림
+resident	src/resident.ts	(steady ? 0.18 : chopLift(phase)) * busy;	steady ? 0.18 : chopLift(phase);	도끼를 휘두르면서 다른 곳을 봄
+resident	src/resident.ts	[watering.pour * busy, watering.flow * busy]	[watering.pour, watering.flow]	물을 부으면서 다른 곳을 봄
+resident	src/resident.ts	        head.quaternion.slerp(looking.premultiply(turned.copy(upper.quaternion).conjugate()), glance.share);		말을 걸어도 알아보지 않음
+resident	src/resident.ts	looking.premultiply(turned.copy(upper.quaternion).conjugate())	looking	몸을 숙인 주민이 땅을 봄
+resident	src/resident.ts	        crown.position.applyQuaternion(turned.copy(head.quaternion).conjugate());		끄덕일 때 말풍선이 함께 흔들림
+resident	src/motion.ts	    this.nod = (once(spoken / 0.6) + once((spoken - 0.5) / 0.5) * 0.6) * 0.42;	    this.nod = 0;	고개를 끄덕이지 않음
+resident	src/motion.ts	    return stays || this.attention > 0;	    return true;	하던 일로 돌아가지 않음
+resident	src/motion.ts	free ? this.body + turnOf(this.body, whole) : 0	this.body + turnOf(this.body, whole)	일하던 몸이 도구와 함께 돌아감
+resident	src/motion.ts	Math.abs(rest) > headTurn ? side * headTurn : rest	rest	고개가 뒤로 돌아감
+stroll	src/office.ts	    const answers = !callsOut(parcel);	    const answers = true;	손을 흔드는 주민에게 끄덕이게 함
+stroll	src/office.ts	    if (Math.hypot(at.x - this.self.x, at.z - this.self.z) > talkReach) return false;\n		멀리서 고른 주민이 끄덕임
+stroll	src/office.ts	    if (bench) {\n      this.sitOn(bench);\n      return;\n    }\n		의자를 클릭해도 앉지 않음
+stroll	src/office.ts	new T.Ray(eye.clone(), look.clone())	new T.Ray(eye, look)	의자를 찾느라 클릭한 곳이 달라짐
+stroll	src/office.ts	    const orderOf = (at: Spot, gap: number) => gap - 0.4 * Math.cos(Math.atan2(at.x - x, at.z - z) - face);	    const orderOf = (_: Spot, gap: number) => -gap + 0 * (x + z + face);	가까운 쪽보다 먼 쪽을 먼저 고름
+stroll	src/office.ts	    const left = seated && !this.self.seated && !this.self.led;	    const left = false;	자리를 비킨 것을 알리지 않음
+stroll	src/office.ts	    // Whoever pushes against a bench stops without another picture, but may sit down now.\n    this.moved();\n		의자에 막혀 멈추면 앉기 표시가 뜨지 않음
+stroll	src/office.ts	    this.self.sitAtOnce(seat);		움직임을 줄이면 앉지 못함
+stroll	src/office.ts	if (this.reduced) this.self.dodge(this.crowd());		움직임을 줄이면 자리를 비키지 않음
+stroll	src/main.ts	  return !!met || !!scene?.sitDown();	  return !!met;	Enter로 앉지 못함
+stroll	src/main.ts	  if (scene?.meet(id)) announcer	  if (scene?.meet("")) announcer	말을 걸어도 반응이 없음
+stroll	src/office.ts	    if (this.reduced) this.announceChange(led, seated);\n		움직임을 줄였을 때 자리를 비킨 것을 알리지 않음

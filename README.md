@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/en/hero.webp" alt="Codex residents at several worksites by a creek in daylight. One raises a hand beneath a Needs approval nameplate." width="960" />
+  <img src="docs/assets/readme/en/hero.webp" alt="Codex residents at several worksites by a creek in daylight. One raises a hand beneath a Needs approval nameplate. Your own resident, in a straw hat, rests on a log bench." width="960" />
 </p>
 
 Mossband is in early development for Apple Silicon Macs. There’s no app download yet. You can build it from source and use it in English or Korean. These screenshots show Mossband running with sample projects.
@@ -69,7 +69,7 @@ When Mossband is in the background, its Dock badge counts residents waiting for 
 
 ### Walk through the forest yourself
 
-You live in the forest too: look for the straw hat, the backpack, and the word **You**. Click the ground or use the arrow keys to walk, and the view follows. Next to a resident, press <kbd>↵</kbd> to open their speech bubble. You never take a place at a worksite, and you step aside for anyone on their way to work.
+You live in the forest too: look for the straw hat, the backpack, and the word **You**. Click the ground or use the arrow keys to walk, and the view follows. Next to a resident, press <kbd>↵</kbd> to open their speech bubble: they look at you, nod, and go on with their work. In front of a log bench, <kbd>↵</kbd> or a click sits you down for a rest. You never take a place at a worksite, and you step aside for anyone on their way to work.
 
 ## Work alongside the forest
 

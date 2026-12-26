@@ -87,6 +87,19 @@ test("every resident at work can be talked to from somewhere", () => {
   }
 });
 
+test("every place on a log bench can be reached from the front", () => {
+  for (const kind of kinds) {
+    const ground = new Ground(forest(kind, "chop"));
+    assert.equal(ground.seats.length, 8);
+    for (const seat of ground.seats) {
+      assert(ground.free(seat.front) && seat.front.z > seat.z && !ground.free(seat), `${kind} ${seat.key}`);
+      const end = ground.way({ x: -8, z: walkZ(-8) }, seat.front).at(-1);
+      assert(gap(end, seat.front) < 0.01, `${kind} ${seat.key}`);
+    }
+  }
+  assert.equal(new Ground().seats.length, 4);
+});
+
 test("someone who stands in the way is walked around where there is room", () => {
   const ground = new Ground();
   const from = { x: 3.6, z: -1 };
