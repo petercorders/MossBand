@@ -12,13 +12,14 @@ const [residents, seconds] = process.argv.slice(2).map(Number);
 assert(residents >= 12 && seconds > 0, "usage: perf_forest.mjs <residents, 12 or more> <seconds>");
 const { open, close } = await import("../../tests/e2e/harness.mjs");
 
-const p = await open({ forestTime: new Date("2026-12-26T00:00:00Z"), timezoneId: "UTC" });
+const p = await open({ forestTime: new Date("2026-12-26T00:00:00Z"), timezoneId: "UTC", forestSeed: 41 });
 const { page } = p;
 const cdp = await page.context().newCDPSession(page);
 await cdp.send("Performance.enable");
 const metrics = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map(
   ({ name, value }) => [name, value],
 ));
+const heapMiB = (bytes) => Math.round(bytes / 2 ** 20 * 10) / 10;
 // One in ten waits and three in ten rest; the others work. Twelve residents are L12: 6, 3 and 3.
 const [waits, rests] = residents === 12 ? [3, 3] : [Math.round(residents / 10), Math.round(residents * 0.3)];
 await page.evaluate(([residents, waits, rests]) => {
@@ -41,6 +42,7 @@ await page.waitForFunction((n) => document.querySelectorAll("#room-select option
 
 const summary = () => page.evaluate(() => mossbandPerf());
 await page.waitForFunction(() => mossbandPerf().measuredMs > 0, undefined, { timeout: 90_000 });
+await cdp.send("HeapProfiler.collectGarbage");
 const first = await metrics();
 const firstDraw = (await summary()).draws;
 let heapMax = first.JSHeapUsedSize;
@@ -50,6 +52,8 @@ for (let second = 0; second < seconds; second++) {
 }
 const last = await metrics();
 const front = await summary();
+await cdp.send("HeapProfiler.collectGarbage");
+const retained = await metrics();
 
 // Hidden the way the window tells the page. macOS occlusion itself is not reproduced here.
 const hide = (hidden) => page.evaluate((hidden) => {
@@ -72,14 +76,15 @@ const backMs = await page.evaluate(() => new Promise((ok) => {
 
 const run = (command, ...args) => execFileSync(command, args, { encoding: "utf8" }).trim();
 console.log(JSON.stringify({
-  commit: run("git", "rev-parse", "HEAD"), changed: run("git", "status", "--porcelain", "--", "src") !== "",
+  commit: process.env.MOSSBAND_SOURCE_REV ?? run("git", "rev-parse", "HEAD"),
+  changed: !process.env.MOSSBAND_SOURCE_REV && run("git", "status", "--porcelain", "--", "src") !== "",
   machine: `${run("sysctl", "-n", "hw.model")}, ${os.cpus()[0].model}, ${os.totalmem() / 2 ** 30}GB`,
   macos: run("sw_vers", "-productVersion"), power: run("pmset", "-g", "batt").split("\n")[0],
   browser: await page.evaluate(() => navigator.userAgent), viewport: "1280x840 at 1x",
   load: { residents, waits, rests, works: residents - waits - rests },
   front,
   scriptMsPerFrame: Math.round((last.ScriptDuration - first.ScriptDuration) * 100_000 / (front.draws - firstDraw)) / 100,
-  jsHeapMiB: { max: Math.round(heapMax / 2 ** 20 * 10) / 10, end: Math.round(last.JSHeapUsedSize / 2 ** 20 * 10) / 10 },
+  jsHeapMiB: { max: heapMiB(heapMax), end: heapMiB(last.JSHeapUsedSize), live: heapMiB(retained.JSHeapUsedSize) },
   hidden: { seconds: 10, draws: hiddenDraws, firstDrawAfterReturnMs: Math.round(backMs * 10) / 10 },
 }));
 await close();

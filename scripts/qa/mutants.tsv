@@ -349,8 +349,8 @@ rust	src-tauri/src/single.rs	Ok(count) if window(bytes[..count].contains(&SHOW))
 rust	src-tauri/src/single.rs	Ok(found) if found.file_type().is_fifo() => {}	Ok(_) => {}	파이프 자리의 다른 파일을 그대로 씀
 rust	src-tauri/src/single.rs	_ if begun.elapsed() >= patience =>	_ if begun.elapsed() >= patience || true =>	첫 앱을 기다리지 않음
 rust	src-tauri/src/single.rs	let before = answers(&lock);	let before = 0;	지난 답을 새 답으로 봄
-hidden	src/office.ts	elapsed >= frameInterval - early	elapsed >= frameInterval - 1	세 프레임마다 그림
-hidden	src/office.ts	elapsed >= frameInterval - early	elapsed >= frameInterval / 2 - early	프레임마다 그림
+hidden	src/office.ts	elapsed < frameInterval - early	elapsed < frameInterval - 1	세 프레임마다 그림
+hidden	src/office.ts	elapsed < frameInterval - early	elapsed < frameInterval / 2 - early	프레임마다 그림
 hidden	src/main.ts	    scene?.hold(answer);\n		돌아온 첫 장면에 끝난 대기가 손을 듦
 hidden	src/office.ts	if (document.hidden) return;\n      this.wakeLight();	if (document.hidden && this.size) this.draw(this.size);\n      this.wakeLight();	보이기 전에 옛 상태를 그림
 hidden	src/office.ts	    window.setTimeout(release, patience);\n		답이 없으면 그리지 않음
