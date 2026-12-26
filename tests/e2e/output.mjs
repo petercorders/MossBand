@@ -92,9 +92,14 @@ export async function outputWorktreeReturns() {
   const p = await forest();
   await p.run(0);
   await worktreeAvailable(p, false);
-  await p.page.evaluate(() => fake.sessions.w0.queue.push("\r\nBACK"));
-  await worktreeAvailable(p, true);
+  await p.page.evaluate(() => {
+    fake.sessions.w0.queue.push("\r\nBACK");
+    fake.problem = null;
+    fake.fresh = [];
+  });
+  await p.page.click("#terminal-check");
   await p.has("BACK");
+  assert(await p.page.evaluate(() => fake.fresh.includes(true)), "the panel requested a fresh snapshot");
   const displayed = await p.page.locator("#terminal-output .xterm-rows").innerText();
   assert.equal(displayed.split("SESSION w0").length, 2);
   await p.page.locator(".xterm-helper-textarea").focus();
