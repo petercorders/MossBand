@@ -38,6 +38,8 @@ MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
 
 화면과 메뉴의 문장은 모두 `src/text.ts`에 한국어와 영어로 있습니다. Rust는 문장 대신 `src-tauri/src/fault.rs`의 코드와 값을 보냅니다. `tests/text.test.mjs`는 한쪽에만 있거나 쓰지 않는 문장, 다른 파일에 적은 한국어, 문장이 없는 Rust 코드를 찾으면 실패합니다.
 
+`scripts/qa`의 패치는 실제 앱 시험용 복사본에 적용합니다. `src-tauri`를 고쳐 패치가 맞지 않게 되면 `tests/patches.test.mjs`가 실패하므로, 그때 패치를 지금 소스에 맞춰 다시 만듭니다.
+
 뒤의 두 명령은 옛 동작이나 고장 난 동작을 복사본에 되살리고, 시험이 실패하는지 확인합니다. `mutants.py`에 넣는 변경은 `scripts/qa/mutants.tsv`에 있습니다. Rust 시험도 돌리므로 의존성을 미리 받아 두어야 합니다.
 
 `sh scripts/qa/record_roundtrip.sh <빈 폴더>`는 공개된 버전(`9363521`)과 지금의 소스를 각각 빌드해 같은 임시 앱 데이터를 번갈아 쓰게 하고, 등록·대화·알림 설정이 빠짐없이 남는지 봅니다. 이어서 작은 디스크 이미지로 공간 부족과 읽기 전용 볼륨을 확인합니다. 다른 커밋과 비교하려면 폴더 뒤에 적습니다.

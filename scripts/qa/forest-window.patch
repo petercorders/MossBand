@@ -1,9 +1,10 @@
 --- a/src-tauri/src/main.rs
 +++ b/src-tauri/src/main.rs
-@@ -206,9 +206,60 @@
-     }
+@@ -321,9 +321,60 @@
+     .await
  }
 
+-/// `fresh` asks Git even if nothing seems to have changed.
 +/// scripts/qa/forest_native.py writes the answers: residents without a repository, a PTY or Codex.
 +fn made_up(name: &str) -> Result<serde_json::Value, Fault> {
 +    let home = std::env::var_os("HOME").unwrap_or_default();
@@ -50,20 +51,19 @@
 +    });
 +}
 +
-+#[tauri::command]
+ #[tauri::command]
+-async fn office_snapshot(
 +async fn office_snapshot() -> Result<serde_json::Value, Fault> {
 +    blocking(|| made_up("snapshot.json")).await
 +}
 +
- /// `fresh` asks Git even if nothing seems to have changed.
--#[tauri::command]
--async fn office_snapshot(
++/// `fresh` asks Git even if nothing seems to have changed.
 +#[allow(dead_code)]
 +async fn real_snapshot(
      app: tauri::AppHandle,
      diagnostics: State<'_, Diagnostics>,
      fresh: bool,
-@@ -336,12 +387,9 @@
+@@ -504,12 +555,9 @@
  async fn terminal_attach(
      app: tauri::AppHandle,
      worktree_id: String,
@@ -79,7 +79,7 @@
  }
 
  #[tauri::command]
-@@ -386,11 +434,24 @@
+@@ -571,11 +619,24 @@
      from: u64,
      hidden: bool,
  ) -> Result<Response, Fault> {
@@ -105,7 +105,7 @@
      Ok(office.terminal()?.activity())
  }
 
-@@ -412,6 +473,9 @@
+@@ -597,6 +658,9 @@
      cols: u16,
      rows: u16,
  ) -> Result<(), Fault> {
@@ -115,7 +115,7 @@
      office.terminal()?.resize(&worktree_id, id, cols, rows)
  }
 
-@@ -623,6 +687,11 @@
+@@ -864,6 +928,11 @@
                  .on_new_window(|_, _| NewWindowResponse::Deny)
                  // A page that loads again has no question open, no close under way and no file open.
                  .on_page_load(|window, payload| {
@@ -126,12 +126,12 @@
 +                    }
                      if payload.event() == PageLoadEvent::Started {
                          let office = window.state::<Office>();
-                         office.drafts.cancel_close();
-@@ -637,6 +706,7 @@
+                         if let Ok(data) = window.path().app_data_dir() {
+@@ -880,6 +949,7 @@
                  .build()?;
              #[cfg(target_os = "macos")]
              quit::guard_termination(app.handle());
 +            follow_orders(app.handle().clone());
-             Ok(())
-         })
-         .invoke_handler(tauri::generate_handler![
+             if let Ok(workspace) = workspace(app.handle()) {
+                 // Nothing waits for it, and a list without a backup is no reason not to start.
+                 tauri::async_runtime::spawn_blocking(move || workspace.back_up());
