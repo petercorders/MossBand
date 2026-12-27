@@ -229,7 +229,7 @@ exec /usr/bin/sandbox-exec -p '{profile}' {codex} "$@"
     def crash(self):
         """The app and its sessions end without a word."""
         self.app.kill()
-        self.app.wait()
+        assert self.app.wait() == -signal.SIGKILL
         self.end_codex()
 
     def processes(self):
@@ -376,7 +376,7 @@ def alike():
 
 def refused():
     """Without trust in the hooks a session runs as before, and nobody claims to know its conversation. That stays so
-    when the app is killed: the mark of the session that ran is still there, and says the last id was not saved."""
+    when the app is killed: the mark of the session that ran is still there, and the last id cannot be verified."""
     lab = Lab("refused")
     try:
         lab.panel("이끼")
@@ -391,62 +391,58 @@ def refused():
         lab.crash()
         lab.launch()
         assert lab.panel("이끼") == [NEW]
-        lab.wait_for("최신 대화 ID를 저장하지 못했습니다")
+        lab.wait_for("앱이 세션의 기록을 마치기 전에 종료되어 마지막 대화를 확인할 수 없습니다.")
         lab.call("get-app-state", shot="unsure")
     finally:
         lab.close()
 
 
 def killed():
-    """The app is killed while a session runs, again and again. The saved conversation is there to choose, with a word
-    that it may not be the last one, and nothing starts by itself. What could not be saved is not offered."""
+    """Switch twice in one Codex terminal. A failed write and a crash can leave the prior id on disk."""
     lab = Lab("killed")
-    word = "앱이 갑자기 종료된 적이 있어"
+    word = "앱이 세션의 기록을 마치기 전에 종료되어 마지막 대화를 확인할 수 없습니다."
 
-    def after_crash(shot=None):
-        lab.crash()
-        started = len(lab.argv())
-        lab.launch()
-        assert lab.panel("이끼") == [RESUME, NEW]
-        lab.wait_for(word)
-        time.sleep(2)
-        assert len(lab.argv()) == started, "something started by itself"
-        if shot:
-            lab.call("get-app-state", shot=shot)
+    def switch():
+        lab.type("/new")
+        time.sleep(3)
+        lab.key("Return")
+        time.sleep(4)
 
     try:
         lab.begin("이끼", "MARK-FIRST")
         first = lab.record("MARK-FIRST").stem[-36:]
-        after_crash("killed")
-        lab.resume("MARK-FIRST", thread=first)
-        # The same one goes on, and then a new session that has not said anything.
-        after_crash()
-        lab.click("button", NEW)
-        lab.ready()
-        after_crash()
-        lab.click("button", NEW)
-        lab.ready()
+        kept = lab.data / "conversations.json"
+        assert first in kept.read_text()
+        switch()
         assert lab.request("hello MARK-SECOND") == ["MARK-SECOND"]
         second = lab.record("MARK-SECOND").stem[-36:]
-        after_crash()
-        lab.resume("MARK-SECOND", thread=second)
-        # Heard and ended as it should: certain again.
-        lab.again()
-        assert lab.panel("이끼") == [RESUME, NEW]
-        lab.wait_for("사용량이 들 수 있습니다", gone=(word,))
-        assert not any((lab.data / "conversations-in-progress").iterdir())
+        assert second != first and second in kept.read_text()
+        switch()
+
+        # Block both the old per-hook marker update and replacement of the list.
+        mark, = (lab.data / "conversations-in-progress").iterdir()
+        mark.chmod(0o400)
+        lab.data.chmod(0o500)
+        assert lab.request("hello MARK-LOST") == ["MARK-LOST"]
+        lost = lab.record("MARK-LOST").stem[-36:]
+        assert lost not in (first, second)
+        assert second in kept.read_text() and lost not in kept.read_text()
+        assert len(lab.argv()) == 1, "a switch started another terminal"
+        lab.crash()
+        lab.data.chmod(0o700)
+        mark.chmod(0o600)
+        lab.launch()
+        assert lab.panel("이끼") == [NEW], "an older conversation is offered"
+        lab.wait_for(word)
+        assert len(lab.argv()) == 1, "something started by itself"
 
         lab.click("button", NEW)
         lab.ready()
-        lab.data.chmod(0o500)
-        assert lab.request("hello MARK-LOST") == ["MARK-LOST"]
-        lab.crash()
-        lab.data.chmod(0o700)
-        assert second in (lab.data / "conversations.json").read_text()
-        lab.launch()
-        assert lab.panel("이끼") == [NEW], "an older conversation is offered"
-        lab.wait_for("최신 대화 ID를 저장하지 못했습니다", gone=(word,))
-        lab.call("get-app-state", shot="not-saved")
+        assert lab.request("hello MARK-CLEAN") == ["MARK-CLEAN"]
+        clean = lab.record("MARK-CLEAN").stem[-36:]
+        lab.leave()
+        lab.again()
+        lab.go_on("이끼", "MARK-CLEAN", thread=clean)
     finally:
         lab.data.chmod(0o700)
         lab.close()

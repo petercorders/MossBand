@@ -30,8 +30,8 @@ const EVENTS: [&str; 5] = [
     "Interrupt",
 ];
 const MAX_EVENT: u64 = 4 * 1024 * 1024;
-// A tool message with a fork parent can exceed 256 bytes when the numbers have 20 digits.
-const MAX_SIGNAL: usize = 320;
+// A tool message can hold two conversation ids and a turn timestamp.
+const MAX_SIGNAL: usize = 384;
 /// A finished tool stays named briefly, because most tools end before anyone could read it.
 const LINGER: Duration = Duration::from_secs(5);
 /// Codex sends nothing when a turn ends in an error, so silence ends what is shown.
@@ -69,6 +69,7 @@ enum Signal {
 #[serde(deny_unknown_fields)]
 struct Message {
     signal: Signal,
+    start_ms: Option<u64>,
     talk: Option<Talk>,
 }
 
@@ -119,8 +120,15 @@ fn beginning(record: &Path) -> Option<Place> {
 impl Event {
     fn signal(&self) -> Option<Signal> {
         // Helpers work inside the resident's turn and must not replace what it is doing.
-        if self.agent_id.is_some() || self.turn_id.is_empty() {
+        if self.agent_id.is_some() {
             return None;
+        }
+        if self.turn_id.is_empty() {
+            return (self.hook_event_name == "UserPromptSubmit"
+                && Thread::parse(&self.session_id).is_some())
+            .then(|| Signal::Prompt {
+                turn: number(&format!("session:{}", self.session_id)),
+            });
         }
         let turn = number(&self.turn_id);
         let id = number(&self.tool_use_id);
@@ -183,6 +191,8 @@ fn forward(input: &mut impl Read, socket: &Path) {
         .and_then(|event| {
             Some(Message {
                 signal: event.signal()?,
+                // Codex uses the turn's submission UUIDv7, even when an old conversation resumes.
+                start_ms: Thread::parse(&event.turn_id).and_then(Thread::began),
                 talk: event.talk(),
             })
         });
@@ -219,19 +229,39 @@ struct Tool {
     ended: Option<Instant>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Turn {
+    id: u64,
+    thread: Option<Thread>,
+}
+
 struct Tracker {
-    turn: u64,
+    turn: Option<Turn>,
+    start_ms: Option<u64>,
+    ambiguous: bool,
+    /// Whether work or completion was received before the prompt hook.
+    awaiting_prompt: bool,
     /// Turns that were replaced or interrupted. Nothing that arrives late can bring them back.
-    past: HashSet<u64>,
+    past: HashSet<Turn>,
     state: Report,
     tool: Option<Tool>,
     seen: Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Receipt {
+    Ignored,
+    Current,
+    Uncertain,
+}
+
 impl Tracker {
     fn new(now: Instant) -> Self {
         Self {
-            turn: 0,
+            turn: None,
+            start_ms: None,
+            ambiguous: false,
+            awaiting_prompt: false,
             past: HashSet::new(),
             state: Report::None,
             tool: None,
@@ -239,27 +269,63 @@ impl Tracker {
         }
     }
 
-    /// Whether it belongs to the turn that goes on, or to one that begins.
-    fn apply(&mut self, signal: Signal, now: Instant) -> bool {
+    fn apply(&mut self, message: Message, now: Instant) -> Receipt {
+        let Message {
+            signal,
+            start_ms,
+            talk,
+        } = message;
         let (Signal::Prompt { turn }
         | Signal::Tool { turn, .. }
         | Signal::ToolDone { turn, .. }
         | Signal::Stop { turn }
         | Signal::Interrupt { turn }) = signal;
-        if self.past.contains(&turn) {
-            return false;
+        let thread = talk.map(|talk| talk.thread);
+        let turn = Turn { id: turn, thread };
+        let current_thread = self.turn.and_then(|current| current.thread);
+        let order = start_ms
+            .zip(self.start_ms)
+            .map(|(new, last)| new.cmp(&last));
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        if self.past.contains(&turn)
+            || order == Some(Less)
+            || self.ambiguous && order != Some(Greater)
+        {
+            return Receipt::Ignored;
         }
-        if turn != self.turn {
-            // Codex can also start a turn by itself. Its first tool confirms new work, but only
-            // once the turn before it has ended.
+
+        let new_turn = Some(turn) != self.turn;
+        let unnamed = new_turn && thread.is_none() && current_thread.is_some();
+        if new_turn {
             let ended = matches!(self.state, Report::Done | Report::Interrupted);
+            let ordered = start_ms.is_some() && (self.turn.is_none() || order == Some(Greater));
             match signal {
                 Signal::Prompt { .. } => {}
-                Signal::Tool { .. } if ended => {}
-                _ => return false,
+                Signal::Tool { .. } if ended || ordered => {}
+                Signal::ToolDone { .. } | Signal::Stop { .. } | Signal::Interrupt { .. }
+                    if ordered || thread.is_some() => {}
+                _ => return Receipt::Ignored,
             }
-            self.past.insert(self.turn);
-            self.turn = turn;
+            // UUIDv7's remaining bits cannot order different turns in the same millisecond.
+            // Only a strictly later timestamp can resolve a tie. Opaque ids give no such bound.
+            if self.turn.is_some() && thread != current_thread && order != Some(Greater) {
+                self.ambiguous = true;
+                self.start_ms = start_ms.filter(|_| order == Some(Equal));
+                self.state = Report::None;
+                self.tool = None;
+                return Receipt::Uncertain;
+            }
+            if let Some(previous) = self.turn {
+                self.past.insert(previous);
+            }
+            self.ambiguous = false;
+            self.turn = Some(turn);
+            self.start_ms = start_ms;
+            self.awaiting_prompt = !matches!(signal, Signal::Prompt { .. });
+            self.tool = None;
+        } else if matches!(signal, Signal::Prompt { .. }) && self.awaiting_prompt {
+            self.awaiting_prompt = false;
+            return Receipt::Current;
         }
         match signal {
             Signal::Prompt { .. } => {
@@ -275,6 +341,9 @@ impl Tracker {
                 });
             }
             Signal::ToolDone { id, .. } => {
+                if new_turn {
+                    self.state = Report::Working;
+                }
                 if let Some(tool) = self.tool.as_mut().filter(|tool| tool.id == id) {
                     tool.ended = Some(now);
                 }
@@ -290,7 +359,11 @@ impl Tracker {
             }
         }
         self.seen = now;
-        true
+        if unnamed {
+            Receipt::Uncertain
+        } else {
+            Receipt::Current
+        }
     }
 
     fn report(&self, now: Instant) -> Report {
@@ -329,9 +402,9 @@ struct Finished {
 }
 
 impl Activity {
-    /// `heard` is told in which conversation the session is, from a thread of its own.
+    /// `heard` is told which conversation is current, or that its order cannot be determined.
     pub fn listen(
-        heard: impl Fn(Talk) + Send + 'static,
+        heard: impl Fn(Option<Talk>) + Send + 'static,
         worked: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
         use std::sync::atomic::Ordering::Relaxed;
@@ -397,16 +470,18 @@ impl Activity {
                     let Some(tracker) = shared.upgrade() else {
                         return;
                     };
-                    let Ok(Message { signal, talk }) = serde_json::from_slice(&buffer[..length])
-                    else {
+                    let Ok(message) = serde_json::from_slice::<Message>(&buffer[..length]) else {
                         continue;
                     };
-                    let current = tracker
+                    let talk = message.talk;
+                    match tracker
                         .lock()
-                        .is_ok_and(|mut tracker| tracker.apply(signal, Instant::now()));
-                    if let Some(talk) = talk.filter(|_| current) {
-                        heard(talk);
-                    }
+                        .map(|mut tracker| tracker.apply(message, Instant::now()))
+                    {
+                        Ok(Receipt::Current) if talk.is_some() => heard(talk),
+                        Ok(Receipt::Uncertain) => heard(None),
+                        _ => {}
+                    };
                 }
             })?;
         Ok(Self {
@@ -625,7 +700,14 @@ pub mod tests {
 
     fn follow(tracker: &mut Tracker, now: Instant, event: serde_json::Value) {
         if let Some(signal) = serde_json::from_value::<Event>(event).unwrap().signal() {
-            tracker.apply(signal, now);
+            tracker.apply(
+                Message {
+                    signal,
+                    start_ms: None,
+                    talk: None,
+                },
+                now,
+            );
         }
     }
 
@@ -768,14 +850,22 @@ pub mod tests {
                 id: u64::MAX,
                 step: Step::Delegate,
             },
+            start_ms: Some(u64::MAX),
             talk: Some(talk),
         };
         let sender = UnixDatagram::unbound().unwrap();
         let path = activity.folder.path().join("s");
+        activity.tracker.lock().unwrap().turn = Some(Turn {
+            id: 0,
+            thread: Some(thread),
+        });
         sender
             .send_to(&serde_json::to_vec(&message).unwrap(), path)
             .unwrap();
-        assert_eq!(received.recv_timeout(Duration::from_secs(1)), Ok(talk));
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)),
+            Ok(Some(talk))
+        );
         assert_eq!(activity.report(), Some(Report::Using(Step::Delegate)));
     }
 
@@ -787,6 +877,7 @@ pub mod tests {
         let last = Thread::parse("00000000-0002-7000-8000-000000000002").unwrap();
         let activity = Activity::listen(
             move |talk| {
+                let talk = talk.unwrap();
                 send.send(talk.thread).unwrap();
                 if talk.thread == first {
                     paused.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -800,6 +891,7 @@ pub mod tests {
         let hook = |thread, turn| {
             let message = Message {
                 signal: Signal::Prompt { turn },
+                start_ms: Some(turn),
                 talk: Some(Talk {
                     thread,
                     folder: 1,
@@ -820,5 +912,129 @@ pub mod tests {
         release.send(()).unwrap();
         worker.join().unwrap();
         assert_eq!(received.try_recv(), Ok(last));
+    }
+
+    #[test]
+    fn a_late_first_prompt_does_not_replace_the_latest_conversation() {
+        use crate::conversation::{Conversations, Offer};
+        use std::fs;
+
+        let ids = [
+            "01900000-0000-7000-8000-000000000001",
+            "01900000-0001-7000-8000-000000000002",
+        ];
+        let turns = [
+            "01900000-0002-7000-8000-000000000003",
+            "01900000-0003-7000-8000-000000000003",
+            "01900000-0004-7000-8000-000000000003",
+        ];
+        let check = |events: &[(usize, &str, &str)], expected: Option<usize>, report| {
+            let data = tempfile::tempdir().unwrap();
+            let root = data.path().to_str().unwrap();
+            let list = Conversations::default();
+            let follower = list
+                .follow_guarded(data.path(), "tree".into(), data.path(), Some(1))
+                .unwrap();
+            let hearing = follower.clone();
+            let activity = Activity::listen(
+                move |talk| match talk {
+                    Some(talk) => hearing.heard(talk),
+                    None => hearing.unsure(),
+                },
+                || {},
+            )
+            .unwrap();
+            let tracker = activity.tracker.clone();
+            for &(thread, turn, name) in events {
+                let transcript = data.path().join(format!("thread-{thread}.jsonl"));
+                fs::write(
+                    &transcript,
+                    json!({"type": "session_meta", "payload": {"cwd": root, "id": ids[thread]}})
+                        .to_string(),
+                )
+                .unwrap();
+                deliver(
+                    &activity.folder.path().join("s"),
+                    json!({
+                        "hook_event_name": name, "cwd": root, "session_id": ids[thread],
+                        "turn_id": turn,
+                        "transcript_path": transcript,
+                    }),
+                );
+            }
+            activity.finish(Some(follower), true).join().unwrap();
+            assert_eq!(
+                tracker.lock().unwrap().report(Instant::now()),
+                report,
+                "{events:?}"
+            );
+            if let Some(expected) = expected {
+                assert_eq!(list.offer(data.path(), "tree"), Offer::Ready, "{events:?}");
+                assert_eq!(
+                    list.of(data.path(), "tree"),
+                    Ok(Thread::parse(ids[expected])),
+                    "{events:?}"
+                );
+            } else {
+                assert_eq!(list.offer(data.path(), "tree"), Offer::Unsure, "{events:?}");
+                assert_eq!(list.of(data.path(), "tree"), Err(()), "{events:?}");
+            }
+        };
+        let prompt = "UserPromptSubmit";
+        for end in ["Stop", "Interrupt"] {
+            let signals = [
+                (0, turns[0], prompt),
+                (1, turns[1], prompt),
+                (1, turns[1], end),
+            ];
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let report = if end == "Stop" {
+                    Report::Done
+                } else {
+                    Report::Interrupted
+                };
+                check(&order.map(|index| signals[index]), Some(1), report);
+            }
+            let report = if end == "Stop" {
+                Report::Done
+            } else {
+                Report::Interrupted
+            };
+            check(&[signals[0], signals[2]], Some(1), report);
+        }
+        let returned = [
+            (0, turns[0], prompt),
+            (1, turns[1], prompt),
+            (0, turns[2], prompt),
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            check(
+                &order.map(|index| returned[index]),
+                Some(0),
+                Report::Request,
+            );
+        }
+        for unranked in ["opaque", "", "01900000-0002-7000-8000-000000000004"] {
+            let pair = [(0, turns[0], prompt), (1, unranked, prompt)];
+            check(&pair, None, Report::None);
+            check(&[pair[1], pair[0]], None, Report::None);
+        }
+        let tie = (1, "01900000-0002-7000-8000-000000000004", prompt);
+        check(&[returned[0], tie, returned[2]], Some(0), Report::Request);
+        check(&[(0, "1", prompt), (1, "1", prompt)], None, Report::None);
     }
 }

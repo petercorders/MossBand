@@ -9,11 +9,11 @@
 use crate::record_file;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::CString,
     fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, Read, Write},
+    io,
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -23,7 +23,7 @@ const FILE: &str = "conversations.json";
 const IN_PROGRESS: &str = "conversations-in-progress";
 
 /// The id of a conversation. Codex uses UUIDs, and nothing else is taken for one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Thread(u64, u64);
 
 impl Thread {
@@ -39,8 +39,8 @@ impl Thread {
     }
 
     /// When it began, in milliseconds since 1970. The ids of Codex (version 7) start with that.
-    fn began(self) -> Option<u64> {
-        ((self.0 >> 12) & 0xf == 7).then_some(self.0 >> 16)
+    pub fn began(self) -> Option<u64> {
+        ((self.0 >> 12) & 0xf == 7 && self.1 >> 62 == 2).then_some(self.0 >> 16)
     }
 }
 
@@ -82,8 +82,8 @@ pub enum Offer {
     /// The ended session may still write its last observation.
     Checking,
     Ready,
-    /// One is saved, and the app ended without a word on whether it was the last.
-    Interrupted,
+    /// A previous app session ended before its final observation could be verified.
+    Unfinished,
     /// There was one, and it is not certain which or whose.
     Unsure,
     /// The latest observation could not be saved yet.
@@ -92,16 +92,10 @@ pub enum Offer {
     Newer,
 }
 
-/// The conversation on disk.
-pub struct Saved {
-    pub thread: Thread,
-    /// The app ended while a session ran, and nothing has been certain since.
-    pub interrupted: bool,
-}
-
 pub enum LookupError {
     Unsure,
     Unwritten,
+    Unfinished,
     Newer,
 }
 
@@ -113,6 +107,7 @@ enum Observation {
         talk: Talk,
         folder: Option<u64>,
         starting: Option<u64>,
+        heard: Arc<Mutex<Heard>>,
     },
     Unsure,
     Checked(serde_json::Value),
@@ -127,6 +122,7 @@ impl Observation {
                 talk,
                 folder,
                 starting,
+                ref heard,
             } => {
                 let here = folder == Some(talk.folder);
                 let last = known.get(key).and_then(known_as);
@@ -146,8 +142,13 @@ impl Observation {
                     .zip(starting)
                     .is_some_and(|(began, starting)| began > starting);
                 let whole = talk.parent.is_none() || talk.parent == last;
-                let own = last == Some(talk.thread) || talk.born == folder && alive && whole;
-                (here && own && !elsewhere).then_some(talk.thread)
+                let mut heard = heard.lock().unwrap_or_else(PoisonError::into_inner);
+                let own = heard.own.contains(&talk.thread)
+                    || last == Some(talk.thread)
+                    || talk.born == folder && alive && whole;
+                let verified = (here && own && !elsewhere).then_some(talk.thread);
+                heard.own.extend(verified);
+                verified
             }
         };
         thread.map(|thread: Thread| thread.to_string()).into()
@@ -168,7 +169,7 @@ struct Mark {
 }
 
 impl Shared {
-    fn overlay(&mut self, data: &Path, known: &mut Known) -> bool {
+    fn overlay(&mut self, known: &mut Known) -> bool {
         let mut changed = false;
         for (key, observation) in &mut self.pending {
             let value = observation.value(key, known);
@@ -176,7 +177,6 @@ impl Shared {
                 known.insert(key.clone(), value.clone());
                 changed = true;
             }
-            note_expected(data, key, known_as(&value));
             *observation = Observation::Checked(value);
         }
         changed
@@ -219,10 +219,10 @@ impl Conversations {
     pub fn offer(&self, data: &Path, key: &str) -> Offer {
         match self.lookup(data, key) {
             Ok(None) => Offer::None,
-            Ok(Some(saved)) if saved.interrupted => Offer::Interrupted,
             Ok(Some(_)) => Offer::Ready,
             Err(LookupError::Unsure) => Offer::Unsure,
             Err(LookupError::Unwritten) => Offer::Unwritten,
+            Err(LookupError::Unfinished) => Offer::Unfinished,
             Err(LookupError::Newer) => Offer::Newer,
         }
     }
@@ -273,11 +273,6 @@ impl Conversations {
     ) -> io::Result<Follower> {
         let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let created = create_mark(data, &key)?;
-        if created {
-            let known = record_file::read::<Known>(&data.join(FILE)).ok();
-            let saved = known.and_then(|known| known_as(known.content.get(&key)?));
-            note_expected(data, &key, saved);
-        }
         let trusted = created || shared.marks.get(&key).is_some_and(|mark| mark.trusted);
         shared.marks.insert(
             key.clone(),
@@ -289,11 +284,11 @@ impl Conversations {
         Ok(self.follow_locked(&mut shared, data, key, folder, starting, true))
     }
 
-    pub fn lookup(&self, data: &Path, key: &str) -> Result<Option<Saved>, LookupError> {
+    pub fn lookup(&self, data: &Path, key: &str) -> Result<Option<Thread>, LookupError> {
         let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if shared.pending.contains_key(key) {
             let mut known = read_for_update(data).map_err(unwritten)?;
-            let changed = shared.overlay(data, &mut known);
+            let changed = shared.overlay(&mut known);
             shared.publish(data, &known, changed).map_err(unwritten)?;
         }
         // A file that is there and cannot be read may have known a conversation.
@@ -303,28 +298,19 @@ impl Conversations {
             Err(error) => record_file::is_newer(error),
         };
         let or_newer = |error| if newer { LookupError::Newer } else { error };
-        let interrupted = mark_path(data, key)
+        let unfinished = mark_path(data, key)
             .try_exists()
             .map_err(|_| LookupError::Unwritten)?
             && !shared.marks.get(key).is_some_and(|mark| mark.trusted);
-        if interrupted {
-            // Nothing that was heard is missing where the mark names what the list has.
-            let known = record.as_ref().ok();
-            let saved = known.and_then(|known| known_as(known.content.get(key)?));
-            if newer || saved.is_none() || saved != expected(data, key) {
-                return Err(or_newer(LookupError::Unwritten));
-            }
+        if unfinished {
+            // Even matching legacy contents cannot prove that both writes of a later id succeeded.
+            return Err(or_newer(LookupError::Unfinished));
         }
         let known = record.map_err(|_| or_newer(LookupError::Unsure))?.content;
         match known.get(key) {
             None => Ok(None),
             Some(thread) => known_as(thread)
-                .map(|thread| {
-                    Some(Saved {
-                        thread,
-                        interrupted,
-                    })
-                })
+                .map(Some)
                 .ok_or(or_newer(LookupError::Unsure)),
         }
     }
@@ -346,9 +332,7 @@ impl Conversations {
 
     #[cfg(test)]
     pub fn of(&self, data: &Path, key: &str) -> Result<Option<Thread>, ()> {
-        self.lookup(data, key)
-            .map(|saved| saved.map(|saved| saved.thread))
-            .map_err(drop)
+        self.lookup(data, key).map_err(drop)
     }
 }
 
@@ -360,9 +344,15 @@ pub struct Follower {
     session: u64,
     folder: Option<u64>,
     starting: Option<u64>,
-    /// Whether a hook has named the conversation.
-    told: Arc<Mutex<bool>>,
+    told: Arc<Mutex<Heard>>,
     owns_mark: bool,
+}
+
+#[derive(Default)]
+struct Heard {
+    any: bool,
+    /// Conversations already verified in this PTY, including one resumed at launch.
+    own: HashSet<Thread>,
 }
 
 impl Clone for Follower {
@@ -396,45 +386,52 @@ impl Drop for Follower {
 }
 
 impl Follower {
-    pub fn heard(&self, talk: Talk) {
+    /// The id Mossband verified and passed to Codex at launch.
+    pub fn resumed(&self, thread: Thread) {
         let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        *told = true;
-        self.write(Observation::Talk {
-            talk,
-            folder: self.folder,
-            starting: self.starting,
+        told.own.insert(thread);
+    }
+
+    pub fn heard(&self, talk: Talk) {
+        self.write(|told| {
+            told.any = true;
+            Some(Observation::Talk {
+                talk,
+                folder: self.folder,
+                starting: self.starting,
+                heard: self.told.clone(),
+            })
         });
     }
 
     /// Codex works on a request. Without a hook nobody knows in which conversation.
     pub fn worked(&self) {
-        let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        if !*told {
-            self.unsure();
-        }
+        self.write(|told| (!told.any).then_some(Observation::Unsure));
     }
 
     pub fn unsure(&self) {
-        self.write(Observation::Unsure);
+        self.write(|_| Some(Observation::Unsure));
     }
 
-    fn write(&self, observation: Observation) {
+    fn write(&self, observe: impl FnOnce(&mut Heard) -> Option<Observation>) {
         let mut shared = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         if shared.sessions.get(&self.key) != Some(&self.session) {
             return;
         }
+        let observation = observe(&mut self.told.lock().unwrap_or_else(PoisonError::into_inner));
+        let Some(observation) = observation else {
+            return;
+        };
         let mut known = match read_for_update(&self.data) {
             Ok(known) => known,
             Err(error) => {
                 shared.pending.insert(self.key.clone(), observation);
-                note_expected(&self.data, &self.key, None);
                 eprintln!("Mossband cannot read the conversation list: {error}");
                 return;
             }
         };
-        let mut changed = shared.overlay(&self.data, &mut known);
+        let mut changed = shared.overlay(&mut known);
         let value = observation.value(&self.key, &known);
-        note_expected(&self.data, &self.key, known_as(&value));
         if known.get(&self.key) != Some(&value) {
             known.insert(self.key.clone(), value.clone());
             shared
@@ -453,6 +450,7 @@ fn mark_path(data: &Path, key: &str) -> PathBuf {
     data.join(IN_PROGRESS).join(key)
 }
 
+/// The marker has no contents. It stays in place from before launch through the final write.
 fn create_mark(data: &Path, key: &str) -> io::Result<bool> {
     let dir = data.join(IN_PROGRESS);
     fs::create_dir_all(&dir)?;
@@ -483,45 +481,6 @@ fn create_mark(data: &Path, key: &str) -> io::Result<bool> {
         }
         Err(error) => Err(error),
     }
-}
-
-/// Says in the mark which conversation the list should have. That comes before the list is written,
-/// so a mark that names another one, or none, tells after a crash that something was not saved.
-fn note_expected(data: &Path, key: &str, thread: Option<Thread>) {
-    if expected(data, key) == thread {
-        return;
-    }
-    let write = || {
-        // Emptied first: that also works on a full disk, and an empty mark vouches for nothing.
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(mark_path(data, key))?;
-        if let Some(thread) = thread {
-            write!(file, "{thread}")?;
-        }
-        file.sync_all()
-    };
-    match write() {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            eprintln!("Mossband cannot note which conversation it saves: {error}");
-        }
-        _ => {}
-    }
-}
-
-fn expected(data: &Path, key: &str) -> Option<Thread> {
-    let mut text = String::new();
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(mark_path(data, key))
-        .ok()?
-        .take(64)
-        .read_to_string(&mut text)
-        .ok()?;
-    Thread::parse(&text)
 }
 
 fn clear_mark(data: &Path, key: &str) -> io::Result<()> {
@@ -645,6 +604,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_killed_app_does_not_trust_an_old_marker_when_neither_write_could_succeed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path();
+        let all = Conversations::default();
+        let follower = all
+            .follow_guarded(data, "a".into(), Path::new("/a"), STARTING)
+            .unwrap();
+        follower.heard(talk(ONE, "/a", Some("/a")));
+        let mark = mark_path(data, "a");
+        fs::set_permissions(&mark, fs::Permissions::from_mode(0o400)).unwrap();
+        fs::set_permissions(data, fs::Permissions::from_mode(0o500)).unwrap();
+        follower.heard(talk(TWO, "/a", Some("/a")));
+        assert_eq!(all.offer(data, "a"), Offer::Unwritten);
+
+        let restarted = killed(follower);
+        fs::set_permissions(data, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            read_for_update(data).unwrap().get("a").and_then(known_as),
+            Thread::parse(ONE)
+        );
+        assert_eq!(restarted.offer(data, "a"), Offer::Unfinished);
+        assert_eq!(restarted.of(data, "a"), Err(()));
+    }
+
     /// The app is killed while this session runs, so nothing is tidied up.
     fn killed(follower: Follower) -> Conversations {
         std::mem::forget(follower);
@@ -660,55 +646,37 @@ mod tests {
     }
 
     #[test]
-    fn a_killed_app_offers_the_saved_conversation_with_a_word_until_one_is_certain() {
+    fn a_crash_keeps_the_marker_until_a_later_session_safely_finishes() {
         let directory = tempfile::tempdir().unwrap();
         let data = directory.path();
-        let [one, two] = [ONE, TWO].map(Thread::parse);
+        let all = Conversations::default();
         let start = |all: &Conversations| {
             all.follow_guarded(data, "a".into(), Path::new("/a"), STARTING)
                 .unwrap()
         };
-        // Killed before the first request: there is no id.
-        let all = killed(start(&Conversations::default()));
-        assert_eq!(offered(&all, data), ("unwritten".into(), None));
+        let clean = start(&all);
+        clean.heard(talk(ONE, "/a", Some("/a")));
+        drop(clean);
+        assert_eq!(all.offer(data, "a"), Offer::Ready);
 
-        let first = start(&all);
-        first.heard(talk(ONE, "/a", Some("/a")));
-        let all = killed(first);
-        assert_eq!(offered(&all, data), ("interrupted".into(), one));
-        // Again, before the next session has said anything, and after one that said nothing.
-        let all = killed(start(&all));
-        assert_eq!(offered(&all, data), ("interrupted".into(), one));
-        drop(start(&all));
-        assert_eq!(offered(&all, data), ("interrupted".into(), one));
+        // Nothing was heard, but after a crash neither the old id nor a successful write proves
+        // which conversation was last.
+        let restarted = killed(start(&all));
+        assert_eq!(restarted.offer(data, "a"), Offer::Unfinished);
+        drop(start(&restarted));
+        assert_eq!(restarted.offer(data, "a"), Offer::Unfinished);
+        let next = start(&restarted);
+        next.heard(talk(TWO, "/a", Some("/a")));
+        let restarted = killed(next);
+        assert_eq!(restarted.offer(data, "a"), Offer::Unfinished);
 
-        // The same conversation goes on. The app is killed again, and then it ends as it should.
-        let resumed = start(&all);
-        resumed.heard(talk(ONE, "/a", Some("/a")));
-        let all = killed(resumed);
-        assert_eq!(offered(&all, data), ("interrupted".into(), one));
-        let resumed = start(&all);
-        resumed.heard(talk(ONE, "/a", Some("/a")));
-        drop(resumed);
-        for all in [&all, &Conversations::default()] {
-            assert_eq!(offered(all, data), ("ready".into(), one));
-        }
-
-        // It was certain, and the next session says nothing before the app is killed.
-        let all = killed(start(&all));
-        assert_eq!(offered(&all, data), ("interrupted".into(), one));
-
-        // A new one takes its place, with the app killed and without.
-        let new = start(&all);
-        new.heard(talk(TWO, "/a", Some("/a")));
-        let all = killed(new);
-        assert_eq!(offered(&all, data), ("interrupted".into(), two));
-        let new = start(&all);
-        new.heard(talk(TWO, "/a", Some("/a")));
-        drop(new);
+        let next = start(&restarted);
+        next.heard(talk(TWO, "/a", Some("/a")));
+        drop(next);
+        assert_eq!(restarted.of(data, "a"), Ok(Thread::parse(TWO)));
         assert_eq!(
-            offered(&Conversations::default(), data),
-            ("ready".into(), two)
+            Conversations::default().of(data, "a"),
+            Ok(Thread::parse(TWO))
         );
         assert!(!mark_path(data, "a").exists());
     }
@@ -732,12 +700,14 @@ mod tests {
         let third = "00000000-0007-7000-8000-000000000003";
         forgotten.heard(talk(third, "/a", Some("/a")));
         drop(forgotten);
-        for all in [&all, &Conversations::default()] {
-            assert_eq!(all.of(data, "a"), Ok(None));
-            assert_eq!(all.of(data, "b"), Ok(Thread::parse(TWO)));
-        }
+        let restarted = Conversations::default();
+        assert_eq!(all.of(data, "a"), Ok(None));
+        assert_eq!(restarted.of(data, "a"), Ok(None));
+        assert_eq!(all.of(data, "b"), Ok(Thread::parse(TWO)));
+        assert_eq!(restarted.offer(data, "b"), Offer::Unfinished);
         assert!(!mark_path(data, "a").exists() && mark_path(data, "b").exists());
         drop(kept);
+        assert_eq!(restarted.of(data, "b"), Ok(Thread::parse(TWO)));
         // Forgetting what nobody remembers is no failure.
         all.forget(data, "a").unwrap();
     }
@@ -757,7 +727,7 @@ mod tests {
             follower.heard(talk(ONE, "/a", Some("/a")));
             follower
         };
-        let unwritten = ("unwritten".to_owned(), None);
+        let unfinished = ("unfinished".to_owned(), None);
 
         // A later one was heard and could not be written.
         let follower = saved(&Conversations::default());
@@ -765,36 +735,33 @@ mod tests {
         follower.heard(talk(TWO, "/a", Some("/a")));
         let all = killed(follower);
         mode(0o700);
-        assert_eq!(offered(&all, data), unwritten);
+        assert_eq!(offered(&all, data), unfinished);
         // A session that says nothing makes the older one no more certain, killed or not.
         let all = killed(start(&all));
-        assert_eq!(offered(&all, data), unwritten);
+        assert_eq!(offered(&all, data), unfinished);
         drop(start(&all));
-        assert_eq!(offered(&all, data), unwritten);
+        assert_eq!(offered(&all, data), unfinished);
 
         // The list could not even be read when the later one was heard.
         let follower = saved(&all);
-        assert_eq!(
-            offered(&Conversations::default(), data),
-            ("interrupted".into(), Thread::parse(ONE))
-        );
+        assert_eq!(offered(&Conversations::default(), data), unfinished);
         let list = data.join(FILE);
         fs::set_permissions(&list, fs::Permissions::from_mode(0o000)).unwrap();
         follower.heard(talk(TWO, "/a", Some("/a")));
         let all = killed(follower);
         fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(offered(&all, data), unwritten);
+        assert_eq!(offered(&all, data), unfinished);
 
         // Another folder's conversation was opened by hand.
         let follower = saved(&all);
         follower.heard(talk(TWO, "/a", Some("/b")));
         let all = killed(follower);
-        assert_eq!(offered(&all, data), unwritten);
+        assert_eq!(offered(&all, data), unfinished);
 
         // The version before this one left an empty mark, which does not say what was saved.
         drop(saved(&all));
         fs::write(mark_path(data, "a"), "").unwrap();
-        assert_eq!(offered(&Conversations::default(), data), unwritten);
+        assert_eq!(offered(&Conversations::default(), data), unfinished);
     }
 
     #[test]
@@ -832,6 +799,39 @@ mod tests {
             read_for_update(data).unwrap().get("a").and_then(known_as),
             Thread::parse(TWO)
         );
+    }
+
+    #[test]
+    fn an_older_conversation_verified_in_this_session_can_be_selected_again() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for resumed_at_launch in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let data = directory.path();
+            let all = Conversations::default();
+            let root = Path::new("/a");
+            let initial = all.follow(data, "a".into(), root, STARTING);
+            initial.heard(talk(ONE, "/a", Some("/a")));
+            let latest = all.follow_guarded(data, "a".into(), root, Some(5)).unwrap();
+            let list = data.join(FILE);
+            if resumed_at_launch {
+                latest.resumed(all.of(data, "a").unwrap().unwrap());
+            } else {
+                // A was heard before B, but its ownership could only be verified when B arrived.
+                fs::set_permissions(&list, fs::Permissions::from_mode(0o000)).unwrap();
+                latest.heard(talk(ONE, "/a", Some("/a")));
+                assert_eq!(all.offer(data, "a"), Offer::Unwritten);
+                fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            latest.heard(talk(TWO, "/a", Some("/a")));
+            assert_eq!(all.of(data, "a"), Ok(Thread::parse(TWO)));
+            latest.heard(talk(ONE, "/a", Some("/a")));
+            drop(latest);
+            assert_eq!(
+                Conversations::default().of(data, "a"),
+                Ok(Thread::parse(ONE))
+            );
+        }
     }
 
     #[test]

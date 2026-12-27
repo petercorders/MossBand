@@ -134,10 +134,10 @@ impl Start {
         // Looked up again here: what the window was told may be old by now.
         let thread = match data.filter(|_| self.resume) {
             Some(data) => match self.conversations.lookup(data, &key) {
-                Ok(saved) => saved.map(|saved| saved.thread),
+                Ok(thread) => thread,
                 Err(LookupError::Unwritten) => return Err(Code::ConversationNotSaved.into()),
                 Err(LookupError::Newer) => return Err(Code::ConversationNewer.into()),
-                Err(LookupError::Unsure) => None,
+                Err(LookupError::Unsure | LookupError::Unfinished) => None,
             },
             None => None,
         };
@@ -156,6 +156,9 @@ impl Start {
             })
             .transpose()
             .map_err(|error| Fault::said(Code::ConversationStartUnsafe, error))?;
+        if let (Some(follower), Some(thread)) = (&follower, thread) {
+            follower.resumed(thread);
+        }
         let hearing = follower.clone();
         let checkout = tree.clone();
         let working = follower.clone();
@@ -163,7 +166,7 @@ impl Start {
             Activity::listen(
                 move |talk| {
                     if let Some(follower) = &hearing {
-                        if checkout.verify().is_ok() {
+                        if let Some(talk) = talk.filter(|_| checkout.verify().is_ok()) {
                             follower.heard(talk);
                         } else {
                             follower.unsure();
@@ -2650,10 +2653,14 @@ done
         end(&mut terminals, &moved, id, "0");
         assert_eq!(offer(&mut terminals, &moved), Offer::Ready);
 
-        // The app was killed while a session ran. The user may choose the saved conversation.
-        fs::write(data.join("conversations-in-progress").join(&key), &later).unwrap();
+        // A matching marker from an older build still cannot verify the latest conversation.
+        let mark = data.join("conversations-in-progress").join(&key);
+        fs::write(&mark, &later).unwrap();
         terminals = Terminals::default();
-        assert_eq!(offer(&mut terminals, &moved), Offer::Interrupted);
+        assert_eq!(offer(&mut terminals, &moved), Offer::Unfinished);
+        let failed = start(&mut terminals, &moved, None, true).err().unwrap();
+        assert!(matches!(failed.code, Code::ConversationUnsure));
+        fs::remove_file(mark).unwrap();
 
         // If this tree moves while Codex runs, a hook at its old path cannot claim a new id.
         let id = start(&mut terminals, &moved, None, true).unwrap().id;

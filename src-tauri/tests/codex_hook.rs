@@ -49,7 +49,8 @@ fn only_fixed_names_and_numbers_leave_the_hook() {
         let length = socket.recv(&mut buffer).unwrap();
         let mut message: Value = serde_json::from_slice(&buffer[..length]).unwrap();
         // The secret is no id of a conversation, so nothing is said about one.
-        assert!(message["talk"].is_null() && message.as_object().unwrap().len() == 2);
+        assert!(message["talk"].is_null() && message["start_ms"].is_null());
+        assert_eq!(message.as_object().unwrap().len(), 3);
         let mut signal = message["signal"].take();
         for id in ["turn", "id"] {
             if let Some(value) = signal.as_object_mut().unwrap().remove(id) {
