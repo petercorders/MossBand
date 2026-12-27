@@ -1,4 +1,5 @@
 pub mod draft;
+pub mod find;
 mod recovery;
 
 use crate::{
@@ -201,7 +202,7 @@ fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
     {
         return Err(Code::FileBlocked.into());
     }
-    let mut current = open_directory(root)?;
+    let current = open_directory(root)?;
     let metadata = current.metadata()?;
     if let Some(tree) = worktree {
         if !tree.matches_root(&metadata) {
@@ -209,7 +210,10 @@ fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
         }
         tree.verify()?;
     }
-    let device = metadata.dev();
+    descend(current, metadata.dev(), relative)
+}
+
+fn descend(mut current: File, device: u64, relative: &str) -> Result<File, Fault> {
     if !relative.is_empty() {
         for part in relative.split('/') {
             if !allowed_name(part) {
@@ -360,31 +364,46 @@ struct Snapshot {
 }
 
 fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Fault> {
-    let entry = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    if FileType::from_raw_mode(entry.st_mode) != FileType::RegularFile || entry.st_nlink != 1 {
-        return Err(Code::FileBlocked.into());
-    }
-    let file = File::from(fs::openat(
+    preview_entry(parent, name)?;
+    snapshot_open(open_regular(parent, name, access)?, 1)
+}
+
+fn open_regular(parent: &File, name: &str, access: OFlags) -> Result<File, Fault> {
+    Ok(File::from(fs::openat(
         parent,
         name,
         access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
-    )?);
-    snapshot_open(file, 1)
+    )?))
 }
 
 fn snapshot_open(mut file: File, links: u64) -> Result<Snapshot, Fault> {
+    let (metadata, text) = snapshot_text(&mut file, links, MAX_BYTES)?;
+    let content_version = content_version(&metadata, &text);
+    let document = Document {
+        line_separator: line_separator(&text),
+        text,
+        version: version(&metadata, &content_version),
+    };
+    Ok(Snapshot {
+        file,
+        metadata,
+        content_version,
+        document,
+    })
+}
+
+fn snapshot_text(file: &mut File, links: u64, limit: usize) -> Result<(Metadata, String), Fault> {
     let before = file.metadata()?;
     if !before.is_file() || before.nlink() != links {
         return Err(Code::FileBlocked.into());
     }
-    if before.len() > MAX_BYTES as u64 {
+    if before.len() > limit as u64 {
         return Err(Code::FileTooLarge.into());
     }
     let mut text = String::new();
     file.seek(SeekFrom::Start(0))?;
-    (&file)
-        .take(MAX_BYTES as u64 + 1)
+    file.take(limit as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::InvalidData {
@@ -411,18 +430,7 @@ fn snapshot_open(mut file: File, links: u64) -> Result<Snapshot, Fault> {
     {
         return Err(Code::FileChanged.into());
     }
-    let content_version = content_version(&metadata, &text);
-    let document = Document {
-        line_separator: line_separator(&text),
-        text,
-        version: version(&metadata, &content_version),
-    };
-    Ok(Snapshot {
-        file,
-        metadata,
-        content_version,
-        document,
-    })
+    Ok((metadata, text))
 }
 
 pub fn read(root: Root<'_>, path: &str) -> Result<Document, Fault> {

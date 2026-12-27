@@ -43,6 +43,7 @@ use workspace::{Known, Workspace};
 #[derive(Default)]
 struct Office {
     editor: editor::Editor,
+    find: editor::find::Searches,
     drafts: editor::draft::Drafts,
     /// The project whose file the editor holds with changes that are not on disk.
     unsaved: Mutex<Option<String>>,
@@ -99,7 +100,11 @@ async fn editor_list(
     worktree_id: String,
     path: String,
 ) -> Result<editor::Listing, Fault> {
-    editor_operation(app, worktree_id, move |_, root| editor::list(root, &path)).await
+    editor_operation(app, worktree_id, move |office, root| {
+        office.find.remember(root);
+        editor::list(root, &path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -109,6 +114,36 @@ async fn editor_read(
     path: String,
 ) -> Result<editor::Document, Fault> {
     editor_operation(app, worktree_id, move |_, root| editor::read(root, &path)).await
+}
+
+#[tauri::command]
+fn editor_find_stop(office: State<Office>) -> u64 {
+    office.find.stop()
+}
+
+#[tauri::command]
+async fn editor_find(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    ticket: u64,
+    query: editor::find::Query,
+) -> Result<Option<editor::find::Results>, Fault> {
+    let started = std::time::Instant::now();
+    blocking(move || {
+        let office = app.state::<Office>();
+        office.find.run(ticket, |current| {
+            let tree = office.find.checkout(&worktree_id)?;
+            let registered = workspace(&app)?;
+            registered.check_registered(&tree)?;
+            let results =
+                editor::find::scan(editor::Root::worktree(&tree), query, started, current)?;
+            if current() {
+                registered.check_registered(&tree)?;
+            }
+            Ok(results)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1127,6 +1162,9 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed) {
+                window.state::<Office>().find.stop();
+            }
             #[cfg(target_os = "macos")]
             if matches!(event, WindowEvent::Focused(_) | WindowEvent::Destroyed) {
                 nudge::wake();
@@ -1167,6 +1205,7 @@ fn main() {
                         if let Ok(mut unsaved) = office.unsaved.lock() {
                             *unsaved = None;
                         };
+                        office.find.stop();
                     }
                 })
                 .build()?;
@@ -1202,6 +1241,8 @@ fn main() {
             worktree_start,
             editor_list,
             editor_read,
+            editor_find,
+            editor_find_stop,
             editor_open,
             editor_version,
             editor_save,
