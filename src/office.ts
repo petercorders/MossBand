@@ -1181,7 +1181,7 @@ export class OfficeScene {
       const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", calls, parcel.glance);
       this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave";
-      const seated = resting && position.action === "rest";
+      const seated = resting && (position.action === "rest" || (position.recline ?? 0) > 0.5);
       const showOuting = outing && !seated;
       const mark = calls ? describeWait(waiting!).mark : undefined;
       if (showOuting !== button.hasAttribute("data-outing") || mark !== button.dataset.waiting) {
@@ -1236,11 +1236,11 @@ export class OfficeScene {
     this.moved();
   }
 
-  private lookAtSelf(parcel: Parcel, { x, z, face, action, crouch }: ResidentPosition) {
+  private lookAtSelf(parcel: Parcel, { x, z, face, action, crouch, recline }: ResidentPosition) {
     const { glance } = parcel;
     if (!glance) return;
     const toward = Math.atan2(this.self.x - x, this.self.z - z);
-    const free = action === "stand" && !crouch;
+    const free = action === "stand" && !crouch && !recline;
     if (callsOut(parcel)) parcel.glance = undefined;
     else if (this.reduced) glance.hold(face, toward, free);
     else if (!glance.advance(this.time, face, toward, free)) parcel.glance = undefined;
@@ -1322,8 +1322,8 @@ export class OfficeScene {
   }
 
   // Next to the view there are models already, but nobody sees them or what they work at.
-  private isSeen({ section: { room: { id }, slot: { origin, worker, target } } }: Parcel) {
-    const ends = this.grove.moving(id, this.time) ? [this.grove.position(id, this.time).x] : [origin + worker.x, origin + target.x];
+  private isSeen({ section: { room: { id }, desk: { resting }, slot: { origin, worker, target } } }: Parcel) {
+    const ends = resting || this.grove.moving(id, this.time) ? [this.grove.position(id, this.time).x] : [origin + worker.x, origin + target.x];
     const reach = this.size!.halfWidth + workReach;
     return Math.min(...ends) < this.offset + reach && Math.max(...ends) > this.offset - reach;
   }

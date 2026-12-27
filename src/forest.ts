@@ -1,8 +1,8 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
-  benchSpot, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
-  logBench, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, workSlot, type WorkSlot,
+  benchSpot, bridgeLift, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
+  logBench, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, skyMat, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, workSlot, type WorkSlot,
 } from "./commons";
 import { seatsPerSite } from "./seats";
 
@@ -44,6 +44,8 @@ const aspen = [matte(0x778f54), matte(0x98a455), matte(0xb2ac5c)];
 const birch = matte(0xcdbb90);
 const shrubs = [matte(0x527048), matte(0x789052), matte(0x8e9d5b)];
 const rocks = [matte(0x817e6e), matte(0x9b9682), matte(0xb1a386)];
+const mat = matte(0xa95742);
+const weave = matte(0xe8c891);
 const trail = matte(0xc4a475);
 const bank = matte(0x92966e);
 const creekEdge = matte(0x60928e);
@@ -255,6 +257,21 @@ export function signPosition(slot: WorkSlot): XYZ {
 
 export function buildCommons(parent: T.Group) {
   shelter(parent);
+  const ledge = creekLedge;
+  piece(parent, stone, rocks[0], [0.63, 0.23, 0.35], [ledge.x, forestFloor + 0.08, ledge.z + 0.05]);
+  piece(parent, stone, rocks[2], [0.69, 0.115, 0.40], [ledge.x, forestFloor + ledge.height - 0.105, ledge.z]);
+  const blanket = new T.Group();
+  blanket.position.set(skyMat.x, forestFloor, skyMat.z);
+  blanket.rotation.y = skyMat.face;
+  parent.add(blanket);
+  const { width, length, center: matCenter } = skyMat;
+  piece(blanket, box, mat, [width, 0.04, length], [0, 0.021, matCenter], false);
+  for (const end of [-1, 1]) {
+    piece(blanket, box, weave, [width, 0.007, 0.073], [0, 0.044, matCenter + end * (length / 2 - 0.14)], false);
+    for (const line of [-1, 0, 1]) {
+      piece(blanket, box, weave, [0.07, 0.023, 0.15], [line * 0.31, 0.021, matCenter + end * length / 2], false);
+    }
+  }
   const center = creekZ(bridgeX);
   for (let index = -8; index <= 8; index++) {
     const z = center + index * 0.19;
@@ -751,6 +768,7 @@ export function decorateCreek(parent: T.Group, origin: number, start: number, en
     glint.userData.tint = rippleTints[tone];
     if (Math.abs(worldX - bridgeX) < 1.15) continue;
     const side = index % 2 ? 1 : -1;
+    if (side > 0 && Math.abs(worldX - creekLedge.x) < 0.87) continue;
     if (fishing && side < 0 && fishingSpots.some((spot) => Math.abs(spot - x) < 0.67)) continue;
     if (shores.some((shore) => shore.side === side && shore.spots.some((spot) => Math.abs(spot - worldX) < 0.8))) continue;
     const size = 0.13 + random(index + 7) * 0.28;
