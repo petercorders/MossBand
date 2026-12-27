@@ -1324,7 +1324,7 @@ export class WorktreeEditor {
         }
         // The search saw the current disk version and the clean tab holds an older one.
       }
-      const choice = await this.confirmLeave(here && needsChoice(here) ? [here] : [], t.leaveReload, true);
+      const choice = await this.confirmLeave(here && needsChoice(here) ? [here] : [], (paths) => t.leaveReload(paths), true);
       if (choice === "cancel") return;
       if (!here && !await this.makeRoom(!!target)) return;
       if (here) await here.writingDraft;
@@ -1760,7 +1760,7 @@ export class WorktreeEditor {
     this.lockEditor();
     try {
       const buffers = [...this.tabs.values()].filter(needsChoice);
-      const choice = await this.confirmLeave(buffers, t.leaveQuit, false, this.quitDiscardFailed);
+      const choice = await this.confirmLeave(buffers, (paths) => t.leaveQuit(paths), false, this.quitDiscardFailed);
       if (choice === "cancel") return false;
       if (choice === "keep" && !await this.cancelDraftDiscard()) return false;
       if (choice === "keep" || choice === "discard") {
@@ -1831,7 +1831,7 @@ export class WorktreeEditor {
     this.transitioning = true;
     this.lockEditor();
     try {
-      const choice = await this.confirmLeave(needsChoice(buffer) ? [buffer] : [], t.leaveTab);
+      const choice = await this.confirmLeave(needsChoice(buffer) ? [buffer] : [], (paths) => t.leaveTab(paths));
       if (choice === "cancel" || !await this.closeBuffers([buffer], choice === "discard")) return;
       this.info = undefined;
       if (!this.buffer && neighbor) this.activate(neighbor, true);
@@ -1882,7 +1882,7 @@ export class WorktreeEditor {
     this.lockEditor();
     try {
       const buffers = [...this.tabs.values()];
-      const choice = await this.confirmLeave(buffers.filter(needsChoice), t.leaveClose);
+      const choice = await this.confirmLeave(buffers.filter(needsChoice), (paths) => t.leaveClose(paths));
       if (choice === "cancel" || !await this.closeBuffers(buffers, choice === "discard")) return false;
       if (this.copyDialog.open) this.copyDialog.close();
       if (this.recoveryDialog.open) this.recoveryDialog.close();
