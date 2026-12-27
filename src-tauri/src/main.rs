@@ -246,6 +246,17 @@ async fn editor_draft(
 }
 
 impl Office {
+    fn has_project_edits(&self, project_id: &str) -> Result<bool, Fault> {
+        self.unsaved
+            .lock()
+            .map(|unsaved| {
+                unsaved
+                    .as_ref()
+                    .is_some_and(|edits| edits.project_id == project_id)
+            })
+            .map_err(|_| Code::System.into())
+    }
+
     fn terminal(&self) -> Result<MutexGuard<'_, Terminals>, Fault> {
         self.terminal
             .lock()
@@ -287,13 +298,8 @@ impl Office {
             return Some(Fault::with(Code::SessionsRunning, live));
         }
         // What cannot be read may hold something to lose.
-        self.unsaved
-            .lock()
-            .map_or(true, |unsaved| {
-                unsaved
-                    .as_ref()
-                    .is_some_and(|edits| edits.project_id == project_id)
-            })
+        self.has_project_edits(project_id)
+            .unwrap_or(true)
             .then(|| Code::UnsavedFile.into())
     }
 
@@ -627,13 +633,7 @@ async fn worktree_commit(
     blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
-        let unsaved = app
-            .state::<Office>()
-            .unsaved
-            .lock()
-            .map_err(|_| Code::System)?
-            .as_deref()
-            == Some(tree.project_id());
+        let unsaved = app.state::<Office>().has_project_edits(tree.project_id())?;
         if unsaved && !matches!(action, Action::Status) {
             return Err(Code::WorktreeUnsaved.into());
         }
