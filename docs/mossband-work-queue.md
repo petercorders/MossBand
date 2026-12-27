@@ -41,7 +41,16 @@ S1-05·06·07은 팀 없이 Claude 한 명이 했다. S1-01의 뒷부분과 S1-0
 | 초안·복구 잠금, 실제 앱의 기록 확인 | 완료(로컬) | Claude Opus 5.6 | `editor/recovery.rs`, `editor/draft.rs`, `main.ts`, `style.css`, `scripts/qa/resume_native.py`, `background-window.patch` | M-13 | 아래 "완료 근거: 초안·복구 잠금" | 1 | 없음. 남은 두 가지는 다음 줄에서 했다 | 이 줄을 담은 커밋 |
 | 강제 종료 뒤 이어가기, 저장과 겹친 복구 이력 | 완료(로컬) | Claude Opus 5.6 | `conversation.rs`, `terminal.rs`, `editor/recovery.rs`, `terminal.ts`, `text.ts`, `tests/e2e/resume.mjs`, `scripts/qa/resume_native.py` | 초안·복구 잠금 | 아래 "완료 근거: 강제 종료 뒤 이어가기" | 1 | 없음 | 이 줄을 담은 커밋 |
 | M-19 | 완료(로컬), VoiceOver 미확인 | Claude Opus 5.6 | `workspace/removal.rs`, `workspace.rs`, `terminal.rs`, `main.rs`, `conversation.rs`, `editor/draft.rs`, `fault.rs`, `remove.ts`, `main.ts`, `terminal.ts`, `text.ts`, `index.html`, `style.css`, `tests/e2e/remove.mjs`, `scripts/qa/quit_native.py`, `mutants.tsv` | M-07, D11 | 아래 "완료 근거: M-19" | 1 | 없음 | 이 줄을 담은 커밋 |
+| M-25 | 완료(로컬) | 구현·독립 검토 · Codex | `src/editor*`, `tests/e2e/editor-languages.mjs`, 고지와 사용자 문서 | M-17 | 아래 "완료 근거: M-25" | 3 (시험 준비 수정과 닫는 중 응답 차단) | 실제 macOS 입력기와 시스템 테마 전환은 미확인 | 이 줄을 담은 커밋 |
 | 그 밖의 스프린트 1 | 준비 | | | D13 | | 0 | 인계서 5절 | |
+
+## 완료 근거: M-25 편집기 언어 추가
+
+- 파일명으로 문법을 골라 앱 안의 모듈을 불러온다. JavaScript·TypeScript도 파일을 열 때 불러온다. 문법이 도착하면 같은 편집기에 설정을 적용한다. 한글 조합은 끝날 때까지 기다리고, 파일을 바꾸거나 편집기를 닫으면 옛 응답을 버린다. 공식 셸·TOML 모드에는 자주 쓰는 블록·배열의 들여쓰기를 보완했다.
+- 추가한 직접 의존성은 모두 MIT다. `@codemirror/` 아래 `lang-cpp` 6.0.3, `lang-css` 6.3.1, `lang-go` 6.0.1, `lang-html` 6.4.12, `lang-java` 6.0.3, `lang-json` 6.0.2, `lang-markdown` 6.5.3, `lang-python` 6.2.1, `lang-rust` 6.0.2, `lang-sql` 6.10.0, `lang-yaml` 6.1.4, `legacy-modes` 6.5.5와 기존 간접 의존성이던 `@lezer/highlight` 1.2.5를 고정했다. 새 간접 파서 10개의 버전과 MIT 전문도 고지에서 확인했다. [고지 목록](../scripts/notices-index.json)
+- `2e07b9f` → M-25. 첫 화면의 HTML·JS·CSS는 1,231,279 → 1,231,287바이트, gzip은 326,875 → 326,880바이트였다. 전체 프런트엔드 빌드는 2,317,130 → 2,827,782바이트였다. 동일 Mac에서 Chromium의 가짜 백엔드로 첫 설정 화면까지 두 빌드를 번갈아 12회씩 재니 중앙값은 161.3 → 159.5ms였다.
+- 최종 타입 검사, 빌드, 고지 대조, Node 시험 146개와 화면 시나리오 220개가 통과했다. 복사본에서 늦은 응답, 한글 조합, 문법 적용, 괄호 갱신, 문자열 공백, 불러오기 실패 처리의 변이 6개를 모두 잡았다. 밝은·어두운 모드에서 예제 코드의 글자색 대비는 일반 설정 4.5:1 이상, 대비 높이기 7:1 이상이었다.
+- 독립 검토 뒤 문자열 본문의 공백, JSX·TSX 태그 닫기, 문법 적용 직후의 괄호 짝을 확인했다. 실제 macOS 앱의 배포용 자산으로 Python·Rust·TOML을 열고 색을 확인한 뒤 편집하여 세 파일의 저장 바이트를 대조했다. `tauri://localhost`에서 CSP 위반은 없었다. 한글 조합은 Chromium에서 시험했다.
 
 ## 완료 근거 — M-14·M-17·M-20 통합
 
