@@ -5,7 +5,7 @@ import { errorText, isFault, type Fault, type Room } from "./model";
 import { language, t } from "./text";
 
 type State = "noRemote" | "chooseRemote" | "noBranch" | "noCommit" | "addresses" | "unsupported"
-  | "tracking" | "signing" | "recursive" | "upstream" | "current" | "newBranch" | "ahead" | "behind" | "diverged";
+  | "tracking" | "signing" | "recursive" | "upstream" | "current" | "newBranch" | "ahead" | "behind" | "diverged" | "pullRecovery";
 
 interface Pending { target: string; head: string }
 type CommitTitle = { oid: string; title: string };
@@ -15,7 +15,18 @@ interface Incoming {
   commits: CommitTitle[];
   files: string[];
   blocks: Fault[];
-  previous: "applied" | "stopped" | "unknown" | null;
+}
+interface PullArchive {
+  attempt: string;
+  folder: string | null;
+  files: { original: string; saved: string }[];
+  problem: Fault | null;
+}
+interface Recovery {
+  previous: "applied" | "stopped" | null;
+  refreshed: boolean;
+  manual: PullArchive | null;
+  retained: PullArchive[];
 }
 interface View {
   state: State;
@@ -26,6 +37,8 @@ interface View {
   commits: CommitTitle[];
   behind: number;
   incoming?: Incoming;
+  recovery?: Recovery;
+  checkProblem?: Fault;
   review: number | null;
   observed: boolean | null;
   unresolved: boolean;
@@ -55,7 +68,7 @@ interface Checkout {
 interface Review {
   checkout: Checkout;
   view?: View;
-  phase?: "check" | "push" | "pull" | "cancel";
+  phase?: "check" | "push" | "pull" | "acknowledge" | "cancel";
   canceled?: boolean;
   problem?: unknown;
   comparing?: boolean;
@@ -89,6 +102,8 @@ export class ChangePush {
   private readonly pull = id<HTMLButtonElement>("pull-confirm");
   private readonly request = id<HTMLButtonElement>("pull-request");
   private readonly status = id("push-status");
+  private readonly recoveryConfirmed = id<HTMLInputElement>("pull-recovery-confirmed");
+  private readonly recoveryResume = id<HTMLButtonElement>("pull-recovery-resume");
   private readonly records = new Map<string, RemoteStatus>();
   private checkout?: Checkout;
   private review?: Review;
@@ -105,6 +120,8 @@ export class ChangePush {
     this.compare.addEventListener("click", () => void this.openComparison());
     this.pull.addEventListener("click", () => void this.receive());
     this.request.addEventListener("click", () => this.requestResolution());
+    this.recoveryConfirmed.addEventListener("change", () => this.render());
+    this.recoveryResume.addEventListener("click", () => void this.resumePull());
     this.dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
       if (this.review?.phase) void this.stop();
@@ -185,6 +202,7 @@ export class ChangePush {
     const review = this.review;
     if (!review || !this.valid(review) || review.phase) return;
     review.phase = "check";
+    this.recoveryConfirmed.checked = false;
     review.canceled = false;
     review.problem = undefined;
     review.view = undefined;
@@ -194,6 +212,7 @@ export class ChangePush {
     try {
       const answer = await this.invoke(review, { kind: "check", pending: checkout.status.pending ?? null });
       if (answer.kind !== "checked") throw Error();
+      if (answer.view.recovery?.refreshed) this.refreshed(checkout.room);
       if (!this.valid(review)) return;
       if (review.canceled) {
         review.problem = { code: "pushCanceled" };
@@ -203,7 +222,6 @@ export class ChangePush {
       checkout.status.stale = false;
       checkout.status.result = undefined;
       checkout.status.trackingWarning = false;
-      if (answer.view.incoming?.previous === "applied") this.refreshed(checkout.room);
       if (answer.view.observed !== null) {
         checkout.status.result = answer.view.observed ? "present" : "absent";
         if (checkout.status.pending?.target === answer.view.remote?.key) this.clear(checkout);
@@ -264,7 +282,7 @@ export class ChangePush {
 
   private async stop() {
     const review = this.review;
-    if (!review?.phase || review.phase === "cancel") return;
+    if (!review?.phase || review.phase === "cancel" || review.phase === "acknowledge") return;
     review.canceled = true;
     review.phase = "cancel";
     this.render();
@@ -313,6 +331,31 @@ export class ChangePush {
     }
   }
 
+  private async resumePull() {
+    const review = this.review;
+    const manual = review?.view?.recovery?.manual;
+    if (!review || !this.valid(review) || review.phase || !manual || !this.recoveryConfirmed.checked) return;
+    review.phase = "acknowledge";
+    review.problem = undefined;
+    this.render();
+    try {
+      const answer = await this.invoke(review, { kind: "acknowledgePull", attempt: manual.attempt });
+      if (answer.kind !== "done") throw { code: "pullUnknown" };
+      this.refreshed(review.checkout.room);
+    } catch (error) {
+      if (this.valid(review)) {
+        review.phase = undefined;
+        review.problem = error;
+        this.render();
+        this.status.focus({ preventScroll: true });
+      }
+      return;
+    } finally {
+      review.phase = undefined;
+    }
+    if (this.valid(review)) await this.checkRemote();
+  }
+
   private requestResolution() {
     const review = this.review;
     const view = review?.view;
@@ -348,6 +391,7 @@ export class ChangePush {
       newBranch: t.pushNewBranch(view.commits.length),
       ahead: t.pushAhead(view.commits.length), behind: t.pushBehind(view.behind),
       diverged: t.pushDiverged(view.commits.length, view.behind),
+      pullRecovery: view.recovery?.manual ? t.pullRecoveryRequired : t.pullRecoveryChecked,
     };
     return messages[view.state];
   }
@@ -375,6 +419,35 @@ export class ChangePush {
       rows.append(row);
     }
     container.replaceChildren(rows);
+  }
+
+  private renderRecovery(view?: Recovery, busy = false) {
+    const panel = id("pull-recovery");
+    const manual = view?.manual;
+    panel.hidden = !manual && !view?.retained.length;
+    id("pull-recovery-manual").hidden = !manual;
+    id("pull-recovery-reason").textContent = manual?.problem ? errorText(manual.problem) : "";
+    this.recoveryConfirmed.disabled = busy;
+    this.recoveryResume.disabled = busy || !this.recoveryConfirmed.checked;
+    const rows = (archives: PullArchive[]) => archives.map(({ folder, files }) => {
+      const row = document.createElement("li");
+      const path = document.createElement("code");
+      path.textContent = folder ?? t.pullRecoveryNoFolder;
+      row.append(path);
+      if (files.length) {
+        const list = document.createElement("ul");
+        for (const { original, saved } of files) {
+          const file = document.createElement("li");
+          file.textContent = t.pullRecoveryMapping(original, saved);
+          list.append(file);
+        }
+        row.append(list);
+      }
+      return row;
+    });
+    id("pull-recovery-current").replaceChildren(...rows(manual ? [manual] : []));
+    id("pull-recovery-retention").hidden = !view?.retained.length;
+    id("pull-recovery-kept").replaceChildren(...rows(view?.retained ?? []));
   }
 
   private renderIncoming(incoming?: Incoming) {
@@ -421,7 +494,7 @@ export class ChangePush {
     const diverged = view?.state === "diverged";
     const incoming = view?.incoming;
     const activity = phase === "cancel" ? t.pushCanceling : phase === "push" ? t.pushSending
-      : phase === "pull" ? t.pullApplying : phase === "check" ? t.pushReading : "";
+      : phase === "pull" ? t.pullApplying : phase === "check" ? t.pushReading : phase === "acknowledge" ? t.pullRecoveryWorking : "";
     const reviewedStatus = view && (this.result(checkout.status) || this.description(view));
     this.status.textContent = activity || [reviewedStatus, incoming?.blocks.length && t.pullBlockStatus].filter(Boolean).join(" ");
     id("push-time").textContent = this.time(view);
@@ -429,7 +502,7 @@ export class ChangePush {
     id("push-remote-name").textContent = target?.name ?? "";
     id("push-address").textContent = target ? visibleAddress(target.address) : "";
     id("push-branch").textContent = target?.branch ?? "";
-    id("push-head").textContent = view?.head ? `${view.localBranch} · ${view.head.slice(0, 12)}` : "";
+    id("push-head").textContent = view?.head ? [view.localBranch, view.head.slice(0, 12)].filter(Boolean).join(" · ") : "";
     id("push-head").title = view?.head ?? "";
     id("push-commits").hidden = !view?.commits.length;
     id("push-count").textContent = diverged ? t.pullLocalCount(view.commits.length) : t.pushCommits(view?.commits.length ?? 0);
@@ -438,6 +511,7 @@ export class ChangePush {
       this.renderCommits(id("push-commit-list"), view?.commits);
     }
     this.renderIncoming(incoming);
+    this.renderRecovery(view?.recovery, busy);
     this.pull.hidden = busy || incoming?.review == null;
     this.request.hidden = busy || !diverged || !incoming;
     id("pull-method").hidden = this.pull.hidden;
@@ -446,15 +520,16 @@ export class ChangePush {
     this.close.disabled = busy;
     this.check.hidden = busy;
     this.confirm.hidden = !canPush || busy;
-    this.cancel.hidden = !busy;
+    this.cancel.hidden = !busy || phase === "acknowledge";
     this.cancel.disabled = phase === "cancel";
     this.compare.hidden = busy || !view?.compare;
-    const previous = incoming?.previous === "applied" ? t.pullRecovered
-      : incoming?.previous === "stopped" ? t.pullStopped : incoming?.previous === "unknown" ? t.faults.pullUnknown : "";
+    const previous = view?.recovery?.previous === "applied" ? t.pullRecovered
+      : view?.recovery?.previous === "stopped" ? t.pullStopped : "";
+    const checkProblem = view?.checkProblem ? errorText(view.checkProblem) : "";
     const notice = isFault(problem) && problem.code === "pushRejected" && problem.detail
       ? `${t.faults.pushRejected}\n${problem.detail}`
       : problem ? errorText(problem) : !busy && pending && !view ? t.faults.pushUnknown
       : checkout.status.trackingWarning ? t.pushTrackWarning : view?.unresolved ? t.pushPendingOther : "";
-    id("push-problem").textContent = [notice, previous].filter(Boolean).join("\n");
+    id("push-problem").textContent = [notice, previous, checkProblem].filter(Boolean).join("\n");
   }
 }

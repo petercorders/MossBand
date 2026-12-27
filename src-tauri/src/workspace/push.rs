@@ -34,6 +34,7 @@ pub enum Action {
     Check { pending: Option<Pending> },
     Push { review: u32 },
     Pull { review: u32 },
+    AcknowledgePull { attempt: String },
     Compare,
     Cancel,
 }
@@ -75,6 +76,7 @@ enum State {
     Ahead,
     Behind,
     Diverged,
+    PullRecovery,
 }
 
 #[derive(Serialize)]
@@ -89,6 +91,10 @@ pub struct View {
     behind: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     incoming: Option<pull::Preview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<pull::Recovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check_problem: Option<Fault>,
     review: Option<u32>,
     observed: Option<bool>,
     unresolved: bool,
@@ -205,7 +211,7 @@ impl Pushes {
                 return Err(Code::PushBusy.into());
             }
             let review = match action {
-                Action::Check { .. } => {
+                Action::Check { .. } | Action::AcknowledgePull { .. } => {
                     state.reviews.remove(id);
                     state.pulls.remove(id);
                     None
@@ -237,21 +243,43 @@ impl Pushes {
         let journal = Journal::new(workspace, &tree)?;
         let answer = match action {
             Action::Check { pending } => {
+                let recovery =
+                    pull::previous(&tree, workspace.data(), &job, || protect(&tree, true))?;
+                if recovery.manual.is_some() {
+                    let mut view = View::new(
+                        State::PullRecovery,
+                        None,
+                        head(&job, &tree.path).ok().flatten(),
+                    );
+                    view.recovery = Some(recovery);
+                    return Ok(Answer::Checked { view });
+                }
                 let mut stored = journal.pending()?;
                 if let Some(pending) =
                     pending.filter(|entry| !stored.iter().any(|old| old.target == entry.target))
                 {
                     stored.push(pending);
                 }
-                let (mut view, snapshot) = inspect(&tree, &job, &stored)?;
-                let incoming = pull::inspect(
-                    &tree,
-                    workspace.data(),
-                    &job,
-                    snapshot.as_ref(),
-                    &view,
-                    || protect(&tree, false).map(|(local, _)| local),
-                )?;
+                let (mut view, snapshot) = match inspect(&tree, &job, &stored) {
+                    Ok(result) => result,
+                    Err(error) if recovery.visible() && !job.canceled() => {
+                        let mut view = View::new(
+                            State::PullRecovery,
+                            None,
+                            head(&job, &tree.path).ok().flatten(),
+                        );
+                        view.recovery = Some(recovery);
+                        view.check_problem = Some(error);
+                        return Ok(Answer::Checked { view });
+                    }
+                    Err(error) => return Err(error),
+                };
+                if recovery.visible() {
+                    view.recovery = Some(recovery);
+                }
+                let incoming = pull::inspect(&tree, &job, snapshot.as_ref(), &view, || {
+                    protect(&tree, false).map(|(local, _)| local)
+                })?;
                 if view.observed.is_some() {
                     if let Some(target) = &view.remote {
                         journal.store(&target.key, None)?;
@@ -326,6 +354,10 @@ impl Pushes {
                     })?;
                 view.unresolved = !journal.pending()?.is_empty();
                 Answer::Pulled { view }
+            }
+            Action::AcknowledgePull { attempt } => {
+                pull::acknowledge(&tree, workspace.data(), &job, &attempt)?;
+                Answer::Done
             }
             Action::Compare => {
                 let (_, url) = self
@@ -405,6 +437,8 @@ impl View {
             commits: Vec::new(),
             behind: 0,
             incoming: None,
+            recovery: None,
+            check_problem: None,
             review: None,
             observed: None,
             unresolved: false,

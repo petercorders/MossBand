@@ -1047,3 +1047,226 @@ fn a_directory_replacement_rolls_back_when_an_untracked_empty_directory_is_insid
         b"new readme"
     );
 }
+
+fn crashed_pull(lab: &Lab, point: &str) -> (String, String, Vec<u8>) {
+    let old = head(&Job::default(), &lab.tree.path).unwrap().unwrap();
+    // Keep unrelated staged and unstaged bytes and two tracked paths in the transition.
+    fs::write(lab.tree.path.join("unrelated"), "staged").unwrap();
+    lab.git(&["add", "unrelated"]);
+    fs::write(lab.tree.path.join("unrelated"), "unstaged").unwrap();
+    lab.update_remote(|path| {
+        fs::write(path.join("readme.txt"), "reviewed remote bytes").unwrap();
+        fs::write(path.join("z-another"), "new tracked file").unwrap();
+    });
+    let view = lab.check();
+    let tip = view.incoming.as_ref().unwrap().tip.clone();
+    let index = fs::read(lab.tree.admin.join("index")).unwrap();
+    let result = pull::crash_at(point, || lab.pull(&view));
+    assert_eq!(result.err().unwrap().code, Code::PullUnknown);
+    // update-ref is a separate process. EOF lets it abort while still holding
+    // the inherited checkout lease, even after the helper is gone.
+    let start = Instant::now();
+    loop {
+        match pull::share(&lab.tree, lab.workspace.data()) {
+            Ok(_) => break,
+            Err(problem) => {
+                assert!(problem.code == Code::PushBusy && start.elapsed() < Duration::from_secs(5))
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    (old, tip, index)
+}
+
+#[test]
+fn killed_pull_helper_recovers_each_durable_phase() {
+    for point in [
+        "recorded",
+        "old-moved",
+        "new-placed",
+        "index-exchanged",
+        "ref-committed",
+    ] {
+        let lab = Lab::new(true);
+        let initial = fs::read(lab.tree.path.join("readme.txt")).unwrap();
+        let (old, tip, original_index) = crashed_pull(&lab, point);
+        let committed = point == "ref-committed";
+        if point == "old-moved" {
+            assert!(!lab.tree.path.join("readme.txt").exists(), "{point}");
+        }
+        if matches!(point, "index-exchanged" | "ref-committed") {
+            assert_ne!(
+                fs::read(lab.tree.admin.join("index")).unwrap(),
+                original_index,
+                "{point}"
+            );
+        }
+        let repaired = lab.check();
+        let recovery = repaired.recovery.as_ref().unwrap();
+        assert!(
+            recovery.manual.is_none(),
+            "{point}: {}",
+            serde_json::to_string(recovery).unwrap()
+        );
+        assert!(recovery.refreshed, "{point}");
+        let json = serde_json::to_value(recovery).unwrap();
+        assert_eq!(
+            json["previous"],
+            if committed { "applied" } else { "stopped" },
+            "{point}"
+        );
+        assert_eq!(
+            repaired.head.as_deref(),
+            Some(if committed { &tip } else { &old }.as_str()),
+            "{point}"
+        );
+        assert!(!lab.tree.admin.join("index.lock").exists(), "{point}");
+        assert_eq!(
+            fs::read(lab.tree.path.join("unrelated")).unwrap(),
+            b"unstaged",
+            "{point}"
+        );
+        assert_eq!(
+            fs::read(lab.tree.path.join("readme.txt")).unwrap(),
+            if committed {
+                b"reviewed remote bytes".to_vec()
+            } else {
+                initial
+            },
+            "{point}"
+        );
+        if !committed {
+            assert_eq!(
+                fs::read(lab.tree.admin.join("index")).unwrap(),
+                original_index,
+                "{point}"
+            );
+            assert!(!lab.tree.path.join("z-another").exists(), "{point}");
+        }
+        assert_eq!(
+            local(
+                &Job::default(),
+                &lab.tree.path,
+                &["status", "--porcelain=v1", "-z"]
+            )
+            .unwrap(),
+            b"AM unrelated\0",
+            "{point}"
+        );
+        if committed {
+            lab.update_remote(|path| {
+                fs::write(path.join("readme.txt"), "the next remote change").unwrap()
+            });
+        }
+        let next = lab.check();
+        assert!(
+            matches!(lab.pull(&next).unwrap(), Answer::Pulled { .. }),
+            "{point}"
+        );
+    }
+}
+
+#[test]
+fn killed_helper_completes_without_overwriting_an_independently_fetched_tracking_ref() {
+    let lab = Lab::new(true);
+    lab.git(&["config", "core.logAllRefUpdates", "false"]);
+    let (old, tip, _) = crashed_pull(&lab, "ref-committed");
+    // Another linked checkout can advance this shared ref independently.
+    lab.git(&["update-ref", "refs/remotes/origin/topic", &old]);
+    let view = lab.check();
+    assert!(view.state == State::Current);
+    assert_eq!(view.head.as_deref(), Some(tip.as_str()));
+    let recovery = serde_json::to_value(view.recovery.unwrap()).unwrap();
+    assert_eq!(recovery["previous"], "applied");
+    assert!(!lab.tree.admin.join("index.lock").exists());
+    assert_eq!(
+        local_optional(
+            &Job::default(),
+            &lab.tree.path,
+            &["rev-parse", "refs/remotes/origin/topic"]
+        )
+        .unwrap()
+        .as_deref(),
+        Some(old.as_str()),
+    );
+}
+
+#[test]
+fn an_ambiguous_pull_preserves_later_writes_and_foreign_index_lock() {
+    let lab = Lab::new(true);
+    let original = fs::read(lab.tree.path.join("readme.txt")).unwrap();
+    let (old, _, _) = crashed_pull(&lab, "old-moved");
+    let path = lab.tree.path.join("readme.txt");
+    fs::write(&path, "external write after the helper died").unwrap();
+    let work = lab.check();
+    assert!(work.state == State::PullRecovery);
+    let view = serde_json::to_value(work.recovery.unwrap()).unwrap();
+    let backup = PathBuf::from(view["manual"]["folder"].as_str().unwrap());
+    let name = view["manual"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| {
+            file["original"] == "readme.txt" && file["saved"].as_str().unwrap().starts_with("old/")
+        })
+        .unwrap()["saved"]
+        .as_str()
+        .unwrap();
+    assert_eq!(fs::read(backup.join(name)).unwrap(), original);
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"external write after the helper died"
+    );
+    assert_eq!(head(&Job::default(), &lab.tree.path).unwrap(), Some(old));
+
+    let lock = lab.tree.admin.join("index.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::write(&lock, "another Git writer owns this").unwrap();
+    let attempt = view["manual"]["attempt"].as_str().unwrap().to_owned();
+    assert!(lab
+        .action(Action::AcknowledgePull {
+            attempt: attempt.clone()
+        })
+        .is_err());
+    assert!(lab.check().state == State::PullRecovery);
+    assert_eq!(fs::read(&lock).unwrap(), b"another Git writer owns this");
+    fs::remove_file(&lock).unwrap();
+    let preserved = lab.fixture.dir.path().join("own-edits.txt");
+    fs::rename(&path, &preserved).unwrap();
+    fs::copy(backup.join(name), &path).unwrap();
+    assert!(matches!(
+        lab.action(Action::AcknowledgePull { attempt }).unwrap(),
+        Answer::Done
+    ));
+    assert!(matches!(
+        lab.pull(&lab.check()).unwrap(),
+        Answer::Pulled { .. }
+    ));
+    assert_eq!(
+        fs::read(preserved).unwrap(),
+        b"external write after the helper died"
+    );
+    assert_eq!(fs::read(backup.join(name)).unwrap(), original);
+}
+
+#[test]
+fn terminal_pull_after_interruption_requires_acknowledgement_and_can_resume() {
+    let lab = Lab::new(true);
+    let (_, tip, _) = crashed_pull(&lab, "recorded");
+    lab.git(&["pull", "--ff-only", "origin", "topic"]);
+    let view = lab.check();
+    assert!(view.state == State::PullRecovery);
+    assert_eq!(view.head.as_deref(), Some(tip.as_str()));
+    let notice = serde_json::to_value(view.recovery.unwrap()).unwrap();
+    let attempt = notice["manual"]["attempt"].as_str().unwrap().to_owned();
+    assert!(matches!(
+        lab.action(Action::AcknowledgePull { attempt }).unwrap(),
+        Answer::Done
+    ));
+    assert!(lab.check().state == State::Current);
+    lab.update_remote(|path| fs::write(path.join("readme.txt"), "further remote work").unwrap());
+    assert!(matches!(
+        lab.pull(&lab.check()).unwrap(),
+        Answer::Pulled { .. }
+    ));
+}

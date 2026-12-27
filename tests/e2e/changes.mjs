@@ -893,3 +893,37 @@ export async function latePullReplyDoesNotReplaceANewerReview() {
   await page.keyboard.press("Escape");
   assert.match(await page.locator("#changes-remote-status").textContent(), /2 commits ahead/);
 }
+
+export async function pullRecoveryShowsBackupsAndRequiresConfirmation() {
+  const p = await pushFixture({ viewport: { width: 400, height: 570 } });
+  const { page } = p;
+  const folder = "/project/.git/mossband-pull-recovery-example";
+  const attempt = "mossband-pull-recovery-example";
+  const recovery = { previous: null, refreshed: false, retained: [
+    { folder: folder + "-kept", attempt: attempt + "-kept", files: [], problem: null },
+  ], manual: {
+    folder, attempt, files: [{ original: "src/작업-파일.ts", saved: "old/0" },
+      { original: "src/작업-파일.ts", saved: "new/src/작업-파일.ts" }],
+    problem: { code: "pullUnknown" },
+  } };
+  const dialog = await checkRemote(page, remoteView("pullRecovery", { remote: null, recovery }));
+  await dialog.getByRole("heading", { name: "받아오기 복구" }).waitFor();
+  assert.match(await dialog.locator("#push-status").textContent(), /작업트리를 확인/);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "push-status");
+  assert.match(await dialog.locator("#pull-recovery-current").innerText(), /작업-파일.ts → old\/0/);
+  assert.match(await dialog.locator("#pull-recovery-kept").innerText(), /example-kept/);
+  assert.equal(await dialog.locator("#pull-confirm").isVisible(), false);
+  const button = dialog.locator("#pull-recovery-resume");
+  assert.equal(await button.isEnabled(), false);
+  await dialog.getByRole("checkbox").focus();
+  await page.keyboard.press("Space");
+  assert.equal(await button.isEnabled(), true);
+  await page.evaluate(() => { fake.pushView = { ...fake.pushView, state: "behind", behind: 1,
+    recovery: undefined, incoming: { review: 5, tip: "a".repeat(40), commits: [], files: ["a.txt"], blocks: [] } }; });
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await dialog.locator("#pull-confirm").waitFor();
+  assert.deepEqual(await page.evaluate(() => fake.pushes.map(({ action }) => action.kind)),
+    ["check", "acknowledgePull", "check"]);
+  assert.equal(await page.evaluate(() => fake.pushes[1].action.attempt), attempt);
+}

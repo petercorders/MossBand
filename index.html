@@ -296,6 +296,20 @@
           <h3 id="pull-blocked-title" data-t="pullBlocked"></h3>
           <ul id="pull-blocks"></ul>
         </section>
+        <section id="pull-recovery" aria-labelledby="pull-recovery-title" hidden>
+          <h3 id="pull-recovery-title" data-t="pullRecoveryTitle"></h3>
+          <div id="pull-recovery-manual" hidden>
+            <p data-t="pullRecoverySteps"></p>
+            <p id="pull-recovery-reason"></p>
+            <ul id="pull-recovery-current"></ul>
+            <label><input type="checkbox" id="pull-recovery-confirmed"><span data-t="pullRecoveryConfirmed"></span></label>
+            <button id="pull-recovery-resume" type="button" data-t="pullRecoveryResume" disabled></button>
+          </div>
+          <details id="pull-recovery-retention" open hidden>
+            <summary data-t="pullRecoveryRetained"></summary>
+            <ul id="pull-recovery-kept"></ul>
+          </details>
+        </section>
         <p id="pull-method" data-t="pullMethod" hidden></p>
         <p id="push-hook" data-t="pushHook" hidden></p>
         <progress id="push-progress" data-t-label="pushProgress" hidden></progress>

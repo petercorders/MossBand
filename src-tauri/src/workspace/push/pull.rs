@@ -2,6 +2,9 @@
 //! local fast-forward once launched, so closing or force-quitting the window cannot interrupt it.
 mod finish;
 mod install;
+mod recover;
+#[cfg(test)]
+pub(super) use recover::tests::crash_at;
 
 use super::{branch, commits, head, is_ancestor, local, local_optional, tips, unchanged};
 use super::{Commit, Config, Job, Snapshot, State, Target, Tips, View, Worktree};
@@ -16,6 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) use finish::{acknowledge, previous, Recovery};
 pub use finish::{run_helper, HELPER_FLAG};
 
 pub fn share(tree: &Worktree, data: &Path) -> Result<File, Fault> {
@@ -36,7 +40,6 @@ pub(super) struct Preview {
     pub(super) commits: Vec<Commit>,
     pub(super) files: Vec<String>,
     pub(super) blocks: Vec<Fault>,
-    previous: Option<finish::Outcome>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -58,7 +61,6 @@ struct Guard {
 
 pub(super) fn inspect(
     tree: &Worktree,
-    data: &Path,
     job: &Job,
     snapshot: Option<&Snapshot>,
     view: &View,
@@ -70,8 +72,7 @@ pub(super) fn inspect(
     let Tips::Branch(tip) = &snapshot.tips else {
         return Ok(None);
     };
-    let previous = finish::previous(tree, data, job)?;
-    if !matches!(view.state, State::Behind | State::Diverged) && previous.is_none() {
+    if !matches!(view.state, State::Behind | State::Diverged) {
         return Ok(None);
     }
     let cwd = &tree.path;
@@ -87,7 +88,6 @@ pub(super) fn inspect(
         )?,
         files: Vec::new(),
         blocks: Vec::new(),
-        previous,
     };
     if view.state != State::Behind {
         return Ok(Some((preview, None)));
@@ -104,9 +104,6 @@ pub(super) fn inspect(
         .map(|path| snapshot.target.redact.label(path))
         .collect();
     let mut blocked = special;
-    if matches!(previous, Some(finish::Outcome::Unknown)) {
-        blocked.push(Code::PullUnknown.into());
-    }
     let local_state = match local_state() {
         Ok(value) => value,
         Err(_) => {

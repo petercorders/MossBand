@@ -1,6 +1,6 @@
 //! Prepare checkout bytes in isolation. The real index lock excludes other Git writers while
 //! each reviewed path is exchanged. Keep the old inodes until the ref transaction commits.
-use super::{finish::git, *};
+use super::{finish::git, recover, *};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
@@ -15,8 +15,7 @@ pub(super) struct Install<'a> {
     lock: PathBuf,
     candidate: (u64, u64),
     prior: Option<(u64, u64)>,
-    exposed_new_files: bool,
-    stage: Option<tempfile::TempDir>,
+    stage: recover::Archive,
     cwd: &'a Path,
 }
 
@@ -64,38 +63,16 @@ impl<'a> Install<'a> {
         plan: &Plan,
         old: &str,
         tip: &str,
+        receipts: &Path,
+        key: &str,
     ) -> Result<Self, Fault> {
         let index = admin.join("index");
         let lock = admin.join("index.lock");
-        let mut lock_file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&lock)
-            .map_err(|_| Code::PullChanged)?;
-        let mut install = Self {
-            roots: Vec::new(),
-            index,
-            lock,
-            stage: None,
-            candidate: identity(lock_file.metadata()?),
-            prior: None,
-            exposed_new_files: false,
-            cwd,
-        };
-        let job = Job::default();
-        let common = local(
-            &job,
-            cwd,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
-        let common = PathBuf::from(path_text(
-            common.strip_suffix(b"\n").ok_or(Code::GitUnreadable)?,
-        )?);
-        let stage = tempfile::Builder::new()
-            .prefix("mossband-pull-")
-            .tempdir_in(common)?;
+        if fs::symlink_metadata(&lock).is_ok() {
+            return Err(Code::PullChanged.into());
+        }
+        let common = super::recover::common(cwd)?;
+        let stage = recover::Archive::create(&common, receipts, key)?;
         if fs::metadata(stage.path())?.dev() != fs::metadata(cwd)?.dev() {
             return Err(Code::PullUnsupported.into());
         }
@@ -103,7 +80,8 @@ impl<'a> Install<'a> {
         let news = stage.path().join("new");
         fs::create_dir(&news)?;
         fs::create_dir(stage.path().join("old"))?;
-        fs::copy(&install.index, &candidate)?;
+        fs::hard_link(&index, stage.path().join("original-index"))?;
+        fs::copy(&index, &candidate)?;
         let shadow = shadow_git(cwd, stage.path(), old)?;
         let output = shadow
             .command(cwd)
@@ -130,16 +108,16 @@ impl<'a> Install<'a> {
                 return Err(Code::PullUnsupported.into());
             }
         }
-        io::copy(&mut File::open(candidate)?, &mut lock_file)?;
-        lock_file.set_permissions(fs::metadata(&install.index)?.permissions())?;
-        lock_file.sync_all()?;
-        install.roots = units(cwd, &news, plan)?;
-        let names: Vec<_> = install.roots.iter().map(|unit| &unit.before).collect();
+        fs::set_permissions(&candidate, fs::metadata(&index)?.permissions())?;
+        File::open(&candidate)?.sync_all()?;
+        let candidate = identity(fs::symlink_metadata(&candidate)?);
+        let roots = units(cwd, &news, plan)?;
+        let names: Vec<_> = roots.iter().map(|unit| &unit.before).collect();
         fs::write(
             stage.path().join("original-paths.json"),
             serde_json::to_vec(&names).map_err(|_| Code::PullUnknown)?,
         )?;
-        let names: Vec<_> = install.roots.iter().map(|unit| &unit.after).collect();
+        let names: Vec<_> = roots.iter().map(|unit| &unit.after).collect();
         fs::write(
             stage.path().join("published-paths.json"),
             serde_json::to_vec(&names).map_err(|_| Code::PullUnknown)?,
@@ -148,18 +126,27 @@ impl<'a> Install<'a> {
             stage.path().join("checkout.txt"),
             cwd.as_os_str().as_encoded_bytes(),
         )?;
-        install.stage = Some(stage);
-        Ok(install)
+        fs::remove_dir_all(stage.path().join("git"))?;
+        Ok(Self {
+            roots,
+            index,
+            lock,
+            candidate,
+            prior: None,
+            stage,
+            cwd,
+        })
     }
 
     pub(super) fn publish(&mut self, plan: &Plan) -> Result<(), Fault> {
-        let stage = self.stage.as_ref().ok_or(Code::PullUnknown)?.path();
+        let stage = self.stage.path();
         for (number, unit) in self.roots.iter_mut().enumerate() {
             let backup = stage.join("old").join(number.to_string());
             if let Some(before) = &unit.before {
                 let live = self.cwd.join(before);
                 move_exclusive(&live, &backup).map_err(|_| Code::PullChanged)?;
                 unit.saved = true;
+                super::recover::checkpoint("old-moved");
                 let leaves = entries(&backup)?;
                 let mut matched = 0;
                 for (relative, actual) in &leaves {
@@ -196,7 +183,7 @@ impl<'a> Install<'a> {
                 move_exclusive(&stage.join("new").join(after), &self.cwd.join(after))
                     .map_err(|_| Code::PullChanged)?;
                 unit.published = true;
-                self.exposed_new_files = true;
+                super::recover::checkpoint("new-placed");
             }
         }
         if index_version(&self.index)? != plan.guards.index || !self.owns_lock(self.candidate) {
@@ -205,11 +192,12 @@ impl<'a> Install<'a> {
         let prior = identity(fs::symlink_metadata(&self.index)?);
         swap(&self.index, &self.lock)?;
         self.prior = Some(prior);
+        super::recover::checkpoint("index-exchanged");
         Ok(())
     }
 
     pub(super) fn rollback(&mut self) -> Result<(), Fault> {
-        let stage = self.stage.as_ref().ok_or(Code::PullUnknown)?.path();
+        let stage = self.stage.path();
         if let Some(prior) = self.prior {
             if !self.owns_lock(prior)
                 || identity(fs::symlink_metadata(&self.index)?) != self.candidate
@@ -241,66 +229,69 @@ impl<'a> Install<'a> {
         Ok(())
     }
 
-    pub(super) fn id(&self) -> Result<&str, Fault> {
-        self.stage
-            .as_ref()
-            .and_then(|dir| dir.path().file_name()?.to_str())
-            .ok_or_else(|| Code::PullUnknown.into())
+    pub(super) fn path(&self) -> &Path {
+        self.stage.path()
     }
 
-    pub(super) fn finish(mut self) {
-        // A process can still have an old inode open after the branch moves. Keep the
-        // originals and their path map so a later write to that inode can be recovered.
-        if self.roots.iter().any(|unit| unit.saved) {
-            if let Some(stage) = self.stage.take() {
-                let stage = stage.keep();
-                let _ = fs::remove_dir_all(stage.join("new"));
-                let _ = fs::remove_dir_all(stage.join("git"));
-                let _ = fs::remove_file(stage.join("index"));
-            }
-        }
-        self.remove_lock();
+    pub(super) fn journal(
+        &self,
+        checkout: &str,
+        folded: bool,
+    ) -> Result<super::recover::Journal, Fault> {
+        use super::recover::{Capture, Journal, PathPair};
+        let paths = self
+            .roots
+            .iter()
+            .map(|unit| {
+                let old = unit
+                    .before
+                    .as_ref()
+                    .map(|path| Capture::read(&self.cwd.join(path)))
+                    .transpose()?;
+                let new = unit
+                    .after
+                    .as_ref()
+                    .map(|path| Capture::read(&self.path().join("new").join(path)))
+                    .transpose()?;
+                Ok(PathPair {
+                    before: unit.before.clone(),
+                    after: unit.after.clone(),
+                    old,
+                    new,
+                })
+            })
+            .collect::<Result<Vec<_>, Fault>>()?;
+        Journal::new(self.path(), checkout, folded, paths, &self.index)
+    }
+
+    pub(super) fn arm(&mut self) {
+        // The receipt now refers to this directory. A lost process or a failed rollback
+        // must leave its contents for the next check.
+        self.stage.arm();
+    }
+
+    pub(super) fn lock_index(&self) -> Result<(), Fault> {
+        fs::hard_link(self.path().join("index"), &self.lock).map_err(|_| Code::PullChanged)?;
+        super::recover::sync_dir(self.lock.parent().ok_or(Code::PullUnknown)?)?;
+        Ok(())
+    }
+
+    pub(super) fn settle(mut self) -> Result<(), Fault> {
+        super::recover::release_lock(
+            self.path(),
+            &self.lock,
+            self.prior.unwrap_or(self.candidate),
+        )?;
         self.prior = None;
-        self.exposed_new_files = false;
-        self.roots.clear();
+        Ok(())
     }
 
     fn owns_lock(&self, expected: (u64, u64)) -> bool {
         fs::symlink_metadata(&self.lock).is_ok_and(|meta| identity(meta) == expected)
     }
-
-    fn remove_lock(&self) {
-        if self.owns_lock(self.prior.unwrap_or(self.candidate)) {
-            let _ = fs::remove_file(&self.lock);
-        }
-    }
 }
 
-impl Drop for Install<'_> {
-    fn drop(&mut self) {
-        if self.prior.is_some() || self.roots.iter().any(|unit| unit.saved || unit.published) {
-            // Someone changed a path during rollback or Git could not answer. Preserve original
-            // inodes for inspection. Release the index lock only after saving its exact contents.
-            if let Some(stage) = self.stage.take() {
-                let kept = stage.keep();
-                if self.owns_lock(self.prior.unwrap_or(self.candidate)) {
-                    let _ = move_exclusive(&self.lock, &kept.join("prior-index"));
-                }
-            }
-        } else {
-            if self.exposed_new_files {
-                if let Some(stage) = self.stage.take() {
-                    let stage = stage.keep();
-                    let _ = fs::remove_dir_all(stage.join("git"));
-                    let _ = fs::remove_file(stage.join("index"));
-                }
-            }
-            self.remove_lock();
-        }
-    }
-}
-
-fn add_suffix(path: &Path, suffix: &Path) -> PathBuf {
+pub(super) fn add_suffix(path: &Path, suffix: &Path) -> PathBuf {
     if suffix.as_os_str().is_empty() {
         path.to_owned()
     } else {
@@ -308,11 +299,11 @@ fn add_suffix(path: &Path, suffix: &Path) -> PathBuf {
     }
 }
 
-fn identity(item: fs::Metadata) -> (u64, u64) {
+pub(super) fn identity(item: fs::Metadata) -> (u64, u64) {
     (item.dev(), item.ino())
 }
 
-fn entries(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>, Fault> {
+pub(super) fn entries(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>, Fault> {
     fn visit(
         base: &Path,
         path: &Path,
@@ -541,17 +532,17 @@ fn rename(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     rename(from, to, libc::RENAME_EXCL)
 }
 
 #[cfg(target_os = "macos")]
-fn swap(a: &Path, b: &Path) -> io::Result<()> {
+pub(super) fn swap(a: &Path, b: &Path) -> io::Result<()> {
     rename(a, b, libc::RENAME_SWAP)
 }
 
 #[cfg(target_os = "linux")]
-fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags};
     let (from_dir, from) = parent(from)?;
     let (to_dir, to) = parent(to)?;
@@ -559,14 +550,14 @@ fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn swap(a: &Path, b: &Path) -> io::Result<()> {
+pub(super) fn swap(a: &Path, b: &Path) -> io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags};
     let (a_dir, a) = parent(a)?;
     let (b_dir, b) = parent(b)?;
     renameat_with(&a_dir, a, &b_dir, b, RenameFlags::EXCHANGE).map_err(Into::into)
 }
 
-fn parent(path: &Path) -> io::Result<(OwnedFd, &std::ffi::OsStr)> {
+pub(super) fn parent(path: &Path) -> io::Result<(OwnedFd, &std::ffi::OsStr)> {
     use rustix::fs::{openat, Mode, OFlags, CWD};
     use std::path::Component;
     let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
