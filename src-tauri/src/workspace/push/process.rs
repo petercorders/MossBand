@@ -2,7 +2,7 @@ use super::super::GIT;
 use crate::fault::Code;
 use std::{
     io::{Read, Write},
-    os::unix::process::CommandExt,
+    os::unix::{net::UnixDatagram, process::CommandExt},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{mpsc, Mutex},
@@ -25,6 +25,67 @@ pub(super) struct Output {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    pub hook_failed: bool,
+}
+
+struct HookTrace {
+    location: tempfile::TempDir,
+    events: UnixDatagram,
+    session: Option<String>,
+    hook: Option<u64>,
+    failed: bool,
+}
+
+impl HookTrace {
+    fn bind() -> std::io::Result<Self> {
+        let location = tempfile::Builder::new().prefix("mg-").tempdir()?;
+        let events = UnixDatagram::bind(location.path().join("trace"))?;
+        events.set_nonblocking(true)?;
+        Ok(Self {
+            location,
+            events,
+            session: None,
+            hook: None,
+            failed: false,
+        })
+    }
+
+    fn target(&self) -> String {
+        format!(
+            "af_unix:dgram:{}",
+            self.location.path().join("trace").display()
+        )
+    }
+
+    fn receive(&mut self) {
+        let mut bytes = [0; 16 * 1024];
+        for _ in 0..256 {
+            let Ok(length) = self.events.recv(&mut bytes) else {
+                break;
+            };
+            let Ok(event) = serde_json::from_slice::<serde_json::Value>(&bytes[..length]) else {
+                continue;
+            };
+            let Some(sid) = event["sid"].as_str() else {
+                continue;
+            };
+            let session = self.session.get_or_insert_with(|| sid.to_owned());
+            if sid != session.as_str() {
+                continue;
+            }
+            match event["event"].as_str() {
+                Some("child_start") if event["hook_name"] == "pre-push" => {
+                    self.hook = event["child_id"].as_u64();
+                }
+                Some("child_exit")
+                    if self.hook.is_some() && self.hook == event["child_id"].as_u64() =>
+                {
+                    self.failed = event["code"].as_i64().is_some_and(|code| code != 0);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl Job {
@@ -99,13 +160,19 @@ impl Job {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Ok(paths) = std::env::join_paths(crate::terminal::tool_paths()) {
+            command.env("PATH", paths);
+        }
         #[cfg(test)]
         command
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("SSH_AUTH_SOCK");
-        if trace_hook {
-            command.env("GIT_TRACE2_EVENT", "2");
+        // Trace goes to a datagram socket, so neither raw Git arguments nor nested Git
+        // messages are written to disk or mixed with a hook's stdout and stderr.
+        let mut trace = trace_hook.then(HookTrace::bind).and_then(Result::ok);
+        if let Some(trace) = &trace {
+            command.env("GIT_TRACE2_EVENT", trace.target());
         }
         if !config.is_empty() {
             command.env("GIT_CONFIG_COUNT", config.len().to_string());
@@ -133,7 +200,7 @@ impl Job {
             active.pid = Some(child.id());
             child
         };
-        let result = self.wait(&mut child, timeout, input);
+        let result = self.wait(&mut child, timeout, input, trace.as_mut());
         let mut active = self.0.lock().map_err(|_| Code::System)?;
         if result.is_err() {
             kill_group(child.id());
@@ -148,6 +215,7 @@ impl Job {
         child: &mut Child,
         timeout: Duration,
         input: Option<Vec<u8>>,
+        mut trace: Option<&mut HookTrace>,
     ) -> Result<Output, Code> {
         if let Some(input) = input {
             let mut stdin = child.stdin.take().ok_or(Code::GitUnreadable)?;
@@ -166,6 +234,9 @@ impl Job {
             if status.is_none() {
                 status = child.try_wait().map_err(|_| Code::GitUnreadable)?;
             }
+            if let Some(trace) = &mut trace {
+                trace.receive();
+            }
             receive(&stdout, &mut out)?;
             receive(&stderr, &mut err)?;
             if let (Some(status), Some(stdout), Some(stderr)) = (status, out.as_mut(), err.as_mut())
@@ -174,6 +245,7 @@ impl Job {
                     status,
                     stdout: std::mem::take(stdout),
                     stderr: std::mem::take(stderr),
+                    hook_failed: trace.is_some_and(|trace| trace.failed),
                 });
             }
             if Instant::now() >= deadline {

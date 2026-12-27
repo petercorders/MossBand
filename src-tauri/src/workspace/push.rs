@@ -16,7 +16,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -25,7 +25,7 @@ use tauri::Url;
 
 const LOCAL: Duration = Duration::from_secs(5);
 const NETWORK: Duration = Duration::from_secs(35);
-const PUSH: Duration = Duration::from_secs(180);
+const PUSH: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -65,6 +65,7 @@ enum State {
     Unsupported,
     Tracking,
     Signing,
+    Upstream,
     Current,
     NewBranch,
     Ahead,
@@ -112,7 +113,7 @@ struct Snapshot {
 
 #[derive(Default, Deserialize, Serialize)]
 struct Attempt {
-    pending: Option<Pending>,
+    pending: Vec<Pending>,
 }
 
 struct Journal(PathBuf);
@@ -128,7 +129,7 @@ impl Journal {
         ))
     }
 
-    fn pending(&self) -> Result<Option<Pending>, Fault> {
+    fn pending(&self) -> Result<Vec<Pending>, Fault> {
         record_file::read::<Attempt>(&self.0)
             .ok()
             .filter(|record| !record.newer())
@@ -136,7 +137,15 @@ impl Journal {
             .ok_or_else(|| Code::PushStorage.into())
     }
 
-    fn store(&self, pending: Option<Pending>) -> Result<(), Fault> {
+    fn store(&self, target: &str, head: Option<&str>) -> Result<(), Fault> {
+        let mut pending = self.pending()?;
+        pending.retain(|entry| entry.target != target);
+        if let Some(head) = head {
+            pending.push(Pending {
+                target: target.to_owned(),
+                head: head.to_owned(),
+            });
+        }
         let folder = self.0.parent().ok_or(Code::PushStorage)?;
         std::fs::create_dir_all(folder).map_err(|_| Code::PushStorage)?;
         record_file::store(&self.0, &Attempt { pending }).map_err(|_| Code::PushStorage.into())
@@ -198,13 +207,18 @@ impl Pushes {
         let journal = Journal::new(workspace, &tree)?;
         let answer = match action {
             Action::Check { pending } => {
-                let stored = journal.pending()?;
-                let pending = stored.as_ref().or(pending.as_ref());
-                let (mut view, snapshot) = inspect(&tree, &job, pending)?;
-                if stored.is_some() && view.observed.is_some() {
-                    journal.store(None)?;
+                let mut stored = journal.pending()?;
+                if let Some(pending) =
+                    pending.filter(|entry| !stored.iter().any(|old| old.target == entry.target))
+                {
+                    stored.push(pending);
                 }
-                view.unresolved = pending.is_some() && view.observed.is_none();
+                let (mut view, snapshot) = inspect(&tree, &job, &stored)?;
+                if view.observed.is_some() {
+                    if let Some(target) = &view.remote {
+                        journal.store(&target.key, None)?;
+                    }
+                }
                 let mut state = self.state.lock().map_err(|_| Code::System)?;
                 if view.observed == Some(true) {
                     if let Some(snapshot) = &snapshot {
@@ -223,9 +237,9 @@ impl Pushes {
                 if job.canceled() {
                     return Err(Code::PushCanceled.into());
                 }
-                if let Some(snapshot) = snapshot.filter(|_| {
-                    !view.unresolved && matches!(view.state, State::Ahead | State::NewBranch)
-                }) {
+                if let Some(snapshot) =
+                    snapshot.filter(|_| matches!(view.state, State::Ahead | State::NewBranch))
+                {
                     state.sequence = state.sequence.wrapping_add(1);
                     let key = state.sequence;
                     view.review = Some(key);
@@ -235,10 +249,15 @@ impl Pushes {
             }
             Action::Push { .. } => {
                 let snapshot = review.ok_or(Code::PushChanged)?;
-                if journal.pending()?.is_some() {
+                let pending = journal.pending()?;
+                if pending
+                    .iter()
+                    .any(|entry| entry.target == snapshot.target.key)
+                {
                     return Err(Code::PushUnknown.into());
                 }
                 let (mut view, tracking_warning) = send(&tree, &job, &snapshot, &journal)?;
+                view.unresolved = !pending.is_empty();
                 let mut state = self.state.lock().map_err(|_| Code::System)?;
                 if let Some(url) = compare(&snapshot.target.url, &snapshot.target.branch) {
                     state
@@ -337,9 +356,9 @@ impl View {
 
     fn destination(mut self, target: &Target) -> Self {
         self.remote = Some(ShownTarget {
-            name: target.redact.text(&target.name),
+            name: target.redact.label(&target.name),
             address: target.display.clone(),
-            branch: target.redact.text(&target.branch),
+            branch: target.redact.label(&target.branch),
             key: target.key.clone(),
         });
         self
@@ -389,7 +408,7 @@ fn head(job: &Job, cwd: &Path) -> Result<Option<String>, Fault> {
 }
 
 fn network_fault(output: Output, target: &Target, checking: bool) -> Fault {
-    let (mut message, hook_failed) = hook_diagnostics(&output.stderr);
+    let mut message = String::from_utf8_lossy(&output.stderr).into_owned();
     let lower = message.to_ascii_lowercase();
     let auth = [
         "authentication failed",
@@ -419,7 +438,7 @@ fn network_fault(output: Output, target: &Target, checking: bool) -> Fault {
         } else {
             Code::PushCheckFailed
         }
-    } else if hook_failed || rejected {
+    } else if output.hook_failed || rejected {
         Code::PushRejected
     } else {
         Code::PushUnknown
@@ -440,38 +459,6 @@ fn network_fault(output: Output, target: &Target, checking: bool) -> Fault {
     } else {
         Fault::said(code, details.trim())
     }
-}
-
-fn hook_diagnostics(bytes: &[u8]) -> (String, bool) {
-    // Git's Trace2 child records identify the actual hook's exit. Transport errors after
-    // a successful hook can still leave an unknown result. Trace itself never leaves Rust.
-    let mut hooks = HashSet::new();
-    let mut failed = false;
-    let mut messages = String::new();
-    for line in String::from_utf8_lossy(bytes).lines() {
-        if line.starts_with("{\"event\":") {
-            let Ok(trace) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            let key = (trace["sid"].as_str(), trace["child_id"].as_u64());
-            if let (Some(sid), Some(id)) = key {
-                let key = (sid.to_owned(), id);
-                match trace["event"].as_str() {
-                    Some("child_start") if trace["hook_name"] == "pre-push" => {
-                        hooks.insert(key);
-                    }
-                    Some("child_exit") if hooks.contains(&key) => {
-                        failed |= trace["code"].as_i64().is_some_and(|code| code != 0);
-                    }
-                    _ => {}
-                }
-            }
-        } else {
-            messages.push_str(line);
-            messages.push('\n');
-        }
-    }
-    (messages, failed)
 }
 
 fn tips(job: &Job, cwd: &Path, target: &Target) -> Result<Tips, Fault> {
@@ -590,7 +577,7 @@ fn commits(
         let title = values.next().ok_or(Code::PushCheckFailed)?;
         found.push(Commit {
             oid: hash.to_owned(),
-            title: target.redact.text(&String::from_utf8_lossy(title)),
+            title: target.redact.label(&String::from_utf8_lossy(title)),
         });
     }
     Ok(found)
@@ -628,39 +615,38 @@ fn left_right(job: &Job, cwd: &Path, head: &str, tip: &str) -> Result<(u64, u64)
 fn inspect(
     tree: &Worktree,
     job: &Job,
-    pending: Option<&Pending>,
+    pending: &[Pending],
 ) -> Result<(View, Option<Snapshot>), Fault> {
     tree.verify()?;
     let cwd = &tree.path;
     let Some(local_branch) = branch(job, cwd)? else {
-        return Ok((View::new(State::NoBranch, None, None), None));
+        let mut view = View::new(State::NoBranch, None, None);
+        view.unresolved = !pending.is_empty();
+        return Ok((view, None));
     };
     let Some(head) = head(job, cwd)? else {
-        return Ok((
-            View::new(State::NoCommit, Some(printable(&local_branch)), None),
-            None,
-        ));
+        let mut view = View::new(State::NoCommit, Some(printable(&local_branch)), None);
+        view.unresolved = !pending.is_empty();
+        return Ok((view, None));
     };
     let config = Config::read(job, cwd)?;
     let target = match config.destination(job, cwd, &local_branch)? {
         Destination::Ready(target) => target,
         Destination::Unavailable(state) => {
-            return Ok((
-                View::new(state, Some(printable(&local_branch)), Some(head)),
-                None,
-            ));
+            let mut view = View::new(state, Some(printable(&local_branch)), Some(head));
+            view.unresolved = !pending.is_empty();
+            return Ok((view, None));
         }
     };
     if local(job, cwd, &["rev-parse", "--is-shallow-repository"])? == b"true\n" {
-        return Ok((
-            View::new(
-                State::Unsupported,
-                Some(target.redact.text(&local_branch)),
-                Some(head),
-            )
-            .destination(&target),
-            None,
-        ));
+        let mut view = View::new(
+            State::Unsupported,
+            Some(target.redact.label(&local_branch)),
+            Some(head),
+        )
+        .destination(&target);
+        view.unresolved = !pending.is_empty();
+        return Ok((view, None));
     }
     let tips = tips(job, cwd, &target)?;
     let checked_at = now();
@@ -687,7 +673,7 @@ fn inspect(
     };
     let mut view = View::new(
         state,
-        Some(target.redact.text(&local_branch)),
+        Some(target.redact.label(&local_branch)),
         Some(head.clone()),
     )
     .destination(&target);
@@ -702,8 +688,12 @@ fn inspect(
         tips,
     };
     unchanged(tree, job, &snapshot)?;
-    if let Some(pending) =
-        pending.filter(|pending| pending.target == snapshot.target.key && oid(&pending.head))
+    view.unresolved = pending
+        .iter()
+        .any(|entry| entry.target != snapshot.target.key);
+    if let Some(pending) = pending
+        .iter()
+        .find(|pending| pending.target == snapshot.target.key && oid(&pending.head))
     {
         view.observed = Some(match &snapshot.tips {
             Tips::Branch(tip) => {
@@ -795,10 +785,7 @@ fn send(
     }
     let refspec = format!("{}:{}", snapshot.head, target.reference);
     let mirror = format!("remote.{}.mirror=false", target.name);
-    journal.store(Some(Pending {
-        target: target.key.clone(),
-        head: snapshot.head.clone(),
-    }))?;
+    journal.store(&target.key, Some(&snapshot.head))?;
     let result = target.run(
         job,
         cwd,
@@ -826,12 +813,12 @@ fn send(
         Ok(output) => {
             let fault = network_fault(output, target, false);
             if fault.code != Code::PushUnknown {
-                journal.store(None)?;
+                journal.store(&target.key, None)?;
             }
             return Err(fault);
         }
         Err(Code::GitNotRun) => {
-            journal.store(None)?;
+            journal.store(&target.key, None)?;
             return Err(Code::GitNotRun.into());
         }
         Err(Code::GitTimeout) => {
@@ -839,14 +826,24 @@ fn send(
         }
         Err(_) => return Err(Code::PushUnknown.into()),
     };
-    let tracking_warning = record_tip(job, cwd, target, &snapshot.head).is_err();
+    let tracking_warning = record_tip(job, cwd, target, &snapshot.head).is_err()
+        && (!job.canceled()
+            || local_optional(
+                &Job::default(),
+                cwd,
+                &["show-ref", "--verify", "--hash", &target.track],
+            )
+            .ok()
+            .flatten()
+            .as_deref()
+                != Some(snapshot.head.as_str()));
     // Git acknowledged the update. If the filesystem cannot clear the marker, a future
     // check will verify that same commit instead of resending anything.
-    let _ = journal.store(None);
+    let _ = journal.store(&target.key, None);
     Ok((
         View::new(
             State::Current,
-            Some(target.redact.text(&snapshot.local_branch)),
+            Some(target.redact.label(&snapshot.local_branch)),
             Some(snapshot.head.clone()),
         )
         .destination(target),

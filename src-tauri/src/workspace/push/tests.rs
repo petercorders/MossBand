@@ -227,7 +227,7 @@ fn missing_remote_and_detached_head_have_no_review() {
     let room = empty.register();
     let workspace = empty.workspace();
     let tree = workspace.resolve(&room.id).unwrap();
-    let (view, _) = inspect(&tree, &Job::default(), None).unwrap();
+    let (view, _) = inspect(&tree, &Job::default(), &[]).unwrap();
     assert!(view.state == State::NoCommit);
 }
 
@@ -270,7 +270,7 @@ fn the_git_command_keeps_the_reviewed_endpoint_even_if_config_is_replaced() {
     lab.seed_topic();
     let head = lab.tip().unwrap();
     let job = Job::default();
-    let (_, snapshot) = inspect(&lab.tree, &job, None).unwrap();
+    let (_, snapshot) = inspect(&lab.tree, &job, &[]).unwrap();
     let snapshot = snapshot.unwrap();
     let different_server = lab.fixture.dir.path().join("other bare");
     fs::create_dir(&different_server).unwrap();
@@ -307,10 +307,12 @@ fn select_remote_and_branch_and_reject_ambiguous_addresses() {
     lab.git(&["remote", "add", "other", lab.bare.to_str().unwrap()]);
     lab.git(&["config", "branch.topic.remote", "origin"]);
     lab.git(&["config", "branch.topic.merge", "refs/heads/review/tree"]);
+    assert!(lab.check().state == State::Upstream);
+    lab.git(&["config", "branch.topic.merge", "refs/heads/topic"]);
     let upstream = lab.check().remote.unwrap();
     assert_eq!(
         (upstream.name.as_str(), upstream.branch.as_str()),
-        ("origin", "review/tree")
+        ("origin", "topic")
     );
     lab.git(&["config", "remote.pushDefault", "other"]);
     let default = lab.check().remote.unwrap();
@@ -319,7 +321,7 @@ fn select_remote_and_branch_and_reject_ambiguous_addresses() {
         ("other", "topic")
     );
     lab.git(&["config", "branch.topic.pushRemote", "origin"]);
-    assert_eq!(lab.check().remote.unwrap().branch, "review/tree");
+    assert_eq!(lab.check().remote.unwrap().branch, "topic");
     lab.git(&[
         "config",
         "--add",
@@ -356,7 +358,7 @@ fn hook_runs_with_reviewed_oid_and_failure_output_is_safe() {
     let review = lab.check();
     lab.set_hook(
         "pre-push",
-        "printf '%s\n' \"$1\" \"$2\" >&2\ncat >&2\nprintf '\\033[31mhook failed\\r\\n' >&2\nexit 1",
+        "printf '%s\n' \"$1\" \"$2\" >&2\ncat >&2\nprintf 'nested: %s\\n' \"$(git rev-parse HEAD 2>&1)\" >&2\nprintf 'fetch: %s\\n' \"$(git config --get remote.origin.url)\" >&2\nprintf '\\033[31mhook failed' >&2\nexit 1",
     );
     let fault = lab.publish(&review).err().unwrap();
     assert_eq!(fault.code, Code::PushRejected);
@@ -370,8 +372,55 @@ fn hook_runs_with_reviewed_oid_and_failure_output_is_safe() {
     )));
     assert!(output.contains("\\u{1b}[31mhook failed"));
     assert!(!output.contains('\u{1b}'));
+    assert!(!output.contains("{\"event\":"));
+    assert!(output.contains(&format!("fetch: {}", lab.bare.display())));
     assert!(lab.tip().is_none());
     assert!(lab.publish(&review).is_err());
+}
+
+#[test]
+fn a_pending_result_is_kept_for_its_original_destination() {
+    let lab = Lab::new(true);
+    lab.commit("our commit");
+    let first = lab.check();
+    let first_target = first.remote.unwrap().key;
+    let journal = Journal::new(&lab.workspace, &lab.tree).unwrap();
+    journal.store(&first_target, first.head.as_deref()).unwrap();
+    let alternative = lab.fixture.dir.path().join("alternative.git");
+    fs::create_dir(&alternative).unwrap();
+    fixture_git(&alternative, &["init", "--bare", "-q", "--template="]);
+    lab.git(&["remote", "set-url", "origin", alternative.to_str().unwrap()]);
+    let other = lab.check();
+    assert!(other.unresolved);
+    assert_eq!(other.observed, None);
+    assert!(lab.publish(&other).is_ok());
+    assert_eq!(journal.pending().unwrap()[0].target, first_target);
+    lab.git(&["remote", "set-url", "origin", lab.bare.to_str().unwrap()]);
+    let again = lab.check();
+    assert_eq!(again.observed, Some(false));
+    assert!(!again.unresolved);
+    assert!(journal.pending().unwrap().is_empty());
+}
+
+#[test]
+fn login_redaction_keeps_matching_owner_and_branch_names_visible() {
+    let lab = Lab::new(false);
+    let url = "https://fixture-owner:private-fixture-password@example.test/fixture-owner/repo.git";
+    lab.git(&["remote", "set-url", "origin", url]);
+    let job = Job::default();
+    let config = Config::read(&job, &lab.tree.path).unwrap();
+    let Destination::Ready(target) = config
+        .destination(&job, &lab.tree.path, "fixture-owner/topic")
+        .unwrap()
+    else {
+        panic!("expected a remote")
+    };
+    assert_eq!(
+        target.display,
+        "https://example.test/fixture-owner/repo.git"
+    );
+    assert_eq!(target.redact.label(&target.branch), "fixture-owner/topic");
+    assert!(!target.redact.text(url).contains("private-fixture-password"));
 }
 
 fn wait<T>(operation: impl Fn() -> Option<T>) -> T {

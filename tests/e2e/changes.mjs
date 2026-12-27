@@ -341,6 +341,7 @@ export async function pushStatesAndTimeAreExplicit() {
     ["addresses", /주소가 다르거나 여러 개/, { remote: null }],
     ["tracking", /사용자 지정 원격 추적/, { remote: null }],
     ["signing", /올릴 때 서명/, { remote: null }],
+    ["upstream", /브랜치의 이름이 로컬과 다릅니다/, { remote: null }],
     ["current", /원격 브랜치와 같습니다/, {}],
     ["behind", /원격이 2개 커밋 앞섭니다/, { behind: 2 }],
     ["diverged", /브랜치가 갈라졌습니다/, { commits: [outgoing], behind: 1 }],
@@ -396,7 +397,7 @@ export async function pushStopsForChangedHeadRemoteAndHook() {
   const { page } = p;
   for (const [code, problem, detail] of [
     ["pushChanged", /HEAD.*바뀌었습니다/, undefined],
-    ["pushRemoteChanged", /원격 브랜치가 바뀌었습니다/, undefined],
+    ["pushRemoteChanged", /원격 브랜치의 이력이 바뀌었습니다/, undefined],
     ["pushRejected", /올리기를 거절했습니다/, "hook \\u{1b}[31m failed"],
     ["pushAuthentication", /터미널에서 진행/, undefined],
   ]) {
@@ -428,10 +429,14 @@ export async function pushCancelPersistsUnknownAndRechecksWithoutRetry() {
   await page.click("#terminal-changes");
   assert.match(await page.locator("#changes-remote-status").textContent(), /result is unknown/);
   assert.deepEqual(await page.evaluate(() => fake.pushes), []);
+  await checkRemote(page, { ...ahead, remote: { ...remote, key: "2".repeat(64) }, unresolved: true });
+  assert.match(await dialog.getByRole("alert").textContent(), /another destination is still unconfirmed/);
+  assert.equal(await dialog.locator("#push-confirm").isVisible(), true);
   await checkRemote(page, remoteView("current", { observed: true, compare: true }));
   await p.ok("explicit recheck observed commit", () => dialog.locator("#push-status").textContent(), "The commit from the earlier attempt is on the remote branch.");
   const requests = await page.evaluate(() => fake.pushes.map(({ action }) => action));
-  assert.deepEqual(requests, [{ kind: "check", pending: { target: remote.key, head: outgoing.oid } }]);
+  const check = { kind: "check", pending: { target: remote.key, head: outgoing.oid } };
+  assert.deepEqual(requests, [check, check]);
   assert.equal(await dialog.locator("#push-confirm").isVisible(), false);
 }
 

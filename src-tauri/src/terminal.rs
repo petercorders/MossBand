@@ -126,7 +126,7 @@ impl Start {
             }) {
                 return Err(Code::ConversationInUse.into());
             }
-            command_from_paths(cwd, &codex_paths(), thread)
+            command_from_paths(cwd, &tool_paths(), thread)
         })
     }
 
@@ -742,7 +742,7 @@ impl Terminals {
 
 /// What the first screen says about Codex, found the way a session would find it.
 pub fn codex_readiness() -> setup::Tool {
-    let paths = codex_paths();
+    let paths = tool_paths();
     setup::codex(find_codex(&paths), &paths)
 }
 
@@ -753,7 +753,7 @@ pub(crate) fn codex_home() -> Option<PathBuf> {
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))
 }
 
-fn codex_paths() -> Vec<PathBuf> {
+pub(crate) fn tool_paths() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut paths: Vec<_> = std::env::var_os("PATH")
         .iter()

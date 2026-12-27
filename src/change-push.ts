@@ -5,7 +5,7 @@ import { errorText, isFault, type Room } from "./model";
 import { language, t } from "./text";
 
 type State = "noRemote" | "chooseRemote" | "noBranch" | "noCommit" | "addresses" | "unsupported"
-  | "tracking" | "signing" | "current" | "newBranch" | "ahead" | "behind" | "diverged";
+  | "tracking" | "signing" | "upstream" | "current" | "newBranch" | "ahead" | "behind" | "diverged";
 
 interface Pending { target: string; head: string }
 interface View {
@@ -174,14 +174,18 @@ export class ChangePush {
     try {
       const answer = await this.invoke(review, { kind: "check", pending: checkout.status.pending ?? null });
       if (answer.kind !== "checked") throw Error();
-      if (!this.valid(review) || review.canceled) return;
+      if (!this.valid(review)) return;
+      if (review.canceled) {
+        review.problem = { code: "pushCanceled" };
+        return;
+      }
       checkout.status.view = review.view = answer.view;
       checkout.status.stale = false;
       checkout.status.result = undefined;
       checkout.status.trackingWarning = false;
       if (answer.view.observed !== null) {
         checkout.status.result = answer.view.observed ? "present" : "absent";
-        this.clear(checkout);
+        if (checkout.status.pending?.target === answer.view.remote?.key) this.clear(checkout);
       }
     } catch (error) {
       if (this.valid(review)) review.problem = error;
@@ -197,9 +201,10 @@ export class ChangePush {
   private async send() {
     const review = this.review;
     const view = review?.view;
-    if (!review || !this.valid(review) || review.phase || review.checkout.status.pending
+    if (!review || !this.valid(review) || review.phase
       || view?.review == null || !view.head || !view.remote) return;
     const { checkout } = review;
+    if (checkout.status.pending?.target === view.remote.key) return;
     try {
       this.store(checkout, { target: view.remote.key, head: view.head });
     } catch {
@@ -271,7 +276,8 @@ export class ChangePush {
     const messages: Record<State, string> = {
       noRemote: t.pushNoRemote, chooseRemote: t.pushChooseRemote, noBranch: t.pushNoBranch,
       noCommit: t.pushNoCommit, addresses: t.pushAddresses, unsupported: t.faults.pushUnavailable,
-      tracking: t.pushTracking, signing: t.pushSigning, current: t.pushCurrent, newBranch: t.pushNewBranch(view.commits.length),
+      tracking: t.pushTracking, signing: t.pushSigning, upstream: t.pushUpstream, current: t.pushCurrent,
+      newBranch: t.pushNewBranch(view.commits.length),
       ahead: t.pushAhead(view.commits.length), behind: t.pushBehind(view.behind),
       diverged: t.pushDiverged(view.commits.length, view.behind),
     };
@@ -284,8 +290,7 @@ export class ChangePush {
     }).format(view.checkedAt)) : "";
   }
 
-  private result(record: RemoteStatus, previous = false) {
-    if (record.pending) return previous ? t.pushPendingOther : t.faults.pushUnknown;
+  private result(record: RemoteStatus) {
     if (record.stale) return t.pushStale;
     return record.result === "pushed" ? t.pushPushed : record.result === "present" ? t.pushPresent
       : record.result === "absent" ? t.pushAbsent : "";
@@ -309,9 +314,10 @@ export class ChangePush {
     const last = record?.view;
     const label = last ? [last.remote && `${last.remote.name}/${last.remote.branch} · `, this.description(last)].filter(Boolean).join("") : t.pushUnchecked;
     const summary = id("changes-remote-status");
-    const summaryText = record?.pending || last?.unresolved ? t.faults.pushUnknown : label;
+    const summaryText = record?.pending && !last?.unresolved ? t.faults.pushUnknown : label;
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
-    id("changes-remote-time").textContent = [this.time(last), record?.stale && t.pushStale].filter(Boolean).join(" · ");
+    id("changes-remote-time").textContent = [this.time(last), record?.stale && t.pushStale,
+      last?.unresolved && t.pushEarlierUnconfirmed].filter(Boolean).join(" · ");
     id("changes-remote-commits").hidden = !last?.commits.length;
     if (last !== this.summaryRows) {
       this.summaryRows = last;
@@ -323,10 +329,9 @@ export class ChangePush {
     const busy = !!phase;
     const pending = checkout.status.pending;
     const target = view?.remote;
-    const canPush = view?.review != null && !pending;
+    const canPush = view?.review != null && pending?.target !== target?.key;
     const activity = phase === "cancel" ? t.pushCanceling : phase === "push" ? t.pushSending : phase === "check" ? t.pushReading : "";
-    this.status.textContent = activity || (view && (view.unresolved ? t.pushPendingOther
-      : this.result(checkout.status, !!pending) || this.description(view))) || "";
+    this.status.textContent = activity || (view && (this.result(checkout.status) || this.description(view))) || "";
     id("push-time").textContent = this.time(view);
     id("push-destination").hidden = !target;
     id("push-remote-name").textContent = target?.name ?? "";
@@ -349,7 +354,7 @@ export class ChangePush {
     this.cancel.disabled = phase === "cancel";
     this.compare.hidden = busy || !view?.compare;
     const notice = problem ? errorText(problem) : !busy && pending && !view ? t.faults.pushUnknown
-      : checkout.status.trackingWarning ? t.pushTrackWarning : "";
+      : checkout.status.trackingWarning ? t.pushTrackWarning : view?.unresolved ? t.pushPendingOther : "";
     id("push-problem").textContent = notice;
   }
 }
