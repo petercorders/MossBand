@@ -1147,7 +1147,7 @@ createForm.addEventListener("submit", async (event) => {
     void update();
   } catch (error) {
     createUnknown = assign && outcomeUnknown(error);
-    createMessage = createUnknown ? () => t.taskCreateUnknown(errorText(error)) : () => errorText(error);
+    createMessage = createUnknown ? () => t.taskCreateUnknown : () => errorText(error);
     if (isFault(error) && error.code === "worktreeBaseChanged") {
       base.start = undefined;
       renderCreate();

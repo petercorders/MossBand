@@ -103,12 +103,9 @@ def prepare(source):
         "mod task;\n": "mod task;\n" + BRIDGE,
         "let app = tauri::Builder::default()": "let app = tauri::Builder::default()\n        .activate_ignoring_other_apps(false)",
         ".on_page_load(|window, payload| {":
-            '.on_page_load(|window, payload| {
-'
-            '                    if payload.event() == PageLoadEvent::Finished {
-'
-            '                        assignment_checkpoint("page-ready");
-'
+            '.on_page_load(|window, payload| {\n'
+            '                    if payload.event() == PageLoadEvent::Finished {\n'
+            '                        assignment_checkpoint("page-ready");\n'
             '                    }',
         ".setup(|app| {":
             ".setup(|app| {\n            app.set_activation_policy(tauri::ActivationPolicy::Accessory);\n"
