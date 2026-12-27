@@ -580,6 +580,7 @@ export class Grove {
   private nextEncounter = 0;
   private lastVisitor = -1;
   private readonly random: () => number;
+  raining = false;
 
   constructor(random: () => number = Math.random) {
     this.random = random;
@@ -648,7 +649,7 @@ export class Grove {
       if (walker.goal || !walker.resting || time < walker.next || time < arrival(walker.frames)) continue;
       if (blocksWay(walker.frames.at(-1)!.place!) || (!called && inView(walker.id))) this.stroll(walker, time, called);
     }
-    if (!called && time >= this.nextOuting) this.startOuting(time, inView);
+    if (!called && !this.raining && time >= this.nextOuting) this.startOuting(time, inView);
     if (time >= this.nextEncounter) this.pairNeighbors(time, inView);
   }
 
@@ -700,7 +701,9 @@ export class Grove {
       const due = Math.max(walker.next, at.at);
       // Whoever is due already was told to stay, because nobody sees them.
       if (resting && due > time) next = Math.min(next, due);
-      else if (!resting && slot.site === 0 && state === "running" && !waiting && inView(walker.id)) next = Math.min(next, this.nextOuting);
+      else if (!this.raining && !resting && slot.site === 0 && state === "running" && !waiting && inView(walker.id)) {
+        next = Math.min(next, this.nextOuting);
+      }
       if (walker.stay && walker.stay.until > time && at.place!.kind === "sky" && inView(walker.id)) {
         next = Math.min(next, walker.stay.until);
       }
@@ -924,7 +927,9 @@ export class Grove {
     } else {
       const own = logPlace(walker.slot.site, walker.slot.bench);
       const seats = this.places.filter(({ key, kind }) => kind === "log" && key.startsWith(`log/${walker.slot.site}/`));
-      for (const seat of [own, ...seats.filter(({ key }) => key !== own.key)]) {
+      const cover = this.raining ? this.places.filter((place) => isCover(place) &&
+        Math.abs(place.approach.at(-1)!.x - walker.slot.origin) < siteLength) : [];
+      for (const seat of [...cover, own, ...seats.filter(({ key }) => key !== own.key)]) {
         if (!this.go(walker, seat, time, settleSpeeds)) continue;
         walker.goal = undefined;
         this.arrive(walker, seat);
@@ -956,9 +961,10 @@ export class Grove {
       const distance = Math.abs(place.approach[0].x - walker.slot.origin);
       if (distance > wanderReach || walker.recent.includes(place.key)) return [];
       const pastime = place.kind === "creek" || place.kind === "sky";
-      if (pastime && (yielding || Math.abs(place.approach.at(-1)!.x - walker.slot.origin) > siteLength)) return [];
+      if (pastime && (this.raining || yielding || Math.abs(place.approach.at(-1)!.x - walker.slot.origin) > siteLength)) return [];
       let weight = { log: 1, tree: 1.7, shelter: 2, side: 2, trail: 2, bridge: 3, bank: 2, creek: 2.6, sky: 2.4, work: 0 }[place.kind];
       if (isSeat(place) && !pastime) weight *= seated ? 0.1 : walker.strolls > 2 ? 6 : 1;
+      if (this.raining && isCover(place)) weight *= 6;
       weight /= 1 + Math.abs(place.approach[0].x - here.x) / siteLength;
       return [{ place, order: Math.log(1 - this.random()) / weight }];
     }).sort((a, b) => b.order - a.order);
@@ -990,3 +996,5 @@ export class Grove {
     this.nextOuting = arrival(frames) + 3;
   }
 }
+
+const isCover = ({ kind }: Place) => kind === "tree" || kind === "shelter";

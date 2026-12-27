@@ -58,10 +58,18 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   forestTime, forestSeed, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
-  const context = await browser.newContext({ locale: "ko-KR", viewport: { width: 1280, height: 840 }, ...options });
+  const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
   if (forestTime) await page.clock.setFixedTime(forestTime);
+  else await page.addInitScript(() => {
+    // Default to a clear forest, while epoch timestamps (for example notification expiry) use the real clock.
+    window.Date = new Proxy(Date, {
+      construct(LocalDate, args, derived) {
+        return Reflect.construct(LocalDate, args.length ? args : ["2026-12-26T12:00:00Z"], derived);
+      },
+    });
+  });
   if (forestSeed !== undefined) {
     await page.addInitScript((seed) => {
       Math.random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) | 0) >>> 0) / 2 ** 32;
