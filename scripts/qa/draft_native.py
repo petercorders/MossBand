@@ -6,6 +6,7 @@ Run these commands under heavy.sh. Build from the prepared copy with the shared 
     npm run build
     TAURI_CONFIG="$(cat draft-qa-config.json)" cargo build --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
     python3 scripts/qa/draft_native.py test <built executable> <new results directory>
+    python3 scripts/qa/draft_native.py recovery <built executable> <new results directory>
     python3 scripts/qa/draft_native.py finder <built executable> <new results directory> <test volume>
     python3 scripts/qa/draft_native.py races <built executable> <new results directory>
     python3 scripts/qa/draft_native.py volumes <built executable> <new results directory> <checkout volume> <app-data volume>
@@ -313,6 +314,11 @@ class Lab:
         assert self.do("window.draftQAContents()") == draft
         return draft
 
+    def recovery_path(self):
+        selector = ".editor-recovery-history button[data-id^='copy:']"
+        eventually(lambda: self.showing(selector))
+        return Path(self.do(f'document.querySelector({json.dumps(selector)}).dataset.id.slice(5)'))
+
 
 def crash(app, out, number, phase):
     with Lab(app, out / f"{number:02d}-{phase}") as lab:
@@ -366,6 +372,35 @@ def measure(app, out):
         return {"bytes": len(lab.initial), "samples": {key: len(samples) for key, samples in times.items()},
                 "medianMs": {key: statistics.median(samples) for key, samples in times.items()},
                 "p95Ms": {key: statistics.quantiles(samples, n=20)[18] for key, samples in times.items()}}
+
+
+def recover_interrupted_save(app, out):
+    with Lab(app, out / "interrupted") as lab:
+        lab.launch()
+        lab.edit()
+        lab.do("window.draftQASkip = true")
+        rebuilt = lab.initial + "A save interrupted before the exchange.\n"
+        lab.type(rebuilt[len(lab.initial):])
+        lab.pause("save")
+        lab.click("#editor-save")
+        lab.paused("save")
+        lab.kill()
+        assert lab.file.read_text() == lab.initial
+        lab.launch()
+        eventually(lambda: lab.showing("#notice-recovery"))
+        lab.click("#notice-recovery")
+        assert lab.recovery_path().read_text() == rebuilt
+        lab.click(".editor-history-list button[data-preview]")
+        eventually(lambda: lab.do('document.querySelector("#editor-recovery-text").textContent') == rebuilt)
+        assert lab.do('document.querySelector("#editor-recovery-disk").textContent') == lab.initial
+        lab.click("#editor-recovery-load")
+        eventually(lambda: lab.showing(".cm-content"))
+        assert lab.do("window.draftQAContents()") == rebuilt
+        assert lab.file.read_text() == lab.initial
+        lab.click("#editor-save")
+        eventually(lambda: lab.file.read_text() == rebuilt)
+        assert lab.do("window.draftQAContents()") == rebuilt
+        print("Interrupted save compared, loaded in the editor, and written only on Save.", flush=True)
 
 
 def computer(action, app, *args, screenshot=None, allow_unavailable=False):
@@ -491,8 +526,7 @@ def volume_race(app, out, volume, app_volume):
         lab.launch()
         eventually(lambda: lab.showing("#notice-recovery"))
         lab.click("#notice-recovery")
-        paths = lab.do('document.querySelector("dialog[open] textarea").value')
-        staged = next(Path(line) for line in paths.splitlines() if line.endswith("/previous"))
+        staged = lab.recovery_path()
         assert staged.read_text() == "Original\nwork in progress"
         assert staged.is_relative_to(lab.repo / ".git")
     print("ok staged and interrupted saves keep Git clean across the two test volumes", flush=True)
@@ -500,7 +534,7 @@ def volume_race(app, out, volume, app_volume):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "test", "finder", "races", "volumes"))
+    parser.add_argument("action", choices=("prepare", "test", "recovery", "finder", "races", "volumes"))
     parser.add_argument("first", type=Path)
     parser.add_argument("out", type=Path, nargs="?")
     parser.add_argument("volume", type=Path, nargs="?")
@@ -512,6 +546,8 @@ def main():
     out = args.out.resolve()
     out.mkdir()
     app = make_app(args.first.resolve(), out)
+    if args.action == "recovery":
+        return recover_interrupted_save(app, out)
     if args.action == "finder":
         return finder(app, out, args.volume.resolve())
     if args.action == "volumes":

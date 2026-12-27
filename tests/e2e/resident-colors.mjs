@@ -4,7 +4,7 @@ import { open } from "./harness.mjs";
 const names = Array.from({ length: 24 }, (_, index) => `Grove ${index + 1}`);
 const parts = {
   redCoat: [506, 370], face: [515, 354], redBoot: [510, 398],
-  goldCoat: [786, 365], blueCoat: [1057, 532], greenCoat: [1166, 532],
+  goldCoat: [795, 374], blueCoat: [1057, 532], greenCoat: [1166, 532],
 };
 
 async function residentPixels(page, png) {

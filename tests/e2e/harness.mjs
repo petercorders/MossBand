@@ -84,7 +84,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
       // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
       offers: {}, asked: [], failsToResume: false,
-      files: {}, versions: {}, saves: [], recoveries: [], added: [], bases: {}, createErrors: [], creates: [],
+      files: {}, versions: {}, saves: [], recoveries: [], recoveryReads: [], recoveryReplies: [],
+      recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: null, editorMissing: false,
@@ -101,7 +102,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       fake.lost = { code: "storage" };
       fake.drafts["w0/readme.txt"] = { id: "w0/readme.txt", original: "/x/0/readme.txt", worktreeId: "w0",
         path: "readme.txt", text: "draft kept on disk", revision: "r1", base: "0", expired: false };
-      fake.recoveries = [{ original: "/x/0/readme.txt", path: "/app/recovery/previous", changed: true }];
+      fake.recoveries = [{ original: "/x/0/readme.txt", path: "/app/recovery/previous", changed: true, preview: "fallback",
+        text: "recovery kept on disk" }];
     }
     fake.damages = 0;
     fake.restores = [];
@@ -270,8 +272,9 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
           return { text, version: version(id), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
         };
-        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i, path: "/x/" + i, main: i === 0, state: fake.states[i] });
-        const offer = ({ id, revision, original, expired }) => ({ id, revision, original, expired });
+        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i,
+          path: fake.roomPaths?.[`w${i}`] ?? `/x/${i}`, main: i === 0, state: fake.states[i] });
+        const offer = ({ id, revision, original, expired, written }) => ({ id, revision, original, expired, written });
         const openFile = (id, path, taken = null) => {
           const key = `${id}/${path}`;
           const current = disk(id);
@@ -372,16 +375,44 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           }
           throw new Error("unknown draft action");
         }
-        if (cmd === "editor_recovery" || cmd === "editor_recovery_preview") {
-          const id = cmd === "editor_recovery" ? args.remove : args.id;
-          if (id) {
-            const index = fake.recoveries.findIndex((entry) => entry.remove === id);
+        if (cmd === "editor_recovery") {
+          if (args.remove) {
+            fake.recoveryDeletes.push(args.remove);
+            const index = fake.recoveries.findIndex((entry) => entry.remove === args.remove);
             if (index < 0) throw { code: "fileChanged" };
-            if (cmd === "editor_recovery_preview") return fake.recoveries[index].text;
             fake.recoveries.splice(index, 1);
             fake.recoveryFault = null;
           }
           return { entries: structuredClone(fake.recoveries), fault: fake.recoveryFault };
+        }
+        if (cmd === "editor_recovery_preview" || cmd === "editor_recovery_open") {
+          const record = fake.recoveries.find((entry) => entry.preview === args.id);
+          if (!record) throw { code: "fileChanged" };
+          if (record.unreadable) throw { code: "notText" };
+          const index = Number(args.worktreeId?.slice(1));
+          const root = names[index] && `${room(names[index], index).path}/`;
+          const path = root && record.original?.startsWith(root) ? record.original.slice(root.length) : null;
+          const live = fake.projects && names[index] && path && !fake.editorMissing ? disk(args.worktreeId) : null;
+          const matchesCheckout = !!live && (!record.checkout || record.checkout === args.worktreeId);
+          const breaks = [...new Set(record.text.match(/\r\n|\r|\n/g))];
+          const lineSeparator = breaks.length > 1 ? null : breaks[0] ?? "\n";
+          if (cmd === "editor_recovery_preview") {
+            fake.recoveryReads.push(args.id);
+            await fake.held[`recovery:${args.id}`];
+            fake.recoveryReplies.push(args.id);
+            return { disk: live, text: record.text, matchesCheckout, lineSeparator };
+          }
+          fake.recoveryLoads.push(args.id);
+          if (!live) throw { code: "fileMissing" };
+          if (!matchesCheckout) throw { code: "worktreeChanged" };
+          if (live.version !== args.version) throw { code: "fileChanged" };
+          if (!live.lineSeparator || !lineSeparator) throw { code: "mixedLineEndings" };
+          const active = args.discard && getActive(args.discard);
+          const key = `${args.worktreeId}/${path}`;
+          const existing = fake.drafts[key];
+          if (existing && !(active?.id === key && active.claimed === existing.revision)) throw { code: "recoveryDraftExists" };
+          if (active) clear(active, args.discard);
+          return [path, { ...openFile(args.worktreeId, path), draftText: record.text }];
         }
         const sessionId = (id, i) => fake.sessions[id]?.id ?? i + 1;
         if (cmd === "office_snapshot") { if (fake.lost) throw fake.lost; if (typeof args.fresh !== "boolean") throw "fresh"; fake.fresh.push(args.fresh); await fake.held["snapshot"]; }

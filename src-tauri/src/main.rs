@@ -346,10 +346,44 @@ async fn editor_recovery(
 }
 
 #[tauri::command]
-async fn editor_recovery_preview(app: tauri::AppHandle, id: String) -> Result<String, Fault> {
+async fn editor_recovery_preview(
+    app: tauri::AppHandle,
+    id: String,
+    worktree_id: Option<String>,
+) -> Result<editor::RecoveryPreview, Fault> {
     blocking(move || {
-        let data = workspace(&app)?.data().to_owned();
-        app.state::<Office>().editor.preview_recovery(&data, &id)
+        let workspace = workspace(&app)?;
+        let source = app
+            .state::<Office>()
+            .editor
+            .preview_recovery(workspace.data(), &id)?;
+        let tree = worktree_id.and_then(|id| workspace.resolve(&id).ok());
+        Ok(source.compare(tree.as_ref().map(editor::Root::worktree)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn editor_recovery_open(
+    app: tauri::AppHandle,
+    id: String,
+    worktree_id: String,
+    version: String,
+    discard: Option<editor::draft::Stamp>,
+) -> Result<(String, editor::draft::Opened), Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
+        let office = app.state::<Office>();
+        let data = workspace.data();
+        let source = office.editor.preview_recovery(data, &id)?;
+        office.drafts.open_recovery(
+            data,
+            editor::Root::worktree(&tree),
+            source,
+            &version,
+            discard,
+        )
     })
     .await
 }
@@ -1105,6 +1139,7 @@ fn main() {
             editor_draft,
             editor_recovery,
             editor_recovery_preview,
+            editor_recovery_open,
             terminal_attach,
             terminal_start,
             conversation_offer,

@@ -229,7 +229,7 @@ async function getEditor() {
   return editor ??= new WorktreeEditor((closedRoom) => {
     if (terminal.hasRoom(closedRoom)) terminal.focusFiles();
     else restoreDeskFocus();
-  }, () => void update());
+  }, () => void update(), () => snapshot?.rooms ?? []);
 }
 
 noticeDrafts.addEventListener("click", async () => {
