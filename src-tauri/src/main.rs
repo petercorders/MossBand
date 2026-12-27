@@ -767,7 +767,6 @@ async fn terminal_attach(
 #[tauri::command]
 async fn terminal_start(
     app: tauri::AppHandle,
-    diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
     previous_id: Option<u32>,
     resume: bool,
@@ -775,10 +774,11 @@ async fn terminal_start(
     rows: u16,
     assignment: Option<task::Assignment>,
 ) -> Result<Opened, Fault> {
+    let worker = app.clone();
     let started = blocking(move || {
-        let workspace = workspace(&app)?;
+        let workspace = workspace(&worker)?;
         let tree = workspace.resolve(&worktree_id)?;
-        let office = app.state::<Office>();
+        let office = worker.state::<Office>();
         match assignment {
             Some(assignment) => office.start_assignment(
                 &workspace,
@@ -793,7 +793,9 @@ async fn terminal_start(
             }
         }
     });
-    diagnostics.measure(Action::TerminalStart, started).await
+    app.state::<Diagnostics>()
+        .measure(Action::TerminalStart, started)
+        .await
 }
 
 /// Whether a conversation can go on in a worktree where no session runs.
