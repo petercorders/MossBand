@@ -46,6 +46,8 @@
 .editor-body { display: grid; grid-template-columns: clamp(176px, 24vw, 245px) minmax(0, 1fr); min-height: 0; }
 .editor-files { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: #eeefe5; border-right: 1px solid #d5dbcc; }
 .editor-file-tools { padding: 10px 10px 0; }
+.editor-find-launch { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.editor-find-launch button { flex: 1 0 auto; }
 .editor-folder-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .editor-folder-row button { padding-inline: 0; width: 30px; font-size: 0.9375rem; }
 #editor-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; font-weight: 650; }
@@ -128,6 +130,97 @@
 .editor-prompt h2 { margin: 0 0 8px; font-size: 1.0625rem; }
 .editor-prompt p { margin: 0 0 15px; font-size: 0.8125rem; overflow-wrap: anywhere; }
 .editor-prompt textarea { width: 100%; min-height: 130px; margin-bottom: 10px; font: 0.75rem Menlo, monospace; }
+
+.editor-find {
+  width: min(640px, calc(100vw - 28px));
+  max-width: none;
+  max-height: min(76dvh, calc(100dvh - 36px));
+  margin: clamp(14px, 10vh, 90px) auto auto;
+}
+.editor-find[open] { display: flex; flex-direction: column; }
+.editor-find-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px 9px;
+}
+.editor-find-header h2 { margin: 0; }
+.editor-find-tools { display: grid; gap: 8px; padding: 0 16px; }
+.editor-find-modes { display: flex; flex-wrap: wrap; gap: 6px; }
+.editor-find.editor-owned .editor-find-modes button[aria-pressed="true"] {
+  color: var(--editor-accent-ink, #fffdf4);
+  background: var(--editor-accent, #254b39);
+  border-color: var(--editor-accent, #254b39);
+}
+.editor-find.editor-owned .editor-find-modes button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--editor-accent-hover, #35634d);
+}
+#editor-find-query {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 9px;
+  border: 1px solid var(--editor-border, #849889);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--editor-field, #fffdf6);
+  font: inherit;
+  font-size: 0.875rem;
+}
+#editor-find-query::placeholder { color: var(--editor-muted, #4f6355); opacity: 1; }
+.editor-find-disk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--editor-muted, #4f6355);
+  font-size: 0.75rem;
+}
+.editor-find-disk[hidden] { display: none; }
+.editor-find-disk label { display: flex; align-items: center; gap: 4px; color: var(--editor-ink, #253a30); }
+.editor-find-disk input { accent-color: var(--editor-accent, #254b39); }
+#editor-find-status { margin: 8px 16px; color: var(--editor-muted, #4f6355); }
+#editor-find-status:empty { margin: 5px 16px; }
+#editor-find-results {
+  overflow: auto;
+  min-height: 0;
+  margin: 0 9px 9px;
+  padding: 4px 4px 0;
+  border-top: 1px solid var(--editor-divider, #c4cabd);
+}
+.editor-find-group + .editor-find-group { margin-top: 6px; }
+.editor-find-group h3 {
+  margin: 0;
+  padding: 6px 7px 3px;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.editor-find [role="option"] {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+}
+.editor-find [role="option"]:hover { background: var(--editor-hover, #e8eee2); }
+.editor-find [aria-selected="true"] {
+  background: var(--editor-selected, #dae8d7);
+  border-color: var(--editor-selected-border, #6e8c73);
+}
+.editor-find [role="option"] span { color: var(--editor-muted, #4f6355); font-size: 0.75rem; }
+.editor-find-group [role="option"] { grid-template-columns: max-content minmax(0, 1fr); gap: 9px; }
+.editor-find-line-number { min-width: 3ch; text-align: end; font-variant-numeric: tabular-nums; }
+.editor-find code { white-space: pre-wrap; unicode-bidi: plaintext; }
+.editor-find mark {
+  color: var(--editor-alert-ink, #583802);
+  background: var(--editor-alert, #f6db95);
+  border-radius: 2px;
+}
 .editor-history {
   --history-surface: var(--editor-field, #fffcf4);
   --history-line: var(--editor-border, #b8c2b3);
