@@ -129,7 +129,7 @@ const codeColors = syntaxHighlighting(HighlightStyle.define([
 ]));
 
 export class WorktreeEditor {
-  private readonly dialog = dialog("editor", "editor-title", editorMarkup);
+  private readonly dialog = dialog("editor editor-owned", "editor-title", editorMarkup);
   private readonly confirm = dialog("editor-prompt", "editor-prompt-title", `
     <form method="dialog">
       <h2 id="editor-prompt-title" data-t="editorUnsavedTitle"></h2>
@@ -298,7 +298,7 @@ export class WorktreeEditor {
     this.draftList = undefined;
     this.draftListMessage = undefined;
     this.renderDraftList();
-    openModal(this.draftsDialog);
+    this.openPrompt(this.draftsDialog);
     await this.refreshDraftList();
   }
 
@@ -351,7 +351,7 @@ export class WorktreeEditor {
       const [disk, text] = this.draftDialog.querySelectorAll("textarea");
       disk.value = preview.disk?.text ?? "";
       text.value = preview.text;
-      openModal(this.draftDialog);
+      this.openPrompt(this.draftDialog);
     } catch (error) {
       if (fromList && this.draftsDialog.open) await this.refreshDraftList(() => errorText(error));
       else if (this.buffer === buffer && buffer) buffer.draftWarning = () => errorText(error);
@@ -384,7 +384,7 @@ export class WorktreeEditor {
       await work(current.offer, current.preview);
     } catch (error) {
       this.draftDialog.close();
-      if (!this.draftsDialog.open) openModal(this.draftsDialog);
+      if (!this.draftsDialog.open) this.openPrompt(this.draftsDialog);
       await this.refreshDraftList(() => errorText(error));
       this.draftsChanged();
     } finally {
@@ -441,7 +441,7 @@ export class WorktreeEditor {
   openRecoveries() {
     this.recoveryProblem = undefined;
     this.renderRecoveries();
-    openModal(this.recoveryDialog);
+    this.openPrompt(this.recoveryDialog);
   }
 
   private async removeRecovery(record: Recovery) {
@@ -509,6 +509,12 @@ export class WorktreeEditor {
 
   private get<T extends HTMLElement = HTMLElement>(id: string) {
     return this.dialog.querySelector<T>(`#${id}`)!;
+  }
+
+  private openPrompt(prompt: HTMLDialogElement) {
+    // The forest can open the same draft and recovery dialogs from its notices.
+    prompt.classList.toggle("editor-owned", this.dialog.open);
+    openModal(prompt);
   }
 
   private relabel() {
@@ -859,7 +865,7 @@ export class WorktreeEditor {
     if (!this.buffer) return;
     const text = this.copyDialog.querySelector("textarea")!;
     text.value = this.buffer.view.state.sliceDoc();
-    openModal(this.copyDialog);
+    this.openPrompt(this.copyDialog);
     text.select();
   }
 
@@ -894,7 +900,7 @@ export class WorktreeEditor {
         finish("cancel");
       }, { signal: pending.signal });
     });
-    openModal(this.confirm);
+    this.openPrompt(this.confirm);
     const choice = await answer;
     if (choice === "save") return await this.save() ? "go" : "cancel";
     if (choice === "keep" && keepDraft) return "keep";

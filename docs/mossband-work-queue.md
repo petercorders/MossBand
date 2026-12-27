@@ -42,7 +42,15 @@ S1-05·06·07은 팀 없이 Claude 한 명이 했다. S1-01의 뒷부분과 S1-0
 | 강제 종료 뒤 이어가기, 저장과 겹친 복구 이력 | 완료(로컬) | Claude Opus 5.6 | `conversation.rs`, `terminal.rs`, `editor/recovery.rs`, `terminal.ts`, `text.ts`, `tests/e2e/resume.mjs`, `scripts/qa/resume_native.py` | 초안·복구 잠금 | 아래 "완료 근거: 강제 종료 뒤 이어가기" | 1 | 없음 | 이 줄을 담은 커밋 |
 | M-19 | 완료(로컬), VoiceOver 미확인 | Claude Opus 5.6 | `workspace/removal.rs`, `workspace.rs`, `terminal.rs`, `main.rs`, `conversation.rs`, `editor/draft.rs`, `fault.rs`, `remove.ts`, `main.ts`, `terminal.ts`, `text.ts`, `index.html`, `style.css`, `tests/e2e/remove.mjs`, `scripts/qa/quit_native.py`, `mutants.tsv` | M-07, D11 | 아래 "완료 근거: M-19" | 1 | 없음 | 이 줄을 담은 커밋 |
 | M-25 | 완료(로컬) | 구현·독립 검토 · Codex | `src/editor*`, `tests/e2e/editor-languages.mjs`, 고지와 사용자 문서 | M-17 | 아래 "완료 근거: M-25" | 3 (시험 준비 수정과 닫는 중 응답 차단) | 실제 macOS 입력기와 시스템 테마 전환은 미확인 | 이 줄을 담은 커밋 |
+| 편집기 어두운 모드 | 완료(로컬) | 구현·독립 검토 · Codex | `src/editor.css`, `src/editor.ts`, `tests/e2e/editor.mjs` | M-25 | 아래 "편집기 어두운 모드" | 3 (읽기 전용과 숲 진입 시험 보완) | 실제 macOS 앱에서 시스템 외관 전환 확인 | 이 줄을 담은 커밋 |
 | 그 밖의 스프린트 1 | 준비 | | | D13 | | 0 | 인계서 5절 | |
+
+## 완료 근거 — 편집기 어두운 모드
+
+- 시스템 색상 설정을 CSS로 따라 편집기와 그 안에서 연 대화상자를 바로 다시 칠한다. 독립 검토에서 발견한 숲 공용 초안·복구 창의 색 범위와 좁은 창의 상태 안내, 어두운 활성 줄의 선택 표시를 수정했다.
+- 파일 검색, 저장 충돌, 읽기 전용, 초안 비교, 복구 이력과 닫기 확인을 한국어·영어 720×560의 큰 글자 화면에서 직접 봤다. 시험에서 글자 대비 일반 4.5:1·대비 높이기 7:1 기준과 조작 경계 3:1 기준, 열린 편집기의 글·커서·선택·실행 취소 보존을 확인했다.
+- 기본 밝은 모드의 1280×840 캡처를 기준과 대조했다. 편집기 안의 차이는 글자 대비를 4.5:1 이상으로 맞춘 검색 자리표시자에만 있었다.
+- 최종 타입 검사, 빌드, Node 153개와 Chromium 화면 시나리오 224개가 통과했다. 복사본에서 편집기 배경, 비활성 단추의 불투명도, 대화상자 테마 적용을 각각 뺀 변이 3개를 모두 잡았다. 실제 시스템 외관 전환은 미확인이다.
 
 ## 완료 근거: M-25 편집기 언어 추가
 
