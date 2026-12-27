@@ -1,0 +1,523 @@
+use super::{local, local_optional, process::Output, Job, State, LOCAL};
+use crate::fault::{Code, Fault};
+use sha2::{Digest, Sha256};
+use std::{path::Path, time::Duration};
+use tauri::Url;
+
+pub(super) struct Target {
+    pub name: String,
+    pub branch: String,
+    pub reference: String,
+    pub url: String,
+    pub display: String,
+    pub key: String,
+    pub track: String,
+    pub redact: Redact,
+    read_config: Vec<(String, String)>,
+    push_config: Vec<(String, String)>,
+}
+
+pub(super) enum Destination {
+    Ready(Box<Target>),
+    Unavailable(State),
+}
+
+pub(super) struct Config(Vec<u8>);
+
+impl Config {
+    pub fn read(job: &Job, cwd: &Path) -> Result<Self, Fault> {
+        local(job, cwd, &["config", "--null", "--list"]).map(Self)
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.split(|byte| *byte == 0).filter_map(|entry| {
+            let entry = std::str::from_utf8(entry).ok()?;
+            if entry.is_empty() {
+                return None;
+            }
+            Some(entry.split_once('\n').unwrap_or((entry, "")))
+        })
+    }
+
+    pub fn stamp(&self) -> String {
+        hex(&Sha256::digest(&self.0))
+    }
+
+    pub fn destination(&self, job: &Job, cwd: &Path, branch: &str) -> Result<Destination, Fault> {
+        let get = |wanted: &str| {
+            self.entries()
+                .filter(|(key, _)| *key == wanted)
+                .map(|(_, value)| value)
+                .last()
+        };
+        let list = |wanted: &str| {
+            self.entries()
+                .filter(|(key, _)| *key == wanted)
+                .map(|(_, value)| value)
+                .collect::<Vec<_>>()
+        };
+        let upstream = get(&format!("branch.{branch}.remote"));
+        let remotes = self
+            .entries()
+            .filter_map(|(key, _)| {
+                let (name, attr) = key.strip_prefix("remote.")?.rsplit_once('.')?;
+                matches!(attr, "url" | "pushurl").then_some(name)
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        let Some(name) = get(&format!("branch.{branch}.pushremote"))
+            .or_else(|| get("remote.pushdefault"))
+            .or(upstream)
+            .or_else(|| remotes.get("origin").copied())
+            .or_else(|| {
+                (remotes.len() == 1)
+                    .then(|| remotes.iter().next().copied())
+                    .flatten()
+            })
+        else {
+            let state = if remotes.is_empty() {
+                State::NoRemote
+            } else {
+                State::ChooseRemote
+            };
+            return Ok(Destination::Unavailable(state));
+        };
+        let unavailable = || Ok(Destination::Unavailable(State::Unsupported));
+        if !remotes.contains(name) || name.starts_with('-') {
+            return unavailable();
+        }
+
+        let reference = format!("refs/heads/{branch}");
+        let upstream_branches = list(&format!("branch.{branch}.merge"));
+        if upstream == Some(name)
+            && !upstream_branches.is_empty()
+            && upstream_branches != [reference.as_str()]
+        {
+            return Ok(Destination::Unavailable(State::Upstream));
+        }
+        let track = format!("refs/remotes/{name}/{branch}");
+        for name in [&reference, &track] {
+            local(job, cwd, &["check-ref-format", name])?;
+        }
+
+        // The named remote lets Git pass the usual remote name and location to its hook,
+        // and update its normal remote-tracking ref. Compare effective addresses after Git's
+        // insteadOf/pushInsteadOf rules. A push-only address cannot safely update that ref.
+        let raw = self
+            .entries()
+            .filter(|(key, _)| {
+                (key.starts_with("remote.") && (key.ends_with(".url") || key.ends_with(".pushurl")))
+                    || key.starts_with("url.")
+            })
+            .collect::<Vec<_>>();
+        if raw.iter().any(|(key, value)| {
+            key.chars().any(char::is_control) || value.chars().any(char::is_control)
+        }) {
+            return unavailable();
+        }
+        let fetch = local(job, cwd, &["remote", "get-url", "--all", "--", name])?;
+        let push = local(
+            job,
+            cwd,
+            &["remote", "get-url", "--push", "--all", "--", name],
+        )?;
+        let address = |bytes: Vec<u8>| String::from_utf8(bytes).map_err(|_| Code::PushUnavailable);
+        let fetch = address(fetch)?;
+        let push = address(push)?;
+        let fetch = fetch.strip_suffix('\n').unwrap_or(&fetch);
+        let push = push.strip_suffix('\n').unwrap_or(&push);
+        if fetch.is_empty() || fetch != push || push.contains('\n') {
+            return Ok(Destination::Unavailable(State::Addresses));
+        }
+        if resolvable(push).is_none() || (get("core.sshcommand").is_some() && is_ssh(push)) {
+            return unavailable();
+        }
+
+        let wildcard = format!("refs/heads/*:refs/remotes/{name}/*");
+        let exact = format!("{reference}:{track}");
+        let specs = list(&format!("remote.{name}.fetch"));
+        // Custom mappings may cause Git to update an unrelated tracking ref. Accept the
+        // usual wildcard or a single exact mapping for this branch.
+        if branch == "HEAD"
+            || local_optional(job, cwd, &["symbolic-ref", "--quiet", &track])?.is_some()
+            || (!specs.is_empty()
+                && (specs.len() != 1
+                    || ![wildcard.as_str(), exact.as_str()]
+                        .contains(&specs[0].trim_start_matches('+'))))
+        {
+            return Ok(Destination::Unavailable(State::Tracking));
+        }
+        if get("push.gpgsign").is_some_and(|value| {
+            !["false", "no", "off", "0"].contains(&value.to_ascii_lowercase().as_str())
+        }) {
+            return Ok(Destination::Unavailable(State::Signing));
+        }
+        if get(&format!("remote.{name}.vcs")).is_some()
+            || get(&format!("remote.{name}.uploadpack"))
+                .is_some_and(|pack| pack != "git-upload-pack")
+            || get(&format!("remote.{name}.receivepack"))
+                .is_some_and(|pack| pack != "git-receive-pack")
+            || get("push.recursesubmodules").is_some_and(|value| !matches!(value, "no" | "false"))
+        {
+            return unavailable();
+        }
+
+        let mut redact = Redact::default();
+        for (key, value) in raw {
+            redact.add(value);
+            if let Some((url, _)) = key
+                .strip_prefix("url.")
+                .and_then(|key| key.rsplit_once('.'))
+            {
+                redact.add(url);
+            }
+        }
+        redact.add(push);
+        let mut hash = Sha256::new();
+        let address = display_address(push);
+        let endpoint = endpoint_identity(push);
+        for part in [name, &reference, &endpoint] {
+            hash.update(part);
+            hash.update([0]);
+        }
+        let (read_config, push_config) = pin(name, push)?;
+        let target = Target {
+            name: name.to_owned(),
+            branch: branch.to_owned(),
+            reference,
+            url: push.to_owned(),
+            display: redact.label(&address),
+            key: hex(&hash.finalize()),
+            track,
+            redact,
+            read_config,
+            push_config,
+        };
+        for (selectors, config) in [
+            (
+                &["remote", "get-url", "--all", "--", name][..],
+                &target.read_config,
+            ),
+            (
+                &["remote", "get-url", "--push", "--all", "--", name][..],
+                &target.push_config,
+            ),
+        ] {
+            let output = job.configured(cwd, selectors, LOCAL, None, false, config)?;
+            if !output.status.success() || output.readable()? != format!("{push}\n").as_bytes() {
+                return unavailable();
+            }
+        }
+        Ok(Destination::Ready(Box::new(target)))
+    }
+}
+
+impl Target {
+    pub fn run(
+        &self,
+        job: &Job,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+        input: Option<Vec<u8>>,
+        pushing: bool,
+    ) -> Result<Output, Code> {
+        let config = if pushing {
+            &self.push_config
+        } else {
+            &self.read_config
+        };
+        job.configured(cwd, args, timeout, input, pushing, config)
+    }
+}
+
+type Overrides = Vec<(String, String)>;
+
+fn pin(name: &str, url: &str) -> Result<(Overrides, Overrides), Fault> {
+    // Git resets its URL list on an empty value and rewrites the resulting list once.
+    // A private, exact rewrite freezes the destination, with the configured name still
+    // passed to pre-push. Git config may otherwise change after our final local check.
+    // SAFETY: getentropy fills the initialized buffer of the specified length.
+    let mut random = [0u8; 16];
+    if unsafe { libc::getentropy(random.as_mut_ptr().cast(), random.len()) } != 0 {
+        return Err(Code::System.into());
+    }
+    let alias = format!("mossband-pin::{}", hex(&random));
+    let push = format!("remote.{name}.pushurl");
+    let mut push_config = vec![
+        (push.clone(), String::new()),
+        (push, alias.clone()),
+        (format!("url.{url}.insteadOf"), alias.clone()),
+        (
+            format!("remote.{name}.receivepack"),
+            "git-receive-pack".into(),
+        ),
+    ];
+    if url.starts_with("https://") || url.starts_with("http://") {
+        push_config.push((format!("http.{url}.followRedirects"), "false".into()));
+    }
+    let mut read_config = push_config.clone();
+    let fetch = format!("remote.{name}.url");
+    read_config.extend([
+        (fetch.clone(), String::new()),
+        (fetch, alias),
+        (
+            format!("remote.{name}.uploadpack"),
+            "git-upload-pack".into(),
+        ),
+    ]);
+    // Keep the user's fetch URL in the hook's configuration. Push only consults pushurl,
+    // so the normal name and effective push address still reach the native hook.
+    Ok((read_config, push_config))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn split_scp(address: &str) -> Option<(&str, &str)> {
+    if address.contains("://") {
+        return None;
+    }
+    let colon = if let Some((at, _)) = address.split_once("]:") {
+        at.len() + 1
+    } else {
+        address.find(':')?
+    };
+    let host = &address[..colon];
+    (!host.is_empty() && !host.contains('/') && !host.starts_with('-'))
+        .then_some((host, &address[colon + 1..]))
+}
+
+fn is_ssh(address: &str) -> bool {
+    address.starts_with("ssh://") || split_scp(address).is_some()
+}
+
+fn resolvable(address: &str) -> Option<()> {
+    if address.contains("::") && !address.contains("://") && split_scp(address).is_none() {
+        return None;
+    }
+    if !address.contains("://") {
+        return Some(());
+    }
+    let url = Url::parse(address).ok()?;
+    matches!(url.scheme(), "file" | "git" | "ssh" | "http" | "https").then_some(())
+}
+
+fn display_address(address: &str) -> String {
+    if address.contains("://") {
+        return Url::parse(address).map_or_else(
+            |_| "…".into(),
+            |mut url| {
+                let _ = url.set_password(None);
+                let _ = url.set_username("");
+                url.set_query(None);
+                url.set_fragment(None);
+                url.into()
+            },
+        );
+    }
+    if let Some((host, path)) = split_scp(address) {
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        return format!("{host}:{path}");
+    }
+    address.to_owned()
+}
+
+fn endpoint_identity(address: &str) -> String {
+    // HTTP login changes don't move the repository. The query can affect routing, and
+    // a different SSH user can have a different relative repository path.
+    if address.starts_with("http://") || address.starts_with("https://") {
+        if let Ok(mut url) = Url::parse(address) {
+            let _ = url.set_password(None);
+            let _ = url.set_username("");
+            url.set_fragment(None);
+            return url.into();
+        }
+    }
+    address.to_owned()
+}
+
+pub(super) fn compare(address: &str, branch: &str) -> Option<Url> {
+    let path = if let Some((host, path)) = split_scp(address) {
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        (host == "github.com").then_some(path.to_owned())?
+    } else {
+        let url = Url::parse(address).ok()?;
+        if !matches!(url.scheme(), "https" | "http" | "ssh")
+            || url.host_str() != Some("github.com")
+            || url.port().is_some()
+        {
+            return None;
+        }
+        url.path().trim_start_matches('/').to_owned()
+    };
+    let (owner, repo) = path.trim_end_matches('/').split_once('/')?;
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if [owner, repo].iter().any(|segment| {
+        segment.is_empty()
+            || *segment == "."
+            || *segment == ".."
+            || !segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+    }) {
+        return None;
+    }
+    let mut url = Url::parse("https://github.com").ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .extend([owner, repo, "compare", branch]);
+    url.query_pairs_mut().append_pair("expand", "1");
+    Some(url)
+}
+
+#[derive(Default)]
+pub(super) struct Redact {
+    addresses: Vec<(String, String)>,
+    secrets: Vec<String>,
+    logins: Vec<String>,
+}
+
+impl Redact {
+    fn add(&mut self, address: &str) {
+        let display = display_address(address);
+        if address != display {
+            self.addresses.push((address.to_owned(), display));
+        }
+        if address.contains("://") {
+            // Parse the original userinfo as well. URL's parser can escape characters
+            // that Git or an external program prints verbatim.
+            if let Some((_, body)) = address.split_once("://") {
+                let authority = body.split(['/', '?', '#']).next().unwrap_or("");
+                if let Some((userinfo, _)) = authority.rsplit_once('@').filter(|_| !is_ssh(address))
+                {
+                    if let Some((login, password)) = userinfo.split_once(':') {
+                        self.logins.extend(decoded_values(login));
+                        self.secret(password);
+                    } else {
+                        // A username may also be a token. Keep matching owner names in
+                        // labels, and hide standalone URL usernames in diagnostic output.
+                        self.logins.extend(decoded_values(userinfo));
+                        if userinfo.starts_with("github_pat_")
+                            || userinfo.starts_with("ghp_")
+                            || userinfo.starts_with("glpat-")
+                        {
+                            self.secret(userinfo);
+                        }
+                    }
+                }
+            }
+            if let Ok(url) = Url::parse(address) {
+                if let Some(query) = url.query() {
+                    self.secret(query);
+                    for pair in query.split('&') {
+                        self.secret(pair.split_once('=').map_or(pair, |(_, value)| value));
+                    }
+                }
+                for (_, value) in url.query_pairs() {
+                    self.secret(&value);
+                }
+                if let Some(fragment) = url.fragment() {
+                    self.secret(fragment);
+                }
+            }
+        }
+    }
+
+    fn secret(&mut self, value: &str) {
+        self.secrets.extend(decoded_values(value));
+    }
+
+    pub fn label(&self, text: &str) -> String {
+        self.redact(text, self.secrets.iter().collect())
+    }
+
+    pub fn text(&self, text: &str) -> String {
+        self.redact(text, self.secrets.iter().chain(&self.logins).collect())
+    }
+
+    fn redact(&self, text: &str, mut secrets: Vec<&String>) -> String {
+        let mut text = text.to_owned();
+        for (raw, display) in &self.addresses {
+            text = text.replace(raw, display);
+        }
+        // Hide any URL printed by Git, for example a redirect URL built by the server.
+        let text = text
+            .split_inclusive(char::is_whitespace)
+            .map(|word| {
+                word.find("://").map_or_else(
+                    || word.to_owned(),
+                    |scheme| {
+                        let start = word[..scheme]
+                            .rfind(|ch: char| !ch.is_ascii_alphabetic())
+                            .map_or(0, |index| index + 1);
+                        let end = word
+                            .trim_end_matches(|ch: char| {
+                                ch.is_whitespace() || matches!(ch, '\'' | '"' | ')' | '>' | ',')
+                            })
+                            .len();
+                        if end < scheme + 3 {
+                            return "…".into();
+                        }
+                        format!(
+                            "{}{}{}",
+                            &word[..start],
+                            display_address(&word[start..end]),
+                            &word[end..]
+                        )
+                    },
+                )
+            })
+            .collect::<String>();
+        secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.len()));
+        let mut text = text;
+        for secret in secrets {
+            text = text.replace(secret, "…");
+        }
+        printable(&text)
+    }
+}
+
+fn decoded_values(value: &str) -> Vec<String> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+    let mut values = vec![value.to_owned()];
+    let mut bytes = value.as_bytes().iter().copied();
+    let mut decoded = Vec::new();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let digits = [
+                bytes.next().unwrap_or_default(),
+                bytes.next().unwrap_or_default(),
+            ];
+            let Some(byte) = std::str::from_utf8(&digits)
+                .ok()
+                .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+            else {
+                return values;
+            };
+            decoded.push(byte);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    if let Ok(decoded) = String::from_utf8(decoded) {
+        if decoded != value {
+            values.push(decoded);
+        }
+    }
+    values
+}
+
+pub(super) fn printable(text: &str) -> String {
+    text.chars().flat_map(|ch| {
+        if (ch.is_control() && ch != '\n' && ch != '\t')
+            || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            ch.escape_unicode().collect::<Vec<_>>()
+        } else {
+            vec![ch]
+        }
+    }).collect()
+}

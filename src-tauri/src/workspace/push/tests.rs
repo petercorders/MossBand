@@ -1,0 +1,637 @@
+use super::*;
+use crate::workspace::tests::{fixture_git, Fixture};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Instant,
+};
+
+struct Lab {
+    fixture: Fixture,
+    workspace: Workspace,
+    tree: Worktree,
+    bare: PathBuf,
+    pushes: Pushes,
+}
+
+impl Lab {
+    fn new(initial: bool) -> Self {
+        let fixture = Fixture::new(true);
+        let bare = fixture.dir.path().join("server.git");
+        fs::create_dir(&bare).unwrap();
+        fixture_git(
+            &bare,
+            &["init", "--bare", "-q", "-b", "main", "--template="],
+        );
+        fixture_git(
+            &fixture.repo,
+            &["remote", "add", "origin", bare.to_str().unwrap()],
+        );
+        if initial {
+            fixture_git(&fixture.repo, &["push", "origin", "main"]);
+        }
+        let checkout = fixture.dir.path().join("linked work");
+        fixture_git(
+            &fixture.repo,
+            &["worktree", "add", "-b", "topic", checkout.to_str().unwrap()],
+        );
+        let workspace = fixture.workspace();
+        workspace.register(&fixture.repo).unwrap();
+        let room = workspace
+            .snapshot(false)
+            .unwrap()
+            .rooms
+            .into_iter()
+            .find(|room| room.branch.as_deref() == Some("topic"))
+            .unwrap();
+        let tree = workspace.resolve(&room.id).unwrap();
+        Self {
+            fixture,
+            workspace,
+            tree,
+            bare,
+            pushes: Pushes::default(),
+        }
+    }
+
+    fn action(&self, action: Action) -> Result<Answer, Fault> {
+        self.pushes.dispatch(&self.workspace, &self.tree.id, action)
+    }
+
+    fn check(&self) -> View {
+        let Answer::Checked { view } = self.action(Action::Check { pending: None }).unwrap() else {
+            panic!("expected checked status")
+        };
+        view
+    }
+
+    fn publish(&self, view: &View) -> Result<Answer, Fault> {
+        self.action(Action::Push {
+            review: view.review.unwrap(),
+        })
+    }
+
+    fn git(&self, args: &[&str]) {
+        fixture_git(&self.tree.path, args);
+    }
+
+    fn commit(&self, content: &str) {
+        fs::write(self.tree.path.join("readme.txt"), content).unwrap();
+        self.git(&["commit", "-qam", content]);
+    }
+
+    fn set_hook(&self, name: &str, script: &str) {
+        let hooks = if name == "pre-push" {
+            self.fixture.repo.join(".git/hooks")
+        } else {
+            self.bare.join("hooks")
+        };
+        fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join(name);
+        fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn tip(&self) -> Option<String> {
+        local_optional(
+            &Job::default(),
+            &self.bare,
+            &["rev-parse", "--verify", "refs/heads/topic"],
+        )
+        .unwrap()
+    }
+
+    fn seed_topic(&self) {
+        self.git(&["push", "origin", "topic"]);
+    }
+
+    fn other_advance(&self) {
+        let other = self.fixture.dir.path().join("other clone");
+        if !other.exists() {
+            fixture_git(
+                self.fixture.dir.path(),
+                &[
+                    "clone",
+                    "-q",
+                    "--template=",
+                    self.bare.to_str().unwrap(),
+                    "other clone",
+                ],
+            );
+            fixture_git(&other, &["checkout", "-q", "topic"]);
+        }
+        fs::write(other.join("remote.txt"), "other work").unwrap();
+        fixture_git(&other, &["add", "--", "remote.txt"]);
+        fixture_git(&other, &["commit", "-qm", "other work"]);
+        fixture_git(&other, &["push", "origin", "topic"]);
+    }
+}
+
+#[test]
+fn new_remote_branch_uploads_one_reviewed_ref_and_unlocks_removal() {
+    let lab = Lab::new(true);
+    lab.commit("topic subject");
+    lab.git(&["tag", "-am", "tag subject", "never-send"]);
+    lab.git(&["config", "push.followTags", "true"]);
+    lab.git(&["config", "remote.origin.mirror", "true"]);
+    lab.git(&[
+        "config",
+        "remote.origin.push",
+        "refs/heads/main:refs/heads/never-send",
+    ]);
+    assert!(lab
+        .workspace
+        .removal(&lab.tree)
+        .unwrap()
+        .blocks
+        .iter()
+        .any(|fault| fault.code == Code::WorktreeUnpushed));
+    let check = lab.check();
+    assert!(check.checked_at > 0);
+    assert!(check.state == State::NewBranch);
+    assert_eq!(
+        check
+            .commits
+            .iter()
+            .map(|commit| commit.title.as_str())
+            .collect::<Vec<_>>(),
+        ["topic subject"]
+    );
+    let Answer::Pushed {
+        view,
+        tracking_warning,
+    } = lab.publish(&check).unwrap()
+    else {
+        panic!("expected push")
+    };
+    assert!(!tracking_warning);
+    assert!(view.state == State::Current);
+    assert_eq!(lab.tip(), check.head);
+    let unexpected = local(
+        &Job::default(),
+        &lab.bare,
+        &["for-each-ref", "refs/tags", "refs/heads/never-send"],
+    )
+    .unwrap();
+    assert!(unexpected.is_empty());
+    let removal = lab.workspace.removal(&lab.tree).unwrap();
+    assert!(!removal
+        .blocks
+        .iter()
+        .any(|fault| fault.code == Code::WorktreeUnpushed));
+    lab.workspace.remove(&lab.tree, &removal.stamp).unwrap();
+    assert!(!lab.tree.path.exists());
+}
+
+#[test]
+fn ahead_current_behind_and_diverged_are_measured_on_the_remote() {
+    let lab = Lab::new(true);
+    lab.seed_topic();
+    assert!(lab.check().state == State::Current);
+    lab.commit("our subject");
+    let ahead = lab.check();
+    assert!(ahead.state == State::Ahead);
+    assert_eq!(ahead.commits[0].title, "our subject");
+    lab.git(&["reset", "--hard", "HEAD^"]);
+    lab.other_advance();
+    let behind = lab.check();
+    assert!(behind.state == State::Behind);
+    assert_eq!(behind.behind, 1);
+    assert!(behind.review.is_none());
+    assert!(behind.commits.is_empty());
+    lab.commit("diverged subject");
+    let diverged = lab.check();
+    assert!(diverged.state == State::Diverged);
+    assert_eq!(diverged.behind, 1);
+    assert_eq!(diverged.commits[0].title, "diverged subject");
+    assert!(diverged.review.is_none());
+}
+
+#[test]
+fn missing_remote_and_detached_head_have_no_review() {
+    let lab = Lab::new(false);
+    lab.git(&["remote", "remove", "origin"]);
+    let view = lab.check();
+    assert!(view.state == State::NoRemote);
+    assert!(view.review.is_none());
+    lab.git(&["checkout", "--detach", "-q"]);
+    assert!(lab.check().state == State::NoBranch);
+
+    let empty = Fixture::new(false);
+    let room = empty.register();
+    let workspace = empty.workspace();
+    let tree = workspace.resolve(&room.id).unwrap();
+    let (view, _) = inspect(&tree, &Job::default(), &[]).unwrap();
+    assert!(view.state == State::NoCommit);
+}
+
+#[test]
+fn review_stops_when_head_branch_or_config_changes() {
+    let lab = Lab::new(true);
+    lab.commit("review this");
+    let check = lab.check();
+    lab.commit("after confirmation");
+    assert_eq!(lab.publish(&check).err().unwrap().code, Code::PushChanged);
+    assert!(lab.tip().is_none());
+    let check = lab.check();
+    lab.git(&["config", "push.default", "matching"]);
+    assert_eq!(lab.publish(&check).err().unwrap().code, Code::PushChanged);
+    let check = lab.check();
+    lab.git(&["switch", "-qc", "replacement"]);
+    assert_eq!(lab.publish(&check).err().unwrap().code, Code::PushChanged);
+    assert!(lab.tip().is_none());
+}
+
+#[test]
+fn remote_advance_after_review_blocks_the_push() {
+    let lab = Lab::new(true);
+    lab.seed_topic();
+    lab.commit("ours");
+    let check = lab.check();
+    lab.other_advance();
+    let competitor = lab.tip();
+    assert_eq!(
+        lab.publish(&check).err().unwrap().code,
+        Code::PushRemoteChanged
+    );
+    assert_eq!(lab.tip(), competitor);
+    assert!(lab.check().state == State::Diverged);
+}
+
+#[test]
+fn the_git_command_keeps_the_reviewed_endpoint_even_if_config_is_replaced() {
+    let lab = Lab::new(true);
+    lab.seed_topic();
+    let head = lab.tip().unwrap();
+    let job = Job::default();
+    let (_, snapshot) = inspect(&lab.tree, &job, &[]).unwrap();
+    let snapshot = snapshot.unwrap();
+    let different_server = lab.fixture.dir.path().join("other bare");
+    fs::create_dir(&different_server).unwrap();
+    fixture_git(&different_server, &["init", "--bare", "-q", "--template="]);
+    lab.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        different_server.to_str().unwrap(),
+    ]);
+    lab.git(&[
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        different_server.to_str().unwrap(),
+    ]);
+    assert!(tips(&job, &lab.tree.path, &snapshot.target).ok() == Some(Tips::Branch(head)));
+    let journal = Journal::new(&lab.workspace, &lab.tree).unwrap();
+    assert_eq!(
+        send(&lab.tree, &job, &snapshot, &journal)
+            .err()
+            .unwrap()
+            .code,
+        Code::PushChanged
+    );
+    assert!(local(&job, &different_server, &["show-ref"]).is_err());
+}
+
+#[test]
+fn select_remote_and_branch_and_reject_ambiguous_addresses() {
+    let lab = Lab::new(true);
+    lab.git(&["remote", "add", "other", lab.bare.to_str().unwrap()]);
+    lab.git(&["config", "branch.topic.remote", "origin"]);
+    lab.git(&["config", "branch.topic.merge", "refs/heads/review/tree"]);
+    assert!(lab.check().state == State::Upstream);
+    lab.git(&["config", "branch.topic.merge", "refs/heads/topic"]);
+    let upstream = lab.check().remote.unwrap();
+    assert_eq!(
+        (upstream.name.as_str(), upstream.branch.as_str()),
+        ("origin", "topic")
+    );
+    lab.git(&["config", "remote.pushDefault", "other"]);
+    let default = lab.check().remote.unwrap();
+    assert_eq!(
+        (default.name.as_str(), default.branch.as_str()),
+        ("other", "topic")
+    );
+    lab.git(&["config", "branch.topic.pushRemote", "origin"]);
+    assert_eq!(lab.check().remote.unwrap().branch, "topic");
+    lab.git(&[
+        "config",
+        "--add",
+        "remote.origin.pushurl",
+        lab.bare.to_str().unwrap(),
+    ]);
+    assert!(lab.check().state == State::NewBranch);
+    lab.git(&[
+        "config",
+        "--add",
+        "remote.origin.pushurl",
+        lab.bare.to_str().unwrap(),
+    ]);
+    assert!(lab.check().state == State::Addresses);
+    lab.git(&["config", "--unset-all", "remote.origin.pushurl"]);
+    lab.git(&["config", "remote.origin.pushurl", "/another server"]);
+    assert!(lab.check().state == State::Addresses);
+    lab.git(&["config", "--unset", "remote.origin.pushurl"]);
+    lab.git(&["config", "push.gpgSign", "true"]);
+    assert!(lab.check().state == State::Signing);
+    lab.git(&["config", "--unset", "push.gpgSign"]);
+    lab.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/local/*",
+    ]);
+    assert!(lab.check().state == State::Tracking);
+}
+
+#[test]
+fn hook_runs_with_reviewed_oid_and_failure_output_is_safe() {
+    let lab = Lab::new(true);
+    lab.commit("new");
+    let review = lab.check();
+    lab.set_hook(
+        "pre-push",
+        "printf '%s\n' \"$1\" \"$2\" >&2\ncat >&2\nprintf 'nested: %s\\n' \"$(git rev-parse HEAD 2>&1)\" >&2\nprintf 'fetch: %s\\n' \"$(git config --get remote.origin.url)\" >&2\nprintf '\\033[31mhook failed' >&2\nexit 1",
+    );
+    let fault = lab.publish(&review).err().unwrap();
+    assert_eq!(fault.code, Code::PushRejected);
+    let value = serde_json::to_value(fault).unwrap();
+    let output = value["detail"].as_str().unwrap();
+    assert!(output.contains(&format!("origin\n{}", lab.bare.display())));
+    assert!(output.contains(&format!(
+        "{} {} refs/heads/topic",
+        review.head.as_ref().unwrap(),
+        review.head.as_ref().unwrap()
+    )));
+    assert!(output.contains("\\u{1b}[31mhook failed"));
+    assert!(!output.contains('\u{1b}'));
+    assert!(!output.contains("{\"event\":"));
+    assert!(output.contains(&format!("fetch: {}", lab.bare.display())));
+    assert!(lab.tip().is_none());
+    assert!(lab.publish(&review).is_err());
+}
+
+#[test]
+fn a_pending_result_is_kept_for_its_original_destination() {
+    let lab = Lab::new(true);
+    lab.commit("our commit");
+    let first = lab.check();
+    let first_target = first.remote.unwrap().key;
+    let journal = Journal::new(&lab.workspace, &lab.tree).unwrap();
+    journal.store(&first_target, first.head.as_deref()).unwrap();
+    let alternative = lab.fixture.dir.path().join("alternative.git");
+    fs::create_dir(&alternative).unwrap();
+    fixture_git(&alternative, &["init", "--bare", "-q", "--template="]);
+    lab.git(&["remote", "set-url", "origin", alternative.to_str().unwrap()]);
+    let other = lab.check();
+    assert!(other.unresolved);
+    assert_eq!(other.observed, None);
+    assert!(lab.publish(&other).is_ok());
+    assert_eq!(journal.pending().unwrap()[0].target, first_target);
+    lab.git(&["remote", "set-url", "origin", lab.bare.to_str().unwrap()]);
+    let again = lab.check();
+    assert_eq!(again.observed, Some(false));
+    assert!(!again.unresolved);
+    assert!(journal.pending().unwrap().is_empty());
+}
+
+#[test]
+fn login_redaction_keeps_matching_owner_and_branch_names_visible() {
+    let lab = Lab::new(false);
+    let url = "https://fixture-owner:private-fixture-password@example.test/fixture-owner/repo.git";
+    lab.git(&["remote", "set-url", "origin", url]);
+    let job = Job::default();
+    let config = Config::read(&job, &lab.tree.path).unwrap();
+    let Destination::Ready(target) = config
+        .destination(&job, &lab.tree.path, "fixture-owner/topic")
+        .unwrap()
+    else {
+        panic!("expected a remote")
+    };
+    assert_eq!(
+        target.display,
+        "https://example.test/fixture-owner/repo.git"
+    );
+    assert_eq!(target.redact.label(&target.branch), "fixture-owner/topic");
+    assert!(!target.redact.text(url).contains("private-fixture-password"));
+    lab.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://other-login@example.test/fixture-owner/repo.git",
+    ]);
+    let config = Config::read(&job, &lab.tree.path).unwrap();
+    let Destination::Ready(second) = config
+        .destination(&job, &lab.tree.path, "fixture-owner/topic")
+        .unwrap()
+    else {
+        panic!("expected a remote")
+    };
+    assert_eq!(target.key, second.key);
+    lab.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://other-login@example.test/fixture-owner/repo.git?route=other",
+    ]);
+    let config = Config::read(&job, &lab.tree.path).unwrap();
+    let Destination::Ready(third) = config
+        .destination(&job, &lab.tree.path, "fixture-owner/topic")
+        .unwrap()
+    else {
+        panic!("expected a remote")
+    };
+    assert_eq!(third.display, target.display);
+    assert_ne!(target.key, third.key);
+}
+
+fn wait<T>(operation: impl Fn() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(result) = operation() {
+            return result;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for test marker"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+struct TestPids(Vec<u32>);
+
+impl Drop for TestPids {
+    fn drop(&mut self) {
+        // Even a deliberately broken cancellation test cleans up its own hook process.
+        for &pid in &self.0 {
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}
+
+#[test]
+fn cancel_kills_hook_and_child_and_parallel_confirmation_is_rejected() {
+    let lab = Lab::new(true);
+    lab.commit("new");
+    let review = lab.check();
+    let marker = lab.fixture.dir.path().join("hook-pids");
+    lab.set_hook(
+        "pre-push",
+        &format!(
+            "sleep 60 &\nchild=$!\necho \"$$ $child\" > '{}'\nwait",
+            marker.display()
+        ),
+    );
+    thread::scope(|scope| {
+        let first = scope.spawn(|| lab.publish(&review));
+        let pids = wait(|| {
+            fs::read_to_string(&marker)
+                .ok()
+                .filter(|line| line.contains(' '))
+        });
+        let mut pids = TestPids(
+            pids.split_whitespace()
+                .map(|pid| pid.parse().unwrap())
+                .collect(),
+        );
+        assert_eq!(lab.publish(&review).err().unwrap().code, Code::PushBusy);
+        lab.pushes.cancel(&lab.tree.id);
+        assert_eq!(first.join().unwrap().err().unwrap().code, Code::PushUnknown);
+        while let Some(pid) = pids.0.last().copied() {
+            wait(|| {
+                let status = Command::new("/bin/ps")
+                    .args(["-o", "pid=", "-p", &pid.to_string()])
+                    .output()
+                    .unwrap();
+                (status.stdout.is_empty()).then_some(())
+            });
+            pids.0.pop();
+        }
+    });
+    assert!(lab.tip().is_none());
+    assert_eq!(lab.check().observed, Some(false));
+}
+
+#[test]
+fn lost_response_is_reconciled_by_an_explicit_read_without_another_push() {
+    let lab = Lab::new(true);
+    lab.commit("new");
+    let check = lab.check();
+    let wanted = check.head.clone().unwrap();
+    let marker = lab.fixture.dir.path().join("received");
+    lab.set_hook(
+        "post-receive",
+        &format!("touch '{}'\nsleep 60", marker.display()),
+    );
+    thread::scope(|scope| {
+        let first = scope.spawn(|| lab.publish(&check));
+        wait(|| marker.exists().then_some(()));
+        lab.pushes.cancel(&lab.tree.id);
+        assert_eq!(first.join().unwrap().err().unwrap().code, Code::PushUnknown);
+    });
+    assert_eq!(lab.tip().as_deref(), Some(wanted.as_str()));
+    let before = fs::metadata(&marker).unwrap().modified().unwrap();
+    // A new operations registry recovers the pending write even without webview storage.
+    let Answer::Checked { view } = Pushes::default()
+        .dispatch(
+            &lab.workspace,
+            &lab.tree.id,
+            Action::Check { pending: None },
+        )
+        .unwrap()
+    else {
+        panic!("expected checked status")
+    };
+    assert_eq!(view.observed, Some(true));
+    assert!(view.state == State::Current);
+    assert!(view.review.is_none());
+    assert_eq!(fs::metadata(marker).unwrap().modified().unwrap(), before);
+    assert!(!lab
+        .workspace
+        .removal(&lab.tree)
+        .unwrap()
+        .blocks
+        .iter()
+        .any(|fault| fault.code == Code::WorktreeUnpushed));
+}
+
+#[test]
+fn credentials_are_hidden_and_http_authentication_returns_without_prompting() {
+    let lab = Lab::new(false);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    server.set_nonblocking(true).unwrap();
+    let url =
+        format!("http://safe-test-user:sensitive%3Atoken@{address}/repo.git?key=secret-query");
+    lab.git(&["remote", "set-url", "origin", &url]);
+    let config = Config::read(&Job::default(), &lab.tree.path).unwrap();
+    let Destination::Ready(target) = config
+        .destination(&Job::default(), &lab.tree.path, "topic")
+        .unwrap()
+    else {
+        panic!("expected a remote")
+    };
+    assert_eq!(target.display, format!("http://{address}/repo.git"));
+    let safe = target.redact.text(&format!(
+        "{url}\nsensitive:token secret-query safe-test-user\n\u{202e}"
+    ));
+    for secret in ["sensitive", "secret-query", "safe-test-user", "\u{202e}"] {
+        assert!(!safe.contains(secret));
+    }
+    let opened = AtomicBool::new(false);
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                if let Ok((mut stream, _)) = server.accept() {
+                    stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                    let mut request = [0; 8192];
+                    let _ = stream.read(&mut request);
+                    opened.store(true, Ordering::Relaxed);
+                    let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+        let result = lab.action(Action::Check { pending: None });
+        done.store(true, Ordering::Relaxed);
+        let fault = result.err().unwrap();
+        assert_eq!(fault.code, Code::PushAuthentication);
+        let shown = serde_json::to_string(&fault).unwrap();
+        for secret in ["sensitive", "secret-query", "safe-test-user"] {
+            assert!(!shown.contains(secret));
+        }
+    });
+    assert!(opened.load(Ordering::Relaxed));
+}
+
+#[test]
+fn comparison_url_uses_a_fixed_host_and_encodes_the_branch() {
+    for remote in [
+        "git@github.com:owner/repo.git",
+        "https://secret:token@github.com/owner/repo.git?x=y",
+    ] {
+        let url = compare(remote, "feature/a#b").unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://github.com/owner/repo/compare/feature%2Fa%23b?expand=1"
+        );
+    }
+    for remote in [
+        "https://github.com.example.test/owner/repo",
+        "https://github.com/owner/repo/extra",
+        "https://github.com@other.test/owner/repo",
+        "https://github.com:81/owner/repo",
+    ] {
+        assert!(compare(remote, "branch").is_none());
+    }
+}

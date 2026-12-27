@@ -161,6 +161,17 @@
         <button id="changes-refresh" type="button" data-t="refresh"></button>
         <p id="changes-base"></p>
       </div>
+      <section id="changes-remote" data-t-label="pushTitle">
+        <div>
+          <p id="changes-remote-status" role="status"></p>
+          <p id="changes-remote-time"></p>
+        </div>
+        <button id="changes-push" type="button" data-t="pushCheck"></button>
+        <details id="changes-remote-commits" hidden>
+          <summary id="changes-remote-titles" data-t="pushCommitTitles"></summary>
+          <ol id="changes-remote-list" tabindex="0" aria-labelledby="changes-remote-titles"></ol>
+        </details>
+      </section>
       <div class="changes-body">
         <section class="changes-files" aria-labelledby="changes-file-title">
           <header>
@@ -197,7 +208,10 @@
         <button id="commit-close" type="button" data-t-label="closePanel" autofocus>×</button>
       </header>
       <div class="commit-body">
-        <p id="commit-receipt" role="status"></p>
+        <section id="commit-result" aria-labelledby="commit-receipt" hidden>
+          <h3 id="commit-receipt" tabindex="-1" aria-live="polite"></h3>
+          <p id="commit-remaining" role="status"></p>
+        </section>
         <p id="commit-risk"></p>
         <section id="commit-select" aria-labelledby="commit-select-title">
           <h3 id="commit-select-title" data-t="commitSelect"></h3>
@@ -211,7 +225,7 @@
           <div id="commit-files"></div>
           <p data-t="commitNotesKept"></p>
         </section>
-        <label for="commit-message" data-t="commitMessageLabel"></label>
+        <label id="commit-message-label" for="commit-message" data-t="commitMessageLabel"></label>
         <textarea id="commit-message" rows="3" maxlength="16384" aria-describedby="commit-status"></textarea>
       </div>
       <footer class="commit-footer">
@@ -222,6 +236,39 @@
           <button id="commit-back" type="button" data-t="commitBack" hidden></button>
           <button id="commit-next" type="button" data-t="commitNext"></button>
           <button id="commit-confirm" type="button" data-t="commitConfirm" hidden></button>
+          <button id="commit-continue" type="button" data-t="commitContinue" hidden></button>
+          <button id="commit-push" type="button" data-t="pushOpen" hidden></button>
+        </div>
+      </footer>
+    </dialog>
+    <dialog id="changes-push-dialog" class="changes-note-dialog" aria-labelledby="push-title">
+      <header class="commit-heading">
+        <h2 id="push-title" data-t="pushTitle"></h2>
+        <button id="push-close" type="button" data-t-label="closePanel" autofocus>×</button>
+      </header>
+      <div class="push-body" tabindex="0" aria-labelledby="push-title">
+        <p id="push-status" role="status" tabindex="-1"></p>
+        <p id="push-time"></p>
+        <dl id="push-destination" hidden>
+          <dt data-t="pushRemote"></dt><dd id="push-remote-name"></dd>
+          <dt data-t="pushAddress"></dt><dd id="push-address"></dd>
+          <dt data-t="pushBranch"></dt><dd id="push-branch"></dd>
+          <dt data-t="pushHead"></dt><dd id="push-head"></dd>
+        </dl>
+        <details id="push-commits" open hidden>
+          <summary id="push-count"></summary>
+          <ol id="push-commit-list"></ol>
+        </details>
+        <p id="push-hook" data-t="pushHook" hidden></p>
+        <progress id="push-progress" data-t-label="pushProgress" hidden></progress>
+        <p id="push-problem" role="alert"></p>
+      </div>
+      <footer class="commit-footer">
+        <div class="changes-actions">
+          <button id="push-check" type="button" data-t="pushCheckAgain"></button>
+          <button id="push-cancel" type="button" data-t="pushCancel" hidden></button>
+          <button id="push-compare" type="button" data-t="pushCompare" hidden></button>
+          <button id="push-confirm" type="button" data-t="pushConfirm" hidden></button>
         </div>
       </footer>
     </dialog>

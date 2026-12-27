@@ -753,7 +753,7 @@ pub(crate) fn codex_home() -> Option<PathBuf> {
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))
 }
 
-fn codex_paths() -> Vec<PathBuf> {
+pub(crate) fn codex_paths() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut paths: Vec<_> = std::env::var_os("PATH")
         .iter()
