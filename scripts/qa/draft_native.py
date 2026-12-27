@@ -556,6 +556,7 @@ def recover_tabs(app, out):
         eventually(lambda: lab.do("window.draftQADrained()"))
         assert all(lab.checkpointed(text) for text in changes.values())
         assert lab.do('document.querySelectorAll("[role=tab][aria-selected]").length') == 3
+        assert lab.do('document.querySelectorAll(\'[role=tab][aria-selected="true"]\').length') == 1
 
         # A commit is blocked even when the selected tab has no outstanding change.
         lab.click("#editor-save")

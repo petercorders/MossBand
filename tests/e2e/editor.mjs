@@ -881,7 +881,7 @@ export async function editorAppearanceContrast() {
 }
 
 export async function editorTabsKeepStateAndFenceLateResponses() {
-  const p = await start({ locale: "en-US", viewport: { width: 660, height: 570 } });
+  const p = await start({ locale: "en-US", colorScheme: "light", viewport: { width: 660, height: 570 } });
   const { page } = p;
   const select = (path) => page.getByRole("tab", { name: new RegExp("^" + path.replace(/[.]/g, "\\.")) });
   const path = () => page.locator("#editor-path").textContent();
@@ -919,6 +919,7 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   assert.equal(new Set(tabIds).size, 2);
   assert.equal(await page.getByRole("tabpanel").getAttribute("id"), tabIds[1]);
   await page.keyboard.insertText("Second edit ");
+  await p.shot("editor-tabs-narrow-light");
   await page.getByRole("button", { name: "shared.txt", exact: true }).click();
   assert.equal(await page.getByRole("tab").count(), 2, "reopening the same path reuses the tab");
   assert.equal(await p.prompt(), false);
