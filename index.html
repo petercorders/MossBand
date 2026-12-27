@@ -105,6 +105,7 @@
       <footer class="floor-footer">
         <div id="legend" class="legend" role="group" data-t-label="sessionStates"></div>
         <nav class="map-controls" data-t-label="mapControls">
+          <button id="forest-news" type="button" data-t-label="forestNews" data-t-title="forestNews" aria-haspopup="dialog" aria-controls="forest-news-dialog" aria-keyshortcuts="Meta+3"><span data-t="forestNews"></span></button>
           <button id="forest-settings" type="button" data-t="forestSettings" aria-haspopup="dialog" aria-controls="forest-settings-dialog"></button>
           <button id="still" class="icon-button" type="button" data-t-label="still" data-t-title="still" aria-pressed="false">❚❚</button>
           <button id="previous" class="icon-button" type="button" data-t-label="previous">‹</button>
@@ -332,6 +333,32 @@
         <button id="change-review-send" type="button" data-t="noteSend"></button>
       </div>
     </dialog>
+    <dialog id="forest-news-dialog" class="forest-news-dialog" aria-labelledby="forest-news-title">
+      <header>
+        <h2 id="forest-news-title" data-t="forestNews" tabindex="-1"></h2>
+        <button id="forest-news-close" type="button" data-t="close"></button>
+      </header>
+      <div id="forest-news-body">
+        <section id="forest-news-waiting" aria-labelledby="forest-news-waiting-title" hidden>
+          <h3 id="forest-news-waiting-title" data-t="forestNewsWaiting"></h3>
+          <ul id="forest-news-waiting-rows" role="list"></ul>
+        </section>
+        <section aria-labelledby="forest-news-recent-title">
+          <h3 id="forest-news-recent-title" data-t="forestNewsRecent"></h3>
+          <p id="forest-news-empty" data-t="forestNewsEmpty"></p>
+          <ol id="forest-news-entries" role="list"></ol>
+        </section>
+      </div>
+      <footer><p id="forest-news-status" role="status"></p></footer>
+    </dialog>
+    <dialog id="forest-news-confirm" class="forest-news-dialog" aria-labelledby="forest-news-confirm-title" aria-describedby="forest-news-confirm-help" tabindex="-1">
+      <header><h2 id="forest-news-confirm-title" data-t="forestNewsClear"></h2></header>
+      <p id="forest-news-confirm-help" data-t="forestNewsClearHelp"></p>
+      <footer>
+        <button id="forest-news-confirm-cancel" type="button" data-t="cancel"></button>
+        <button id="forest-news-confirm-clear" type="button" data-t="forestNewsClear"></button>
+      </footer>
+    </dialog>
     <dialog id="forest-settings-dialog" aria-labelledby="forest-settings-title">
       <h2 id="forest-settings-title" data-t="forestSettings"></h2>
       <div class="forest-settings-body">
@@ -384,8 +411,10 @@
             <li data-t="informationRecovery"></li>
             <li data-t="informationDrafts"></li>
             <li data-t="informationNudges"></li>
+            <li data-t="informationForestNews"></li>
             <li data-t="informationInstance"></li>
           </ul>
+          <p id="forest-news-clear-status" role="status"></p>
           <p data-t="informationWebkit"></p>
           <p data-t="informationEditor"></p>
           <p data-t="informationHooks"></p>
@@ -414,6 +443,7 @@
       </div>
       <p id="information-status" role="status"></p>
       <div class="information-actions information-footer">
+        <button id="forest-news-clear" type="button" aria-haspopup="dialog" aria-controls="forest-news-confirm" data-t="forestNewsClear"></button>
         <button id="information-diagnostics" type="button" data-t="diagnostics"></button>
         <button id="information-notices" type="button" data-t="openSourceNotices"></button>
         <button id="information-back" type="button" data-t="informationBack" hidden></button>

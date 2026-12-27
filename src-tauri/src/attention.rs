@@ -58,9 +58,11 @@ enum Scan {
 }
 
 pub struct Attention {
+    news: Option<crate::forest_news::Reporter>,
     scan: Scan,
     /// The wall clock counts the time a Mac spends asleep.
     waiting: Option<(u64, Kind, SystemTime)>,
+    ended_wait: Option<u64>,
     /// Whether the session itself has reported anything. It does once it can take a request.
     ready: bool,
     /// When it first worked on a request.
@@ -76,8 +78,10 @@ pub struct Attention {
 impl Attention {
     pub fn new() -> Self {
         Self {
+            news: None,
             scan: Scan::Text,
             waiting: None,
+            ended_wait: None,
             ready: false,
             worked: None,
             composer: Composer::Unknown,
@@ -87,6 +91,10 @@ impl Attention {
             secondary: HashSet::new(),
             too_many_secondary: false,
         }
+    }
+
+    pub fn follow_news(&mut self, news: Option<crate::forest_news::Reporter>) {
+        self.news = news;
     }
 
     pub fn ready(&self) -> bool {
@@ -104,6 +112,10 @@ impl Attention {
 
     pub fn waiting(&self) -> Option<Waiting> {
         self.waiting_at(SystemTime::now())
+    }
+
+    pub fn ended_wait(&self) -> Option<u64> {
+        self.ended_wait
     }
 
     pub fn composer(&self) -> (Composer, bool) {
@@ -149,7 +161,9 @@ impl Attention {
                 }
                 (Scan::Escape | Scan::CommandEscape(_), b'c') => {
                     // A full terminal reset removes every status.
-                    self.waiting = None;
+                    if let Some((number, ..)) = self.waiting.take() {
+                        self.ended_wait = Some(number);
+                    }
                     self.composer = Composer::Unknown;
                     self.bracketed_paste = false;
                     self.drawing = false;
@@ -224,10 +238,25 @@ impl Attention {
         } else {
             self.composer = Composer::Unknown;
         }
+        let before = self.waiting;
         self.waiting = kind.map(|kind| match self.waiting {
             Some(same) if same.1 == kind => same,
-            _ => (WAITS.fetch_add(1, Ordering::Relaxed) + 1, kind, now),
+            _ => {
+                if let Some(news) = &self.news {
+                    use crate::forest_news::Kind as News;
+                    news.note(match kind {
+                        Kind::Permission => News::Permission,
+                        Kind::Question => News::Question,
+                    });
+                }
+                (WAITS.fetch_add(1, Ordering::Relaxed) + 1, kind, now)
+            }
         });
+        if let Some((number, ..)) = before {
+            if self.waiting.is_none_or(|(next, ..)| next != number) {
+                self.ended_wait = Some(number);
+            }
+        }
     }
 
     fn waiting_at(&self, now: SystemTime) -> Option<Waiting> {

@@ -132,6 +132,7 @@ const bankStep = 0.68;
 const creekSteps = 7;
 const dipX = bridgeX - creekSteps * bankStep;
 export const creekLedge = { x: dipX, z: creekZ(dipX) + creekWidth(dipX) + 0.12, height: 0.27, face: -2.12 };
+export const newsBoard = { x: -7.18, z: -0.67, width: 1.52, depth: 0.27, reach: 1.34 };
 export const skyMat = { x: -5.68, z: -1.82, face: 0.52, width: 1.04, length: 2.34, center: -0.34 };
 export const winterFire = { x: skyMat.x - 0.13, z: skyMat.z - 0.54, radius: 0.56 };
 

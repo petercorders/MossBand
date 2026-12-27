@@ -100,12 +100,23 @@ struct Kept {
 
 impl Output {
     /// `fd` must not block, and stay open until this is stopped or dropped.
+    #[cfg(test)]
     pub fn follow(fd: RawFd) -> io::Result<Self> {
+        Self::follow_with_news(fd, None)
+    }
+
+    pub fn follow_with_news(
+        fd: RawFd,
+        news: Option<crate::forest_news::Reporter>,
+    ) -> io::Result<Self> {
         let (wake, mut control) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
+        let mut attention = Attention::new();
+        attention.follow_news(news);
         let shared = Arc::new(Shared {
             kept: Mutex::new(Kept {
                 wake: Some(wake),
+                attention,
                 ..Kept::new()
             }),
             asked: Condvar::new(),
@@ -177,14 +188,21 @@ impl Output {
 
     /// Claimed only while the output is followed. After that the wait may be over.
     pub fn waiting(&self) -> Option<Waiting> {
+        self.wait_status().0
+    }
+
+    pub fn wait_status(&self) -> (Option<Waiting>, Option<u64>) {
         let followed = self
             .thread
             .as_ref()
             .is_some_and(|thread| !thread.is_finished());
         let kept = self.shared.kept();
-        kept.attention
-            .waiting()
-            .filter(|_| followed && kept.end.is_none())
+        (
+            kept.attention
+                .waiting()
+                .filter(|_| followed && kept.end.is_none()),
+            kept.attention.ended_wait(),
+        )
     }
 
     /// Keeps the status and the inspected bytes together while the owner decides whether to write.

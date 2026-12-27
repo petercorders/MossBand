@@ -7,6 +7,7 @@ mod diagnostics;
 mod display;
 mod editor;
 mod fault;
+mod forest_news;
 mod menu;
 #[cfg(target_os = "macos")]
 mod nudge;
@@ -27,7 +28,7 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Mutex, MutexGuard,
+        mpsc, Mutex, MutexGuard, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -43,6 +44,7 @@ use workspace::{Known, Workspace};
 
 #[derive(Default)]
 struct Office {
+    news: OnceLock<forest_news::News>,
     editor: editor::Editor,
     find: editor::find::Searches,
     drafts: editor::draft::Drafts,
@@ -292,7 +294,12 @@ impl Office {
                         Err(Code::TaskUnavailable.into())
                     }
                 }
-                StartCheck::New(start) => start,
+                StartCheck::New(mut start) => {
+                    if let Some(news) = self.news.get() {
+                        start.follow_news(news);
+                    }
+                    start
+                }
             }
         };
         let mut prepared = start.prepare(workspace.data(), instruction);
@@ -632,6 +639,21 @@ async fn worktree_removal(
 }
 
 #[tauri::command]
+async fn forest_news(
+    app: tauri::AppHandle,
+    action: forest_news::Action,
+) -> Result<forest_news::View, Fault> {
+    blocking(move || {
+        Ok(app
+            .state::<Office>()
+            .news
+            .get()
+            .map_or_else(forest_news::View::unavailable, |news| news.view(action)))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn worktree_changes(
     app: tauri::AppHandle,
     worktree_id: String,
@@ -658,7 +680,20 @@ async fn worktree_commit(
         if unsaved && !matches!(action, Action::Status) {
             return Err(Code::WorktreeUnsaved.into());
         }
+        let committing = matches!(action, Action::Commit { .. });
         let receipt = commit::dispatch(&tree, workspace.data(), action)?;
+        if let Answer::Committed { commit, .. } = &receipt {
+            if committing {
+                if let Some(resident) = app
+                    .state::<Office>()
+                    .news
+                    .get()
+                    .and_then(|news| news.resident(&tree))
+                {
+                    resident.committed(commit);
+                }
+            }
+        }
         if unsaved && !matches!(receipt, Answer::Blocked { .. }) {
             return Ok(Answer::Blocked {
                 receipt: Box::new(receipt),
@@ -683,9 +718,22 @@ async fn worktree_push(
     }
     blocking(move || {
         let workspace = workspace(&app)?;
-        app.state::<Office>()
-            .pushes
-            .dispatch(&workspace, &worktree_id, action)
+        let office = app.state::<Office>();
+        let resident = if matches!(action, Action::Push { .. }) {
+            office
+                .news
+                .get()
+                .and_then(|news| news.resident(&workspace.resolve(&worktree_id).ok()?))
+        } else {
+            None
+        };
+        let result = office.pushes.dispatch(&workspace, &worktree_id, action);
+        if matches!(result, Ok(Answer::Pushed { .. })) {
+            if let Some(resident) = resident {
+                resident.note(forest_news::Kind::Pushed);
+            }
+        }
+        result
     })
     .await
 }
@@ -1081,6 +1129,9 @@ impl Office {
         if matches!(event, RunEvent::Exit) {
             self.pushes.stop();
             self.stop_terminals();
+            if let Some(news) = self.news.get() {
+                news.view(forest_news::Action::Read);
+            }
         }
     }
 }
@@ -1353,6 +1404,7 @@ fn main() {
             task::task_drafts,
             task::task_discard,
             worktree_removal,
+            forest_news,
             worktree_changes,
             worktree_commit,
             worktree_push,
@@ -1389,6 +1441,14 @@ fn main() {
     // Before the app runs, so that a later start shows no window and no Dock icon.
     if !is_first(app.handle()) {
         return;
+    }
+    if let Ok(data) = app.path().app_data_dir() {
+        let window = app.handle().clone();
+        if let Ok(news) = forest_news::News::open(&data, move || {
+            let _ = window.emit_to("office", "forest-news-changed", ());
+        }) {
+            let _ = app.state::<Office>().news.set(news);
+        }
     }
     #[cfg(target_os = "macos")]
     nudge::start(app.handle());

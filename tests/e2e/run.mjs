@@ -10,6 +10,7 @@ import * as editor from "./editor.mjs";
 import * as editorFind from "./editor-find.mjs";
 import * as editorLanguages from "./editor-languages.mjs";
 import * as forestAudio from "./forest-audio.mjs";
+import * as forestNews from "./forest-news.mjs";
 import * as hidden from "./hidden.mjs";
 import * as information from "./information.mjs";
 import * as keyboard from "./keyboard.mjs";
@@ -38,7 +39,7 @@ import * as wildlife from "./wildlife.mjs";
 import * as workRoles from "./work-roles.mjs";
 import * as weather from "./weather.mjs";
 
-const all = { ...access, ...assignment, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorFind, ...editorLanguages, ...forestAudio, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...season, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
+const all = { ...access, ...assignment, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorFind, ...editorLanguages, ...forestAudio, ...forestNews, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...season, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
 const names = process.argv.slice(2);
 for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 let failed = 0;

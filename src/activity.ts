@@ -37,6 +37,7 @@ export interface Condition {
   report: Report | null;
   waiting: Waiting | null;
   assignedWork?: string;
+  endedWait?: number | null;
 }
 
 export const describeWait = (kind: WaitKind) => t.waits[kind];
@@ -81,6 +82,8 @@ interface Watched {
   assignedWork?: string;
   // The number of the last wait. One before it is over.
   latest: number;
+  ended: number;
+  future: boolean;
 }
 
 // Follows every running session, with one request at a time for all of them.
@@ -113,7 +116,7 @@ export class ActivityWatch {
       const previous = known.get(id);
       if (previous?.sessionId === sessionId) this.watched.set(id, previous);
       else {
-        this.watched.set(id, { sessionId, activity: "checking", answered: false, latest: 0 });
+        this.watched.set(id, { sessionId, activity: "checking", answered: false, latest: 0, ended: 0, future: false });
         added = true;
       }
     }
@@ -162,9 +165,11 @@ export class ActivityWatch {
         // The session may have ended, or another one may have taken its place, since the question.
         if (this.watched.get(id) !== entry) continue;
         const condition = conditions?.[id];
+        if (entry.future) continue;
         if (condition && condition.sessionId !== entry.sessionId) {
           // Activities and snapshots are read separately. A newer PTY may be heard first.
           if (condition.sessionId > entry.sessionId) {
+            entry.future = true;
             changed ||= entry.activity !== "checking" || !!entry.waiting || !!entry.assignedWork;
             entry.activity = "checking";
             entry.answered = false;
@@ -174,9 +179,11 @@ export class ActivityWatch {
           continue;
         }
         const activity = conditions ? condition?.report ?? null : "failed";
-        const told = confirmed(condition?.waiting);
-        const waiting = told && told.number >= entry.latest ? told : undefined;
-        entry.latest = waiting?.number ?? entry.latest;
+        const waiting = confirmed(condition?.waiting);
+        const ended = condition?.endedWait;
+        if (typeof ended === "number" && Number.isSafeInteger(ended)) entry.ended = Math.max(entry.ended, ended);
+        if (waiting && (waiting.number < entry.latest || waiting.number <= entry.ended)) continue;
+        if (waiting) entry.latest = waiting.number;
         // The time someone has been waiting goes on without any other change.
         const assigned = condition?.assignedWork;
         changed ||= activity !== entry.activity || !!waiting || !!entry.waiting || assigned !== entry.assignedWork;

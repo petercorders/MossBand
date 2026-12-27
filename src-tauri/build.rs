@@ -8,6 +8,7 @@ fn main() {
             "diagnostics_preview",
             "diagnostics_save",
             "office_snapshot",
+            "forest_news",
             "project_register",
             "project_unregister",
             "projects_damage",
