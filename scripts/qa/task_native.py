@@ -262,11 +262,15 @@ exec /usr/bin/sandbox-exec -p {shlex.quote(PROFILE)} {shlex.quote(CODEX)} "$@"
             self.click("#create-submit")
 
     def computer(self, action, *args, shot=None):
-        flags = ["--full-tree", "--screenshot-scale", "1"] if shot else ["--no-screenshot"]
-        result = json.loads(subprocess.check_output(
-            [ORCA, "computer", action, "--app", f"pid:{self.app.pid}", "--json", *args, *flags],
-            text=True, env={**os.environ, "TMPDIR": self.env["TMPDIR"]},
-        ))["result"]
+        flags = ["--max-elements", "500", "--screenshot-scale", "1"] if shot else []
+        if not shot and action != "wait":
+            flags.append("--no-screenshot")
+        done = subprocess.run(
+            [ORCA, "computer", action, "--environment", "local", "--app", f"pid:{self.app.pid}", "--json", *args, *flags],
+            text=True, capture_output=True, timeout=30, env={**os.environ, "TMPDIR": self.env["TMPDIR"]},
+        )
+        assert done.returncode == 0, (action, done.stdout[-1800:], done.stderr[-1000:])
+        result = json.loads(done.stdout)["result"]
         tree = result.get("snapshot", {}).get("treeText", "")
         if shot:
             screenshot = result["screenshot"]
@@ -289,12 +293,10 @@ exec /usr/bin/sandbox-exec -p {shlex.quote(PROFILE)} {shlex.quote(CODEX)} "$@"
           const selector = document.querySelector("#room-select");
           selector.value = {json.dumps(room)};
           selector.dispatchEvent(new Event("change"));
+          selector.focus();
+          window.dispatchEvent(new KeyboardEvent("keydown", {{code:"Digit2", metaKey:true, cancelable:true}}));
           return true;
         }})()''')
-        chosen = f'button[data-desk="{room}"]'
-        until(lambda: self.js(f'''(() => {{ const node = [...document.querySelectorAll({json.dumps(chosen)})].find((b) => b.checkVisibility()); if (!node) return false; node.click(); return true; }})()'''), f"no visible sign for {branch}")
-        self.wait_button("#robot-open")
-        self.click("#robot-open")
         until(lambda: self.js('!document.querySelector("#terminal-panel").hidden'), "terminal panel did not open")
         return room
 
@@ -548,10 +550,10 @@ def main():
             print("FAIL", name, repr(error), flush=True)
             if lab.app and lab.app.poll() is None:
                 try:
-                    lab.computer("get-app-state", shot="failed")
                     (lab.root / "terminal.txt").write_text(lab.screen())
-                except Exception:
-                    pass
+                    lab.computer("get-app-state", shot="failed")
+                except Exception as detail:
+                    print("fixture evidence", name, repr(detail), flush=True)
         finally:
             lab.close()
     return bool(failed_count)
