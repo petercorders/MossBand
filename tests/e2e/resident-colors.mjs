@@ -34,7 +34,7 @@ const saturation = (color) => 1 - Math.min(...color) / Math.max(...color);
 export async function residentNightColors() {
   for (const hour of [0, 18]) {
     const { page, shot, wait, ok, see } = await open({ names, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
-      forestTime: new Date(Date.UTC(2026, 11, 26, hour)) });
+      forestTime: new Date(Date.UTC(2026, 6, 26, hour)) });
     await wait(0, "permission");
     await ok("the red resident raises a hand", async () => (await see(0)).mark, "Needs approval");
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { open } from "./harness.mjs";
 
-const localTime = (hour) => new Date(Date.UTC(2026, 11, 26) + hour * 3_600_000);
+const localTime = (hour) => new Date(Date.UTC(2026, 6, 26) + hour * 3_600_000);
 const names = Array.from({ length: 24 }, (_, i) => `Grove ${i + 1}`);
 const nameplate = ".worksite[data-desk=w0] .desk-label";
 const residentNameplate = ".resident[data-desk=w0] .desk-label";

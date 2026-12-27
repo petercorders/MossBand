@@ -213,7 +213,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 #map-track { height: 100%; }
 .map-view { position: sticky; left: 0; width: 100cqw; height: 100%; }
 #floor { position: absolute; width: 100%; height: 100%; inset: 0; display: block; }
-#forest-rain { position: absolute; width: 100%; height: 100%; inset: 0; pointer-events: none; }
+:is(#forest-rain, #forest-snow) { position: absolute; width: 100%; height: 100%; inset: 0; pointer-events: none; }
 #placards { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
 .desk {
   pointer-events: auto;
@@ -582,9 +582,10 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .legend span { gap: 5px; white-space: nowrap; }
 .map-controls { gap: 10px; }
 #still { font-size: 0.5625rem; }
-:is(#still, #always-day, #always-clear)[aria-pressed=true] { border-color: #31583e; background: #31583e; color: #fff7e4; }
+:is(#still, #always-day, #always-clear, #southern-seasons)[aria-pressed=true] { border-color: #31583e; background: #31583e; color: #fff7e4; }
 #map-position { min-width: 48px; text-align: center; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-.tip { justify-self: end; }
+.tip { justify-self: end; display: flex; flex-wrap: wrap; justify-content: end; row-gap: 4px; }
+:where(.tip) > span { display: inline-flex; align-items: center; white-space: nowrap; }
 kbd {
   padding: 2px 5px;
   border: 1px solid #c2c9bb;

@@ -143,7 +143,7 @@ const countDraws = (page) => page.evaluate(() => {
   const real = WebGL2RenderingContext.prototype.clear;
   WebGL2RenderingContext.prototype.clear = function (...args) { window.draws++; return real.apply(this, args); };
 });
-const quietNoon = { forestTime: new Date("2026-12-26T12:00:00Z"), timezoneId: "UTC", reducedMotion: "no-preference" };
+const quietNoon = { forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC", reducedMotion: "no-preference" };
 
 // Somebody at work is drawn while they move, and not at all where the view does not reach.
 export async function workDrawsOnlyWhatMoves() {

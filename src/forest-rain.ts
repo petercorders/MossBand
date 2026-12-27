@@ -6,27 +6,36 @@ interface Streak {
   length: number;
 }
 
-const rasterScale = 0.75;
+export type Precipitation = "rain" | "snow";
+const rasterScale = 0.60;
+const flakeInterval = 165;
 const rainInterval = 125;
+const particleArea = 6600 * rasterScale ** 2;
 
-// The falling rain has its own canvas behind the nameplates. A rain frame never redraws the forest.
+// Precipitation is painted behind the nameplates without redrawing the forest.
 export class ForestRain {
   private sheet?: HTMLCanvasElement;
   private ink?: CanvasRenderingContext2D;
   private drops: Streak[] = [];
   private amount = 0;
   private timer = 0;
+  private kind: Precipitation = "rain";
 
   constructor(private readonly foreground: HTMLElement) {}
 
-  show(amount: number, width: number, height: number) {
+  show(kind: Precipitation, amount: number, width: number, height: number) {
     if (!amount) {
       this.stop();
       return;
     }
+    if (this.kind !== kind) {
+      this.stop();
+      this.kind = kind;
+      if (this.sheet) this.sheet.id = `forest-${kind}`;
+    }
     if (!this.sheet) {
       const sheet = this.sheet = document.createElement("canvas");
-      sheet.id = "forest-rain";
+      sheet.id = `forest-${kind}`;
       sheet.setAttribute("aria-hidden", "true");
       sheet.hidden = true;
       this.ink = sheet.getContext("2d", { alpha: true }) ?? undefined;
@@ -65,20 +74,35 @@ export class ForestRain {
     const { width, height } = sheet;
     const seconds = performance.now() / 1000;
     ink.clearRect(0, 0, width, height);
-    ink.strokeStyle = `rgba(204, 228, 233, ${0.34 * this.amount})`;
-    ink.lineWidth = rasterScale;
-    ink.beginPath();
-    const count = Math.min(this.drops.length, Math.ceil(width * height / 3700));
-    for (let i = 0; i < count; i++) {
-      const { x, y, drift, speed, length } = this.drops[i];
-      const fall = length * rasterScale;
-      const across = (x * width + seconds * drift * rasterScale) % (width + 16) - 8;
-      const down = (y * height + seconds * speed * rasterScale) % (height + 18) - 16;
-      ink.moveTo(across, down);
-      ink.lineTo(across + fall * drift / speed, down + fall);
+    const count = Math.min(this.drops.length, Math.ceil(width * height / particleArea));
+    if (this.kind === "snow") {
+      ink.fillStyle = `rgba(248, 251, 255, ${0.79 * this.amount})`;
+      ink.beginPath();
+      for (let i = 0; i < count; i++) {
+        const { x, y, drift, speed } = this.drops[i];
+        const across = (x * width + seconds * drift * 0.35 * rasterScale) % (width + 16) - 8
+          + Math.sin(seconds * 0.82 + i) * 4 * rasterScale;
+        const down = (y * height + seconds * speed * 0.12 * rasterScale) % (height + 16) - 8;
+        const radius = (0.83 + i % 5 * 0.28) * rasterScale;
+        ink.moveTo(across + radius, down);
+        ink.arc(across, down, radius, 0, 2 * Math.PI);
+      }
+      ink.fill();
+    } else {
+      ink.strokeStyle = `rgba(204, 228, 233, ${0.34 * this.amount})`;
+      ink.lineWidth = rasterScale;
+      ink.beginPath();
+      for (let i = 0; i < count; i++) {
+        const { x, y, drift, speed, length } = this.drops[i];
+        const fall = length * rasterScale;
+        const across = (x * width + seconds * drift * rasterScale) % (width + 16) - 8;
+        const down = (y * height + seconds * speed * rasterScale) % (height + 18) - 16;
+        ink.moveTo(across, down);
+        ink.lineTo(across + fall * drift / speed, down + fall);
+      }
+      ink.stroke();
     }
-    ink.stroke();
     sheet.hidden = false;
-    this.timer = window.setTimeout(this.paint, rainInterval);
+    this.timer = window.setTimeout(this.paint, this.kind === "snow" ? flakeInterval : rainInterval);
   };
 }

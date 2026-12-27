@@ -133,6 +133,7 @@ const creekSteps = 7;
 const dipX = bridgeX - creekSteps * bankStep;
 export const creekLedge = { x: dipX, z: creekZ(dipX) + creekWidth(dipX) + 0.12, height: 0.27, face: -2.12 };
 export const skyMat = { x: -5.68, z: -1.82, face: 0.52, width: 1.04, length: 2.34, center: -0.34 };
+export const winterFire = { x: skyMat.x - 0.13, z: skyMat.z - 0.54, radius: 0.56 };
 
 // Residents walk along the trail, but swing out around the feet of anyone on a log bench.
 export function walkZ(x: number) {
@@ -179,9 +180,9 @@ export interface Step {
 
 export interface Place {
   key: string;
-  kind: "work" | "log" | "tree" | "shelter" | "side" | "trail" | "bridge" | "bank" | "creek" | "sky";
+  kind: "work" | "log" | "tree" | "shelter" | "side" | "trail" | "bridge" | "bank" | "creek" | "sky" | "fire";
   face: number;
-  look?: "flowers" | "creek";
+  look?: "flowers" | "creek" | "fire";
   // The way in from the shared trail. The first step is on the trail and the last is the place itself.
   approach: Step[];
 }
@@ -266,10 +267,20 @@ const sharedPlaces: Place[] = [
 ];
 
 // Every spot a resting resident can choose. Log seats belong to worksites that are in use.
-export function restPlaces(sites: Iterable<number>): Place[] {
+export function restPlaces(sites: Iterable<number>, winter = false): Place[] {
   const used = [...new Set(sites)];
   if (!used.length) return [];
-  const places = [...sharedPlaces];
+  const places = sharedPlaces.filter(({ kind }) => !winter || (kind !== "creek" && kind !== "sky"));
+  if (winter) {
+    for (const side of [-1, 1]) {
+      const x = winterFire.x + side * 1.1;
+      const z = winterFire.z + 0.67;
+      places.push({
+        key: `fire/${side}`, kind: "fire", look: "fire",
+        face: Math.atan2(winterFire.x - x, winterFire.z - z), approach: [onTrail(x), { x, z }],
+      });
+    }
+  }
   for (const site of used) {
     for (let bench = 0; bench < seats.length; bench++) places.push(logPlace(site, bench));
     for (const side of [-1, 1]) {
@@ -277,7 +288,7 @@ export function restPlaces(sites: Iterable<number>): Place[] {
       const { stopX, stopZ, lookX, lookZ } = waysideFlowers;
       const x = site * siteLength + side * stopX;
       places.push({
-        key: `side/${site}/${side}`, kind: "side", look: "flowers",
+        key: `side/${site}/${side}`, kind: "side", look: winter ? undefined : "flowers",
         face: Math.atan2(side * (lookX - stopX), lookZ - stopZ),
         approach: [onTrail(x), { x, z: stopZ }],
       });

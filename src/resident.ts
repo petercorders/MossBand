@@ -514,6 +514,17 @@ export function buildLegs(root: T.Group) {
 }
 
 // A waxed brim leaves the face clear. The umbrella is a folded leaf on a hazel twig.
+export function warmScarf(upper: T.Object3D, personal = false) {
+  const wool = personal ? 0xa44745 : 0x28536b;
+  const edging = personal ? 0xffc481 : 0xe4bb67;
+  return part(upper, personal ? "travel scarf" : "work scarf", [
+    [oval, wool, [0.278, 0.117, 0.262], [0, 0.565, 0.023]],
+    [oval, edging, [0.265, 0.031, 0.25], [0, 0.531, 0.035]],
+    [box, wool, [0.122, 0.25, 0.071], [0.093, 0.42, 0.234], -0.21],
+    [box, edging, [0.12, 0.037, 0.072], [0.093, 0.31, 0.259], -0.21],
+  ]);
+}
+
 function rainGear(upper: T.Group, head: T.Group, hand: T.Group) {
   const brim = part(head, "waxed brim", [
     [oval, 0xb47d33, [0.385, 0.13, 0.355], [0, 0.50, -0.018], -0.12],
@@ -608,6 +619,7 @@ export function buildResident(slot: WorkSlot) {
   const left = joint(upper, -shoulders.x, shoulders.y, shoulders.z);
   const right = joint(upper, shoulders.x, shoulders.y, shoulders.z);
   let cover: ReturnType<typeof rainGear> | undefined;
+  let scarf: T.Mesh | undefined;
   for (const arm of [left, right]) {
     part(arm, `arm${shade}`, [
       [oval, coat, [0.123, 0.256, 0.119], [0, -0.16, 0]],
@@ -704,9 +716,15 @@ export function buildResident(slot: WorkSlot) {
 
   return {
     group, crown, feet,
-    dress(position: ResidentPosition, rain: number, resting: boolean, waiting: boolean, now: number, steady: boolean) {
+    dress(position: ResidentPosition, rain: number, winter: boolean, resting: boolean, waiting: boolean, now: number, steady: boolean) {
+      if (winter) scarf ??= warmScarf(upper);
+      else if (scarf) {
+        scarf.removeFromParent();
+        scarf = undefined;
+      }
+      if (!now) return false;
       if (rain > 0) cover ??= rainGear(upper, head, left);
-      return cover?.(position, rain, resting, waiting, now, steady) ?? false;
+      return cover?.(position, rain, resting, waiting, now, winter || steady) ?? false;
     },
     dispose() {
       tackle?.dispose();
@@ -753,6 +771,10 @@ export function buildResident(slot: WorkSlot) {
       left.scale.y = right.scale.y = 1;
       left.rotation.set(T.MathUtils.lerp(stride, underTree ? -0.36 : -0.60, sit), 0, -0.11);
       right.rotation.set(T.MathUtils.lerp(-stride, underTree ? -0.22 : -0.65, sit), 0, 0.11);
+      if (position.look === "fire" && !waving) {
+        left.rotation.set(-1.10, 0, -0.24);
+        right.rotation.set(-1.02, 0, 0.23);
+      }
       if (recline) {
         upper.rotation.x += 0.31 * knees - 1.65 * leanBack;
         head.rotation.x += 0.17 * leanBack;

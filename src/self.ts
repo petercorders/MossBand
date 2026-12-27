@@ -4,7 +4,7 @@ import { siteLength } from "./commons";
 import { box, cylinder, forestFloor, oval, waysideFlowerHeight } from "./forest";
 import { fishingPose, hips, leisurePose, shoulders } from "./motion";
 import {
-  aim, buildContact, buildLegs, fabric, fishingTackle, hair, joint, linen, part, pourPose, skinColors, understudy, wateringCan, wateringDrops,
+  aim, buildContact, buildLegs, fabric, fishingTackle, hair, joint, linen, part, pourPose, skinColors, understudy, warmScarf, wateringCan, wateringDrops,
 } from "./resident";
 import type { Pastime, WandererPosition } from "./wanderer";
 
@@ -169,11 +169,12 @@ export function buildSelf() {
     new T.MeshBasicMaterial({ color: 0xfff3d0, transparent: true, opacity: 0.85, depthWrite: false }));
   mark.visible = false;
   group.add(mark);
+  let scarf: T.Mesh | undefined;
 
   return {
     group, crown, feet, mark,
     // Answers how far the flower bends that they water.
-    pose({ x, y, z, face, stride, speed, sit, gaze, pastime }: WandererPosition, steady: boolean) {
+    pose({ x, y, z, face, stride, speed, sit, gaze, pastime }: WandererPosition, steady: boolean, winter: boolean) {
       contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
       feet.position.set(x + Math.sin(face) * 0.38 * sit, forestFloor + y + 0.03 + 0.275 * sit, z + Math.cos(face) * 0.38 * sit);
       root.position.set(x, forestFloor + y + Math.abs(stride) * 0.09, z);
@@ -183,9 +184,18 @@ export function buildSelf() {
       seated.visible = still && sit === 1;
       const moves = !standing.visible && !seated.visible;
       for (const child of moving) child.visible = moves;
-      if (moves) bend(sit, gaze, stride, speed);
+      if (moves || winter) bend(sit, gaze, stride, speed);
       putAway();
-      return pastime ? enjoy(pastime, steady) : 0;
+      const sway = pastime ? enjoy(pastime, steady) : 0;
+      if (winter) {
+        scarf ??= warmScarf(root, true);
+        scarf.position.copy(upper.position);
+        scarf.rotation.copy(upper.rotation);
+      } else if (scarf) {
+        scarf.removeFromParent();
+        scarf = undefined;
+      }
+      return sway;
     },
   };
 }

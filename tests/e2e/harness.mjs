@@ -66,7 +66,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     // Default to a clear forest, while epoch timestamps (for example notification expiry) use the real clock.
     window.Date = new Proxy(Date, {
       construct(LocalDate, args, derived) {
-        return Reflect.construct(LocalDate, args.length ? args : ["2026-12-26T12:00:00Z"], derived);
+        return Reflect.construct(LocalDate, args.length ? args : ["2026-07-26T12:00:00Z"], derived);
       },
     });
   });
