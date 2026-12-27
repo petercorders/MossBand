@@ -584,7 +584,8 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 #still { font-size: 0.5625rem; }
 :is(#still, #always-day, #always-clear, #southern-seasons)[aria-pressed=true] { border-color: #31583e; background: #31583e; color: #fff7e4; }
 #map-position { min-width: 48px; text-align: center; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-.tip { justify-self: end; }
+.tip { justify-self: end; display: flex; flex-wrap: wrap; justify-content: end; row-gap: 4px; }
+:where(.tip) > span { display: inline-flex; align-items: center; white-space: nowrap; }
 kbd {
   padding: 2px 5px;
   border: 1px solid #c2c9bb;
