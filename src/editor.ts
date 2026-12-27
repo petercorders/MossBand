@@ -1099,9 +1099,12 @@ export class WorktreeEditor {
     const path = this.get("editor-path");
     path.textContent = buffer ? (edited ? t.editorDirty(buffer.path) : buffer.path) : t.editor;
     path.title = buffer?.path ?? "";
+    const otherDrafts = [...this.tabs.values()].filter((tab) => tab !== buffer && tab.draftWarning &&
+      tab.checkpoint !== tab.state.doc).map(({ path }) => path);
     const status = [this.info?.() ?? (buffer?.saving ? t.editorSaving : buffer?.info?.() ?? (edited ? t.editorUnsaved : "")),
       buffer?.editable === false && (!buffer.writeBlocked || buffer.writeBlocked === "mixedLineEndings") ? t.faults.mixedLineEndings : "",
-      buffer?.offer ? t.editorDraftFile : "", buffer?.draftWarning?.()].filter(Boolean).join(" ");
+      buffer?.offer ? t.editorDraftFile : "", buffer?.draftWarning?.(),
+      otherDrafts.length ? t.editorDraftOtherFailed(otherDrafts.join(", ")) : ""].filter(Boolean).join(" ");
     if (this.status.textContent !== status) this.status.textContent = status;
     this.renderTabs();
   }
@@ -1524,21 +1527,21 @@ export class WorktreeEditor {
     return { ticket: buffer.ticket, sequence: ++buffer.sequence };
   }
 
-  private checkpointDraft(buffer: Buffer): Promise<boolean> {
+  private checkpointDraft(buffer: Buffer, retryOnFailure = true): Promise<boolean> {
     if (buffer.writingDraft) return buffer.writingDraft;
     if (this.quitting || buffer.draftPaused || !buffer.editable || buffer.offer ||
       buffer.checkpoint === buffer.state.doc) return Promise.resolve(buffer.checkpoint === buffer.state.doc);
-    return buffer.writingDraft = this.writeDrafts(buffer);
+    return buffer.writingDraft = this.writeDrafts(buffer, retryOnFailure);
   }
 
-  private async writeDrafts(buffer: Buffer) {
+  private async writeDrafts(buffer: Buffer, retryOnFailure: boolean) {
     if (this.buffer === buffer) this.clearDraftRetry();
     let interrupted = false;
+    const version = buffer.version;
     try {
       // Start immediately and coalesce input received while the durable write is in flight.
       while (!buffer.draftPaused && buffer.checkpoint !== buffer.state.doc) {
         const state = buffer.state;
-        const version = buffer.version;
         const stamp = this.stamp(buffer);
         buffer.draftWritingSequence = stamp.sequence;
         await draft({ kind: "write", stamp, version, text: state.sliceDoc() });
@@ -1552,11 +1555,19 @@ export class WorktreeEditor {
       }
       return buffer.checkpoint === buffer.state.doc;
     } catch (error) {
+      if (buffer.version !== version || (buffer.draftWritingSequence ?? 0) <= buffer.draftFloor) {
+        interrupted = true;
+        return false;
+      }
       buffer.draftWarning = () => t.editorDraftWriteFailed(errorText(error));
-      if (this.buffer === buffer && !this.quitting && !this.transitioning && !buffer.saving) {
-        this.draftRetry = window.setTimeout(() => {
-          if (this.buffer === buffer && !this.transitioning && !document.hidden) void this.checkpointDraft(buffer);
+      if (!this.quitting && !buffer.saving && !buffer.draftPaused && retryOnFailure) {
+        const retry = window.setTimeout(() => {
+          if (this.tabs.get(buffer.path) !== buffer || this.quitting) return;
+          // Finish the last write once after leaving a tab. Repeated retries run only while visible.
+          const visible = this.buffer === buffer;
+          if (!visible || !this.transitioning && !document.hidden) void this.checkpointDraft(buffer, visible);
         }, DRAFT_RETRY);
+        if (this.buffer === buffer) this.draftRetry = retry;
       }
       return false;
     } finally {
@@ -1628,7 +1639,7 @@ export class WorktreeEditor {
       return false;
     } finally {
       buffer.saving = buffer.draftPaused = false;
-      if (this.buffer === buffer || buffer.unconfirmed) void this.checkpointDraft(buffer);
+      void this.checkpointDraft(buffer);
       this.lockEditor();
     }
   }
@@ -1737,6 +1748,7 @@ export class WorktreeEditor {
       const buffers = [...this.tabs.values()].filter(needsChoice);
       const choice = await this.confirmLeave(buffers, t.leaveQuit, false, this.quitDiscardFailed);
       if (choice === "cancel") return false;
+      if (choice === "keep" && !await this.cancelDraftDiscard()) return false;
       if (choice === "keep" || choice === "discard") {
         for (const buffer of buffers) {
           const kept = await this.checkpointDraft(buffer);
@@ -1771,12 +1783,24 @@ export class WorktreeEditor {
   }
 
   async cancelQuitDiscard() {
-    await draft({ kind: "cancelClose" }).catch(() => {});
+    await this.cancelDraftDiscard();
     if (this.quitting) {
       this.quitting = false;
       this.transitioning = false;
       this.lockEditor();
       if (this.buffer) void this.checkpointDraft(this.buffer);
+    }
+  }
+
+  private async cancelDraftDiscard() {
+    try {
+      await draft({ kind: "cancelClose" });
+      return true;
+    } catch (error) {
+      this.quitDiscardFailed = true;
+      this.info = () => t.editorDraftCancelFailed(errorText(error));
+      this.render();
+      return false;
     }
   }
 

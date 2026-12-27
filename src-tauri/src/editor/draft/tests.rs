@@ -1,9 +1,14 @@
 use super::*;
 use crate::workspace::tests::{fixture_git, Fixture};
 use std::{
+    cell::Cell,
     fs as disk, io,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
 };
+
+thread_local! {
+    pub(super) static FAIL_CLEAR_SYNC: Cell<bool> = const { Cell::new(false) };
+}
 
 #[test]
 fn a_failed_discard_after_destroy_is_listed_on_the_next_launch() {
@@ -667,6 +672,45 @@ fn close_discard_validates_and_cancels_the_whole_set() {
 }
 
 #[test]
+fn an_unreadable_close_marker_cannot_reenable_cancelled_discard() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "keep this after cancel").unwrap();
+    lab.drafts
+        .schedule_close(&lab.data, &[stamp(&opened, 2)])
+        .unwrap();
+    let pending = lab.data.join(CLOSE_PENDING);
+    let marker = disk::read(&pending).unwrap();
+    disk::write(&pending, "invalid marker").unwrap();
+    assert!(lab.drafts.cancel_close(&lab.data).is_err());
+    disk::write(&pending, marker).unwrap();
+    lab.drafts.window_closed(&lab.data);
+    let reopened = Drafts::default();
+    let offers = reopened.list(&lab.data, true).unwrap();
+    assert!(offers.discard_incomplete);
+    assert_eq!(
+        lab.record(&offers.entries[0]).text,
+        "keep this after cancel"
+    );
+}
+
+#[test]
+fn the_next_edit_can_checkpoint_after_a_removed_draft_fails_to_sync() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "saved edit").unwrap();
+    FAIL_CLEAR_SYNC.set(true);
+    assert!(lab
+        .drafts
+        .saved(&lab.data, stamp(&opened, 2), &opened.disk.version, "saved")
+        .is_err());
+    lab.drafts
+        .write(&lab.data, stamp(&opened, 3), "saved", "next edit")
+        .unwrap();
+    assert_eq!(lab.record(&lab.offer()).text, "next edit");
+}
+
+#[test]
 fn unedited_tabs_reserve_draft_slots_and_closing_one_releases_its_slot() {
     let lab = Lab::new();
     let root = Root::fixture(&lab.root);
@@ -900,6 +944,7 @@ fn checkpoint_keeps_future_drafts_in_their_original_slots() {
     disk::write(&path, future).unwrap();
     let opened = lab.open();
     assert!(opened.unavailable);
+    assert_eq!(opened.write_blocked, Some(Code::DraftNewer));
     assert_eq!(
         lab.write(&opened, 1, "latest edits").unwrap_err().code,
         Code::DraftNewer

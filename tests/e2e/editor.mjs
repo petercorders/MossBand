@@ -1057,3 +1057,71 @@ export async function editorTabLimitAndDraftSlots() {
   await p.ok("draft in the freed slot", () => page.evaluate(() => fake.drafts["w1/file-16.txt"]?.text.includes("protected edit")));
   await p.shot("editor-tabs-narrow-edit-dark");
 }
+
+export async function editorInactiveTabFinishesDraftAfterSaveFailure() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await p.show(1);
+  await page.evaluate(() => {
+    fake.listing = { entries: ["first.txt", "second.txt"].map((name) => ({ name, directory: false })) };
+    fake.files["w1/first.txt"] = "disk first\n";
+    fake.files["w1/second.txt"] = "disk second\n";
+  });
+  await page.click("#terminal-files");
+  for (const name of ["first.txt", "second.txt"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await p.ok("file opened", () => page.locator("#editor-path").textContent(), name);
+  }
+  const first = page.getByRole("tab", { name: /^first.txt/ });
+  const second = page.getByRole("tab", { name: "second.txt", exact: true });
+  const persisted = () => page.evaluate(() => fake.drafts["w1/first.txt"]?.text);
+  await first.click();
+  await page.evaluate(() => gate("draftWrite"));
+  await page.keyboard.insertText("first ");
+  await p.ok("first checkpoint requested", () => page.evaluate(() => fake.draftWrites.length), 1);
+  await page.keyboard.insertText("latest ");
+  await page.evaluate(() => {
+    fake.editorSaveFault = "diskFull";
+    gate("save:first.txt");
+  });
+  await page.click("#editor-save");
+  await second.click();
+  await page.evaluate(() => fake.release.draftWrite());
+  await p.ok("old checkpoint stored while saving", persisted, "first disk first\n");
+  await page.evaluate(() => fake.release["save:first.txt"]());
+  await p.ok("the final draft gets written while the failed save is inactive", persisted, "first latest disk first\n");
+  assert.equal(await second.getAttribute("aria-selected"), "true");
+
+  await first.click();
+  await page.evaluate(() => { fake.draftFault = "diskFull"; gate("draftWrite"); });
+  await page.keyboard.insertText("retry ");
+  await second.click();
+  await page.evaluate(() => fake.release.draftWrite());
+  await p.ok("failed draft write received", () => page.evaluate(() => fake.draftFailures), 1);
+  await p.ok("incomplete draft is visible from another tab", () => page.locator("#editor-status").textContent(),
+    "Drafts could not be kept yet for first.txt.");
+  await page.evaluate(() => { delete fake.draftFault; });
+  await p.ok("final draft retries once even when inactive", persisted, "first latest retry disk first\n");
+  assert.equal(await second.getAttribute("aria-selected"), "true");
+}
+
+export async function editorQuitKeepChecksEarlierDiscardWasCanceled() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await p.show(1);
+  await p.edit(1);
+  await p.append("leave this draft");
+  await p.ok("draft written", () => page.evaluate(() => !!fake.drafts["w1/readme.txt"]));
+  await page.evaluate(() => { fake.destroyFails = true; fake.cancelCloseFailures = 2; requestClose(); });
+  await page.click("#editor-discard");
+  await p.ok("first cancellation failed", () => page.evaluate(() => fake.cancelCloseAttempts), 1);
+  await page.evaluate(() => { fake.destroyFails = false; requestClose(); });
+  await page.click("#editor-prompt-keep");
+  await p.ok("keep tries to disarm old discard", () => page.evaluate(() => fake.cancelCloseAttempts), 2);
+  assert.equal(await page.evaluate(() => fake.destroyRequests), 1);
+  await p.ok("window stays open", p.editor, true);
+  await page.evaluate(() => requestClose());
+  await page.click("#editor-prompt-keep");
+  await p.ok("quit after successful cancel", () => page.evaluate(() => fake.closed), 1);
+  assert.match(await page.evaluate(() => fake.drafts["w1/readme.txt"].text), /leave this draft/);
+}

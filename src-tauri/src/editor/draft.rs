@@ -369,6 +369,9 @@ impl Drafts {
             write_blocked = Some(Code::MixedLineEndings);
         }
         let unavailable = found.is_err();
+        if let Err(ReadFailure::Unavailable(error)) = &found {
+            write_blocked = Some(error.code);
+        }
         let offer = found.ok().flatten().map(|record| record.offer(id));
         let ticket = state.activate(target, root, &disk.version, None, write_blocked);
         Ok(Opened {
@@ -581,15 +584,17 @@ impl Drafts {
 
     pub fn cancel_close(&self, data: &Path) -> Result<(), Fault> {
         let mut state = self.state()?;
-        if !state.closing.is_empty() {
+        // On cancellation the current process must never act on the old agreement,
+        // even when the disk marker cannot be cleaned up.
+        let closing = std::mem::take(&mut state.closing);
+        if !closing.is_empty() {
             let mut pending = ClosePending::read(data)?;
-            for closing in &state.closing {
+            for closing in &closing {
                 if closing.added {
                     pending.ids.remove(&closing.id);
                 }
             }
             pending.write(data)?;
-            state.closing.clear();
         }
         Ok(())
     }
@@ -945,6 +950,11 @@ impl Active {
                 .is_some_and(|record| record.checksum == *revision)
             {
                 store.remove(&id)?;
+                self.claimed = None;
+                #[cfg(test)]
+                if tests::FAIL_CLEAR_SYNC.take() {
+                    return Err(Code::Disk.into());
+                }
                 store.sync()?;
             }
         }
@@ -992,8 +1002,10 @@ impl Store {
             Ok(())
         };
         outside(&base)?;
-        if create {
+        if create || root.is_some() {
             outside_git(&base)?;
+        }
+        if create {
             match fs::mkdirat(&base, FOLDER, Mode::RWXU) {
                 Ok(()) => base.sync_all().map_err(disk_fault)?,
                 Err(rustix::io::Errno::EXIST) => (),

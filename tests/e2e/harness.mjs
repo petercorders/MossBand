@@ -359,6 +359,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         if (cmd === "editor_save") {
           if (fake.holdSave) await fake.holdSave;
           await fake.held[`save:${args.path}`];
+          if (fake.editorSaveFault) throw { code: fake.editorSaveFault };
           if (args.version !== version()) throw { code: "fileChanged" };
           fake.saved.push(args.text);
           fake.saves.push({ worktreeId: args.worktreeId, path: args.path });
@@ -388,7 +389,15 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             fake.draftClosing = action.stamps;
             return null;
           }
-          if (action.kind === "cancelClose") { fake.draftClosing = undefined; return null; }
+          if (action.kind === "cancelClose") {
+            fake.cancelCloseAttempts = (fake.cancelCloseAttempts ?? 0) + 1;
+            if (fake.cancelCloseFailures > 0) {
+              fake.cancelCloseFailures--;
+              throw { code: "draftUnavailable" };
+            }
+            fake.draftClosing = undefined;
+            return null;
+          }
           if (action.kind === "closeEditor") {
             delete fake.draftActive[action.ticket];
             return null;
@@ -399,7 +408,10 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             const active = getActive(action.stamp);
             if (!active || active.version !== action.version || active.sequence >= action.stamp.sequence) return null;
             active.sequence = action.stamp.sequence;
-            if (fake.draftFault || active.writeBlocked) throw { code: fake.draftFault ?? active.writeBlocked };
+            if (fake.draftFault || active.writeBlocked) {
+              fake.draftFailures = (fake.draftFailures ?? 0) + 1;
+              throw { code: fake.draftFault ?? active.writeBlocked };
+            }
             if (fake.drafts[active.id]?.revision !== active.claimed) throw { code: "draftChanged" };
             const [worktreeId, ...parts] = active.id.split("/");
             const path = parts.join("/");

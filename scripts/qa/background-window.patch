@@ -133,7 +133,7 @@
 +                        step("page-started");
                          let office = window.state::<Office>();
                          if let Ok(data) = window.path().app_data_dir() {
-                             let _ = office.drafts.cancel_close(&data);
+                             office.drafts.reset_window(&data);
 @@ -1041,6 +1071,123 @@
                      }
                  })
