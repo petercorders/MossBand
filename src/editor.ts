@@ -4,6 +4,7 @@ import { Compartment, EditorState, Text, Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { invoke } from "@tauri-apps/api/core";
+import { EditorFind, findShortcut, type FindTarget } from "./editor-find";
 import { loadEditorLanguage } from "./editor-language";
 import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
@@ -75,6 +76,10 @@ const editorMarkup = `
   <div class="editor-body">
     <nav class="editor-files" data-t-label="editorFiles">
       <div class="editor-file-tools">
+        <div class="editor-find-launch">
+          <button id="editor-find-files" type="button" data-t="editorFindFiles" aria-keyshortcuts="Meta+P Control+P"></button>
+          <button id="editor-find-contents" type="button" data-t="editorFindContents" aria-keyshortcuts="Meta+Shift+F Control+Shift+F"></button>
+        </div>
         <div class="editor-folder-row">
           <button id="editor-up" type="button" data-t-label="editorUp" data-t-title="editorUp">↑</button>
           <div id="editor-folder"></div>
@@ -313,6 +318,7 @@ export class WorktreeEditor {
       </div>
     </form>`);
   private readonly filter = this.get<HTMLInputElement>("editor-filter");
+  private readonly find = new EditorFind((target) => void this.selectFile(target.path, false, target));
   private readonly saveButton = this.get<HTMLButtonElement>("editor-save");
   private readonly status = this.get("editor-status");
   private readonly content = this.get("editor-content");
@@ -336,6 +342,7 @@ export class WorktreeEditor {
   private checking = false;
   private listingNow = false;
   private listingRequest = 0;
+  private findReady = false;
   private transitioning = false;
   private quitting = false;
   private quitDiscardFailed = false;
@@ -367,6 +374,12 @@ export class WorktreeEditor {
       void this.leave();
     });
     this.dialog.addEventListener("keydown", (event) => {
+      const mode = findShortcut(event);
+      if (mode) {
+        event.preventDefault();
+        if (!event.repeat) this.openFind(mode, document.activeElement as HTMLElement);
+        return;
+      }
       // Taken here: a browser closes a dialog on a repeated Escape even if its cancel is prevented.
       if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229 && !event.defaultPrevented) {
         event.preventDefault();
@@ -378,6 +391,10 @@ export class WorktreeEditor {
       }
     });
     this.saveButton.addEventListener("click", () => void this.save());
+    for (const mode of ["files", "contents"] as const) {
+      const button = this.get<HTMLButtonElement>("editor-find-" + mode);
+      button.addEventListener("click", () => this.openFind(mode, button));
+    }
     this.up.addEventListener("click", () => void this.browse(this.folder.split("/").slice(0, -1).join("/")));
     this.refresh.addEventListener("click", () => void this.browse(this.folder));
     this.filter.addEventListener("input", () => this.renderList());
@@ -446,6 +463,7 @@ export class WorktreeEditor {
   open(room: Room, path?: string) {
     if (this.room) return;
     this.room = room;
+    this.findReady = false;
     this.info = undefined;
     this.get("editor-title").textContent = room.name;
     openModal(this.dialog);
@@ -456,6 +474,12 @@ export class WorktreeEditor {
     this.checkTimer = window.setInterval(() => {
       if (!document.hidden && document.hasFocus()) void this.inspectDisk();
     }, 6000);
+  }
+
+  private openFind(mode: Parameters<EditorFind["open"]>[1], opener: HTMLElement) {
+    if (this.room && this.findReady && !this.transitioning && !this.saving && !this.buffer?.view.compositionStarted) {
+      this.find.open(this.room.id, mode, opener);
+    }
   }
 
   async openDrafts() {
@@ -591,7 +615,9 @@ export class WorktreeEditor {
         this.draftsDialog.close();
         if (!this.room) this.open(room);
         else if (this.room.id !== room.id) {
+          this.find.close();
           this.room = room;
+          this.findReady = false;
           this.get("editor-title").textContent = room.name;
           this.listingRequest++;
           this.listingNow = false;
@@ -864,6 +890,7 @@ export class WorktreeEditor {
 
   verify(worktreeIds: ReadonlySet<string>) {
     if (!this.room || worktreeIds.has(this.room.id)) return;
+    this.find.close();
     if (this.buffer) this.conflict ||= () => `${t.editorWorktree} ${t.editorKept}`;
     else this.info = () => t.editorWorktree;
     this.render();
@@ -924,6 +951,8 @@ export class WorktreeEditor {
     this.check.disabled = !buffer || this.checking || this.saving || this.transitioning;
     this.reload.disabled = this.saving || this.transitioning;
     this.get<HTMLButtonElement>("editor-drafts").disabled = this.saving || this.transitioning;
+    this.get<HTMLButtonElement>("editor-find-files").disabled = !this.findReady || this.saving || this.transitioning;
+    this.get<HTMLButtonElement>("editor-find-contents").disabled = !this.findReady || this.saving || this.transitioning;
     // A button that turns off drops the focus, and then Escape would not reach the key listener.
     if (held instanceof HTMLButtonElement && held.disabled && this.dialog.contains(held)) this.dialog.focus();
     this.get("editor-alert").hidden = !this.conflict;
@@ -957,7 +986,9 @@ export class WorktreeEditor {
     } finally {
       if (this.listingRequest === request) {
         this.listingNow = false;
+        this.findReady = true;
         this.renderList();
+        this.render();
       }
     }
   }
@@ -968,8 +999,8 @@ export class WorktreeEditor {
     label.title = this.folder;
     this.up.disabled = !this.folder || this.listingNow;
     this.refresh.disabled = this.listingNow;
-    const filter = this.filter.value.toLocaleLowerCase();
-    const entries = this.listing?.entries.filter(({ name }) => name.toLocaleLowerCase().includes(filter)) ?? [];
+    const filter = this.filter.value.normalize().toLowerCase();
+    const entries = this.listing?.entries.filter(({ name }) => name.normalize().toLowerCase().includes(filter)) ?? [];
     const limited = this.listing?.limited ?? false;
     const limit = this.get("editor-list-limited");
     if (limit.textContent !== t.editorLimited) limit.textContent = t.editorLimited;
@@ -1005,11 +1036,12 @@ export class WorktreeEditor {
     }));
   }
 
-  private async selectFile(path: string, reload = false) {
+  private async selectFile(path: string, reload = false, target?: FindTarget) {
     if (this.transitioning || this.saving) return;
-    if (this.buffer?.path === path && !reload) {
-      if (this.buffer.offer) void this.reviewDraft(this.buffer.offer);
-      else this.buffer.view.focus();
+    const here = !reload && this.buffer?.path === path ? this.buffer : undefined;
+    if (here && !target) {
+      if (here.offer) void this.reviewDraft(here.offer);
+      else here.view.focus();
       return;
     }
     const room = this.room;
@@ -1017,6 +1049,15 @@ export class WorktreeEditor {
     this.transitioning = true;
     this.lockEditor();
     try {
+      if (target && here) {
+        const live = await invoke<string>("editor_version", { worktreeId: room.id, path });
+        if (live !== target.version || live === here.version || this.needsChoice || here.offer) {
+          this.revealFind(target, here, live);
+          if (here.offer && live === target.version) void this.reviewDraft(here.offer);
+          return;
+        }
+        // The search saw the current disk version and the clean buffer holds an older one.
+      }
       const choice = this.needsChoice ? await this.confirmLeave((open) => reload ? t.leaveReload(open) : t.leaveOpen(open, path), reload) : "go";
       if (choice === "cancel") return;
       const discard = choice === "discard" ? this.stamp(this.buffer!) : undefined;
@@ -1024,6 +1065,7 @@ export class WorktreeEditor {
       this.render();
       const opened = await invoke<Opened>("editor_open", { worktreeId: room.id, path, discard });
       this.install(path, opened);
+      if (target && this.buffer) this.revealFind(target, this.buffer, opened.disk.version);
       if (opened.offer && !opened.offer.expired) void this.reviewDraft(opened.offer);
     } catch (error) {
       this.info = () => errorText(error);
@@ -1032,6 +1074,37 @@ export class WorktreeEditor {
       this.transitioning = false;
       this.lockEditor();
     }
+  }
+
+  private revealFind(target: FindTarget, buffer: Buffer, live: string) {
+    const { version, line } = target;
+    const { baseline, view } = buffer;
+    view.focus();
+    if (version !== live) {
+      this.info = () => t.editorFindDiskChanged;
+      return;
+    }
+    if (!line) {
+      this.info = undefined;
+      return;
+    }
+    const doc = view.state.doc;
+    if (version !== buffer.version || line.number > Math.min(baseline.lines, doc.lines)) {
+      this.info = () => t.editorFindBufferChanged;
+      return;
+    }
+    const diskLine = baseline.line(line.number);
+    const openLine = doc.line(line.number);
+    if (line.end > Math.min(diskLine.length, openLine.length) ||
+        !baseline.slice(0, diskLine.from + line.end).eq(doc.slice(0, openLine.from + line.end))) {
+      this.info = () => t.editorFindBufferChanged;
+      return;
+    }
+    view.dispatch({
+      selection: { anchor: openLine.from + line.start, head: openLine.from + line.end },
+      scrollIntoView: true,
+    });
+    this.info = undefined;
   }
 
   private install(path: string, { disk, ticket, offer, unavailable, cleanupWarning, draftText }: Opened, recovery = false) {
@@ -1276,6 +1349,7 @@ export class WorktreeEditor {
   async beforeQuit(proceed: () => Promise<boolean>) {
     if (!this.room) return proceed();
     if (this.transitioning || this.saving) return false;
+    this.find.close();
     this.transitioning = true;
     this.lockEditor();
     try {
@@ -1328,6 +1402,7 @@ export class WorktreeEditor {
     const room = this.room;
     if (!room) return true;
     if (this.transitioning || this.saving) return false;
+    this.find.close();
     this.transitioning = true;
     this.lockEditor();
     try {

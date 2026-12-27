@@ -20,6 +20,8 @@ fn main() {
             "worktree_start",
             "editor_list",
             "editor_read",
+            "editor_find",
+            "editor_find_stop",
             "editor_open",
             "editor_version",
             "editor_save",
