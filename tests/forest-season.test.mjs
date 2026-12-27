@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { seasonAt, seasonFor, seasonWeight } from "../src/forest-season.ts";
-import { restPlaces, workSlot } from "../src/commons.ts";
+import { restPlaces, winterFire, workSlot } from "../src/commons.ts";
 import { Grove } from "../src/motion.ts";
 import { Ground } from "../src/ground.ts";
 
@@ -84,4 +84,19 @@ test("a resident already lying on the mat gets up when winter arrives", () => {
   for (let step = 1; step <= 75; step++) grove.advance(change + step / 5, () => true);
   const position = grove.position("one", change + 15);
   assert(!position.recline && position.seat !== "creek");
+});
+
+test("winter walking avoids the fire ring while crossing the old mat's vacant edge", () => {
+  const summer = new Ground();
+  const winter = new Ground([], true);
+  const from = { x: -7.8, z: -3.25 };
+  const to = { x: -6.5, z: -4.05 };
+  assert(summer.free(from) && summer.free(to));
+  assert(!summer.open(from, to));
+  assert(winter.open(from, to));
+  const west = { x: winterFire.x - 1.65, z: winterFire.z };
+  const east = { x: winterFire.x + 1.65, z: winterFire.z };
+  assert(winter.free(west) && winter.free(east));
+  assert(!winter.free(winterFire));
+  assert(!winter.open(west, east));
 });

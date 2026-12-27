@@ -1,6 +1,6 @@
 import {
   benchSpot, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, shoreRoom, shoreSpots, siteLength, skyMat, treeBench,
-  waysideFlowers, waysideWatering, type WorkSlot,
+  waysideFlowers, waysideWatering, winterFire, type WorkSlot,
 } from "./commons.ts";
 import type { WorkKind } from "./seats";
 
@@ -68,10 +68,11 @@ const shelter = solid(benchSpot.x, 1.1, benchSpot.z + 0.34, 4.9);
 const matSin = Math.sin(skyMat.face), matCos = Math.cos(skyMat.face);
 const matDepth = (matCos * skyMat.length + matSin * skyMat.width) / 2;
 const matZ = skyMat.z + matCos * skyMat.center;
-const leisureFurniture = [
-  solid(creekLedge.x, 0.64, creekLedge.z + 0.32, creekLedge.z - 0.28),
-  solid(skyMat.x + matSin * skyMat.center, (matSin * skyMat.length + matCos * skyMat.width) / 2, matZ + matDepth, matZ - matDepth),
-];
+const creekSeat = solid(creekLedge.x, 0.64, creekLedge.z + 0.32, creekLedge.z - 0.28);
+const picnicMat = solid(skyMat.x + matSin * skyMat.center, (matSin * skyMat.length + matCos * skyMat.width) / 2,
+  matZ + matDepth, matZ - matDepth);
+const fireRing = solid(winterFire.x, winterFire.radius + 0.18,
+  winterFire.z + winterFire.radius + 0.18, winterFire.z - winterFire.radius - 0.18);
 const outsideYard = [
   box(benchSpot.x, Infinity, yard, Infinity),
   { west: -Infinity, east: benchSpot.x - 3, north: south, south: Infinity },
@@ -117,10 +118,12 @@ export class Ground {
   readonly east: number;
   readonly seats: readonly Nook[];
   readonly nooks: readonly Nook[];
+  private readonly leisureFurniture: readonly Box[];
   private readonly sites = new Map<number, { kind: WorkKind; workers: Spot[] }>();
   private readonly obstacles = new Map<number, Box[]>();
 
   constructor(slots: readonly WorkSlot[] = [], winter = false) {
+    this.leisureFurniture = [creekSeat, winter ? fireRing : picnicMat];
     for (const { site, kind, origin, worker } of slots) {
       if (!this.sites.has(site)) this.sites.set(site, { kind, workers: [] });
       this.sites.get(site)!.workers.push({ x: origin + worker.x, z: worker.z });
@@ -193,7 +196,7 @@ export class Ground {
 
   free({ x, z }: Spot) {
     if (x < this.west || x > this.east) return false;
-    if (leisureFurniture.some((area) => contains(area, x, z))) return false;
+    if (this.leisureFurniture.some((area) => contains(area, x, z))) return false;
     const site = Math.round(x / siteLength);
     const used = this.sites.get(site);
     const creek = this.channel(x);
@@ -229,7 +232,7 @@ export class Ground {
     const point = (part: number) => ({ x: from.x + dx * part, z: from.z + dz * part });
     const projection = ({ x, z }: Spot) => ((x - from.x) * dx + (z - from.z) * dz) / squared;
     const maxZ = Math.max(from.z, to.z);
-    if (leisureFurniture.some((area) => cutsBox(area, from, to)) ||
+    if (this.leisureFurniture.some((area) => cutsBox(area, from, to)) ||
         (maxZ > shelter.north && cutsBox(shelter, from, to)) ||
         (maxZ >= south && outsideYard.some((area) => cutsBox(area, from, to, true))) ||
         (first <= -1 && Math.min(from.z, to.z) < pine.z + pine.radius && maxZ > pine.z - pine.radius &&
