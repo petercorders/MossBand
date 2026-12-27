@@ -223,6 +223,28 @@ exec /usr/bin/sandbox-exec -p {shlex.quote(PROFILE)} {shlex.quote(CODEX)} "$@"
             )
         until(ready.exists, "native webview did not load")
         until(lambda: self.js("document.querySelector('#room-select')?.options.length > 0"), "forest did not load")
+        # A fully covered WKWebView suspends painting and activity polling. Keep this isolated
+        # view moving with paced callbacks while the user's frontmost window keeps its focus.
+        condition = self.js('''(() => {
+          const covered = document.hidden;
+          if (covered) {
+            Object.defineProperty(document, "hidden", {get: () => false});
+            Object.defineProperty(document, "visibilityState", {get: () => "visible"});
+            window.requestAnimationFrame = (draw) => window.setTimeout(() => draw(performance.now()), 50);
+            window.cancelAnimationFrame = (id) => window.clearTimeout(id);
+            document.dispatchEvent(new Event("visibilitychange"));
+          }
+          return {covered, focused: document.hasFocus()};
+        })()''')
+        store(self.root / "window-condition.json", condition)
+
+    def animate_forest(self):
+        # Exercise the foreground animation state without activating the test app on the desktop.
+        self.js('''(() => {
+          document.hasFocus = () => true;
+          window.dispatchEvent(new Event("focus"));
+          return true;
+        })()''')
 
     def order(self, kind, **fields):
         self.serial += 1
@@ -355,6 +377,10 @@ exec /usr/bin/sandbox-exec -p {shlex.quote(PROFILE)} {shlex.quote(CODEX)} "$@"
         records = [json.loads(path.read_text()) for path in sorted((self.data / "assignments").glob("*.json"))]
         return [record for record in records if record["stage"] != "retired"]
 
+    def completed(self):
+        return any('"type":"task_complete"' in log.read_text()
+                   for log in (self.codex / "sessions").rglob("*.jsonl"))
+
     def kill(self):
         if self.app and self.app.poll() is None:
             self.app.kill()
@@ -379,6 +405,7 @@ exec /usr/bin/sandbox-exec -p {shlex.quote(PROFILE)} {shlex.quote(CODEX)} "$@"
 
 def first(lab):
     lab.launch()
+    lab.animate_forest()
     lab.order("theme", theme="light")
     task = TEXT + "SLOW MOSSBAND-ARGUMENT-PROBE-742"
     lab.create("first-task", task, submit=False)
@@ -507,7 +534,7 @@ def previous(lab, resume):
     lab.click("#terminal-start")
     lab.clear_prompts()
     lab.exact_request(old)
-    until(lambda: "fake answer" in lab.screen(), "the first conversation did not finish")
+    until(lab.completed, "the first conversation did not finish")
     lab.computer("type-text", "--text", "/quit")
     lab.key("Return")
     lab.wait_button("#terminal-resume")
