@@ -265,6 +265,17 @@
 .commit-footer { border-top: 1px solid var(--changes-rule); }
 .commit-footer .changes-actions { justify-content: flex-end; flex-wrap: wrap; }
 #commit-problem { color: var(--changes-removed); white-space: pre-line; max-height: 20dvh; overflow: auto; }
+#commit-effect-details, #commit-output, #commit-hooks, #commit-signing { overflow-wrap: anywhere; }
+#commit-effect-details summary, #commit-output summary { cursor: pointer; }
+#commit-effect-details pre, #commit-output pre {
+  max-height: 24dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  background: var(--changes-code);
+  color: var(--changes-ink);
+  padding: 6px;
+}
+#commit-effect-details ul { padding-inline-start: 24px; }
 #commit-receipt { color: var(--changes-added); font-weight: 650; }
 #commit-remaining { color: var(--changes-muted); }
 :is(#commit-confirm, #commit-next, #commit-push, #push-confirm):not(:disabled) {

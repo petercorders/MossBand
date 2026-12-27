@@ -94,7 +94,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       offers: {}, asked: [], failsToResume: false,
       files: {}, versions: {}, saves: [], recoveries: [], recoveryReads: [], recoveryReplies: [],
       changes: {}, changeReads: [], reviews: [], reviewStatus: {}, reviewSent: [], reviewLost: false,
-      commits: [], commitResults: {}, commitFaults: {},
+      commits: [], commitResults: {}, commitFaults: {}, commitEffects: undefined, commitExecution: undefined,
       pushes: [], pushView: null, pushedView: null, pushFaults: {},
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       // What removal.rs finds per worktree, and what the removal ends with.
@@ -176,14 +176,15 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (fault) throw fault;
           const pending = fake.changes[worktreeId]?.pending;
           if (action.kind === "status") return receipt ?? { kind: "ready" };
+          if (action.kind === "cancel") return { kind: "done" };
           if (action.kind === "prepare") return {
             kind: "prepared", review: { branch: `refs/heads/${pending.base.branch}`, branchLabel: pending.base.branch, head: pending.base.commit,
-              files: action.files.map((selection) => ({ selection, version: selection.path })) },
+              files: action.files.map((selection) => ({ selection, version: selection.path })), execution: fake.commitExecution },
             files: action.files.map(({ path }) => ({ patch: pending.patches?.[path]?.patch ?? "", oldMode: "100644", newMode: "100644" })),
           };
           const selected = new Set(action.review.files.map(({ selection }) => selection.path));
           pending.files = pending.files.filter(({ path }) => !selected.has(path));
-          const result = { kind: "committed", commit: "b".repeat(40), attempt: action.attempt };
+          const result = { kind: "committed", commit: "b".repeat(40), attempt: action.attempt, effects: fake.commitEffects };
           fake.commitResults[worktreeId] = result;
           if (fake.commitReplyLost) throw new Error("commit reply lost");
           return result;

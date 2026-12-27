@@ -391,8 +391,524 @@ fn permits_text_attributes_when_they_leave_the_reviewed_bytes_alone() {
     );
 }
 
+fn hook(repo: &Repo, name: &str, body: &str) {
+    let hooks = repo.tree.path.join("test-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    repo.perform(&["config", "core.hooksPath", "test-hooks"]);
+    let hook = hooks.join(name);
+    fs::write(&hook, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn parity_repo(linked: bool) -> Repo {
+    let repo = Repo::new(linked);
+    repo.write("keep.txt", "staged, unselected\n");
+    repo.perform(&["add", "keep.txt"]);
+    repo.write("keep.txt", "worktree, unselected\n");
+    repo.write("readme.txt", "reviewed\n");
+    repo.write("extra.txt", "added by hook\n");
+    repo.write(".env", "FIXTURE_PRIVATE_TEXT\n");
+    let log = r#"
+index=$(basename "$GIT_INDEX_FILE" | sed -E 's/next-index-[0-9]+[.]lock/next-index.lock/')
+{
+    printf 'cwd:%s argc:%s index:%s editor:%s work:%s\n' "$PWD" "$#" "$index" "$GIT_EDITOR" "${GIT_WORK_TREE-}"
+    for arg do
+        case "$arg" in
+            */COMMIT_EDITMSG) printf 'COMMIT_EDITMSG\n' ;;
+            *) printf '<%s>\n' "$arg" ;;
+        esac
+    done
+    git ls-files --stage
+} >> hook-log
+"#;
+    hook(
+        &repo,
+        "pre-commit",
+        &format!(
+            r#"
+printf 'pre-commit\n' >> hook-log
+{log}
+printf 'fixed by hook\n' > readme.txt
+git add readme.txt extra.txt
+git add -f .env
+"#
+        ),
+    );
+    hook(
+        &repo,
+        "prepare-commit-msg",
+        &format!(
+            r#"
+printf 'prepare-commit-msg\n' >> hook-log
+{log}
+printf '\nPrepared by hook\n' >> "$1"
+"#
+        ),
+    );
+    hook(
+        &repo,
+        "commit-msg",
+        &format!(
+            r#"
+printf 'commit-msg\n' >> hook-log
+{log}
+printf '\nChecked by hook\n' >> "$1"
+"#
+        ),
+    );
+    hook(
+        &repo,
+        "post-commit",
+        &format!(
+            r#"
+printf 'post-commit\n' >> hook-log
+{log}
+exit 17
+"#
+        ),
+    );
+    repo
+}
+
 #[test]
-fn tells_why_repository_states_hooks_signing_and_identity_block_commits() {
+fn native_partial_commit_matches_terminal_hooks_and_reports_tree_and_message_changes() {
+    for linked in [false, true] {
+        let terminal = parity_repo(linked);
+        let app = parity_repo(linked);
+        let committed = Command::new(GIT)
+            .current_dir(&terminal.tree.path)
+            .env_clear()
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "commit",
+                "--only",
+                "-m",
+                "Review from Mossband",
+                "--",
+                "readme.txt",
+            ])
+            .output()
+            .unwrap();
+        assert!(committed.status.success(), "{committed:?}");
+        let (review, _) = reviewed(app.prepare("readme.txt").unwrap());
+        assert_eq!(review.execution.hooks, COMMIT_HOOKS);
+        assert!(!app.tree.path.join("hook-log").exists());
+        let Answer::Committed {
+            effects: Some(effects),
+            index_warning: false,
+            ..
+        } = app.commit(&review).unwrap()
+        else {
+            panic!("expected a committed receipt");
+        };
+        let effects = serde_json::to_value(effects).unwrap();
+        assert_eq!(
+            effects["changedPaths"],
+            serde_json::json!([".env", "extra.txt", "readme.txt"])
+        );
+        let actual = effects["actualPatch"].as_str().unwrap();
+        assert!(actual.contains("fixed by hook"));
+        assert!(!actual.contains("FIXTURE_PRIVATE_TEXT"));
+        assert_eq!(effects["postCommitProblem"], true);
+        assert!(effects["actualMessage"]
+            .as_str()
+            .unwrap()
+            .contains("Checked by hook"));
+
+        for args in [
+            &["rev-parse", "HEAD^{tree}"][..],
+            &["log", "-1", "--format=%B"],
+            &["ls-files", "--stage", "-v", "-z"],
+            &["status", "--porcelain=v1", "-z"],
+        ] {
+            assert_eq!(terminal.git(args), app.git(args), "different for {args:?}");
+        }
+        for name in ["keep.txt", "readme.txt", "extra.txt"] {
+            assert_eq!(
+                fs::read(terminal.tree.path.join(name)).unwrap(),
+                fs::read(app.tree.path.join(name)).unwrap()
+            );
+        }
+        let log = |repo: &Repo| {
+            fs::read_to_string(repo.tree.path.join("hook-log"))
+                .unwrap()
+                .replace(repo.tree.path.to_str().unwrap(), "<checkout>")
+        };
+        assert_eq!(log(&app), log(&terminal));
+        assert!(!app.tree.admin.join("index.lock").exists());
+        assert!(matches!(
+            app.commit(&review).unwrap(),
+            Answer::Committed { .. }
+        ));
+        assert_eq!(log(&app), log(&terminal));
+
+        // Simulate losing the result before the app reconciles the journal.
+        let record = app
+            .fixture
+            .data
+            .join("commit-attempts")
+            .join(format!("{}.json", app.tree.checkout().unwrap()));
+        let mut pending: serde_json::Value =
+            serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        pending["result"] = serde_json::Value::Null;
+        transaction::store(&record, &pending).unwrap();
+        assert!(matches!(
+            app.action(Action::Status).unwrap(),
+            Answer::Committed {
+                effects: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(log(&app), log(&terminal));
+    }
+}
+
+#[test]
+fn prepublication_hook_failures_keep_worktree_edits_and_never_retry_the_attempt() {
+    for name in &COMMIT_HOOKS[..3] {
+        let repo = Repo::new(true);
+        repo.write("readme.txt", "reviewed\n");
+        hook(
+            &repo,
+            name,
+            r#"
+echo once >> hook-log
+printf 'worktree edit\n' > readme.txt
+printf '\033[31mrejected\n' >&2
+head -c 20000 /dev/zero | tr '\000' 'x' >&2
+exit 11
+"#,
+        );
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let before = repo.index();
+        let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+        let error = repo.commit(&review).unwrap_err();
+        assert_eq!(error.code, Code::CommitHookFailed, "{error:?}");
+        assert_eq!(error.value.as_deref(), Some(*name));
+        let safe = serde_json::to_value(error).unwrap();
+        let output = safe["cause"]["detail"].as_str().unwrap();
+        assert!(!output.contains('\u{1b}'));
+        assert!(output.contains(r"\u{1b}[31mrejected"));
+        assert!(output.len() < 12_100);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.index(), before);
+        assert_eq!(
+            fs::read(repo.tree.path.join("readme.txt")).unwrap(),
+            b"worktree edit\n"
+        );
+        assert!(matches!(
+            repo.commit(&review).unwrap(),
+            Answer::NotCommitted { .. }
+        ));
+        assert_eq!(
+            fs::read(repo.tree.path.join("hook-log")).unwrap(),
+            b"once\n"
+        );
+    }
+}
+
+#[test]
+fn hook_changes_after_review_require_another_confirmation() {
+    let repo = Repo::new(true);
+    repo.write("readme.txt", "reviewed\n");
+    hook(&repo, "pre-commit", "touch first");
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    hook(&repo, "pre-commit", "touch second");
+    assert_eq!(
+        repo.commit(&review).unwrap_err().code,
+        Code::CommitSetupChanged
+    );
+    assert!(!repo.tree.path.join("first").exists());
+    assert!(!repo.tree.path.join("second").exists());
+}
+
+#[test]
+fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
+    let repo = Repo::new(true);
+    repo.write("readme.txt", "reviewed\n");
+    hook(
+        &repo,
+        "pre-commit",
+        "sleep 120 &\nprintf '%s\\n' \"$!\" > child-pid\nwait",
+    );
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let index = repo.index();
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    std::thread::scope(|scope| {
+        let result = scope.spawn(|| repo.commit(&review));
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let pid = loop {
+            if let Some(pid) = fs::read_to_string(repo.tree.path.join("child-pid"))
+                .ok()
+                .and_then(|value| value.trim().parse::<libc::pid_t>().ok())
+            {
+                break pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "hook did not start");
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        struct Cleanup(libc::pid_t);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                unsafe { libc::kill(self.0, libc::SIGKILL) };
+            }
+        }
+        let cleanup = Cleanup(pid);
+        assert_eq!(repo.commit(&review).unwrap_err().code, Code::CommitBusy);
+        let attempt = "00000000-0000-4000-8000-000000000001".to_owned();
+        assert!(matches!(
+            repo.action(Action::Cancel { attempt }).unwrap(),
+            Answer::Done
+        ));
+        assert_eq!(
+            result.join().unwrap().unwrap_err().code,
+            Code::CommitCanceled
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(std::time::Instant::now() < deadline, "hook child survived");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        std::mem::forget(cleanup);
+    });
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.index(), index);
+    assert!(!repo.tree.admin.join("index.lock").exists());
+}
+
+#[test]
+fn an_early_cancellation_is_kept_until_the_confirmed_attempt_starts() {
+    let repo = Repo::new(true);
+    repo.write("readme.txt", "reviewed\n");
+    hook(&repo, "pre-commit", "touch ran-hook");
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    let attempt = "00000000-0000-4000-8000-000000000001".to_owned();
+    assert!(matches!(
+        repo.action(Action::Cancel { attempt }).unwrap(),
+        Answer::Done
+    ));
+    assert_eq!(repo.commit(&review).unwrap_err().code, Code::CommitCanceled);
+    assert!(!repo.tree.path.join("ran-hook").exists());
+    assert!(matches!(
+        repo.commit(&review).unwrap(),
+        Answer::NotCommitted { .. }
+    ));
+}
+
+#[test]
+fn a_commit_is_recovered_from_head_if_a_post_commit_hook_renames_the_branch() {
+    let repo = Repo::new(true);
+    repo.write("readme.txt", "reviewed\n");
+    hook(&repo, "post-commit", "git branch -m renamed");
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    let Answer::Committed {
+        effects: Some(effects),
+        ..
+    } = repo.commit(&review).unwrap()
+    else {
+        panic!("expected an existing commit");
+    };
+    assert_eq!(
+        serde_json::to_value(effects).unwrap()["branchUnverified"],
+        true
+    );
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), b"refs/heads/renamed\n");
+    assert_eq!(repo.git(&["show", "HEAD:readme.txt"]), b"reviewed\n");
+}
+
+#[test]
+fn reports_a_reviewed_path_that_a_hook_dropped_from_the_candidate() {
+    let repo = Repo::new(true);
+    repo.write("other.txt", "initial\n");
+    repo.perform(&["add", "other.txt"]);
+    repo.perform(&["commit", "-m", "second file"]);
+    repo.write("readme.txt", "reviewed\n");
+    repo.write("other.txt", "also reviewed\n");
+    hook(&repo, "pre-commit", "git restore --staged -- readme.txt");
+    let (review, _) = reviewed(
+        repo.action(Action::Prepare {
+            files: vec![pick("readme.txt"), pick("other.txt")],
+        })
+        .unwrap(),
+    );
+    let Answer::Committed {
+        effects: Some(effects),
+        ..
+    } = repo.commit(&review).unwrap()
+    else {
+        panic!("expected an existing commit");
+    };
+    assert_eq!(
+        serde_json::to_value(effects).unwrap()["omittedPaths"],
+        serde_json::json!(["readme.txt"])
+    );
+    assert_eq!(repo.git(&["show", "HEAD:readme.txt"]), b"original\n");
+    assert_eq!(
+        fs::read(repo.tree.path.join("readme.txt")).unwrap(),
+        b"reviewed\n"
+    );
+}
+
+#[test]
+fn a_linked_worktree_uses_the_common_hook_directory() {
+    let repo = Repo::new(true);
+    repo.write("readme.txt", "reviewed\n");
+    repo.perform(&["config", "--unset", "core.hooksPath"]);
+    let hooks = repo.fixture.repo.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    fs::write(&hook, "#!/bin/sh\npwd > ran-in\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    assert_eq!(review.execution.hooks, ["pre-commit"]);
+    assert!(!repo.tree.path.join("ran-in").exists());
+    assert!(matches!(
+        repo.commit(&review).unwrap(),
+        Answer::Committed { .. }
+    ));
+    assert_eq!(
+        fs::read_to_string(repo.tree.path.join("ran-in"))
+            .unwrap()
+            .trim(),
+        repo.tree.path.to_str().unwrap()
+    );
+}
+
+#[test]
+fn successful_git_exit_cleans_up_a_background_child_with_closed_pipes() {
+    let repo = Repo::new(false);
+    repo.write("readme.txt", "reviewed\n");
+    hook(
+        &repo,
+        "post-commit",
+        "sleep 120 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' \"$!\" > child-pid",
+    );
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    assert!(matches!(
+        repo.commit(&review).unwrap(),
+        Answer::Committed { .. }
+    ));
+    let pid: libc::pid_t = fs::read_to_string(repo.tree.path.join("child-pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        if std::time::Instant::now() >= deadline {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("post-commit left a running child");
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ssh_signing_uses_an_isolated_unlocked_agent_and_refuses_a_missing_key() {
+    let repo = Repo::new(false);
+    let key = repo.fixture.dir.path().join("fixture-key");
+    let socket = repo.tree.path.join("test-agent.sock");
+    let isolated = |tool: &str| {
+        let mut command = Command::new(tool);
+        command
+            .env_clear()
+            .env("HOME", repo.fixture.dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("SSH_AUTH_SOCK", &socket)
+            .env("SSH_ASKPASS_REQUIRE", "never");
+        command
+    };
+    assert!(isolated("/usr/bin/ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", ""])
+        .arg("-f")
+        .arg(&key)
+        .status()
+        .unwrap()
+        .success());
+    struct Agent(std::process::Child);
+    impl Drop for Agent {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _agent = Agent(
+        isolated("/usr/bin/ssh-agent")
+            .args(["-D", "-a"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !socket.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "test SSH agent did not start"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(isolated("/usr/bin/ssh-add")
+        .arg(&key)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let pubkey = key.with_extension("pub");
+    repo.perform(&["config", "user.signingkey", pubkey.to_str().unwrap()]);
+    repo.perform(&["config", "gpg.format", "ssh"]);
+    repo.perform(&["config", "commit.gpgsign", "true"]);
+
+    repo.write("readme.txt", "signed\n");
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    assert_eq!(review.execution.signing.as_deref(), Some("ssh"));
+    assert!(matches!(
+        repo.commit(&review).unwrap(),
+        Answer::Committed { .. }
+    ));
+    let object = repo.git(&["cat-file", "commit", "HEAD"]);
+    assert!(String::from_utf8_lossy(&object).contains("gpgsig -----BEGIN SSH SIGNATURE-----"));
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    assert!(isolated("/usr/bin/ssh-add")
+        .arg("-D")
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    repo.write("readme.txt", "should be refused\n");
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    let error = repo
+        .send(&review, "00000000-0000-4000-8000-000000000007")
+        .unwrap_err();
+    assert_eq!(error.code, Code::CommitSigning, "{error:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn ssh_signing_does_not_run_a_default_key_command() {
+    let repo = Repo::new(false);
+    repo.write("readme.txt", "reviewed\n");
+    repo.perform(&["config", "gpg.format", "ssh"]);
+    repo.perform(&["config", "commit.gpgsign", "true"]);
+    repo.perform(&[
+        "config",
+        "gpg.ssh.defaultKeyCommand",
+        "touch default-key-ran",
+    ]);
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    assert_eq!(review.execution.signing.as_deref(), Some("ssh"));
+    assert_eq!(repo.commit(&review).unwrap_err().code, Code::CommitSigning);
+    assert!(!repo.tree.path.join("default-key-ran").exists());
+}
+
+#[test]
+fn tells_why_repository_states_and_unsupported_hooks_block_commits() {
     let repo = Repo::new(false);
     let verify = |code| assert_eq!(repo.action(Action::Status).unwrap_err().code, code);
     let index = repo.tree.admin.join("index.lock");
@@ -411,14 +927,16 @@ fn tells_why_repository_states_hooks_signing_and_identity_block_commits() {
     verify(Code::CommitIdentity);
     repo.perform(&["config", "user.name", "Fixture"]);
     repo.perform(&["config", "commit.gpgsign", "true"]);
-    verify(Code::CommitSigning);
+    repo.write("readme.txt", "reviewed\n");
+    let (signed, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    assert_eq!(signed.execution.signing.as_deref(), Some("openpgp"));
     repo.perform(&["config", "commit.gpgsign", "false"]);
     repo.perform(&["config", "core.fsmonitor", "./external-fsmonitor"]);
     verify(Code::CommitHook);
     repo.perform(&["config", "--unset", "core.fsmonitor"]);
     let hooks = repo.tree.admin.join("test-hooks");
     fs::create_dir(&hooks).unwrap();
-    let hook = hooks.join("pre-commit");
+    let hook = hooks.join("reference-transaction");
     fs::write(&hook, b"#!/bin/sh\ntouch HOOK_RAN\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     repo.perform(&["config", "core.hooksPath", hooks.to_str().unwrap()]);

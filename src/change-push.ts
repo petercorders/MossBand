@@ -5,7 +5,7 @@ import { errorText, isFault, type Room } from "./model";
 import { language, t } from "./text";
 
 type State = "noRemote" | "chooseRemote" | "noBranch" | "noCommit" | "addresses" | "unsupported"
-  | "tracking" | "signing" | "upstream" | "current" | "newBranch" | "ahead" | "behind" | "diverged";
+  | "tracking" | "signing" | "recursive" | "upstream" | "current" | "newBranch" | "ahead" | "behind" | "diverged";
 
 interface Pending { target: string; head: string }
 interface View {
@@ -227,7 +227,7 @@ export class ChangePush {
       checkout.status.stale = false;
     } catch (error) {
       review.problem = error;
-      if (isFault(error) && ["pushChanged", "pushRemoteChanged", "pushUnavailable", "pushAuthentication",
+      if (isFault(error) && ["pushChanged", "pushRemoteChanged", "pushNewBranchListChanged", "pushUnavailable", "pushAuthentication",
         "pushCheckFailed", "pushRejected", "pushBusy", "pushCanceled", "gitNotRun", "worktreeChanged",
         "worktreeMissing", "pushStorage"].includes(error.code)) this.clear(checkout);
       checkout.status.stale = true;
@@ -276,7 +276,7 @@ export class ChangePush {
     const messages: Record<State, string> = {
       noRemote: t.pushNoRemote, chooseRemote: t.pushChooseRemote, noBranch: t.pushNoBranch,
       noCommit: t.pushNoCommit, addresses: t.pushAddresses, unsupported: t.faults.pushUnavailable,
-      tracking: t.pushTracking, signing: t.pushSigning, upstream: t.pushUpstream, current: t.pushCurrent,
+      tracking: t.pushTracking, signing: t.pushSigning, recursive: t.pushRecursive, upstream: t.pushUpstream, current: t.pushCurrent,
       newBranch: t.pushNewBranch(view.commits.length),
       ahead: t.pushAhead(view.commits.length), behind: t.pushBehind(view.behind),
       diverged: t.pushDiverged(view.commits.length, view.behind),

@@ -660,6 +660,9 @@ async fn worktree_commit(
     blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
+        if matches!(action, Action::Cancel { .. }) {
+            return commit::dispatch(&tree, workspace.data(), action);
+        }
         let unsaved = app.state::<Office>().has_project_edits(tree.project_id())?;
         if unsaved && !matches!(action, Action::Status) {
             return Err(Code::WorktreeUnsaved.into());
@@ -1237,6 +1240,13 @@ fn is_first(app: &tauri::AppHandle) -> bool {
 }
 
 fn main() {
+    use workspace::changes::commit;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|flag| flag == commit::HELPER_FLAG)
+    {
+        return commit::run_helper();
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|flag| flag == activity::HOOK_FLAG)

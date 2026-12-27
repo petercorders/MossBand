@@ -65,6 +65,7 @@ enum State {
     Unsupported,
     Tracking,
     Signing,
+    Recursive,
     Upstream,
     Current,
     NewBranch,
@@ -774,8 +775,16 @@ fn send(
     let target = &snapshot.target;
     // Recheck the advertised branch. Between advertisement and receive, Git's normal
     // non-forced protocol also protects the server's ref against a concurrent update.
-    if tips(job, cwd, target)? != snapshot.tips {
-        return Err(Code::PushRemoteChanged.into());
+    let current_tips = tips(job, cwd, target)?;
+    if current_tips != snapshot.tips {
+        return Err(
+            if matches!((&snapshot.tips, current_tips), (Tips::New(_), Tips::New(_))) {
+                Code::PushNewBranchListChanged
+            } else {
+                Code::PushRemoteChanged
+            }
+            .into(),
+        );
     }
     unchanged(tree, job, snapshot)?;
     if let Tips::Branch(tip) = &snapshot.tips {

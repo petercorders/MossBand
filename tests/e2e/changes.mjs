@@ -194,8 +194,8 @@ export async function commitSelectionAndDoubleClick() {
   await p.ok("message stays fixed until preparation completes", () => dialog.locator(commitMessage).evaluate((field) => field.readOnly));
   await page.evaluate(() => fake.release["commit:prepare"]());
   await p.ok("branch on confirmation", () => dialog.locator("#commit-branch").textContent(), "topic 브랜치 · 현재 HEAD 123456789abc");
-  assert.deepEqual(await dialog.locator("summary").allTextContents(), ["a.txt 수정"]);
-  assert.equal(await dialog.locator("pre").textContent(), changedLines);
+  assert.deepEqual(await dialog.locator("#commit-files summary").allTextContents(), ["a.txt 수정"]);
+  assert.equal(await dialog.locator("#commit-files pre").textContent(), changedLines);
   const button = dialog.getByRole("button", { name: "선택한 파일 커밋" });
   await button.focus();
   assert.equal(await button.evaluate((element) => {
@@ -258,7 +258,7 @@ export async function commitChangedAndReopeningUncertainResult() {
   await page.click("#changes-commit");
   await p.ok("reopened confirmed result", () => dialog.locator("#commit-receipt").textContent(), "커밋 bbbbbbbbbbbb을 만들었습니다.");
   assert.equal(await dialog.locator(commitMessage).inputValue(), "");
-  assert.match(await dialog.locator("#commit-problem").textContent(), /서명하도록 설정/);
+  assert.match(await dialog.locator("#commit-problem").textContent(), /에이전트로 비대화형 서명/);
   await page.evaluate(() => { delete fake.commitFaults.status; });
   await dialog.locator("#commit-check").focus();
   await page.keyboard.press("Enter");
@@ -341,6 +341,7 @@ export async function pushStatesAndTimeAreExplicit() {
     ["addresses", /주소가 다르거나 여러 개/, { remote: null }],
     ["tracking", /사용자 지정 원격 추적/, { remote: null }],
     ["signing", /올릴 때 서명/, { remote: null }],
+    ["recursive", /서브모듈 재귀 확인 또는 전송/, { remote: null }],
     ["upstream", /브랜치의 이름이 로컬과 다릅니다/, { remote: null }],
     ["current", /원격 브랜치와 같습니다/, {}],
     ["behind", /원격이 2개 커밋 앞섭니다/, { behind: 2 }],
@@ -398,17 +399,20 @@ export async function pushStopsForChangedHeadRemoteAndHook() {
   for (const [code, problem, detail] of [
     ["pushChanged", /HEAD.*바뀌었습니다/, undefined],
     ["pushRemoteChanged", /원격 브랜치의 이력이 바뀌었습니다/, undefined],
+    ["pushNewBranchListChanged", /다른 브랜치의 끝점이 바뀌었습니다/, undefined],
     ["pushRejected", /올리기를 거절했습니다/, "hook \\u{1b}[31m failed"],
     ["pushAuthentication", /터미널에서 진행/, undefined],
   ]) {
-    const dialog = await checkRemote(page, ahead);
+    const view = code === "pushNewBranchListChanged"
+      ? remoteView("newBranch", { commits: [outgoing], review: 42 }) : ahead;
+    const dialog = await checkRemote(page, view);
     await page.evaluate(([code, detail]) => { fake.pushFaults.push = { code, detail }; }, [code, detail]);
     await page.click("#push-confirm");
     await p.ok(`shows ${code}`, async () => problem.test(await dialog.getByRole("alert").textContent()));
     if (detail) assert.match(await dialog.getByRole("alert").textContent(), /hook \\u\{1b\}/);
     assert.equal(await dialog.locator("#push-confirm").isVisible(), false);
   }
-  assert.equal(await page.evaluate(() => fake.pushes.filter(({ action }) => action.kind === "push").length), 4);
+  assert.equal(await page.evaluate(() => fake.pushes.filter(({ action }) => action.kind === "push").length), 5);
 }
 
 export async function pushCancelPersistsUnknownAndRechecksWithoutRetry() {
@@ -454,6 +458,60 @@ export async function pushReviewClosesWhenTheWorktreeDisappears() {
     [["w0", "check"], ["w1", "check"]]);
 }
 
+
+export async function commitHooksAndSigningAreReviewedAndCancelable() {
+  const p = await notesFixture({ viewport: { width: 740, height: 620 }, colorScheme: "dark", locale: "en-US" });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.commitExecution = { hooks: ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"], signing: "ssh" };
+  });
+  const dialog = await committing(p);
+  await dialog.locator(commitMessage).fill("Reviewed message");
+  await page.click("#commit-next");
+  await p.ok("hooks listed before confirmation", () => dialog.locator("#commit-hooks").isVisible());
+  assert.match(await dialog.locator("#commit-hooks").textContent(), /pre-commit, prepare-commit-msg, commit-msg, post-commit/);
+  assert.match(await dialog.locator("#commit-signing").textContent(), /ssh|SSH/);
+  assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 0);
+  await dialog.screenshot({ path: path.join(shots, "commit-hook-review-dark-narrow.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await dialog.screenshot({ path: path.join(shots, "commit-hook-review-light-narrow.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => { gate("commit:commit"); });
+  await dialog.getByRole("button", { name: "Commit selected files" }).click();
+  const cancel = dialog.getByRole("button", { name: "Cancel commit" });
+  await cancel.focus();
+  await page.keyboard.press("Enter");
+  await p.ok("cancel is sent", () => page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "cancel").length), 1);
+  assert.match(await dialog.locator("#commit-status").textContent(), /Stopping Git/);
+  await page.evaluate(() => {
+    fake.commitFaults.commit = { code: "commitHookFailed", value: "pre-commit", detail: "node: command not found" };
+    fake.release["commit:commit"]();
+  });
+  await p.ok("hook output announced", () => dialog.locator("#commit-problem").textContent()?.then((text) => text?.includes("node: command not found")));
+  assert.match(await dialog.locator("#commit-problem").textContent(), /pre-commit/);
+  assert.equal(await dialog.locator(commitMessage).inputValue(), "Reviewed message");
+  await dialog.screenshot({ path: path.join(shots, "commit-hook-failure-dark-narrow.png") });
+
+  await page.evaluate(() => {
+    delete fake.commitFaults.commit;
+    fake.commitEffects = { changedPaths: ["a.txt", "hook-added.txt"],
+      actualPatch: "+formatted output", actualMessage: "Message from the hook", postCommitProblem: true,
+      output: "post-commit failed" };
+  });
+  await page.click("#commit-next");
+  await page.click("#commit-confirm");
+  await p.ok("commit receipt after post-commit failure", () => dialog.locator("#commit-receipt").isVisible());
+  assert.match(await dialog.locator("#commit-effects").textContent(), /differs from the reviewed patch or message/);
+  assert.match(await dialog.locator("#commit-effects").textContent(), /Post-commit/);
+  await dialog.getByText("Differences from the review").click();
+  assert.match(await dialog.locator("#commit-effect-paths").textContent(), /hook-added.txt/);
+  assert.equal(await dialog.locator("#commit-effect-message").textContent(), "Message from the hook");
+  assert.equal(await dialog.locator("#commit-effect-patch").textContent(), "+formatted output");
+  await dialog.getByText("Output from Git and hooks").click();
+  assert.match(await dialog.locator("#commit-output").textContent(), /post-commit failed/);
+  await dialog.screenshot({ path: path.join(shots, "commit-hook-success-dark-narrow.png") });
+}
+
 export async function commitResultCanContinueAndStartPush() {
   const p = await notesFixture({ locale: "en-US", colorScheme: "light" });
   const { page } = p;
@@ -477,6 +535,23 @@ export async function commitResultCanContinueAndStartPush() {
   await p.ok("opens explicit remote review", () => page.locator("#push-status").textContent(), "1 commit to push");
   assert.equal(await dialog.isVisible(), false);
   assert.deepEqual(await page.evaluate(() => fake.pushes.map(({ action }) => action.kind)), ["check"]);
+}
+
+export async function nativeCommitReceiptSurvivesMissingLocalDraft() {
+  const p = await notesFixture();
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.commitResults.w0 = { kind: "committed", commit: "c".repeat(40), attempt: "native-record",
+      effects: { changedPaths: [], actualMessage: null, postCommitProblem: true, output: "hook interrupted" } };
+  });
+  await page.click("#changes-commit");
+  const dialog = page.locator(commitDialog);
+  await p.ok("native receipt from Git without a browser draft", () => dialog.locator("#commit-receipt").textContent(),
+    "커밋 cccccccccccc을 만들었습니다.");
+  await page.click("#commit-close");
+  await page.click("#changes-commit");
+  await p.ok("seen native receipt allows another selection", () => dialog.locator("#commit-select").isVisible());
+  assert.equal(await dialog.locator("#commit-result").isVisible(), false);
 }
 
 async function notesFixture(options) {

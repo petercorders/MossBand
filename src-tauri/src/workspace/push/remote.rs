@@ -151,12 +151,30 @@ impl Config {
         }) {
             return Ok(Destination::Unavailable(State::Signing));
         }
+        let recurse = get("push.recursesubmodules");
+        let disabled = |value: &str| {
+            matches!(
+                value.to_ascii_lowercase().as_str(),
+                "no" | "false" | "off" | "0"
+            )
+        };
+        let submodule_recurse = recurse.is_none()
+            && get("submodule.recurse").is_some()
+            && local_optional(
+                job,
+                cwd,
+                &["config", "--type=bool", "--get", "submodule.recurse"],
+            )?
+            .as_deref()
+                != Some("false");
+        if recurse.is_some_and(|value| !disabled(value)) || submodule_recurse {
+            return Ok(Destination::Unavailable(State::Recursive));
+        }
         if get(&format!("remote.{name}.vcs")).is_some()
             || get(&format!("remote.{name}.uploadpack"))
                 .is_some_and(|pack| pack != "git-upload-pack")
             || get(&format!("remote.{name}.receivepack"))
                 .is_some_and(|pack| pack != "git-receive-pack")
-            || get("push.recursesubmodules").is_some_and(|value| !matches!(value, "no" | "false"))
         {
             return unavailable();
         }
@@ -247,6 +265,9 @@ fn pin(name: &str, url: &str) -> Result<(Overrides, Overrides), Fault> {
         (push.clone(), String::new()),
         (push, alias.clone()),
         (format!("url.{url}.insteadOf"), alias.clone()),
+        // LFS prefers pushInsteadOf even for an explicit pushurl. Give the private
+        // alias an exact upload rule as well, so a broader user rule cannot take it.
+        (format!("url.{url}.pushInsteadOf"), alias.clone()),
         (
             format!("remote.{name}.receivepack"),
             "git-receive-pack".into(),
@@ -265,8 +286,9 @@ fn pin(name: &str, url: &str) -> Result<(Overrides, Overrides), Fault> {
             "git-upload-pack".into(),
         ),
     ]);
-    // Keep the user's fetch URL in the hook's configuration. Push only consults pushurl,
-    // so the normal name and effective push address still reach the native hook.
+    // The hook gets the normal name and effective URL as arguments. For the Git LFS
+    // config lookup, pushurl and its rewrite rules travel together. LFS resolves the
+    // alias before deriving the upload endpoint (lfsapi/endpoint_finder.go).
     Ok((read_config, push_config))
 }
 

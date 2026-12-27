@@ -44,13 +44,34 @@ struct Attempt {
     index_warning: bool,
 }
 
+enum Record {
+    Native(native::Attempt),
+    Exact(Attempt),
+}
+
+#[derive(Deserialize)]
+struct RecordTag {
+    #[serde(default)]
+    native: bool,
+}
+
 pub(super) struct Journal<'a> {
     tree: &'a Worktree,
     record: PathBuf,
     lock: File,
 }
 
-fn regular(path: &Path) -> Result<File, Fault> {
+impl Drop for Journal<'_> {
+    fn drop(&mut self) {
+        // On an ordinary return the Git child or helper has already finished. An
+        // explicit unlock also releases the flock if another thread just forked
+        // and still has a copy of the close-on-exec descriptor before its exec.
+        // If the app is killed, the helper keeps its inherited lock until cleanup.
+        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+pub(super) fn regular(path: &Path) -> Result<File, Fault> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -72,7 +93,7 @@ fn index_bytes(path: &Path) -> Result<Vec<u8>, Fault> {
     Ok(bytes)
 }
 
-fn index_version(bytes: &[u8]) -> String {
+pub(super) fn index_version(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -113,22 +134,33 @@ impl<'a> Journal<'a> {
         })
     }
 
-    fn store(&self, attempt: &Attempt) -> Result<(), Fault> {
-        let folder = self.record.parent().ok_or(Code::CommitUnknown)?;
-        let mut file = tempfile::NamedTempFile::new_in(folder)?;
-        serde_json::to_writer(&mut file, attempt).map_err(io::Error::other)?;
-        file.as_file().sync_all()?;
-        file.persist(&self.record).map_err(|error| error.error)?;
-        File::open(folder)?.sync_all()?;
-        Ok(())
+    fn store(&self, attempt: &impl Serialize) -> Result<(), Fault> {
+        store(&self.record, attempt)
     }
 
-    fn load(&self) -> Result<Option<Attempt>, Fault> {
+    fn load(&self) -> Result<Option<Record>, Fault> {
         if !present(&self.record)? {
             return Ok(None);
         }
-        let attempt: Attempt = serde_json::from_reader(regular(&self.record)?.take(MAX_CONFIG))
-            .map_err(|_| Code::CommitUnknown)?;
+        let mut bytes = Vec::new();
+        regular(&self.record)?
+            .take(MAX_OUTPUT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_OUTPUT {
+            return Err(Code::CommitUnknown.into());
+        }
+        let tag: RecordTag = serde_json::from_slice(&bytes).map_err(|_| Code::CommitUnknown)?;
+        let record = if tag.native {
+            serde_json::from_slice(&bytes).map(Record::Native)
+        } else {
+            // Keep the original JSON format and deserialize Identity's u128
+            // directly. Serde's untagged-enum buffer does not handle that type.
+            serde_json::from_slice(&bytes).map(Record::Exact)
+        };
+        record.map(Some).map_err(|_| Code::CommitUnknown.into())
+    }
+
+    fn validate(&self, attempt: &Attempt) -> Result<(), Fault> {
         if !attempt.staged.starts_with(STAGED)
             || attempt.staged.contains(['/', '\\'])
             || oid(attempt.old_head.as_bytes()).is_none()
@@ -136,7 +168,7 @@ impl<'a> Journal<'a> {
         {
             return Err(Code::CommitUnknown.into());
         }
-        Ok(Some(attempt))
+        Ok(())
     }
 
     fn remove_locks(&self, attempt: &Attempt) -> Result<(), Fault> {
@@ -205,9 +237,11 @@ impl<'a> Journal<'a> {
                 commit: attempt.new_head,
                 attempt: attempt.id,
                 index_warning: attempt.index_warning,
+                effects: None,
             },
             Outcome::NotCommitted => Answer::NotCommitted {
                 attempt: attempt.id,
+                problem: None,
             },
             Outcome::Preparing | Outcome::Pending | Outcome::Published => {
                 unreachable!("attempt reconciled above")
@@ -216,9 +250,32 @@ impl<'a> Journal<'a> {
     }
 
     pub(super) fn recover(&self) -> Result<Answer, Fault> {
-        self.load()?.map_or(Ok(Answer::Ready), |attempt| {
-            self.reconcile(attempt).map_err(uncertain)
-        })
+        match self.load()? {
+            None => Ok(Answer::Ready),
+            Some(Record::Exact(attempt)) => {
+                self.validate(&attempt)?;
+                self.reconcile(attempt).map_err(uncertain)
+            }
+            Some(Record::Native(attempt)) => {
+                native::recover(self.tree, &self.record, attempt).map_err(uncertain)
+            }
+        }
+    }
+
+    pub(super) fn perform_native(
+        &self,
+        review: &Review,
+        message: &str,
+        id: String,
+    ) -> Result<Answer, Fault> {
+        native::perform(
+            self.tree,
+            &self.record,
+            self.lock.as_raw_fd(),
+            review,
+            message,
+            id,
+        )
     }
 
     pub(super) fn perform(
@@ -335,7 +392,17 @@ impl<'a> Journal<'a> {
     }
 }
 
-fn reflog_message(attempt: &str) -> String {
+pub(super) fn store(path: &Path, value: &impl Serialize) -> Result<(), Fault> {
+    let folder = path.parent().ok_or(Code::CommitUnknown)?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    File::open(folder)?.sync_all()?;
+    Ok(())
+}
+
+pub(super) fn reflog_message(attempt: &str) -> String {
     format!("commit: Mossband ({attempt})")
 }
 
@@ -361,7 +428,7 @@ fn in_reflog(git: &ReadGit<'_>, attempt: &Attempt) -> Result<bool, Fault> {
     }))
 }
 
-fn uncertain(fault: Fault) -> Fault {
+pub(super) fn uncertain(fault: Fault) -> Fault {
     if fault.code == Code::CommitUnknown {
         fault
     } else {

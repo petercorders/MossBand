@@ -212,6 +212,24 @@
         <section id="commit-result" aria-labelledby="commit-receipt" hidden>
           <h3 id="commit-receipt" tabindex="-1" aria-live="polite"></h3>
           <p id="commit-remaining" role="status"></p>
+          <p id="commit-effects" role="status"></p>
+          <details id="commit-effect-details" hidden>
+            <summary data-t="commitEffectDetails"></summary>
+            <p id="commit-effect-paths-label" data-t="commitEffectPaths"></p>
+            <ul id="commit-effect-paths" aria-labelledby="commit-effect-paths-label"></ul>
+            <p id="commit-effect-omitted-label" data-t="commitEffectOmitted"></p>
+            <ul id="commit-effect-omitted" aria-labelledby="commit-effect-omitted-label"></ul>
+            <p id="commit-effect-working-label" data-t="commitEffectWorking"></p>
+            <ul id="commit-effect-working" aria-labelledby="commit-effect-working-label"></ul>
+            <p id="commit-effect-message-label" data-t="commitEffectMessage"></p>
+            <pre id="commit-effect-message" aria-labelledby="commit-effect-message-label"></pre>
+            <p id="commit-effect-patch-label" data-t="commitEffectPatch"></p>
+            <pre id="commit-effect-patch" aria-labelledby="commit-effect-patch-label"></pre>
+          </details>
+          <details id="commit-output" hidden>
+            <summary data-t="commitOutput"></summary>
+            <pre></pre>
+          </details>
         </section>
         <p id="commit-risk"></p>
         <section id="commit-select" aria-labelledby="commit-select-title">
@@ -223,6 +241,8 @@
         </section>
         <section id="commit-review" aria-labelledby="commit-branch" hidden>
           <h3 id="commit-branch" tabindex="-1"></h3>
+          <p id="commit-hooks" hidden></p>
+          <p id="commit-signing" hidden></p>
           <div id="commit-files"></div>
           <p data-t="commitNotesKept"></p>
         </section>
@@ -231,8 +251,9 @@
       </div>
       <footer class="commit-footer">
         <p id="commit-problem" role="alert"></p>
-        <p id="commit-status" role="status"></p>
+        <p id="commit-status" role="status" tabindex="-1"></p>
         <div class="changes-actions">
+          <button id="commit-cancel" type="button" data-t="commitCancel" hidden></button>
           <button id="commit-check" type="button" data-t="commitCheck" hidden></button>
           <button id="commit-back" type="button" data-t="commitBack" hidden></button>
           <button id="commit-next" type="button" data-t="commitNext"></button>
