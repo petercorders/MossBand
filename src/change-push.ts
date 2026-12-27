@@ -285,20 +285,25 @@ export class ChangePush {
     review.phase = "pull";
     review.problem = undefined;
     const { checkout } = review;
+    checkout.status.stale = true;
     this.render();
     this.cancel.focus({ preventScroll: true });
     try {
       const answer = await this.invoke(review, { kind: "pull", review: number });
       if (answer.kind !== "pulled") throw { code: "pullUnknown" };
-      checkout.status.view = review.view = answer.view;
-      checkout.status.result = "pulled";
-      checkout.status.stale = false;
+      if (this.valid(review)) {
+        checkout.status.view = review.view = answer.view;
+        checkout.status.result = "pulled";
+        checkout.status.stale = false;
+      }
       this.refreshed(checkout.room);
     } catch (error) {
-      review.problem = isFault(error) ? error : { code: "pullUnknown" };
-      checkout.status.stale = true;
-      review.view = undefined;
-      if (!isFault(error) || ["pullUnknown", "noAnswer"].includes(error.code)) this.refreshed(checkout.room);
+      const unknown = !isFault(error) || ["pullUnknown", "noAnswer"].includes(error.code);
+      if (this.valid(review)) {
+        review.problem = unknown ? { code: "pullUnknown" } : error;
+        review.view = undefined;
+      }
+      if (unknown) this.refreshed(checkout.room);
     } finally {
       review.phase = undefined;
       if (this.valid(review)) {

@@ -862,3 +862,33 @@ export async function pullBlockersAndDivergenceRequireSeparateReview() {
   await p.ok("only the confirmed request was sent", () => page.evaluate(() => fake.reviewSent.length), 1);
   assert.equal(await page.evaluate(() => fake.pushes.some(({ action }) => action.kind === "pull")), false);
 }
+
+export async function latePullReplyDoesNotReplaceANewerReview() {
+  const p = await pushFixture({ locale: "en-US" });
+  const { page } = p;
+  const dialog = await checkRemote(page, remoteView("behind", { behind: 1, incoming: incomingReview() }));
+  await page.evaluate((view) => {
+    fake.pushedView = view;
+    gate("push:pull");
+  }, remoteView("current", { head: incomingCommit.oid }));
+  await dialog.locator("#pull-confirm").click();
+  await dialog.getByRole("progressbar").waitFor();
+  await page.evaluate(() => {
+    fake.missingRooms = ["w0"];
+    document.querySelector("#refresh").click();
+  });
+  await dialog.waitFor({ state: "hidden" });
+  await page.evaluate(() => {
+    fake.missingRooms = [];
+    document.querySelector("#refresh").click();
+  });
+  await page.locator('#room-select option[value="w0"]').waitFor({ state: "attached" });
+  await show(page);
+  await page.click("#terminal-changes");
+  await checkRemote(page, remoteView("behind", { behind: 2, incoming: incomingReview({ review: 82 }) }));
+  const count = await page.evaluate(() => fake.fresh.length);
+  await page.evaluate(() => fake.release["push:pull"]());
+  await p.ok("the old result refreshed the worktree", () => page.evaluate((previous) => fake.fresh.length > previous, count));
+  await page.keyboard.press("Escape");
+  assert.match(await page.locator("#changes-remote-status").textContent(), /2 commits ahead/);
+}
