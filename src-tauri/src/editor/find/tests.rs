@@ -69,6 +69,12 @@ fn both_modes_share_checkout_file_rules_and_git_exclusions() {
     let outside = temp.path().join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("item.txt"), "look here").unwrap();
+    fs::create_dir(root.join("replaced-dir")).unwrap();
+    fs::write(root.join("replaced-dir/item.txt"), "old tracked file").unwrap();
+    git(&root, &["add", "replaced-dir/item.txt"]);
+    fs::remove_file(root.join("replaced-dir/item.txt")).unwrap();
+    fs::remove_dir(root.join("replaced-dir")).unwrap();
+    symlink(&outside, root.join("replaced-dir")).unwrap();
     symlink(&outside, root.join("linked-dir")).unwrap();
     symlink(outside.join("item.txt"), root.join("link-item.txt")).unwrap();
     fs::hard_link(outside.join("item.txt"), root.join("hard-item.txt")).unwrap();
