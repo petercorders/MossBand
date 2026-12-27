@@ -403,9 +403,10 @@ export async function pushReviewDoubleClickAndOpenComparison() {
   await page.keyboard.press("Enter");
   await p.ok("browser opens only on request", () => page.evaluate(() => fake.pushes.at(-1)?.action.kind), "compare");
   assert.match(await dialog.locator("#push-status").textContent(), /Pushed the reviewed commits/);
-  await checkRemote(page, remoteView("behind", { behind: 1 }));
+  await checkRemote(page, remoteView("behind", { behind: 1, incoming: incomingReview() }));
   await p.ok("the new remote read replaces the old receipt", () => dialog.locator("#push-status").textContent(),
-    "The remote is 1 commit ahead. Integrate the remote changes first.");
+    "The remote is 1 commit ahead.");
+  assert.equal(await dialog.getByRole("button", { name: "Pull reviewed commits" }).isVisible(), true);
 }
 
 export async function pushStopsForChangedHeadRemoteAndHook() {
