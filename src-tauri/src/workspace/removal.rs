@@ -4,7 +4,11 @@
 //! that is looked for here first, and what cannot be checked counts as something to lose.
 
 use super::*;
-use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+};
 
 const CHECKING: Duration = Duration::from_secs(30);
 /// Git is not stopped halfway unless it hangs, because it would leave half a folder.
@@ -46,11 +50,18 @@ pub struct Removal {
     pub blocks: Vec<Fault>,
     /// What Git ignores and would delete unasked. A folder ends in a slash.
     ignored: Vec<String>,
+    commits: Vec<Commit>,
     /// Names the branch, the commit and every file above. The removal is refused when it is another
     /// by then.
     pub stamp: String,
     #[serde(skip)]
     files: Files,
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+struct Commit {
+    hash: String,
+    title: String,
 }
 
 #[derive(Default)]
@@ -76,6 +87,7 @@ impl Workspace {
             commit: entry.head.clone().unwrap_or_default(),
             blocks: Vec::new(),
             ignored: Vec::new(),
+            commits: Vec::new(),
             stamp: String::new(),
             files: Files::default(),
         };
@@ -107,13 +119,18 @@ impl Workspace {
         });
         note(Ok(counted(Code::WorktreeEdited, &files.edited)));
         note(Ok(counted(Code::WorktreeUntracked, &files.untracked)));
+        let commits = tree.lost_commits().unwrap_or_else(|error| {
+            note(Err(error));
+            Vec::new()
+        });
         removal.ignored = files
             .ignored
             .iter()
             .map(|name| readable(name.as_os_str().as_bytes()))
             .collect();
         removal.ignored.sort_by_key(|name| name.ends_with('/'));
-        removal.stamp = key(&(&tree.id, &entry.branch, &entry.head, &files.stamp))?;
+        removal.stamp = key(&(&tree.id, &entry.branch, &entry.head, &files.stamp, &commits))?;
+        removal.commits = commits;
         removal.files = files;
         Ok(removal)
     }
@@ -131,6 +148,18 @@ impl Workspace {
             return Err(reason);
         }
         tree.verify()?;
+        // Git takes this lock when it moves HEAD, including with a commit or a checkout.
+        // Hold it until Git has removed the log, so there is no new HEAD log entry after the check.
+        let _head = HeadLock::take(tree)?;
+        let files = tree.files().map_err(unchecked)?;
+        let head = careful(&tree.path, &["rev-parse", "HEAD"], CHECKING).map_err(unchecked)?;
+        if files.stamp != now.files.stamp || head.strip_suffix(b"\n") != Some(now.commit.as_bytes())
+        {
+            return Err(Code::WorktreeRemovalChanged.into());
+        }
+        if tree.lost_commits().map_err(unchecked)? != now.commits {
+            return Err(Code::WorktreeRemovalChanged.into());
+        }
         // Not from within, because that folder goes away.
         let done = careful(
             &tree.project.git_dir,
@@ -157,7 +186,160 @@ impl Workspace {
     }
 }
 
+fn unchecked(error: Fault) -> Fault {
+    Fault::because(Code::WorktreeUnchecked, error)
+}
+
+struct HeadLock(PathBuf, File);
+
+impl HeadLock {
+    fn take(tree: &Worktree) -> Result<Self, Fault> {
+        let path = tree.admin.join("HEAD.lock");
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| unchecked(Fault::said(Code::GitFailed, error)))?;
+        Ok(Self(path, file))
+    }
+}
+
+impl Drop for HeadLock {
+    fn drop(&mut self) {
+        if self.1.metadata().is_ok_and(|owned| {
+            fs::symlink_metadata(&self.0)
+                .is_ok_and(|now| Identity::of(&owned) == Identity::of(&now))
+        }) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+}
+
 impl Worktree {
+    /// Scan the log being deleted ourselves: Git can silently skip malformed or unreadable logs.
+    fn head_log(&self) -> Result<BTreeSet<String>, Fault> {
+        let format = careful(&self.path, &["rev-parse", "--show-ref-format"], CHECKING)?;
+        // Older Git that does not recognize this flag only supports the files backend.
+        if !matches!(format.as_slice(), b"files\n" | b"--show-ref-format\n") {
+            return Err(Code::GitUnreadable.into());
+        }
+        let log = self.admin.join("logs/HEAD");
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&log)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(BTreeSet::new())
+            }
+            Err(error) => return Err(storage_error(error)),
+        };
+        if !file.metadata().map_err(storage_error)?.is_file() {
+            return Err(Code::GitUnreadable.into());
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_OUTPUT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(storage_error)?;
+        if bytes.len() as u64 > MAX_OUTPUT {
+            return Err(Code::GitListTooLarge.into());
+        }
+        let mut hashes = BTreeSet::new();
+        if bytes.is_empty() {
+            return Ok(hashes);
+        }
+        let lines = bytes.strip_suffix(b"\n").ok_or(Code::GitUnreadable)?;
+        for line in lines.split(|&byte| byte == b'\n') {
+            let mut fields = line.splitn(3, |&byte| byte == b' ');
+            for hash in fields.by_ref().take(2) {
+                let hash =
+                    commit_hash(std::str::from_utf8(hash).map_err(|_| Code::GitUnreadable)?)?;
+                if hash.bytes().any(|byte| byte != b'0') {
+                    hashes.insert(hash.to_owned());
+                }
+            }
+            fields.next().ok_or(Code::GitUnreadable)?;
+        }
+        Ok(hashes)
+    }
+
+    /// Git resolves the surviving refs and both endpoints of surviving reflog entries.
+    /// Put --single-worktree first, as it controls how --all and --reflog expand.
+    fn lost_commits(&self) -> Result<Vec<Commit>, Fault> {
+        let lost = self.head_log()?;
+        if lost.is_empty() {
+            return Ok(Vec::new());
+        }
+        let git_dir = &self.project.git_dir;
+        let roots = |admin: &Path| -> Result<BTreeSet<String>, Fault> {
+            let dir = format!("--git-dir={}", admin.to_str().ok_or(Code::PathUnsupported)?);
+            let args = [
+                dir.as_str(),
+                "--no-replace-objects",
+                "rev-list",
+                "--single-worktree",
+                "--no-walk",
+                "--all",
+                "--reflog",
+            ];
+            let text = git_output(git_dir, &args, CHECKING, None, true)?;
+            std::str::from_utf8(&text)
+                .map_err(|_| Code::GitUnreadable)?
+                .lines()
+                .map(|hash| commit_hash(hash).map(str::to_owned))
+                .collect()
+        };
+        let mut kept = roots(git_dir)?;
+        for admin in fs::read_dir(git_dir.join("worktrees")).map_err(storage_error)? {
+            let admin = admin.map_err(storage_error)?;
+            if admin.file_type().map_err(storage_error)?.is_dir() {
+                let path = fs::canonicalize(admin.path()).map_err(storage_error)?;
+                if path != self.admin {
+                    kept.extend(roots(&path)?);
+                }
+            }
+        }
+        let candidates: Vec<_> = lost.difference(&kept).collect();
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let input: String = candidates
+            .into_iter()
+            .map(|hash| format!("{hash}\n"))
+            .chain(kept.iter().map(|hash| format!("^{hash}\n")))
+            .collect();
+        let output = git_output(
+            &self.path,
+            &[
+                "--no-replace-objects",
+                "log",
+                "--format=%H%x00%s",
+                "-z",
+                "--stdin",
+            ],
+            CHECKING,
+            Some(input.into_bytes()),
+            true,
+        )?;
+        let output = output.strip_suffix(&[0]).unwrap_or(&output);
+        if output.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut fields = output.split(|&byte| byte == 0);
+        let mut commits = Vec::new();
+        while let Some(hash) = fields.next() {
+            let hash = commit_hash(std::str::from_utf8(hash).map_err(|_| Code::GitUnreadable)?)?;
+            let title = fields.next().ok_or(Code::GitUnreadable)?;
+            commits.push(Commit {
+                hash: hash.to_owned(),
+                title: readable(title),
+            });
+        }
+        commits.sort_unstable_by(|a, b| a.hash.cmp(&b.hash));
+        Ok(commits)
+    }
+
     fn under_way(&self) -> Result<Option<Fault>, Fault> {
         for (file, name) in UNDER_WAY {
             if there(&self.admin.join(file))? {
@@ -310,6 +492,13 @@ impl Worktree {
                 .iter()
                 .all(|name| there(&self.path.join(name)).unwrap_or(false))
     }
+}
+
+fn commit_hash(text: &str) -> Result<&str, Fault> {
+    if matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(text);
+    }
+    Err(Code::GitUnreadable.into())
 }
 
 fn careful(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Fault> {

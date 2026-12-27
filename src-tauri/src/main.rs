@@ -52,12 +52,17 @@ struct Office {
     words: Mutex<Option<menu::Words>>,
     /// The window is hidden and about to be destroyed.
     leaving: AtomicBool,
-    /// When the page was asked to close the window, until it has asked to quit in turn.
-    asked: Mutex<Option<Instant>>,
+    close: Mutex<CloseRequest>,
 }
 
-/// The page answers a request to close at once, unless it is slow or first asks about a file.
-const PAGE_DECIDES: Duration = Duration::from_secs(5);
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CloseRequest {
+    #[default]
+    Idle,
+    Pending(std::time::SystemTime),
+    Expired,
+    Approved,
+}
 
 fn workspace(app: &tauri::AppHandle) -> Result<Workspace, Fault> {
     app.path()
@@ -458,7 +463,7 @@ async fn projects_damage(app: tauri::AppHandle) -> Result<Option<workspace::Dama
 async fn projects_restore(
     app: tauri::AppHandle,
     stamp: String,
-) -> Result<std::path::PathBuf, Fault> {
+) -> Result<Option<std::path::PathBuf>, Fault> {
     blocking(move || workspace(&app)?.restore(&stamp)).await
 }
 
@@ -618,15 +623,14 @@ fn quit_check(office: State<Office>) -> Result<Vec<Ending>, Fault> {
 
 /// Refused when a session is running that the user has not agreed to end.
 #[tauri::command]
-fn quit_approve(office: State<Office>, ids: Vec<u32>) -> Result<bool, Fault> {
-    office.approve_quit(&ids)
+fn quit_approve(office: State<Office>, ids: Option<Vec<u32>>) -> Result<Option<bool>, Fault> {
+    office.approve_quit(ids.as_deref())
 }
 
 /// The window stayed after the approval, so sessions may start and quitting asks again.
 #[tauri::command]
 fn quit_cancel(office: State<Office>) -> Result<(), Fault> {
-    office.terminal()?.cancel_quit();
-    Ok(())
+    office.cancel_quit()
 }
 
 #[tauri::command]
@@ -635,6 +639,9 @@ async fn quit_destroy(window: tauri::WebviewWindow) -> Result<(), Fault> {
         // A later start or a click on the Dock icon must not show the window again meanwhile: it
         // would stay, and the app with it.
         let office = window.state::<Office>();
+        if !office.is_approved() {
+            return Err(Code::NoAnswer.into());
+        }
         office.leaving.store(true, Ordering::SeqCst);
         let destroyed = destroy(&window);
         if destroyed.is_err() {
@@ -716,33 +723,74 @@ fn has_sessions(app: &tauri::AppHandle) -> bool {
 
 impl Office {
     fn page_asked(&self) {
-        if let Ok(mut asked) = self.asked.lock() {
-            *asked = Some(Instant::now());
+        if let Ok(mut close) = self.close.lock() {
+            if *close == CloseRequest::Idle {
+                *close = CloseRequest::Pending(std::time::SystemTime::now());
+            }
         }
     }
 
-    fn approve_quit(&self, ids: &[u32]) -> Result<bool, Fault> {
-        let approved = self.terminal()?.approve_quit(ids);
-        if let Ok(mut asked) = self.asked.lock() {
-            *asked = None;
+    fn approve_quit(&self, ids: Option<&[u32]>) -> Result<Option<bool>, Fault> {
+        let mut close = self.close.lock().map_err(|_| Fault::from(Code::NoAnswer))?;
+        if !matches!(*close, CloseRequest::Pending(_)) {
+            return Ok(None);
         }
-        Ok(approved)
+        // A user who agrees with the sessions unreadable has agreed to end all of them.
+        let approved = match ids {
+            Some(ids) => self.terminal()?.approve_quit(ids),
+            None => {
+                if let Ok(mut terminal) = self.terminal() {
+                    terminal.approve_quit_unread();
+                }
+                true
+            }
+        };
+        if approved {
+            *close = CloseRequest::Approved;
+        }
+        Ok(Some(approved))
+    }
+
+    fn cancel_quit(&self) -> Result<(), Fault> {
+        let mut close = self.close.lock().map_err(|_| Fault::from(Code::NoAnswer))?;
+        let terminal = self.terminal().map(|mut terminal| terminal.cancel_quit());
+        *close = CloseRequest::Idle;
+        terminal
+    }
+
+    fn is_approved(&self) -> bool {
+        self.close
+            .lock()
+            .is_ok_and(|close| *close == CloseRequest::Approved)
+    }
+
+    /// The later start has waited long enough. Only a request still awaiting a decision can expire.
+    fn expire_quit(&self, sent: std::time::SystemTime) -> bool {
+        let Ok(mut close) = self.close.lock() else {
+            return false;
+        };
+        if !single::expiry_current(sent)
+            || !matches!(*close, CloseRequest::Pending(begun) if begun <= sent)
+        {
+            return false;
+        }
+        *close = CloseRequest::Expired;
+        true
     }
 
     /// The window is closing for good.
     fn is_leaving(&self) -> bool {
-        self.leaving.load(Ordering::SeqCst)
-            || self.terminal().is_ok_and(|terminals| terminals.quitting())
+        self.leaving.load(Ordering::SeqCst) || self.is_approved()
     }
 
     /// Whether a later start may end because this app stays. Not while the page may still let it
     /// quit: then neither app would be there.
     fn is_staying(&self) -> bool {
-        let undecided = self
-            .asked
-            .lock()
-            .is_ok_and(|asked| asked.is_some_and(|at| at.elapsed() < PAGE_DECIDES));
-        !undecided && !self.is_leaving()
+        !self.leaving.load(Ordering::SeqCst)
+            && self
+                .close
+                .lock()
+                .is_ok_and(|close| matches!(*close, CloseRequest::Idle | CloseRequest::Expired))
     }
 
     fn stop_terminals(&self) {
@@ -796,14 +844,20 @@ fn a_later_start_ends_only_for_an_app_that_stays() {
     // Until the page has answered, the window may be shown but is no reason to end.
     office.page_asked();
     assert!(!office.is_staying() && !office.is_leaving());
-    // A question about a file may be open for as long as the user wants.
-    *office.asked.lock().unwrap() = Instant::now().checked_sub(PAGE_DECIDES);
+    // A delayed page can approve until a later start explicitly expires the request.
+    let sent = std::time::SystemTime::now();
+    assert!(!office.expire_quit(sent - Duration::from_secs(3)));
+    assert!(office.expire_quit(sent));
     assert!(office.is_staying());
+    assert_eq!(office.approve_quit(Some(&[])).unwrap(), None);
+    assert_eq!(office.approve_quit(None).unwrap(), None);
+    office.cancel_quit().unwrap();
     // Approved: the window goes, unless the page takes that back.
     office.page_asked();
-    assert!(office.approve_quit(&[]).unwrap());
+    assert_eq!(office.approve_quit(Some(&[])).unwrap(), Some(true));
+    assert!(!office.expire_quit(std::time::SystemTime::now()));
     assert!(!office.is_staying() && office.is_leaving());
-    office.terminal().unwrap().cancel_quit();
+    office.cancel_quit().unwrap();
     assert!(office.is_staying() && !office.is_leaving());
     // Sessions that cannot be read approve nothing, and the window goes all the same.
     std::thread::scope(|scope| {
@@ -813,7 +867,8 @@ fn a_later_start_ends_only_for_an_app_that_stays() {
         });
         assert!(broken.join().is_err());
     });
-    assert!(office.approve_quit(&[]).is_err() && !office.is_leaving());
+    office.page_asked();
+    assert!(office.approve_quit(Some(&[])).is_err() && !office.is_leaving());
     office.leaving.store(true, Ordering::SeqCst);
     assert!(!office.is_staying() && office.is_leaving());
 }
@@ -859,19 +914,40 @@ fn is_first(app: &tauri::AppHandle) -> bool {
     match started {
         Ok(single::Start::First(first)) => {
             let app = app.clone();
-            first.listen(move |forward| {
+            first.listen(move |question| {
+                use single::Answer;
+                if app.state::<Office>().is_leaving() {
+                    return Answer::Leaving;
+                }
                 let (answer, shown) = mpsc::channel();
                 let window = app.clone();
-                // An app that is ending drops the question, and the later start waits for the end.
                 let _ = app.run_on_main_thread(move || {
-                    let there = if forward {
-                        bring_forward(&window)
-                    } else {
-                        staying(&window).is_some() && window.state::<Office>().is_staying()
+                    let office = window.state::<Office>();
+                    let reply = match question {
+                        _ if office.is_leaving() => Answer::Leaving,
+                        single::Question::Show if bring_forward(&window) => Answer::Shown,
+                        single::Question::Still
+                            if office.is_staying() && staying(&window).is_some() =>
+                        {
+                            Answer::Staying
+                        }
+                        single::Question::Expire(sent) if single::expiry_current(sent) => {
+                            if office.expire_quit(sent) {
+                                let _ = window.emit_to("office", "quit-expired", ());
+                            }
+                            if office.is_staying() && bring_forward(&window) {
+                                Answer::Staying
+                            } else if office.is_leaving() {
+                                Answer::Leaving
+                            } else {
+                                Answer::Silent
+                            }
+                        }
+                        _ => Answer::Silent,
                     };
-                    let _ = answer.send(there);
+                    let _ = answer.send(reply);
                 });
-                shown.recv().unwrap_or(false)
+                shown.recv().unwrap_or(Answer::Silent)
             });
             true
         }
@@ -958,9 +1034,7 @@ fn main() {
                         if let Ok(data) = window.path().app_data_dir() {
                             let _ = office.drafts.cancel_close(&data);
                         }
-                        if let Ok(mut terminal) = office.terminal() {
-                            terminal.cancel_quit();
-                        }
+                        let _ = office.cancel_quit();
                         if let Ok(mut unsaved) = office.unsaved.lock() {
                             *unsaved = None;
                         };

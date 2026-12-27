@@ -468,3 +468,88 @@ fn names_stay_on_one_line_and_say_what_they_are() {
     assert_eq!(counted(Code::WorktreeEdited, &names), Some(shown));
     assert_eq!(counted(Code::WorktreeEdited, &[]), None);
 }
+
+fn detached_commit(lab: &Lab, title: &str) -> String {
+    lab.git(&["switch", "--detach", "-q"]);
+    lab.git(&["commit", "--allow-empty", "-qm", title]);
+    let output = careful(&lab.tree.path, &["rev-parse", "HEAD"], CHECKING).unwrap();
+    lab.git(&["switch", "-q", "finished"]);
+    String::from_utf8(output).unwrap().trim().to_owned()
+}
+
+#[test]
+fn removal_consent_changes_when_only_the_head_reflog_grows() {
+    let lab = Lab::new();
+    let before = lab.look();
+    let lost = detached_commit(&lab, "detached work");
+    let shown = lab.look();
+    assert_eq!(shown.blocks, []);
+    assert_ne!(before.stamp, shown.stamp, "{lost} would be lost");
+    assert_eq!(shown.commits.len(), 1);
+    assert_eq!(shown.commits[0].hash, lost);
+    assert_eq!(shown.commits[0].title, "detached work");
+    assert_eq!(
+        lab.workspace
+            .remove(&lab.tree, &before.stamp)
+            .unwrap_err()
+            .code,
+        Code::WorktreeRemovalChanged
+    );
+    lab.workspace.remove(&lab.tree, &shown.stamp).unwrap();
+    lab.is_gone();
+}
+
+#[test]
+fn reflog_commits_that_survive_do_not_change_removal_consent() {
+    let lab = Lab::new();
+    let other = lab.workspace.create(&lab.main, "other").unwrap();
+    let before = lab.look();
+    let logged = detached_commit(&lab, "logged");
+    fixture_git(&other.path, &["switch", "--detach", "-q", &logged]);
+    fixture_git(&other.path, &["switch", "-q", "other"]);
+    let tagged = detached_commit(&lab, "tagged");
+    lab.git(&["tag", "kept", &tagged]);
+    assert_eq!(before.stamp, lab.look().stamp);
+    lab.workspace.remove(&lab.tree, &before.stamp).unwrap();
+    lab.is_gone();
+}
+
+#[test]
+fn an_amended_commit_in_the_branch_reflog_survives_removal() {
+    let lab = Lab::new();
+    lab.commit();
+    let old = lab.look().commit;
+    lab.git(&["commit", "--amend", "-qm", "amended work"]);
+    lab.git(&["push", "-q", "origin", "finished"]);
+    let shown = lab.look();
+    assert_ne!(old, shown.commit);
+    assert_eq!(shown.blocks, []);
+    assert!(shown.commits.is_empty());
+    lab.workspace.remove(&lab.tree, &shown.stamp).unwrap();
+    lab.is_gone();
+    let after = careful(
+        &lab.fixture.repo,
+        &["rev-list", "--all", "--reflog"],
+        CHECKING,
+    )
+    .unwrap();
+    assert!(String::from_utf8(after)
+        .unwrap()
+        .lines()
+        .any(|hash| hash == old));
+}
+
+#[test]
+fn unreadable_or_malformed_head_reflog_blocks_removal() {
+    let lab = Lab::new();
+    detached_commit(&lab, "detached work");
+    let path = lab.tree.admin.join("logs/HEAD");
+    let original = fs::read(&path).unwrap();
+    set_mode(&path, 0);
+    lab.keeps(Code::WorktreeUnchecked);
+    set_mode(&path, 0o600);
+    fs::write(&path, b"malformed\n").unwrap();
+    lab.keeps(Code::WorktreeUnchecked);
+    fs::write(&path, original).unwrap();
+    assert_eq!(lab.codes(), []);
+}

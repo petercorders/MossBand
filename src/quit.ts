@@ -31,24 +31,34 @@ export class QuitGuard {
   private readonly agree = document.getElementById("quit-agree") as HTMLButtonElement;
   private readonly stay = document.getElementById("quit-stay") as HTMLButtonElement;
   private asking = false;
+  private expired = false;
+  private cancelQuestion?: () => void;
   private shown?: EndingSession[];
 
   constructor(
     private readonly list: () => Promise<EndingSession[]>,
     // Refuses when a session is running that is not among these.
-    private readonly approve: (ids: number[]) => Promise<boolean>,
+    private readonly approve: (ids: number[] | null) => Promise<boolean | null>,
     private readonly interval = 1000,
   ) {
     onLanguage(() => { if (this.dialog.open) this.render(); });
   }
 
+  expire() {
+    if (!this.asking) return;
+    this.expired = true;
+    this.cancelQuestion?.();
+  }
+
   async confirm() {
     if (this.asking) return false;
     this.asking = true;
+    this.expired = false;
     try {
-      if (await this.approve([]).catch(() => false)) return true;
+      const approved = await this.approve([]).catch(() => false);
+      if (approved !== false) return approved === true;
       await this.follow();
-      return await this.ask();
+      return this.expired ? false : await this.ask();
     } finally {
       this.asking = false;
     }
@@ -66,18 +76,20 @@ export class QuitGuard {
       };
       const poll = () => {
         timer = window.setTimeout(async () => {
-          if (!sending) await this.follow();
+          if (!sending) await this.follow(signal);
           if (!signal.aborted) poll();
         }, this.interval);
       };
       const finish = (agreed: boolean) => {
         if (signal.aborted) return;
         done.abort();
+        this.cancelQuestion = undefined;
         send(false);
         clearTimeout(timer);
         resolve(agreed);
         this.dialog.close();
       };
+      this.cancelQuestion = () => finish(false);
       // Closing means staying. The close event comes late, and a request to quit before it would be
       // taken for a second one, so the button and Escape answer at once. The event may then arrive
       // when the dialog is open again.
@@ -98,22 +110,25 @@ export class QuitGuard {
       this.agree.addEventListener("click", async () => {
         const shown = this.shown;
         // What could not be read was agreed to as a whole.
-        if (!shown) return finish(true);
         send(true);
-        if (await this.approve(shown.map(({ id }) => id)).catch(() => false)) return finish(true);
+        const approved = await this.approve(shown?.map(({ id }) => id) ?? null).catch(() => false);
+        if (signal.aborted) return;
+        if (approved !== false) return finish(approved === true);
         send(false);
         // The close event comes late, so a refusal may find the dialog gone before it was reopened.
         if (!this.dialog.open) openModal(this.dialog, "alertdialog");
         this.stay.focus();
-        await this.follow();
+        await this.follow(signal);
       }, { signal });
       openModal(this.dialog, "alertdialog");
       poll();
     });
   }
 
-  private async follow() {
-    this.shown = await this.list().catch(() => undefined);
+  private async follow(signal?: AbortSignal) {
+    const shown = await this.list().catch(() => undefined);
+    if (signal?.aborted) return;
+    this.shown = shown;
     this.render();
   }
 

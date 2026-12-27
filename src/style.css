@@ -801,11 +801,11 @@ kbd {
 #remove-dialog p:empty { display: none; }
 #remove-dialog :is(#remove-error, #remove-reasons) { color: #854431; }
 #remove-reasons { display: grid; gap: 6px; margin: 0; padding-inline-start: 18px; overflow-wrap: anywhere; font-size: 0.8125rem; line-height: 1.5; }
-#remove-reasons[hidden], #remove-ignored[hidden] { display: none; }
+#remove-reasons[hidden], #remove-ignored[hidden], #remove-commits[hidden] { display: none; }
 /* The names give way first, and the whole dialog scrolls when even that is not enough. */
-#remove-dialog #remove-ignored { flex: 0 1 auto; min-height: 90px; display: flex; flex-direction: column; gap: 8px; }
-#remove-ignored-names { flex: 0 1 auto; min-height: 44px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid #cbd0c2; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.75rem Menlo, monospace; }
-#remove-ignored label { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 0.8125rem; font-weight: 650; }
+#remove-dialog :is(#remove-ignored, #remove-commits):not([hidden]) { flex: 0 1 auto; min-height: 90px; display: flex; flex-direction: column; gap: 8px; }
+:is(#remove-ignored-names, #remove-commits-names) { flex: 0 1 auto; min-height: 44px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid #cbd0c2; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.75rem Menlo, monospace; }
+:is(#remove-ignored, #remove-commits) label { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 0.8125rem; font-weight: 650; }
 #remove-dialog #remove-agree { border-color: #a5614b; color: #854431; }
 #remove-dialog #remove-agree:disabled { opacity: .55; }
 #remove-dialog #remove-stay { border-color: var(--green); background: var(--green); color: #fffdf4; }

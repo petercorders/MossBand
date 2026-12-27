@@ -41,7 +41,7 @@ FOLLOWS = ("    *Follow macOS", "    *macOS 언어 따르기")
 
 
 def spawn(language="ko", bundle=app, house=home):
-    env = {"HOME": str(house), "PATH": f"{tools}:/usr/bin:/bin", "LANG": "ko_KR.UTF-8", "TMPDIR": os.environ["TMPDIR"]}
+    env = {"HOME": str(house), "CODEX_HOME": str(house / "codex"), "PATH": f"{tools}:/usr/bin:/bin", "LANG": "ko_KR.UTF-8", "TMPDIR": os.environ["TMPDIR"]}
     with open(root / "app.log", "a") as log:
         # The scenarios kill the app, and macOS would ask at the next start whether to reopen its windows.
         return subprocess.Popen([bundle / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES",
@@ -163,7 +163,7 @@ def steps(process):
     return [name for pid, name in lines if pid == str(process.pid)]
 
 
-def ends(process=None, seconds=8):
+def ends(process=None, seconds=8, expected=0):
     """Every step of quitting may take this long, so a slow app that goes on is not taken for one that has
     stopped. What fails says after which step, and whether the app went on later."""
     process = process or running
@@ -182,6 +182,7 @@ def ends(process=None, seconds=8):
                 how = f"stopped, it still runs after {time.time() - begun:.1f}s"
             raise AssertionError(f"{how}. No step for {seconds}s after: {', '.join(told)}")
         time.sleep(.02)
+    assert process.returncode == expected, (process.returncode, expected, steps(process))
 
 
 def sessions():
@@ -440,13 +441,18 @@ def second_start():
     wait_for("수정됨", "draft")
     dock_quit()
     wait_for("앱 종료")
-    start_again()
+    tap = spawn()
+    try:
+        click("button", "취소")
+        assert tap.wait(8) == 0, tap.returncode
+    finally:
+        tap.kill()
+        tap.wait()
+    wait_for("수정됨", "draft")
+    dock_quit()
     wait_for("앱 종료")
     click("button", "변경 버리기")
     wait_for("Mossband를 종료할까요?")
-    start_again()
-    wait_for("Mossband를 종료할까요?", "세션 1개가 모두 끝납니다")
-    call("get-app-state", shot="second-start-question")
     assert sessions() == before and (repo / "readme.txt").read_text() == "fixture\n"
     # Another data folder is another app. Neither stops the other.
     other = root / "other home"
@@ -496,7 +502,7 @@ def start_after_kill():
         launch()
         start_session()
         running.kill()
-        running.wait()
+        ends(expected=-signal.SIGKILL)
         (home / "window.txt").unlink()
         begun = time.time()
         launch()
@@ -522,29 +528,30 @@ def start_while_quitting():
             follows(first, f"{with_session} {pause}")
 
 
-def follows(first, when):
+def follows(first, when, seconds=8, requested=None):
     """A later start, while the first app quits, is the app there is in the end."""
     second = spawn()
     try:
-        ends(first)
+        ends(first, seconds)
+        elapsed = time.monotonic() - requested if requested is not None else None
         time.sleep(1)
         assert second.poll() is None, f"nothing runs, {when}"
         only_one([second])
+        return elapsed
     finally:
         second.kill()
         second.wait()
 
 
 def start_at_each_step():
-    """The same without luck: the first app is held at one step until the later start has asked twice."""
+    """Hold the first app at each step while the second app starts."""
     for name in ("page", "asked", "approved", "destroy", "hidden", "destroyed", "exit"):
         launch()
         hold = home / f"hold-{name}"
         hold.write_text("2000")
         try:
             if name == "page":
-                while hold.exists():
-                    time.sleep(.02)
+                wait_step(running, "page-hold")
             dock_quit()
             end = time.time() + 8
             while ("close" if name == "page" else name) not in steps(running):
@@ -553,6 +560,71 @@ def start_at_each_step():
             follows(running, f"held at {name}")
         finally:
             hold.unlink(missing_ok=True)
+
+
+def wait_step(process, name, seconds=8):
+    end = time.monotonic() + seconds
+    while name not in steps(process):
+        assert time.monotonic() < end, (name, steps(process))
+        time.sleep(.02)
+
+
+def delayed_page():
+    """The native window answers the reopening while WebKit takes its time to answer Quit."""
+    for delay, handover in ((7600, True), (14500, True), (16800, False), (30000, False)):
+        launch()
+        first = running
+        (home / "hold-page").write_text(str(delay))
+        if delay == 14500:
+            # Approval just before the deadline is still a handover if destruction takes longer.
+            (home / "hold-destroy").write_text("3600")
+        wait_step(first, "page-hold")
+        requested = time.monotonic()
+        dock_quit()
+        wait_step(first, "close")
+        if handover:
+            try:
+                elapsed = follows(first, f"page held {delay}ms", seconds=19, requested=requested)
+                if delay == 7600:
+                    assert elapsed > 7, (elapsed, steps(first))
+                print(f"     page held {delay}ms, first app exited normally after {elapsed:.1f}s", flush=True)
+            finally:
+                (home / "hold-destroy").unlink(missing_ok=True)
+            assert "approved" in steps(first) and "expired" not in steps(first), steps(first)
+        else:
+            second = spawn()
+            try:
+                assert second.wait(19) == 0, second.returncode
+                assert first.poll() is None, steps(first)
+                assert "expired" in steps(first), steps(first)
+                if delay < 20000:
+                    wait_step(first, "cancelled", seconds=8)
+                    assert first.poll() is None and "approved" not in steps(first), steps(first)
+                    dock_quit()
+                    ends(first)
+            finally:
+                second.kill()
+                second.wait()
+
+
+def expired_question():
+    """A live quit question expires, and a fresh request can still quit normally."""
+    launch()
+    start_session()
+    dock_quit()
+    wait_for("Mossband를 종료할까요?")
+    second = spawn()
+    try:
+        assert second.wait(19) == 0, second.returncode
+        wait_step(running, "cancelled")
+        wait_for("종료 요청이 취소됐습니다", gone=("Mossband를 종료할까요?",))
+        dock_quit()
+        wait_for("Mossband를 종료할까요?")
+        agree("button", "세션 끝내고 종료")
+        ends()
+    finally:
+        second.kill()
+        second.wait()
 
 
 def alert(process, *words, press=False):
@@ -791,7 +863,7 @@ def unregister():
 failed = 0
 every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, language, second_start,
                                           starts_together, start_after_kill, start_while_quitting, start_at_each_step,
-                                          stuck_first, damaged_list, callers_close_on_tab, remove_worktree, unregister)}
+                                          delayed_page, expired_question, stuck_first, damaged_list, callers_close_on_tab, remove_worktree, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
         scenario()

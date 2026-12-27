@@ -12,6 +12,7 @@ pub enum Code {
     Storage,
     ProjectsUnreadable,
     ProjectsDamaged,
+    ProjectsMissing,
     ProjectsChanged,
     ProjectsNewer,
     NotificationsNewer,

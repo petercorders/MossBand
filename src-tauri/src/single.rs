@@ -15,7 +15,7 @@ use std::{
     },
     path::Path,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const LOCK: &str = "instance.lock";
@@ -26,6 +26,36 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// What a later start asks for: the window, and then only whether it is still there.
 const SHOW: u8 = 1;
 const STILL: u8 = 2;
+const EXPIRE: u8 = 3;
+/// Time to collect the native reply that settles an undecided close, or take its lock.
+const LAST_REPLY: Duration = Duration::from_secs(2);
+const EXPIRY_SENT: u64 = 24;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    Show,
+    Still,
+    Expire(SystemTime),
+}
+
+#[derive(Clone, Copy)]
+pub enum Answer {
+    Silent,
+    Shown,
+    Staying,
+    Leaving,
+}
+
+impl Answer {
+    fn offset(self) -> Option<u64> {
+        match self {
+            Self::Silent => None,
+            Self::Shown => Some(0),
+            Self::Staying => Some(8),
+            Self::Leaving => Some(16),
+        }
+    }
+}
 
 pub enum Start {
     First(First),
@@ -50,11 +80,13 @@ pub fn start(data: &Path, patience: Duration) -> io::Result<Start> {
         .create(true)
         .truncate(false)
         .open(data.join(LOCK))?;
-    let before = answers(&lock);
+    let before = answers(&lock, Answer::Shown);
+    let before_leaving = answers(&lock, Answer::Leaving);
     let begun = Instant::now();
     let mut shown: Option<Instant> = None;
     // How many answers there were before the last question.
     let mut settled = None;
+    let mut sent_expiry = false;
     loop {
         match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => {
@@ -64,37 +96,65 @@ pub fn start(data: &Path, patience: Duration) -> io::Result<Start> {
             Err(rustix::io::Errno::WOULDBLOCK | rustix::io::Errno::INTR) => {}
             Err(error) => return Err(error.into()),
         }
-        let now = answers(&lock);
+        let now = answers(&lock, Answer::Staying);
+        let leaving = answers(&lock, Answer::Leaving) != before_leaving;
         match (shown, settled) {
             (_, Some(last)) if now != last => return Ok(Start::Shown),
-            _ if begun.elapsed() >= patience => return Ok(Start::Stuck),
-            (_, Some(_)) => ask(&data.join(PIPE), STILL),
+            // Once the close was approved, wait for the lock to pass to us. If closing fails,
+            // the first app can still report that it is staying.
+            _ if leaving => {
+                settled.get_or_insert(now);
+                ask(&data.join(PIPE), STILL);
+            }
+            _ if begun.elapsed() >= patience + LAST_REPLY => return Ok(Start::Stuck),
+            _ if begun.elapsed() >= patience => {
+                settled.get_or_insert(now);
+                if !sent_expiry {
+                    let sent = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos() as u64;
+                    sent_expiry = lock.write_all_at(&sent.to_le_bytes(), EXPIRY_SENT).is_ok()
+                        && ask(&data.join(PIPE), EXPIRE);
+                }
+            }
+            (_, Some(_)) => {
+                ask(&data.join(PIPE), STILL);
+            }
             (Some(at), None) if at.elapsed() >= SETTLE => settled = Some(now),
             (Some(_), None) => {}
-            (None, None) if now != before => shown = Some(Instant::now()),
+            (None, None) if answers(&lock, Answer::Shown) != before => shown = Some(Instant::now()),
             // Asked again each time: the first app may not have its window yet.
-            (None, None) => ask(&data.join(PIPE), SHOW),
+            (None, None) => {
+                ask(&data.join(PIPE), SHOW);
+            }
         }
         thread::sleep(PAUSE);
     }
 }
 
 /// Nobody reads while the first app starts or ends, and then this does nothing.
-fn ask(pipe: &Path, what: u8) {
+fn ask(pipe: &Path, what: u8) -> bool {
     let opened = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(pipe);
-    if let Ok(mut pipe) = opened {
-        let _ = pipe.write(&[what]);
-    }
+    opened.is_ok_and(|mut pipe| pipe.write_all(&[what]).is_ok())
 }
 
-fn answers(lock: &File) -> u64 {
+pub fn expiry_current(sent: SystemTime) -> bool {
+    sent.elapsed().is_ok_and(|age| age < LAST_REPLY)
+}
+
+fn number_at(lock: &File, offset: u64) -> u64 {
     let mut bytes = [0; 8];
     // A new file is empty: nobody has answered yet.
-    let _ = lock.read_exact_at(&mut bytes, 0);
+    let _ = lock.read_exact_at(&mut bytes, offset);
     u64::from_le_bytes(bytes)
+}
+
+fn answers(lock: &File, answer: Answer) -> u64 {
+    number_at(lock, answer.offset().expect("a recorded answer"))
 }
 
 /// Called with the lock held, so nobody else replaces the file.
@@ -117,20 +177,30 @@ fn pipe(path: &Path) -> io::Result<File> {
 }
 
 impl First {
-    /// Calls `window` for later starts, from a thread of its own: with true to bring the window
-    /// forward, with false only to look. It says whether there is one, and whether it stays.
-    pub fn listen(self, window: impl Fn(bool) -> bool + Send + 'static) {
+    /// Calls `window` from a thread of its own to bring a window forward or learn if it stays.
+    pub fn listen(self, window: impl Fn(Question) -> Answer + Send + 'static) {
         thread::spawn(move || {
             let First { lock, mut pipe } = self;
             // Several requests at once are one.
             let mut bytes = [0; 512];
             loop {
                 match pipe.read(&mut bytes) {
-                    Ok(count) if window(bytes[..count].contains(&SHOW)) => {
-                        let next = answers(&lock).wrapping_add(1);
-                        let _ = lock.write_all_at(&next.to_le_bytes(), 0);
+                    Ok(count) => {
+                        let questions = &bytes[..count];
+                        let sent = UNIX_EPOCH + Duration::from_nanos(number_at(&lock, EXPIRY_SENT));
+                        for (byte, question) in [
+                            (SHOW, Question::Show),
+                            (EXPIRE, Question::Expire(sent)),
+                            (STILL, Question::Still),
+                        ] {
+                            if questions.contains(&byte) {
+                                if let Some(offset) = window(question).offset() {
+                                    let next = number_at(&lock, offset).wrapping_add(1);
+                                    let _ = lock.write_all_at(&next.to_le_bytes(), offset);
+                                }
+                            }
+                        }
                     }
-                    Ok(_) => {}
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
@@ -160,6 +230,13 @@ mod tests {
         }
     }
 
+    fn visible(question: Question) -> Answer {
+        match question {
+            Question::Show => Answer::Shown,
+            Question::Still | Question::Expire(_) => Answer::Staying,
+        }
+    }
+
     #[test]
     fn a_later_start_shows_the_first_window_and_ends() {
         let folder = tempfile::tempdir().unwrap();
@@ -170,11 +247,11 @@ mod tests {
         let last = Arc::new(Mutex::new(Instant::now()));
         let at = Arc::clone(&last);
         first(&data).listen(move |show| {
-            if show {
+            if show == Question::Show {
                 count.fetch_add(1, Ordering::SeqCst);
                 *at.lock().unwrap() = Instant::now();
             }
-            true
+            visible(show)
         });
         for _ in 0..3 {
             let before = shown.load(Ordering::SeqCst);
@@ -190,7 +267,13 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let window = Arc::new(AtomicBool::new(false));
         let there = Arc::clone(&window);
-        first(data.path()).listen(move |_| there.load(Ordering::SeqCst));
+        first(data.path()).listen(move |question| {
+            if there.load(Ordering::SeqCst) {
+                visible(question)
+            } else {
+                Answer::Silent
+            }
+        });
         // Long enough for a false answer to be taken.
         assert!(matches!(
             start(data.path(), 3 * SETTLE).unwrap(),
@@ -240,7 +323,7 @@ mod tests {
                 let path = data.path().to_owned();
                 thread::spawn(move || match start(&path, LONG).unwrap() {
                     Start::First(first) => {
-                        first.listen(|_| true);
+                        first.listen(visible);
                         1
                     }
                     Start::Shown => 0,
@@ -263,9 +346,9 @@ mod tests {
         fs::write(data.path().join(PIPE), "").unwrap();
         let shown = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&shown);
-        first(data.path()).listen(move |_| {
+        first(data.path()).listen(move |question| {
             count.fetch_add(1, Ordering::SeqCst);
-            true
+            visible(question)
         });
         thread::sleep(SHORT);
         assert_eq!(shown.load(Ordering::SeqCst), 0, "shown without being asked");

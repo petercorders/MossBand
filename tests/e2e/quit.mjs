@@ -330,3 +330,30 @@ export async function quitNarrow() {
   for (const id of ["#quit-agree", "#quit-stay"]) assert((await p.page.locator(id).boundingBox()).height >= 24);
   await p.shot("quit-3-narrow");
 }
+
+export async function quitAgainAfterTheFirstRequestExpired() {
+  const p = await start();
+  await p.sessions([running(1)]);
+  await p.quit();
+  await p.ok("asked the first time", p.asked);
+  await p.page.evaluate(() => expireQuit());
+  await p.ok("the expired question closed", p.asked, false);
+  await p.ok("the old request cleared", () => p.page.evaluate(() => !fake.quitExpired));
+  assert.equal(await p.closed(), 0);
+  await p.quit();
+  await p.ok("asked again", p.asked);
+  await p.page.click("#quit-agree");
+  await p.ok("the new request ended the app", p.closed, 1);
+}
+
+export async function quitExpiredDuringSessionLookup() {
+  const p = await start();
+  await p.sessions([running(1)]);
+  await p.page.evaluate(() => { gate("quitCheck"); fake.holdEnding = fake.held.quitCheck; });
+  await p.quit();
+  await p.ok("looking up sessions", () => p.page.evaluate(() => fake.checks), 1);
+  await p.page.evaluate(() => { expireQuit(); fake.release.quitCheck(); });
+  await p.ok("cleared the old request", () => p.page.evaluate(() => !fake.quitExpired));
+  assert.equal(await p.asked(), false);
+  assert.equal(await p.closed(), 0);
+}

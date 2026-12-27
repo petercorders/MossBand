@@ -44,6 +44,7 @@ export async function removeWithKeyboard() {
   assert.equal(await p.text("#remove-target"), "고사리\n/x/3\n숲 · b3");
   assert.equal(await p.text("#remove-text"), `${ko.removeGoes}\n${ko.removeStays("b3", commit)}`);
   assert.equal(await p.visible("#remove-ignored"), false);
+  assert.equal(await p.page.locator("#remove-commits").isVisible(), false);
   assert.equal(await p.visible("#remove-again"), false);
   await p.shot("remove-question");
   // Neither Enter by itself nor Escape removes anything, and the place is kept.
@@ -317,4 +318,25 @@ export async function removeInASmallWindow() {
     const other = sentences[language === "ko" ? "en" : "ko"];
     await p.ok("in the other language", () => p.text("#remove-status"), other.removeBlocked);
   }
+}
+
+export async function removeLostCommitsNeedsFreshConsent() {
+  const p = await start();
+  const { page } = p;
+  const hash = "a".repeat(40);
+  await p.finds("w3", { stamp: "old", commits: [{ hash, title: "detached work" }] });
+  await p.ask(3);
+  await p.ok("listed the hash and title", () => p.text("#remove-commits-names"), `${hash} detached work`);
+  await p.shot("remove-commits");
+  assert.equal(await p.off(), true);
+  await page.check("#remove-commits-consent");
+  await p.finds("w3", { stamp: "new", commits: [{ hash, title: "detached work" }, { hash: "b".repeat(40), title: "late work" }] });
+  await page.click("#remove-agree");
+  await p.checked();
+  assert.equal(await page.locator("#remove-commits-consent").isChecked(), false);
+  assert.equal(await p.off(), true);
+  assert.match(await p.text("#remove-commits-names"), /late work/);
+  await page.check("#remove-commits-consent");
+  await page.click("#remove-agree");
+  await p.ok("removed after new consent", () => p.visible("#remove-dialog"), false);
 }

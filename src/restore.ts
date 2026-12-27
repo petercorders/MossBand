@@ -11,6 +11,7 @@ function byId<T extends HTMLElement>(id: string) {
 
 export class RestoreQuestion {
   private readonly dialog = byId<HTMLDialogElement>("restore-dialog");
+  private readonly text = byId("restore-text");
   private readonly saved = byId("restore-saved");
   private readonly skipped = byId("restore-skipped");
   private readonly list = byId("restore-list");
@@ -25,7 +26,7 @@ export class RestoreQuestion {
 
   constructor(
     private readonly update: () => Promise<void>,
-    private readonly restored: (kept: string) => void,
+    private readonly restored: (kept: string | null) => void,
     private readonly closed: () => void,
   ) {
     onLanguage(() => this.render());
@@ -54,6 +55,7 @@ export class RestoreQuestion {
   }
 
   private render() {
+    this.text.textContent = this.shown?.missing ? t.restoreMissingText : t.restoreText;
     const backup = this.shown?.backup;
     const skipped = this.shown?.skipped ?? 0;
     this.saved.textContent = backup ? t.restoreSaved(
@@ -86,7 +88,7 @@ export class RestoreQuestion {
     // The disabled buttons drop the focus, and Escape would not reach the listener above.
     this.dialog.focus();
     try {
-      const kept = await invoke<string>("projects_restore", { stamp });
+      const kept = await invoke<string | null>("projects_restore", { stamp });
       this.sending = false;
       this.restored(kept);
       this.dialog.close();

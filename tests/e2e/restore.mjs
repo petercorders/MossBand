@@ -232,3 +232,14 @@ export async function restoreNarrow() {
     }
   }
 }
+
+export async function restoreMissingList() {
+  const p = await start({ ...damaged(), missing: true });
+  const { page } = p;
+  await p.ok("noticed a missing list", () => p.text("#notice-text"), `${ko.faults.projectsMissing}\n${ko.restoreOffered}`);
+  assert.equal(await p.visible("#setup"), false);
+  await page.click("#notice-restore");
+  await p.ok("described restoring without an original", () => p.text("#restore-text"), ko.restoreMissingText);
+  await page.click("#restore-agree");
+  await p.ok("back to the forest", () => p.text("#notice-text"), ko.restoredMissing);
+}

@@ -34,6 +34,7 @@ const LIMIT: u64 = 16 * 1024 * 1024;
 
 pub struct Record<T> {
     pub content: T,
+    pub missing: bool,
     format: Option<u64>,
 }
 
@@ -70,6 +71,7 @@ pub fn read<T: Default + DeserializeOwned>(path: &Path) -> io::Result<Record<T>>
         Some(bytes) => parse(&bytes),
         None => Ok(Record {
             content: T::default(),
+            missing: true,
             format: Some(FORMAT),
         }),
     }
@@ -105,7 +107,11 @@ fn parse<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<Record<T>> {
         record => format_of(&record),
     };
     match serde_json::from_slice(bytes) {
-        Ok(content) => Ok(Record { content, format }),
+        Ok(content) => Ok(Record {
+            content,
+            format,
+            missing: false,
+        }),
         Err(_) if format > Some(FORMAT) => Err(io::Error::other(Newer)),
         Err(error) => Err(invalid(error)),
     }
@@ -126,6 +132,21 @@ pub fn read_for_update<T: Default + DeserializeOwned>(path: &Path) -> io::Result
 /// Replaces a record as a whole or not at all. One of a later version stays, and one that is damaged
 /// or of an earlier format is kept under another name.
 pub fn store<T: Default + DeserializeOwned + Serialize>(path: &Path, record: &T) -> io::Result<()> {
+    store_with(path, record, || Ok(()))
+}
+
+/// Record the last unregistration before publishing the empty list. If the app stops immediately
+/// after publication, losing the primary file still won't revive the older registrations.
+pub fn clear_list<T: DeserializeOwned + Serialize>(path: &Path) -> io::Result<()> {
+    let empty = Vec::<T>::new();
+    store_with(path, &empty, || keep_list(path, &empty, SystemTime::now()))
+}
+
+fn store_with<T: Default + DeserializeOwned + Serialize>(
+    path: &Path,
+    record: &T,
+    before_publish: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let data = folder(path)?;
     let file = written(data, record)?;
     // Only now, so that a full disk does not fill the backups with one and the same record.
@@ -138,6 +159,7 @@ pub fn store<T: Default + DeserializeOwned + Serialize>(path: &Path, record: &T)
         }
         Err(error) => return Err(error),
     }
+    before_publish()?;
     file.persist(path)?;
     File::open(data)?.sync_all()
 }
@@ -167,19 +189,22 @@ fn encoded(record: &impl Serialize) -> io::Result<Vec<u8>> {
 }
 
 /// Keeps a copy of the list as it is on the disk, to restore when that is damaged. It is no link,
-/// which would be damaged together with the list. A list that is damaged, empty or of a later version
-/// is not copied, and one that was copied last only passes its time on.
+/// which would be damaged together with the list. An empty list records an intentional removal of
+/// all projects, without taking the place of an earlier nonempty backup.
 pub fn keep<T: DeserializeOwned + Serialize>(path: &Path) -> io::Result<()> {
     let record = read::<Vec<T>>(path)?;
-    if record.newer() || record.content.is_empty() {
+    if record.newer() || record.missing {
         return Ok(());
     }
-    let saved = fs::metadata(path)?.modified()?;
+    keep_list(path, &record.content, fs::metadata(path)?.modified()?)
+}
+
+fn keep_list(path: &Path, entries: &[impl Serialize], saved: SystemTime) -> io::Result<()> {
     let data = folder(path)?;
     let mut numbers = backups(data, path, SAVED)?;
     if let Some(&last) = numbers.last() {
         let last = backup_path(data, path, SAVED, last)?;
-        if load(&last).ok().flatten() == Some(encoded(&record.content)?) {
+        if load(&last).ok().flatten() == Some(encoded(&entries)?) {
             let last = File::open(last)?;
             if last.metadata()?.modified()? != saved {
                 last.set_modified(saved)?;
@@ -188,11 +213,23 @@ pub fn keep<T: DeserializeOwned + Serialize>(path: &Path) -> io::Result<()> {
         }
     }
     let new = next(&numbers)?;
-    let file = written(data, &record.content)?;
+    let file = written(data, &entries)?;
     file.as_file().set_modified(saved)?;
     file.persist_noclobber(backup_path(data, path, SAVED, new)?)?;
-    numbers.push(new);
     File::open(data)?.sync_all()?;
+    // The newest empty save has its own place. Older empty saves are superseded.
+    numbers.retain(|&number| {
+        let old = backup_path(data, path, SAVED, number).ok();
+        if let Some(old) = old.filter(|old| load(old).ok().flatten().as_deref() == Some(b"[]")) {
+            let _ = fs::remove_file(old);
+            false
+        } else {
+            true
+        }
+    });
+    if !entries.is_empty() {
+        numbers.push(new);
+    }
     forget(data, path, SAVED, &numbers)
 }
 
@@ -203,7 +240,7 @@ pub struct Damage<T> {
     pub backup: Option<Backup<T>>,
     /// How many later backups cannot be used.
     pub skipped: usize,
-    bytes: Vec<u8>,
+    pub bytes: Option<Vec<u8>>,
 }
 
 pub struct Backup<T> {
@@ -212,33 +249,52 @@ pub struct Backup<T> {
     pub saved: SystemTime,
 }
 
-/// Nothing unless the list is there and damaged. One of a later version is not, and one that cannot
-/// be read now is an error.
+/// Also checks a missing list, for which a valid backup is required.
 pub fn damage<T: DeserializeOwned>(path: &Path) -> io::Result<Option<Damage<T>>> {
-    let Some(bytes) = load(path)? else {
-        return Ok(None);
-    };
-    match parse::<Vec<T>>(&bytes) {
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
-        _ => return Ok(None),
+    let bytes = load(path)?;
+    if let Some(bytes) = &bytes {
+        match parse::<Vec<T>>(bytes) {
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+            _ => return Ok(None),
+        }
     }
     let data = folder(path)?;
     let mut hash = Sha256::new();
-    hash.update(Sha256::digest(&bytes));
+    hash.update([u8::from(bytes.is_some())]);
+    if let Some(bytes) = &bytes {
+        hash.update(Sha256::digest(bytes));
+    }
     let mut damage = Damage {
         stamp: String::new(),
         backup: None,
         skipped: 0,
         bytes,
     };
-    for path in latest_first(data, path)? {
+    let paths = match latest_first(data, path) {
+        Ok(paths) => paths,
+        Err(error) if damage.bytes.is_none() && error.kind() == io::ErrorKind::NotFound => {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
+    };
+    for path in paths {
         if let Some((bytes, backup)) = usable(&path) {
+            if backup.entries.is_empty() {
+                if damage.bytes.is_none() {
+                    return Ok(None);
+                }
+                damage.skipped += 1;
+                continue;
+            }
             hash.update(path.as_os_str().as_bytes());
             hash.update(Sha256::digest(bytes));
             damage.backup = Some(backup);
             break;
         }
         damage.skipped += 1;
+    }
+    if damage.bytes.is_none() && damage.backup.is_none() {
+        return Ok(None);
     }
     damage.stamp = hash
         .finalize()
@@ -278,11 +334,11 @@ fn latest_first(data: &Path, path: &Path) -> io::Result<Vec<PathBuf>> {
     }
 }
 
-/// An empty list is no use, and one of a later version would lose something in this format.
+/// A list of a later version would lose something in this format.
 fn usable<T: DeserializeOwned>(path: &Path) -> Option<(Vec<u8>, Backup<T>)> {
     let bytes = load(path).ok()??;
     let record = parse::<Vec<T>>(&bytes).ok()?;
-    if record.newer() || record.content.is_empty() {
+    if record.newer() {
         return None;
     }
     let backup = Backup {
@@ -292,12 +348,16 @@ fn usable<T: DeserializeOwned>(path: &Path) -> Option<(Vec<u8>, Backup<T>)> {
     Some((bytes, backup))
 }
 
-/// Puts the list of the backup in the place of the damaged one, and answers where that is kept now.
-/// Without an answer it is not what `stamp` names any more, and everything stays as it is.
+pub enum Restored {
+    Missing,
+    Damaged(PathBuf),
+}
+
+/// Restores the list the user saw. No result means that list can no longer be restored.
 pub fn restore<T: DeserializeOwned + Serialize>(
     path: &Path,
     stamp: &str,
-) -> io::Result<Option<PathBuf>> {
+) -> io::Result<Option<Restored>> {
     let Some(damage) = damage::<T>(path)?.filter(|damage| damage.stamp == stamp) else {
         return Ok(None);
     };
@@ -306,8 +366,18 @@ pub fn restore<T: DeserializeOwned + Serialize>(
     };
     let data = folder(path)?;
     let file = written(data, &backup.entries)?;
-    let kept = preserve(data, path)?;
-    Ok(replace(file, path, &kept, &damage.bytes)?.then_some(kept))
+    if let Some(bytes) = damage.bytes {
+        let kept = preserve(data, path)?;
+        return Ok(replace(file, path, &kept, &bytes)?.then_some(Restored::Damaged(kept)));
+    }
+    match file.persist_noclobber(path) {
+        Ok(_) => {
+            let _ = File::open(data).and_then(|data| data.sync_all());
+            Ok(Some(Restored::Missing))
+        }
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error.error),
+    }
 }
 
 /// Replaces the list only while it is the file that was kept, with the content that was judged.
@@ -602,7 +672,7 @@ mod tests {
         // Nothing takes the place of a list that can be used.
         let healthy = fs::read(&path).unwrap();
         let kept = everything(data);
-        for useless in ["", "[{", "[]", r#"[{"name":"later","format":2}]"#] {
+        for useless in ["", "[{", r#"[{"name":"later","format":2}]"#] {
             fs::write(&path, useless).unwrap();
             let _ = keep::<Value>(&path);
             fs::write(&path, &healthy).unwrap();
@@ -706,8 +776,12 @@ mod tests {
             }
             // The list is whole or still damaged, and then it can be restored again.
             if let Some(found) = damage::<Value>(&path).unwrap() {
-                let kept = restore::<Value>(&path, &found.stamp).unwrap().unwrap();
-                assert_eq!(fs::read(kept).unwrap(), found.bytes);
+                let Restored::Damaged(kept) =
+                    restore::<Value>(&path, &found.stamp).unwrap().unwrap()
+                else {
+                    panic!("the original was damaged");
+                };
+                assert_eq!(fs::read(kept).unwrap(), found.bytes.unwrap());
             }
             let list = read::<Vec<Value>>(&path).unwrap();
             assert_eq!(list.content.len(), 1000);
@@ -775,7 +849,9 @@ mod tests {
         assert!(!path.exists());
 
         fs::write(&path, "[{").unwrap();
-        let kept = restore::<Value>(&path, &shown).unwrap().unwrap();
+        let Restored::Damaged(kept) = restore::<Value>(&path, &shown).unwrap().unwrap() else {
+            panic!("the original was damaged");
+        };
         assert_eq!(fs::read_to_string(kept).unwrap(), "[{");
         let now = read::<Vec<Value>>(&path).unwrap();
         assert_eq!(now.content[0]["name"], "old");
@@ -905,7 +981,9 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         let stamp = damage::<Value>(&path).unwrap().unwrap().stamp;
-        let kept = restore::<Value>(&path, &stamp).unwrap().unwrap();
+        let Restored::Damaged(kept) = restore::<Value>(&path, &stamp).unwrap().unwrap() else {
+            panic!("the original was damaged");
+        };
         assert_eq!(fs::metadata(kept).unwrap().len(), LIMIT + 2);
     }
 
@@ -914,8 +992,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
         let path = path_of(data);
-        published::store(&data.join("projects-backup-1.json"), &list("old")).unwrap();
         assert!(damage::<Value>(&path).unwrap().is_none());
+        published::store(&data.join("projects-backup-1.json"), &list("old")).unwrap();
+        assert!(damage::<Value>(&path).unwrap().unwrap().bytes.is_none());
         fs::create_dir(&path).unwrap();
         assert!(damage::<Value>(&path).is_err());
         assert_ne!(
