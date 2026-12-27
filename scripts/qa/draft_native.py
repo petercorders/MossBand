@@ -564,7 +564,7 @@ def recover_tabs(app, out):
         lab.do('''(window.__TAURI_INTERNALS__.invoke("worktree_commit", {
           worktreeId: window.draftQARoom().id, action: { kind: "status" },
         }).then((receipt) => { window.commitStatus = receipt; }, (error) => { window.commitStatus = error; }), true)''')
-        eventually(lambda: lab.do("window.commitStatus"))
+        eventually(lambda: lab.do("Boolean(window.commitStatus)"))
         status = lab.do("window.commitStatus")
         assert status.get("problem", {}).get("code") == "worktreeUnsaved", status
 

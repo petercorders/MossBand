@@ -1,6 +1,6 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
-import { Compartment, EditorState, Text, Transaction, type StateEffect } from "@codemirror/state";
+import { Compartment, EditorState, Text, Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { invoke } from "@tauri-apps/api/core";
@@ -65,7 +65,7 @@ interface Buffer {
   baseline: Text;
   baselineSeparator: string | null;
   state: EditorState;
-  scroll?: StateEffect<unknown>;
+  scroll?: { top: number; left: number };
   languageReady?: boolean;
   editable: boolean;
   writeBlocked?: Fault["code"] | null;
@@ -1465,8 +1465,13 @@ export class WorktreeEditor {
       this.buffer = buffer;
       this.content.hidden = false;
       buffer.state = buffer.state.update({ effects: this.editorEffects(buffer) }).state;
-      const view = this.view = new EditorView({
-        parent: this.content, state: buffer.state, scrollTo: buffer.scroll,
+      const view = this.view = new EditorView({ parent: this.content, state: buffer.state });
+      const scroll = buffer.scroll;
+      if (scroll) view.requestMeasure({
+        read: () => scroll,
+        write: ({ top, left }) => {
+          if (this.view === view) view.scrollDOM.scrollTo(left, top);
+        },
       });
       view.contentDOM.addEventListener("compositionstart", () => { this.composing = true; });
       view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(() => {
@@ -1487,7 +1492,7 @@ export class WorktreeEditor {
     this.clearDraftRetry();
     if (this.view && this.buffer) {
       this.buffer.state = this.view.state;
-      this.buffer.scroll = this.view.scrollSnapshot();
+      this.buffer.scroll = { top: this.view.scrollDOM.scrollTop, left: this.view.scrollDOM.scrollLeft };
       this.buffer.checkRequest = undefined;
       // Complete the final checkpoint, then the detached tab needs no timers or editor view.
       void this.checkpointDraft(this.buffer);

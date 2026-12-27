@@ -909,10 +909,9 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   await page.keyboard.insertText("Kept ");
   const scroll = () => page.locator(".cm-scroller").evaluate((element) => element.scrollTop);
   await p.ok("scrolled into view", async () => await scroll() > 300);
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const firstScroll = await scroll();
-
   await page.locator(".editor-entry.folder").click();
+  await p.ok("folder opened", () => page.locator("#editor-folder").textContent(), "notes");
+  const firstScroll = await scroll();
   await page.getByRole("button", { name: "shared.txt", exact: true }).click();
   await p.ok("second tab", path, "notes/shared.txt");
   assert.deepEqual(await page.locator(".editor-tab-folder").allTextContents(), ["Root folder", "notes"]);
