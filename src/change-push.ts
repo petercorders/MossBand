@@ -1,0 +1,355 @@
+import { invoke } from "@tauri-apps/api/core";
+import { onLanguage } from "./language";
+import { openModal } from "./modal";
+import { errorText, isFault, type Room } from "./model";
+import { language, t } from "./text";
+
+type State = "noRemote" | "chooseRemote" | "noBranch" | "noCommit" | "addresses" | "unsupported"
+  | "tracking" | "signing" | "current" | "newBranch" | "ahead" | "behind" | "diverged";
+
+interface Pending { target: string; head: string }
+interface View {
+  state: State;
+  checkedAt: number;
+  localBranch: string | null;
+  head: string | null;
+  remote: { name: string; address: string; branch: string; key: string } | null;
+  commits: { oid: string; title: string }[];
+  behind: number;
+  review: number | null;
+  observed: boolean | null;
+  unresolved: boolean;
+  compare: boolean;
+}
+
+type Answer = { kind: "checked"; view: View }
+  | { kind: "pushed"; view: View; trackingWarning: boolean }
+  | { kind: "done" };
+
+interface RemoteStatus {
+  view?: View;
+  pending?: Pending;
+  stale?: boolean;
+  result?: "pushed" | "present" | "absent";
+  trackingWarning?: boolean;
+}
+
+interface Checkout {
+  room: Room;
+  current: () => boolean;
+  status: RemoteStatus;
+  key: string;
+}
+
+interface Review {
+  checkout: Checkout;
+  view?: View;
+  phase?: "check" | "push" | "cancel";
+  canceled?: boolean;
+  problem?: unknown;
+  comparing?: boolean;
+}
+
+function id<T extends HTMLElement = HTMLElement>(name: string) {
+  return document.getElementById(name) as T;
+}
+
+function visibleAddress(address: string) {
+  if (!address.includes("://")) return address.replace(/^[^/@:]+@(?=[^/:]+:)/, "");
+  try {
+    const url = new URL(address);
+    if (!url.username && !url.password && !url.search && !url.hash) return address;
+    url.username = url.password = url.search = url.hash = "";
+    return url.href;
+  } catch {
+    return "…";
+  }
+}
+
+export class ChangePush {
+  private readonly dialog = id<HTMLDialogElement>("changes-push-dialog");
+  private readonly opener = id<HTMLButtonElement>("changes-push");
+  private readonly close = id<HTMLButtonElement>("push-close");
+  private readonly check = id<HTMLButtonElement>("push-check");
+  private readonly cancel = id<HTMLButtonElement>("push-cancel");
+  private readonly confirm = id<HTMLButtonElement>("push-confirm");
+  private readonly compare = id<HTMLButtonElement>("push-compare");
+  private readonly status = id("push-status");
+  private readonly records = new Map<string, RemoteStatus>();
+  private checkout?: Checkout;
+  private review?: Review;
+  private commitRows?: View;
+  private summaryRows?: View;
+
+  constructor() {
+    this.opener.addEventListener("click", () => this.open());
+    this.close.addEventListener("click", () => this.dismiss());
+    this.check.addEventListener("click", () => void this.checkRemote());
+    this.confirm.addEventListener("click", () => void this.send());
+    this.cancel.addEventListener("click", () => void this.stop());
+    this.compare.addEventListener("click", () => void this.openComparison());
+    this.dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      if (this.review?.phase) void this.stop();
+      else this.dismiss();
+    });
+    onLanguage(() => this.render());
+  }
+
+  bind(room: Room, current: () => boolean) {
+    const key = `agent-office.push-pending.${room.checkoutKey ?? room.id}`;
+    const status = this.records.get(key) ?? { pending: this.readPending(key) };
+    this.records.set(key, status);
+    this.checkout = { room, current, status, key };
+    id<HTMLDetailsElement>("changes-remote-commits").open = false;
+    this.render();
+  }
+
+  detach() {
+    if (this.review?.phase) void this.stop();
+    this.review = undefined;
+    this.checkout = undefined;
+    this.dialog.close();
+    this.render();
+  }
+
+  invalidate() {
+    const status = this.checkout?.status;
+    if (!status) return;
+    status.stale = !!status.view;
+    this.render();
+  }
+
+  open() {
+    const checkout = this.checkout;
+    if (!checkout?.current() || this.review) return;
+    this.review = { checkout };
+    openModal(this.dialog);
+    void this.checkRemote();
+  }
+
+  private dismiss() {
+    if (!this.review || this.review.phase) return;
+    this.review = undefined;
+    this.dialog.close();
+    this.opener.focus({ preventScroll: true });
+  }
+
+  private valid(review: Review) {
+    return this.review === review && review.checkout.current();
+  }
+
+  private readPending(key: string): Pending | undefined {
+    try {
+      const pending = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (typeof pending?.target === "string" && typeof pending.head === "string") return pending;
+    } catch { /* Storage is checked before a push can be sent. */ }
+  }
+
+  private store(checkout: Checkout, pending?: Pending) {
+    if (pending) localStorage.setItem(checkout.key, JSON.stringify(pending));
+    else localStorage.removeItem(checkout.key);
+    checkout.status.pending = pending;
+  }
+
+  private clear(checkout: Checkout) {
+    checkout.status.pending = undefined;
+    try { this.store(checkout); } catch { /* The known result stays available in the window. */ }
+  }
+
+  private invoke(review: Review, action: object) {
+    return invoke<Answer>("worktree_push", { worktreeId: review.checkout.room.id, action });
+  }
+
+  private async checkRemote() {
+    const review = this.review;
+    if (!review || !this.valid(review) || review.phase) return;
+    review.phase = "check";
+    review.canceled = false;
+    review.problem = undefined;
+    review.view = undefined;
+    const { checkout } = review;
+    this.render();
+    this.cancel.focus({ preventScroll: true });
+    try {
+      const answer = await this.invoke(review, { kind: "check", pending: checkout.status.pending ?? null });
+      if (answer.kind !== "checked") throw Error();
+      if (!this.valid(review) || review.canceled) return;
+      checkout.status.view = review.view = answer.view;
+      checkout.status.stale = false;
+      checkout.status.result = undefined;
+      checkout.status.trackingWarning = false;
+      if (answer.view.observed !== null) {
+        checkout.status.result = answer.view.observed ? "present" : "absent";
+        this.clear(checkout);
+      }
+    } catch (error) {
+      if (this.valid(review)) review.problem = error;
+    } finally {
+      review.phase = undefined;
+      if (this.valid(review)) {
+        this.render();
+        this.status.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  private async send() {
+    const review = this.review;
+    const view = review?.view;
+    if (!review || !this.valid(review) || review.phase || review.checkout.status.pending
+      || view?.review == null || !view.head || !view.remote) return;
+    const { checkout } = review;
+    try {
+      this.store(checkout, { target: view.remote.key, head: view.head });
+    } catch {
+      review.problem = { code: "pushStorage" };
+      this.render();
+      return;
+    }
+    review.phase = "push";
+    review.problem = undefined;
+    checkout.status.result = undefined;
+    this.render();
+    this.cancel.focus({ preventScroll: true });
+    try {
+      const answer = await this.invoke(review, { kind: "push", review: view.review });
+      if (answer.kind !== "pushed") throw Error();
+      this.clear(checkout);
+      checkout.status.view = review.view = answer.view;
+      checkout.status.result = "pushed";
+      checkout.status.trackingWarning = answer.trackingWarning;
+      checkout.status.stale = false;
+    } catch (error) {
+      review.problem = error;
+      if (isFault(error) && ["pushChanged", "pushRemoteChanged", "pushUnavailable", "pushAuthentication",
+        "pushCheckFailed", "pushRejected", "pushBusy", "pushCanceled", "gitNotRun", "worktreeChanged",
+        "worktreeMissing", "pushStorage"].includes(error.code)) this.clear(checkout);
+      checkout.status.stale = true;
+      review.view = undefined;
+    } finally {
+      review.phase = undefined;
+      if (this.valid(review)) {
+        this.render();
+        (checkout.status.pending ? this.check : this.status).focus({ preventScroll: true });
+      }
+    }
+  }
+
+  private async stop() {
+    const review = this.review;
+    if (!review?.phase || review.phase === "cancel") return;
+    review.canceled = true;
+    review.phase = "cancel";
+    this.render();
+    this.status.focus({ preventScroll: true });
+    try { await this.invoke(review, { kind: "cancel" }); }
+    catch (error) {
+      if (this.valid(review)) {
+        review.problem = error;
+        this.render();
+      }
+    }
+  }
+
+  private async openComparison() {
+    const review = this.review;
+    if (!review || review.comparing || !this.valid(review)) return;
+    review.comparing = true;
+    try { await this.invoke(review, { kind: "compare" }); }
+    catch (error) {
+      if (this.valid(review)) {
+        review.problem = error;
+        this.render();
+      }
+    } finally {
+      review.comparing = false;
+    }
+  }
+
+  private description(view: View) {
+    const messages: Record<State, string> = {
+      noRemote: t.pushNoRemote, chooseRemote: t.pushChooseRemote, noBranch: t.pushNoBranch,
+      noCommit: t.pushNoCommit, addresses: t.pushAddresses, unsupported: t.faults.pushUnavailable,
+      tracking: t.pushTracking, signing: t.pushSigning, current: t.pushCurrent, newBranch: t.pushNewBranch(view.commits.length),
+      ahead: t.pushAhead(view.commits.length), behind: t.pushBehind(view.behind),
+      diverged: t.pushDiverged(view.commits.length, view.behind),
+    };
+    return messages[view.state];
+  }
+
+  private time(view?: View) {
+    return view ? t.pushCheckedAt(new Intl.DateTimeFormat(language, {
+      dateStyle: "medium", timeStyle: "medium",
+    }).format(view.checkedAt)) : "";
+  }
+
+  private result(record: RemoteStatus, previous = false) {
+    if (record.pending) return previous ? t.pushPendingOther : t.faults.pushUnknown;
+    if (record.stale) return t.pushStale;
+    return record.result === "pushed" ? t.pushPushed : record.result === "present" ? t.pushPresent
+      : record.result === "absent" ? t.pushAbsent : "";
+  }
+
+  private renderCommits(container: HTMLElement, view?: View) {
+    const rows = document.createDocumentFragment();
+    for (const { oid, title } of view?.commits ?? []) {
+      const row = document.createElement("li");
+      const code = document.createElement("code");
+      code.textContent = oid.slice(0, 12);
+      code.title = oid;
+      row.append(code, document.createTextNode(title ? ` ${title}` : ""));
+      rows.append(row);
+    }
+    container.replaceChildren(rows);
+  }
+
+  private render() {
+    const record = this.checkout?.status;
+    const last = record?.view;
+    const label = last ? [last.remote && `${last.remote.name}/${last.remote.branch} · `, this.description(last)].filter(Boolean).join("") : t.pushUnchecked;
+    const summary = id("changes-remote-status");
+    const summaryText = record?.pending || last?.unresolved ? t.faults.pushUnknown : label;
+    if (summary.textContent !== summaryText) summary.textContent = summaryText;
+    id("changes-remote-time").textContent = [this.time(last), record?.stale && t.pushStale].filter(Boolean).join(" · ");
+    id("changes-remote-commits").hidden = !last?.commits.length;
+    if (last !== this.summaryRows) {
+      this.summaryRows = last;
+      this.renderCommits(id("changes-remote-list"), last);
+    }
+    const review = this.review;
+    if (!review) return;
+    const { view, phase, problem, checkout } = review;
+    const busy = !!phase;
+    const pending = checkout.status.pending;
+    const target = view?.remote;
+    const canPush = view?.review != null && !pending;
+    const activity = phase === "cancel" ? t.pushCanceling : phase === "push" ? t.pushSending : phase === "check" ? t.pushReading : "";
+    this.status.textContent = activity || (view && (view.unresolved ? t.pushPendingOther
+      : this.result(checkout.status, !!pending) || this.description(view))) || "";
+    id("push-time").textContent = this.time(view);
+    id("push-destination").hidden = !target;
+    id("push-remote-name").textContent = target?.name ?? "";
+    id("push-address").textContent = target ? visibleAddress(target.address) : "";
+    id("push-branch").textContent = target?.branch ?? "";
+    id("push-head").textContent = view?.head ? `${view.localBranch} · ${view.head.slice(0, 12)}` : "";
+    id("push-head").title = view?.head ?? "";
+    id("push-commits").hidden = !view?.commits.length;
+    id("push-count").textContent = t.pushCommits(view?.commits.length ?? 0);
+    if (view !== this.commitRows) {
+      this.commitRows = view;
+      this.renderCommits(id("push-commit-list"), view);
+    }
+    id("push-hook").hidden = !canPush;
+    id("push-progress").hidden = !busy;
+    this.close.disabled = busy;
+    this.check.hidden = busy;
+    this.confirm.hidden = !canPush || busy;
+    this.cancel.hidden = !busy;
+    this.cancel.disabled = phase === "cancel";
+    this.compare.hidden = busy || !view?.compare;
+    const notice = problem ? errorText(problem) : !busy && pending && !view ? t.faults.pushUnknown
+      : checkout.status.trackingWarning ? t.pushTrackWarning : "";
+    id("push-problem").textContent = notice;
+  }
+}

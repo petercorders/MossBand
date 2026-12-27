@@ -211,6 +211,11 @@ export async function commitSelectionAndDoubleClick() {
   await page.evaluate(() => fake.release["commit:commit"]());
   await p.ok("commit receipt", () => dialog.locator("#commit-receipt").textContent(), "커밋 bbbbbbbbbbbb을 만들었습니다.");
   assert.equal(await dialog.locator(commitMessage).inputValue(), "");
+  assert.equal(await dialog.locator(commitMessage).isVisible(), false);
+  assert.equal(await dialog.locator("#commit-select").isVisible(), false);
+  await p.ok("success screen shows the number of remaining changes", () => dialog.locator("#commit-remaining").textContent(), "남은 변경 1개");
+  assert.deepEqual(await page.locator(list).allTextContents().then((items) => items.map((item) => item.slice(0, 5))), ["b.txt"]);
+  assert.equal(await dialog.getByRole("button", { name: "올리기…" }).isVisible(), true);
   await page.keyboard.press("Escape");
   await p.ok("focus returns to changes", p.focus, "changes-commit");
   await p.ok("list refreshed", () => page.locator(list).count(), 1);
@@ -293,6 +298,180 @@ export async function commitBlockedAndKeyboardReview() {
   await page.keyboard.press("Escape");
   assert.equal(await p.focus(), "changes-commit");
   assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 0);
+}
+
+const pushDialog = "#changes-push-dialog";
+const lastCheck = Date.UTC(2026, 11, 27, 6, 20, 11);
+const remote = { name: "origin", address: "https://github.com/example/repo", branch: "topic/review", key: "1".repeat(64) };
+const outgoing = { oid: "b".repeat(40), title: "Review the fern patch" };
+const remoteView = (state, options = {}) => ({ state, checkedAt: lastCheck, localBranch: "topic",
+  head: outgoing.oid, remote, commits: [], behind: 0, review: null, observed: null, unresolved: false, compare: false, ...options });
+const ahead = remoteView("ahead", { commits: [outgoing], review: 42 });
+
+async function pushFixture(options) {
+  const p = await open(options);
+  const { page } = p;
+  await install(page, { w0: { pending: view([file("a.txt"), file("b.txt")]) } });
+  await show(page);
+  await page.click("#terminal-changes");
+  return p;
+}
+
+async function checkRemote(page, answer) {
+  await page.evaluate((answer) => { fake.pushView = answer; }, answer);
+  const dialog = page.locator(pushDialog);
+  await page.click(await dialog.isVisible() ? "#push-check" : "#changes-push");
+  await dialog.locator("#push-time").filter({ hasText: /2026/ }).waitFor();
+  return dialog;
+}
+
+export async function pushStatesAndTimeAreExplicit() {
+  const p = await pushFixture();
+  const { page } = p;
+  await page.click("#changes-refresh");
+  await page.click("#changes-all");
+  await page.click("#changes-pending");
+  assert.deepEqual(await page.evaluate(() => fake.pushes), []);
+  assert.match(await page.locator("#changes-remote-status").textContent(), /아직 원격/);
+  for (const [state, detail, answer] of [
+    ["noRemote", /설정된 원격이 없습니다/, { remote: null }],
+    ["chooseRemote", /원격이 여러 개/, { remote: null }],
+    ["noBranch", /브랜치가 없습니다/, { remote: null, head: null }],
+    ["noCommit", /아직 커밋이 없습니다/, { remote: null, head: null }],
+    ["addresses", /주소가 다르거나 여러 개/, { remote: null }],
+    ["tracking", /사용자 지정 원격 추적/, { remote: null }],
+    ["signing", /올릴 때 서명/, { remote: null }],
+    ["current", /원격 브랜치와 같습니다/, {}],
+    ["behind", /원격이 2개 커밋 앞섭니다/, { behind: 2 }],
+    ["diverged", /브랜치가 갈라졌습니다/, { commits: [outgoing], behind: 1 }],
+    ["newBranch", /원격에 없는 브랜치/, { commits: [outgoing], review: 42 }],
+  ]) {
+    const dialog = await checkRemote(page, remoteView(state, answer));
+    await p.ok(`remote state ${state}`, async () => detail.test(await dialog.locator("#push-status").textContent()));
+    assert.equal(await dialog.locator("#push-confirm").isVisible(), state === "newBranch");
+    assert.match(await dialog.locator("#push-time").textContent(), /마지막 확인/);
+  }
+  await page.keyboard.press("Escape");
+  await p.ok("focus returns to the Changes remote control", p.focus, "changes-push");
+  assert.match(await page.locator("#changes-remote-time").textContent(), /2026/);
+  assert.match(await page.locator("#changes-remote-status").textContent(), /origin\/topic\/review.*새 커밋 1개/);
+  assert.equal(await page.evaluate(() => fake.pushes.every(({ action }) => action.kind === "check")), true);
+}
+
+export async function pushReviewDoubleClickAndOpenComparison() {
+  const p = await pushFixture({ locale: "en-US", viewport: { width: 450, height: 650 }, colorScheme: "dark" });
+  const { page } = p;
+  const dialog = await checkRemote(page, { ...ahead, remote: {
+    ...remote, address: "https://fixture-user:fixture-password@github.com/example/repo?token=fixture-token",
+  } });
+  assert.equal(await dialog.getByRole("button", { name: "Push reviewed commits" }).isVisible(), true);
+  assert.equal(await dialog.locator("#push-remote-name").textContent(), remote.name);
+  assert.equal(await dialog.locator("#push-address").textContent(), remote.address);
+  assert.doesNotMatch(await dialog.textContent(), /fixture-(user|password|token)/);
+  assert.equal(await dialog.locator("#push-branch").textContent(), remote.branch);
+  assert.match(await dialog.locator("#push-head").textContent(), /topic · bbbbbbbbbbbb/);
+  assert.match(await dialog.locator("#push-commit-list").textContent(), /Review the fern patch/);
+  assert.match(await dialog.locator("#push-hook").textContent(), /runs the repository’s pre-push hook/);
+  assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+  await dialog.screenshot({ path: path.join(shots, "push-dark-narrow.png") });
+  await page.evaluate((view) => { gate("push:push"); fake.pushedView = view; }, remoteView("current", { compare: true }));
+  await page.locator("#push-confirm").evaluate((button) => { button.click(); button.click(); });
+  await dialog.getByRole("progressbar", { name: "Remote operation in progress" }).waitFor();
+  assert.equal(await page.evaluate(() => fake.pushes.filter(({ action }) => action.kind === "push").length), 1);
+  assert.equal(await page.evaluate(() => fake.pushes[1].action.review), 42);
+  await page.evaluate(() => fake.release["push:push"]());
+  const compare = dialog.getByRole("button", { name: "Compare and open a PR on GitHub" });
+  await compare.waitFor();
+  await compare.focus();
+  await page.keyboard.press("Enter");
+  await p.ok("browser opens only on request", () => page.evaluate(() => fake.pushes.at(-1)?.action.kind), "compare");
+  assert.match(await dialog.locator("#push-status").textContent(), /Pushed the reviewed commits/);
+  await checkRemote(page, remoteView("behind", { behind: 1 }));
+  await p.ok("the new remote read replaces the old receipt", () => dialog.locator("#push-status").textContent(),
+    "The remote is 1 commit ahead. Integrate the remote changes first.");
+}
+
+export async function pushStopsForChangedHeadRemoteAndHook() {
+  const p = await pushFixture();
+  const { page } = p;
+  for (const [code, problem, detail] of [
+    ["pushChanged", /HEAD.*바뀌었습니다/, undefined],
+    ["pushRemoteChanged", /원격 브랜치가 바뀌었습니다/, undefined],
+    ["pushRejected", /올리기를 거절했습니다/, "hook \\u{1b}[31m failed"],
+    ["pushAuthentication", /터미널에서 진행/, undefined],
+  ]) {
+    const dialog = await checkRemote(page, ahead);
+    await page.evaluate(([code, detail]) => { fake.pushFaults.push = { code, detail }; }, [code, detail]);
+    await page.click("#push-confirm");
+    await p.ok(`shows ${code}`, async () => problem.test(await dialog.getByRole("alert").textContent()));
+    if (detail) assert.match(await dialog.getByRole("alert").textContent(), /hook \\u\{1b\}/);
+    assert.equal(await dialog.locator("#push-confirm").isVisible(), false);
+  }
+  assert.equal(await page.evaluate(() => fake.pushes.filter(({ action }) => action.kind === "push").length), 4);
+}
+
+export async function pushCancelPersistsUnknownAndRechecksWithoutRetry() {
+  const p = await pushFixture({ locale: "en-US" });
+  const { page } = p;
+  const dialog = await checkRemote(page, ahead);
+  await page.evaluate(() => { gate("push:push"); fake.pushFaults.push = { code: "pushUnknown" }; });
+  await page.locator("#push-confirm").focus();
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await p.ok("escape requests cancellation", () => page.evaluate(() => fake.pushes.at(-1)?.action.kind), "cancel");
+  await page.evaluate(() => fake.release["push:push"]());
+  await p.ok("result is unknown", () => dialog.getByRole("alert").textContent(), "The push result is unknown. Check the remote again.");
+  await page.reload();
+  await install(page, { w0: { pending: view([file("b.txt")]) } });
+  await show(page);
+  await page.click("#terminal-changes");
+  assert.match(await page.locator("#changes-remote-status").textContent(), /result is unknown/);
+  assert.deepEqual(await page.evaluate(() => fake.pushes), []);
+  await checkRemote(page, remoteView("current", { observed: true, compare: true }));
+  await p.ok("explicit recheck observed commit", () => dialog.locator("#push-status").textContent(), "The commit from the earlier attempt is on the remote branch.");
+  const requests = await page.evaluate(() => fake.pushes.map(({ action }) => action));
+  assert.deepEqual(requests, [{ kind: "check", pending: { target: remote.key, head: outgoing.oid } }]);
+  assert.equal(await dialog.locator("#push-confirm").isVisible(), false);
+}
+
+export async function pushReviewClosesWhenTheWorktreeDisappears() {
+  const p = await pushFixture();
+  const { page } = p;
+  const dialog = await checkRemote(page, ahead);
+  await page.evaluate(() => { fake.missingRooms = ["w0"]; });
+  await dialog.waitFor({ state: "hidden" });
+  await show(page, "w1");
+  await page.click("#terminal-changes");
+  await checkRemote(page, remoteView("noRemote", { remote: null }));
+  assert.equal(await page.locator("#push-confirm").isVisible(), false);
+  assert.deepEqual(await page.evaluate(() => fake.pushes.map(({ worktreeId, action }) => [worktreeId, action.kind])),
+    [["w0", "check"], ["w1", "check"]]);
+}
+
+export async function commitResultCanContinueAndStartPush() {
+  const p = await notesFixture({ locale: "en-US", colorScheme: "light" });
+  const { page } = p;
+  const dialog = await committing(p);
+  await dialog.locator(commitMessage).fill("First commit");
+  await page.click("#commit-next");
+  await page.click("#commit-confirm");
+  await p.ok("remaining change count", () => dialog.locator("#commit-remaining").textContent(), "1 remaining change");
+  await dialog.screenshot({ path: path.join(shots, "commit-success-light.png") });
+  await page.click("#commit-continue");
+  assert.deepEqual(await dialog.locator("#commit-choices input").evaluateAll((inputs) => inputs.map((input) => input.dataset.commitPath)), ["b.txt"]);
+  await dialog.getByRole("checkbox", { name: "b.txt" }).check();
+  await dialog.locator(commitMessage).fill("Second commit");
+  await page.click("#commit-next");
+  await page.click("#commit-confirm");
+  await p.ok("zero changes left", () => dialog.locator("#commit-remaining").textContent(), "0 remaining changes");
+  assert.equal(await dialog.locator("#commit-continue").isDisabled(), true);
+  assert.deepEqual(await page.evaluate(() => fake.pushes), []);
+  await page.evaluate((view) => { fake.pushView = view; }, ahead);
+  await page.click("#commit-push");
+  await p.ok("opens explicit remote review", () => page.locator("#push-status").textContent(), "1 commit to push");
+  assert.equal(await dialog.isVisible(), false);
+  assert.deepEqual(await page.evaluate(() => fake.pushes.map(({ action }) => action.kind)), ["check"]);
 }
 
 async function notesFixture(options) {

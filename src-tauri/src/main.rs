@@ -45,6 +45,7 @@ struct Office {
     editor: editor::Editor,
     find: editor::find::Searches,
     drafts: editor::draft::Drafts,
+    pushes: workspace::push::Pushes,
     /// The project whose file the editor holds with changes that are not on disk.
     unsaved: Mutex<Option<String>>,
     terminal: Mutex<Terminals>,
@@ -632,6 +633,26 @@ async fn worktree_commit(
 }
 
 #[tauri::command]
+async fn worktree_push(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    action: workspace::push::Action,
+) -> Result<workspace::push::Answer, Fault> {
+    use workspace::push::{Action, Answer};
+    if matches!(action, Action::Cancel) {
+        app.state::<Office>().pushes.cancel(&worktree_id);
+        return Ok(Answer::Done);
+    }
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        app.state::<Office>()
+            .pushes
+            .dispatch(&workspace, &worktree_id, action)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn worktree_remove(
     app: tauri::AppHandle,
     diagnostics: State<'_, Diagnostics>,
@@ -1170,6 +1191,7 @@ fn main() {
                 nudge::wake();
             }
             if matches!(event, WindowEvent::Destroyed) {
+                window.state::<Office>().pushes.stop();
                 if let Ok(data) = window.app_handle().path().app_data_dir() {
                     window.state::<Office>().drafts.window_closed(&data);
                 }
@@ -1237,6 +1259,7 @@ fn main() {
             worktree_removal,
             worktree_changes,
             worktree_commit,
+            worktree_push,
             worktree_remove,
             worktree_start,
             editor_list,
@@ -1274,6 +1297,9 @@ fn main() {
     #[cfg(target_os = "macos")]
     nudge::start(app.handle());
     app.run(|app, event| {
+        if matches!(event, RunEvent::Exit) {
+            app.state::<Office>().pushes.stop();
+        }
         app.state::<Office>().finish_exit(&event);
         #[cfg(target_os = "macos")]
         if matches!(event, RunEvent::Exit) {
