@@ -264,7 +264,11 @@
 #commit-files pre .minus { color: var(--changes-removed); background: var(--changes-removed-bg); }
 .commit-footer { border-top: 1px solid var(--changes-rule); }
 .commit-footer .changes-actions { justify-content: flex-end; flex-wrap: wrap; }
-#commit-problem { color: var(--changes-removed); white-space: pre-line; max-height: 20dvh; overflow: auto; }
+.commit-activity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
+.commit-activity p { margin-block: 0 6px; }
+#commit-status:empty { margin: 0; }
+#commit-elapsed { color: var(--changes-muted); }
+#commit-problem { color: var(--changes-removed); white-space: pre-wrap; unicode-bidi: plaintext; overflow-wrap: anywhere; max-height: 20dvh; overflow: auto; }
 #commit-effect-details, #commit-output, #commit-hooks, #commit-signing { overflow-wrap: anywhere; }
 #commit-effect-details summary, #commit-output summary { cursor: pointer; }
 #commit-effect-details pre, #commit-output pre {
@@ -302,7 +306,7 @@
 :is(#push-commit-list, #changes-remote-list) code { color: var(--changes-muted); }
 #push-hook { color: var(--changes-muted); font-size: .875rem; }
 #push-progress { width: 100%; accent-color: var(--changes-focus); }
-#push-problem { color: var(--changes-removed); white-space: pre-wrap; unicode-bidi: plaintext; }
+#push-problem { color: var(--changes-removed); white-space: pre-wrap; unicode-bidi: plaintext; overflow-wrap: anywhere; }
 
 @media (max-width: 660px) {
   #changes-dialog { width: calc(100vw - 18px); height: calc(100dvh - 18px); }

@@ -175,6 +175,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const pending = fake.changes[worktreeId]?.pending;
           if (action.kind === "status") return receipt ?? { kind: "ready" };
           if (action.kind === "cancel") return { kind: "done" };
+          if (action.kind === "progress") return { kind: "progress", active: true, hook: null, seconds: 0, ...fake.commitProgress };
           if (action.kind === "prepare") return {
             kind: "prepared", review: { branch: `refs/heads/${pending.base.branch}`, branchLabel: pending.base.branch, head: pending.base.commit,
               files: action.files.map((selection) => ({ selection, version: selection.path })), execution: fake.commitExecution },

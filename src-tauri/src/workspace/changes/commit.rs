@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 mod native;
 mod transaction;
 
-pub use native::{run_helper, HELPER_FLAG};
+pub use native::{run_helper, stop, HELPER_FLAG};
 
 const MAX_SELECTED: usize = 40;
 const MAX_REVIEW: usize = 2 * 1024 * 1024;
@@ -35,6 +35,9 @@ pub enum Action {
         attempt: String,
     },
     Cancel {
+        attempt: String,
+    },
+    Progress {
         attempt: String,
     },
 }
@@ -66,12 +69,19 @@ pub enum Answer {
         attempt: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<Fault>,
+        #[serde(rename = "retainedStaging", skip_serializing_if = "Vec::is_empty")]
+        retained_staging: Vec<String>,
     },
     Blocked {
         receipt: Box<Answer>,
         problem: Fault,
     },
     Done,
+    Progress {
+        active: bool,
+        hook: Option<String>,
+        seconds: u64,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -658,9 +668,6 @@ fn prepare(git: &ReadGit<'_>, files: Vec<Selection>) -> Result<Answer, Fault> {
     let mut remaining = MAX_REVIEW;
     for candidate in candidates {
         let candidate = candidate?;
-        if execution.native() && candidate.untracked {
-            return Err(Fault::with(Code::CommitStageNew, &candidate.selection.path));
-        }
         let old = match &candidate.old {
             Some(entry) => git.blob(&entry.object)?,
             None => String::new(),
@@ -725,15 +732,27 @@ fn recheck(git: &ReadGit<'_>, review: &Review, locked: bool) -> Result<Vec<Candi
 }
 
 pub fn dispatch(tree: &Worktree, data: &Path, action: Action) -> Result<Answer, Fault> {
-    if let Action::Cancel { attempt } = action {
-        if !valid_attempt(&attempt) {
-            return Err(Code::CommitUnknown.into());
+    match &action {
+        Action::Cancel { attempt } | Action::Progress { attempt } => {
+            if !valid_attempt(attempt) {
+                return Err(Code::CommitUnknown.into());
+            }
+            let folder = data.join("commit-attempts");
+            let checkout = tree.checkout()?;
+            return if matches!(action, Action::Cancel { .. }) {
+                native::cancel(&folder, &checkout, attempt);
+                Ok(Answer::Done)
+            } else {
+                native::progress(&folder, &checkout, attempt)
+            };
         }
-        native::cancel(&data.join("commit-attempts"), &tree.checkout()?, &attempt);
-        return Ok(Answer::Done);
+        _ => {}
     }
     let stored = transaction::Journal::lock(tree, data)?;
     let answer = stored.recover()?;
+    if matches!(answer, Answer::Blocked { .. }) {
+        return Ok(answer);
+    }
     match action {
         Action::Status => {
             let state = ReadGit::open(tree).and_then(|git| repository_state(&git, false));
@@ -770,7 +789,7 @@ pub fn dispatch(tree: &Worktree, data: &Path, action: Action) -> Result<Answer, 
                 _ => stored.perform(&review, message, attempt),
             }
         }
-        Action::Cancel { .. } => unreachable!(),
+        Action::Cancel { .. } | Action::Progress { .. } => unreachable!(),
     }
 }
 

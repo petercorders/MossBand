@@ -297,6 +297,21 @@ export async function commitBlockedAndKeyboardReview() {
   await dialog.getByRole("button", { name: "Choose files" }).click();
   await page.keyboard.press("Escape");
   assert.equal(await p.focus(), "changes-commit");
+  await page.evaluate(() => {
+    fake.commitResults.w0 = { kind: "notCommitted", attempt: "previous", retainedStaging: ["new.txt"] };
+    fake.commitFaults.status = { code: "commitStageRollback" };
+  });
+  await page.keyboard.press("Enter");
+  await p.ok("staging recovery explained", async () => /could not verify that it removed its staging/.test(
+    await dialog.locator("#commit-problem").textContent()));
+  assert.match(await dialog.locator("#commit-problem").textContent(), /could not verify they were its own staging\. new\.txt/);
+  assert.equal(await dialog.getByRole("button", { name: "Review selected changes" }).isDisabled(), true);
+  await page.evaluate(() => {
+    delete fake.commitFaults.status;
+    delete fake.commitResults.w0.retainedStaging;
+  });
+  await page.click("#commit-check");
+  await p.ok("staging recovery notice clears after recheck", () => dialog.locator("#commit-problem").textContent(), "");
   assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 0);
 }
 
@@ -400,7 +415,7 @@ export async function pushStopsForChangedHeadRemoteAndHook() {
     ["pushChanged", /HEAD.*바뀌었습니다/, undefined],
     ["pushRemoteChanged", /원격 브랜치의 이력이 바뀌었습니다/, undefined],
     ["pushNewBranchListChanged", /다른 브랜치의 끝점이 바뀌었습니다/, undefined],
-    ["pushRejected", /올리기를 거절했습니다/, "hook \\u{1b}[31m failed"],
+    ["pushRejected", /올리기를 거절했습니다/, "hook failed\nsecond line \\u{7}"],
     ["pushAuthentication", /터미널에서 진행/, undefined],
   ]) {
     const view = code === "pushNewBranchListChanged"
@@ -409,7 +424,10 @@ export async function pushStopsForChangedHeadRemoteAndHook() {
     await page.evaluate(([code, detail]) => { fake.pushFaults.push = { code, detail }; }, [code, detail]);
     await page.click("#push-confirm");
     await p.ok(`shows ${code}`, async () => problem.test(await dialog.getByRole("alert").textContent()));
-    if (detail) assert.match(await dialog.getByRole("alert").textContent(), /hook \\u\{1b\}/);
+    if (detail) {
+      assert.match(await dialog.getByRole("alert").textContent(), /\nhook failed\nsecond line \\u\{7\}/);
+      await dialog.screenshot({ path: path.join(shots, "push-hook-failure.png") });
+    }
     assert.equal(await dialog.locator("#push-confirm").isVisible(), false);
   }
   assert.equal(await page.evaluate(() => fake.pushes.filter(({ action }) => action.kind === "push").length), 5);
@@ -478,17 +496,32 @@ export async function commitHooksAndSigningAreReviewedAndCancelable() {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.evaluate(() => { gate("commit:commit"); });
   await dialog.getByRole("button", { name: "Commit selected files" }).click();
+  await page.evaluate(() => { fake.commitProgress = { hook: "pre-commit", seconds: 17 }; });
+  await p.ok("active hook is announced", () => dialog.locator("#commit-status").textContent(), "Running the pre-commit hook");
+  await p.ok("elapsed seconds are visible", () => dialog.locator("#commit-elapsed").textContent(), "17 seconds elapsed");
+  await dialog.screenshot({ path: path.join(shots, "commit-hook-progress-dark-narrow.png") });
+  await page.click("#commit-close");
+  await dialog.waitFor({ state: "hidden" });
+  await page.click("#changes-commit");
+  await p.ok("returning to the commit resumes progress", () => dialog.locator("#commit-elapsed").textContent(), "17 seconds elapsed");
+  assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 1);
   const cancel = dialog.getByRole("button", { name: "Cancel commit" });
   await cancel.focus();
   await page.keyboard.press("Enter");
   await p.ok("cancel is sent", () => page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "cancel").length), 1);
   assert.match(await dialog.locator("#commit-status").textContent(), /Stopping Git/);
+  await page.click("#commit-close");
   await page.evaluate(() => {
-    fake.commitFaults.commit = { code: "commitHookFailed", value: "pre-commit", detail: "node: command not found" };
+    fake.commitFaults.commit = { code: "commitHookFailed", value: "pre-commit", detail: "node: command not found\nsecond line \\u{7}" };
     fake.release["commit:commit"]();
   });
+  await p.ok("detached request has settled", () => page.evaluate(() =>
+    Object.entries(localStorage).some(([key, value]) => key.startsWith("agent-office.commit-draft.") &&
+      JSON.parse(value).message === "Reviewed message" && !JSON.parse(value).pending)));
+  await page.click("#changes-commit");
   await p.ok("hook output announced", () => dialog.locator("#commit-problem").textContent()?.then((text) => text?.includes("node: command not found")));
   assert.match(await dialog.locator("#commit-problem").textContent(), /pre-commit/);
+  assert.match(await dialog.locator("#commit-problem").textContent(), /\nnode: command not found\nsecond line \\u\{7\}/);
   assert.equal(await dialog.locator(commitMessage).inputValue(), "Reviewed message");
   await dialog.screenshot({ path: path.join(shots, "commit-hook-failure-dark-narrow.png") });
 
@@ -498,6 +531,7 @@ export async function commitHooksAndSigningAreReviewedAndCancelable() {
       actualPatch: "+formatted output", actualMessage: "Message from the hook", postCommitProblem: true,
       output: "post-commit failed" };
   });
+  await dialog.getByRole("checkbox", { name: "a.txt" }).check();
   await page.click("#commit-next");
   await page.click("#commit-confirm");
   await p.ok("commit receipt after post-commit failure", () => dialog.locator("#commit-receipt").isVisible());

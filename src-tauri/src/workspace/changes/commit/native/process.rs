@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::hook_output;
 use std::{
     io::{self, BufRead, BufReader, Write},
     os::{
@@ -10,14 +11,40 @@ use std::{
     time::Instant,
 };
 
-const DEADLINE: Duration = Duration::from_secs(120);
+const DEADLINE: Duration = Duration::from_secs(15 * 60);
 const SIGNING_DEADLINE: Duration = Duration::from_secs(8);
 const CAPTURE: usize = 8192;
 const TRACE_FD: RawFd = 9;
 
+#[derive(Clone, Default)]
+pub(super) struct Progress(Arc<Mutex<Option<HookProgress>>>);
+
+#[derive(Clone)]
+pub(super) struct HookProgress {
+    pub name: String,
+    pub started: Instant,
+}
+
+impl Progress {
+    fn update(&self, hook: Option<&str>) {
+        if let Ok(mut active) = self.0.lock() {
+            *active = hook.map(|name| HookProgress {
+                name: name.into(),
+                started: Instant::now(),
+            });
+        }
+    }
+
+    pub fn snapshot(&self) -> Option<HookProgress> {
+        self.0.lock().ok()?.clone()
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub(super) struct Request {
     pub cwd: PathBuf,
+    pub worktree_id: String,
+    pub owner: u32,
     pub id: String,
     pub reference: String,
     pub head: String,
@@ -64,6 +91,14 @@ impl Report {
         )
     }
 
+    pub fn failed_before_publish(&self) -> bool {
+        self.end == End::Failure
+            && self
+                .hook
+                .as_deref()
+                .is_some_and(|hook| COMMIT_HOOKS[..3].contains(&hook))
+    }
+
     pub fn fault(self) -> Fault {
         match (self.end, self.hook, self.signing_failed) {
             (End::HeadChanged, _, _) => Code::CommitHeadChanged.into(),
@@ -90,6 +125,17 @@ pub fn report(path: &Path, id: &str) -> Result<Option<Report>, Fault> {
     Ok((report.id == id).then_some(report))
 }
 
+pub fn not_run(path: &Path, id: &str) -> Result<(), Fault> {
+    transaction::store(
+        path,
+        &Report {
+            id: id.into(),
+            end: End::NotRun,
+            ..Report::default()
+        },
+    )
+}
+
 // The helper keeps the checkout flock while Git runs. Closing the request pipe, including
 // after a crash, asks it to stop Git and lets Git's signal handler roll back its own locks.
 #[cfg(not(test))]
@@ -98,9 +144,10 @@ pub fn launch(
     path: &Path,
     request: &Request,
     stop: Arc<AtomicBool>,
+    progress: Progress,
 ) -> Result<Report, Fault> {
     if stop.load(Ordering::Relaxed) {
-        let report = run_report(request, &stop, DEADLINE);
+        let report = run_report(request, &stop, DEADLINE, |_| {});
         transaction::store(path, &report)?;
         return Ok(report);
     }
@@ -110,7 +157,7 @@ pub fn launch(
         .arg(path)
         .arg(lock.to_string())
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // SAFETY: modify the inherited descriptor in the child, without allocating.
     unsafe {
@@ -125,6 +172,13 @@ pub fn launch(
     let mut child = command
         .spawn()
         .map_err(|err| Fault::said(Code::GitNotRun, err))?;
+    let updates = child.stdout.take().ok_or(Code::GitNotRun)?;
+    thread::spawn(move || {
+        for name in BufReader::new(updates).lines().map_while(Result::ok) {
+            progress.update(COMMIT_HOOKS.contains(&name.as_str()).then_some(&name));
+        }
+        progress.update(None);
+    });
     let mut pipe = child.stdin.take().ok_or(Code::GitNotRun)?;
     let sent = serde_json::to_writer(&mut pipe, request).is_ok() && pipe.write_all(b"\n").is_ok();
     let mut pipe = sent.then_some(pipe);
@@ -146,8 +200,11 @@ pub fn launch(
     path: &Path,
     request: &Request,
     stop: Arc<AtomicBool>,
+    progress: Progress,
 ) -> Result<Report, Fault> {
-    let result = run_report(request, &stop, DEADLINE);
+    let result = run_report(request, &stop, test_deadline(), move |hook| {
+        progress.update(hook)
+    });
     transaction::store(path, &result)?;
     Ok(result)
 }
@@ -174,18 +231,31 @@ pub fn helper() -> Result<(), Fault> {
         let _ = stdin.read(&mut byte);
         disconnected.store(true, Ordering::Relaxed);
     });
-    let result = run_report(&request, &stop, DEADLINE);
-    transaction::store(&path, &result)
+    let result = run_report(&request, &stop, DEADLINE, |hook| {
+        let _ = writeln!(std::io::stdout(), "{}", hook.unwrap_or_default());
+    });
+    transaction::store(&path, &result)?;
+    // The inherited checkout lock still excludes other app attempts. If the
+    // owner died, finish the index cleanup here while we have that lock.
+    if unsafe { libc::getppid() } as u32 != request.owner {
+        recover_orphaned_stage(&path, &request)?;
+    }
+    Ok(())
 }
 
-fn run_report(request: &Request, stop: &AtomicBool, timeout: Duration) -> Report {
+fn run_report(
+    request: &Request,
+    stop: &AtomicBool,
+    timeout: Duration,
+    progress: impl Fn(Option<&str>) + Send + 'static,
+) -> Report {
     let result = if stop.load(Ordering::Relaxed) {
         Ok(Report {
             end: End::CanceledBeforeStart,
             ..Report::default()
         })
     } else {
-        run(request, stop, timeout)
+        run(request, stop, timeout, progress)
     };
     Report {
         id: request.id.clone(),
@@ -204,7 +274,12 @@ fn run_report(request: &Request, stop: &AtomicBool, timeout: Duration) -> Report
     }
 }
 
-fn run(request: &Request, stop: &AtomicBool, timeout: Duration) -> Result<Report, Fault> {
+fn run(
+    request: &Request,
+    stop: &AtomicBool,
+    timeout: Duration,
+    progress: impl Fn(Option<&str>) + Send + 'static,
+) -> Result<Report, Fault> {
     let (trace_input, trace_output) = UnixStream::pair()?;
     let trace_fd = trace_output.as_raw_fd();
     let mut command = Command::new(GIT);
@@ -319,7 +394,7 @@ fn run(request: &Request, stop: &AtomicBool, timeout: Duration) -> Result<Report
     let out = capture(child.stdout.take().expect("piped Git output"));
     let err = capture(child.stderr.take().expect("piped Git errors"));
     let signing = Arc::new(Mutex::new(None));
-    let trace = trace(trace_input, signing.clone());
+    let trace = trace(trace_input, signing.clone(), progress);
     let end = supervise(&mut child, stop, timeout, &signing);
     let (hook, signer_failed) = trace
         .recv_timeout(Duration::from_millis(300))
@@ -339,7 +414,7 @@ fn run(request: &Request, stop: &AtomicBool, timeout: Duration) -> Result<Report
         hook,
         signing_failed: request.sign.is_some()
             && (signer_failed || bytes.windows(15).any(|part| part == b"failed to sign ")),
-        output: safe_output(&bytes),
+        output: safe_output(hook_output::strip(&bytes).as_bytes()),
         ..Report::default()
     })
 }
@@ -431,6 +506,7 @@ fn capture(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
 fn trace(
     input: UnixStream,
     signing: Arc<Mutex<Option<Instant>>>,
+    progress: impl Fn(Option<&str>) + Send + 'static,
 ) -> mpsc::Receiver<(Option<String>, bool)> {
     let (send, receive) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -466,6 +542,7 @@ fn trace(
                         .is_some_and(|name| COMMIT_HOOKS.contains(&name)) =>
                 {
                     hook = child.zip(event["hook_name"].as_str().map(str::to_owned));
+                    progress(hook.as_ref().map(|(_, name)| name.as_str()));
                 }
                 Some("child_start")
                     if event["argv"][0]
@@ -484,6 +561,7 @@ fn trace(
                             failed = hook.take().map(|(_, name)| name);
                         }
                         hook = None;
+                        progress(None);
                     }
                     if signer.is_some() && signer == child {
                         signing_failed |= nonzero;
@@ -501,6 +579,27 @@ fn trace(
         ));
     });
     receive
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DEADLINE: std::cell::Cell<Duration> = const { std::cell::Cell::new(DEADLINE) };
+}
+
+#[cfg(test)]
+fn test_deadline() -> Duration {
+    TEST_DEADLINE.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(in crate::workspace::changes::commit) fn with_deadline<T>(
+    time: Duration,
+    run: impl FnOnce() -> T,
+) -> T {
+    let old = TEST_DEADLINE.replace(time);
+    let result = run();
+    TEST_DEADLINE.set(old);
+    result
 }
 
 pub(super) fn safe_output(bytes: &[u8]) -> String {
@@ -533,6 +632,8 @@ mod tests {
         fs::write(repo.repo.join("readme.txt"), "reviewed\n").unwrap();
         let request = Request {
             cwd: repo.repo.clone(),
+            worktree_id: String::new(),
+            owner: std::process::id(),
             id: "00000000-0000-4000-8000-000000000005".into(),
             reference: text_line(&reference).unwrap().into(),
             head: text_line(&head).unwrap().into(),
@@ -547,7 +648,12 @@ mod tests {
     fn native_launch_checks_a_switch_to_another_branch_at_the_same_commit() {
         let (repo, request) = fixture();
         fixture_git(&repo.repo, &["switch", "-c", "same-parent"]);
-        let report = run_report(&request, &AtomicBool::new(false), Duration::from_secs(3));
+        let report = run_report(
+            &request,
+            &AtomicBool::new(false),
+            Duration::from_secs(3),
+            |_| {},
+        );
         assert_eq!(report.fault().code, Code::CommitHeadChanged);
         let head = git(&repo.repo, &["rev-parse", "--verify", "HEAD"], TIME).unwrap();
         assert_eq!(text_line(&head).unwrap(), request.head);
@@ -557,7 +663,12 @@ mod tests {
     fn cancellation_before_launch_is_definitive_even_if_the_branch_moved() {
         let (repo, request) = fixture();
         fixture_git(&repo.repo, &["switch", "-c", "same-parent"]);
-        let report = run_report(&request, &AtomicBool::new(true), Duration::from_secs(3));
+        let report = run_report(
+            &request,
+            &AtomicBool::new(true),
+            Duration::from_secs(3),
+            |_| {},
+        );
         assert!(report.never_started());
         assert_eq!(report.fault().code, Code::CommitCanceled);
     }
@@ -565,6 +676,7 @@ mod tests {
     #[test]
     fn native_timeout_lets_git_clean_its_index_lock() {
         use std::os::unix::fs::PermissionsExt;
+        assert_eq!(DEADLINE, Duration::from_secs(900));
         let (repo, request) = fixture();
         let folder = repo.repo.join("slow-hooks");
         fs::create_dir(&folder).unwrap();
@@ -572,7 +684,12 @@ mod tests {
         let path = folder.join("pre-commit");
         fs::write(&path, "#!/bin/sh\ntouch started\nsleep 120\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        let report = run_report(&request, &AtomicBool::new(false), Duration::from_secs(2));
+        let report = run_report(
+            &request,
+            &AtomicBool::new(false),
+            Duration::from_secs(2),
+            |_| {},
+        );
         assert_eq!(report.fault().code, Code::CommitRunTimeout);
         assert!(repo.repo.join("started").exists());
         assert!(!repo.repo.join(".git/index.lock").exists());
