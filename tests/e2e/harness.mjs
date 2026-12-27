@@ -55,7 +55,7 @@ export function alone(scenario) {
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
 // `damage` is what `projects_damage` says about a list that was damaged before the start.
 export async function open({ first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false,
-  forestTime, forestSeed, ...options } = {}) {
+  forestTime, forestSeed, initPage, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
@@ -665,6 +665,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       },
     };
   }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]);
+  if (initPage) await page.addInitScript(initPage);
   await page.goto(url);
   const ready = storageLost || damage ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";

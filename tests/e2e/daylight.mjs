@@ -58,10 +58,12 @@ export async function daylightOverride() {
   const { page } = await open({ forestTime: localTime(0), timezoneId: "UTC", locale: "en-US",
     states: names.map(() => "unknown"), names });
   const canvas = page.locator("#floor");
-  const button = page.getByRole("button", { name: "Always show daylight" });
+  const button = page.getByRole("checkbox", { name: "Always show daylight" });
+  const settings = page.getByRole("button", { name: "Forest settings" });
   const night = await canvas.screenshot();
-  await button.click();
-  assert.equal(await button.getAttribute("aria-pressed"), "true");
+  await settings.click();
+  await button.check();
+  await page.keyboard.press("Escape");
   const first = await canvas.screenshot();
   await page.waitForTimeout(2200);
   const day = await canvas.screenshot();
@@ -69,10 +71,11 @@ export async function daylightOverride() {
   assert(!first.equals(day), "lighting fades instead of reaching daylight on the next frame");
   await page.reload();
   await page.waitForSelector(".worksite[data-desk=w0]:not([hidden])");
-  assert.equal(await button.getAttribute("aria-pressed"), "true");
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await button.click();
-  assert.equal(await button.getAttribute("aria-pressed"), "false");
+  await settings.click();
+  assert(await button.isChecked());
+  await button.uncheck();
+  await page.keyboard.press("Escape");
   await page.waitForTimeout(190);
   assert((await canvas.screenshot()).equals(night), "reduced motion applies local time in a single update");
   await page.waitForTimeout(1900);

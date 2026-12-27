@@ -5,7 +5,8 @@ import {
 } from "./commons.ts";
 import type { SessionState } from "./model";
 import { seatsPerSite, type WorkKind } from "./seats.ts";
-import { hasToolLoop, nextToolChange, workRole } from "./work-roles.ts";
+import { hasToolLoop, nextToolChange, toolWorkSound, workRole } from "./work-roles.ts";
+import type { WorkSound } from "./forest-synth.ts";
 
 export type ResidentPosition = {
   x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" | "stand" | "wave";
@@ -38,10 +39,12 @@ export function waveSwing(time: number, index: number) {
 }
 
 const chopCycle = 1.78;
+const chopFalls = 0.54, chopLands = 0.69;
 const chopPhase = (elapsed: number, index: number) => (elapsed / chopCycle + index * 0.27) % 1;
 const haulCycle = 6;
 const fishingCycle = 12;
 const wateringCycle = 2.8;
+const waterStarts = 0.27;
 const smooth = (value: number) => {
   const t = Math.min(1, Math.max(0, value));
   return t * t * (3 - 2 * t);
@@ -51,7 +54,7 @@ const smooth = (value: number) => {
 export function chopLift(elapsed: number, index: number) {
   const phase = chopPhase(elapsed, index);
   if (phase < 0.38) return smooth(phase / 0.38);
-  return phase < 0.54 ? 1 : 1 - smooth((phase - 0.54) / 0.15);
+  return phase < chopFalls ? 1 : 1 - smooth((phase - chopFalls) / (chopLands - chopFalls));
 }
 
 const wateringPhase = (elapsed: number, index: number) => (Math.max(0, elapsed) / wateringCycle + index * 0.27) % 1;
@@ -61,7 +64,7 @@ export function wateringPose(elapsed: number, index: number, steady: boolean) {
   const phase = wateringPhase(elapsed, index);
   return {
     pour: smooth((phase - 0.08) / 0.22) * (1 - smooth((phase - 0.57) / 0.21)),
-    flow: smooth((phase - 0.27) / 0.07) * (1 - smooth((phase - 0.55) / 0.15)),
+    flow: smooth((phase - waterStarts) / 0.07) * (1 - smooth((phase - 0.55) / 0.15)),
     sway: Math.sin((phase - 0.35) * 42) * smooth((phase - 0.35) / 0.12) *
       (1 - smooth((phase - 0.53) / 0.33)) * -0.17,
   };
@@ -186,6 +189,36 @@ export function stirringPose(elapsed: number, clock: number, index: number, face
     lean: lean + depth * 0.09, roll: side * -0.09, lift,
     look: 0.22 + lift * 0.10,
   };
+}
+
+function passed(before: number, after: number, cycle: number, beat: number) {
+  return Math.floor((before - beat) / cycle) < Math.floor((after - beat) / cycle);
+}
+
+// Check for the contact within the same work cycle the drawings use. A long discontinuity (returning
+// to the view, for example) does not replay the sounds of actions that already happened.
+export function workSoundCue(kind: WorkKind, index: number, started: number, before: number, after: number, face: number): WorkSound | undefined {
+  if (before < started || after - before > 0.55 || after <= before) return;
+  const a = before - started, b = after - started;
+  const crosses = (cycle: number, offset: number, beat: number) => passed(a + offset, b + offset, cycle, beat);
+  const role = workRole(kind, index % seatsPerSite);
+  if (hasToolLoop(role)) {
+    const { sound, beats, cycle } = toolWorkSound(role);
+    return beats.some((at) => crosses(cycle, 0, at)) ? sound : undefined;
+  }
+  switch (role) {
+    case "split": return crosses(chopCycle, index * 0.27 * chopCycle, chopLands * chopCycle) ? "wood" : undefined;
+    case "pour": return crosses(wateringCycle, index * 0.27 * wateringCycle, waterStarts * wateringCycle) ? "pour" : undefined;
+    case "cast": return crosses(fishingCycle, index * 2.13, 1.51) ? "splash" : undefined;
+    case "carry": return before >= firstHaul(started) && passed(before, after, haulCycle, 3.17) ? "wood" : undefined;
+    case "pick": return a >= ownStart(index) && pickTimes.some((time) =>
+      passed((a - ownStart(index)) / ownPace(index), (b - ownStart(index)) / ownPace(index), gatheringCycle, time + 0.72)) ? "brush" : undefined;
+    case "stir": {
+      const phase = inCycle(b, index, stirringCycle);
+      const offset = face * stirTurn / (2 * Math.PI);
+      return phase >= 1.5 && phase < 6.1 && passed(before + offset, after + offset, stirTurn, 0) ? "stir" : undefined;
+    }
+  }
 }
 
 // How long a picture of somebody lasts, stretch by stretch of what they do over and over. A strike, a cast
