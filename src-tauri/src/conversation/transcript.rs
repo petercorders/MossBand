@@ -1,16 +1,14 @@
 use super::Thread;
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
     fs::{self, OpenOptions},
-    io::{self, BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     time::SystemTime,
 };
 
 const MAX_HEADER: u64 = 4 * 1024 * 1024;
-const MAX_ENTRIES: usize = 20_000;
 
 #[derive(Deserialize)]
 struct Beginning {
@@ -52,46 +50,31 @@ pub(crate) struct Recovery<'a> {
 impl Recovery<'_> {
     /// A matching marker and list can both predate a failed write. Look for evidence in
     /// Codex's independent records, including an older conversation that was opened again.
-    pub(super) fn can_offer(
-        self,
-        saved: Thread,
-        cutoff: SystemTime,
-        other_threads: &HashSet<Thread>,
-    ) -> bool {
-        if cutoff > SystemTime::now() {
-            return false;
-        }
-        self.inspect(saved, cutoff, other_threads).unwrap_or(false)
+    pub(super) fn can_offer(self, saved: Thread, cutoff: SystemTime) -> bool {
+        cutoff <= SystemTime::now() && self.inspect(saved, cutoff)
     }
 
-    fn inspect(
-        self,
-        saved: Thread,
-        cutoff: SystemTime,
-        other_threads: &HashSet<Thread>,
-    ) -> Option<bool> {
+    fn inspect(self, saved: Thread, cutoff: SystemTime) -> bool {
         let mut dirs = vec![
             (self.home.join("archived_sessions"), 0),
             (self.home.join("sessions"), 3),
         ];
         let mut found = false;
-        let mut visited = 0;
         while let Some((dir, depth)) = dirs.pop() {
-            match fs::symlink_metadata(&dir) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Ok(meta) if meta.is_dir() => {}
-                _ => return None,
+            if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+                continue;
             }
-            for entry in fs::read_dir(dir).ok()? {
-                visited += 1;
-                if visited > MAX_ENTRIES {
-                    return None;
-                }
-                let entry = entry.ok()?;
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else { continue };
                 let name = entry.file_name();
-                let name = name.to_str()?;
-                let kind = entry.file_type().ok()?;
+                let (Some(name), Ok(kind)) = (name.to_str(), entry.file_type()) else {
+                    continue;
+                };
                 if depth > 0
+                    && kind.is_dir()
                     && matches!(name.len(), 2 | 4)
                     && name.bytes().all(|b| b.is_ascii_digit())
                 {
@@ -102,35 +85,38 @@ impl Recovery<'_> {
                     continue;
                 };
                 if !kind.is_file() {
-                    return None;
-                }
-                if id != saved && entry.metadata().ok()?.modified().ok()? < cutoff {
                     continue;
                 }
                 if compressed {
-                    // The filename can establish that the saved record exists. For a different
-                    // recent record the metadata needed to rule it out cannot be read here.
-                    if id == saved {
-                        found = true;
-                        continue;
-                    }
-                    return None;
+                    // A compressed filename can establish that the saved record exists.
+                    found |= id == saved;
+                    continue;
                 }
-                let header = beginning(&entry.path())?;
-                if Thread::parse(&header.id) != Some(id) {
-                    return None;
+                if id != saved
+                    && !entry
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .is_ok_and(|modified| modified >= cutoff)
+                {
+                    continue;
                 }
+                let Some(header) =
+                    beginning(&entry.path()).filter(|header| Thread::parse(&header.id) == Some(id))
+                else {
+                    continue;
+                };
                 if id == saved {
                     found = true;
-                } else if (Path::new(&header.cwd) == self.folder || !other_threads.contains(&id))
+                } else if (Path::new(&header.cwd).starts_with(self.folder)
+                    || header.forked_from_id.as_deref().and_then(Thread::parse) == Some(saved))
                     && header.thread_source.as_deref() != Some("tui_side_chat")
                     && header.source.get("subagent").is_none()
                 {
-                    return Some(false);
+                    return false;
                 }
             }
         }
-        Some(found)
+        found
     }
 }
 

@@ -348,21 +348,13 @@ impl Conversations {
                 .and_then(|known| known_as(known.content.get(key)?));
             let unavailable = || or_newer(LookupError::Unfinished(saved.and_then(Thread::began)));
             if let Some(mark) = read_mark(data, key).map_err(|_| unavailable())? {
-                let other_threads = record
-                    .as_ref()
-                    .ok()
-                    .into_iter()
-                    .flat_map(|record| record.content.iter())
-                    .filter(|(other, _)| other.as_str() != key)
-                    .filter_map(|(_, value)| known_as(value))
-                    .collect();
                 drop(shared);
                 return match saved {
                     Some(thread)
                         if !newer
                             && mark.thread == Some(thread)
                             && recovery.is_some_and(|recovery| {
-                                recovery.can_offer(thread, mark.cutoff(), &other_threads)
+                                recovery.can_offer(thread, mark.cutoff())
                             }) =>
                     {
                         Ok(Some(Saved {
@@ -793,13 +785,16 @@ mod tests {
             ));
             fs::set_permissions(&mark, fs::Permissions::from_mode(0o400)).unwrap();
             fs::set_permissions(data, fs::Permissions::from_mode(0o500)).unwrap();
-            let newer = rollout(&home, TWO, next_folder);
+            let parent = (next_folder != "/a").then_some(ONE);
+            let newer = rollout_from(&home, TWO, next_folder, parent);
             let marker_written = fs::metadata(&mark).unwrap().modified().unwrap();
             fs::File::open(newer)
                 .unwrap()
                 .set_modified(marker_written - Duration::from_secs(1))
                 .unwrap();
-            follower.heard(talk(TWO, next_folder, Some(next_folder)));
+            let mut next = talk(TWO, next_folder, Some(next_folder));
+            next.parent = parent.and_then(Thread::parse);
+            follower.heard(next);
             assert_eq!(all.offer(data, "a", None), Offer::Unwritten);
 
             let restarted = killed(follower);
@@ -834,12 +829,16 @@ mod tests {
     }
 
     fn rollout(home: &Path, id: &str, cwd: &str) -> PathBuf {
+        rollout_from(home, id, cwd, None)
+    }
+
+    fn rollout_from(home: &Path, id: &str, cwd: &str, parent: Option<&str>) -> PathBuf {
         let dir = home.join("sessions/2026/12/27");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("rollout-2026-12-27T12-00-00-{id}.jsonl"));
         let first = serde_json::json!({
             "type": "session_meta",
-            "payload": {"id": id.split('_').next().unwrap(), "cwd": cwd},
+            "payload": {"id": id.split('_').next().unwrap(), "cwd": cwd, "forked_from_id": parent},
         });
         fs::write(&path, format!("{first}\nthis is beyond the metadata\n")).unwrap();
         path
@@ -850,6 +849,118 @@ mod tests {
             home,
             folder: Path::new("/a"),
         })
+    }
+
+    fn recorded_crash(data: &Path, home: &Path) -> Conversations {
+        rollout(home, ONE, "/a");
+        let follower = Conversations::default()
+            .follow_guarded(data, "a".into(), Path::new("/a"), STARTING)
+            .unwrap();
+        let before_rollouts = (SystemTime::now() - Duration::from_secs(10))
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            .try_into()
+            .unwrap();
+        follower.heard_at(talk(ONE, "/a", Some("/a")), Some(before_rollouts));
+        killed(follower)
+    }
+
+    #[test]
+    fn an_unregistered_project_does_not_hide_a_crash_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let home = data.join("codex");
+        let restarted = recorded_crash(data, &home);
+        rollout(&home, TWO, "/another-project");
+        assert_eq!(
+            restarted.offer(data, "a", proof(&home)),
+            Offer::Interrupted { began: Some(5) }
+        );
+        let Ok(Some(saved)) = restarted.lookup(data, "a", proof(&home)) else {
+            panic!("the saved conversation could not be opened");
+        };
+        assert_eq!(Some(saved.thread), Thread::parse(ONE));
+    }
+
+    #[test]
+    fn an_unreadable_recent_rollout_does_not_hide_a_crash_recovery() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let home = data.join("codex");
+        let restarted = recorded_crash(data, &home);
+        let unreadable = rollout(&home, TWO, "/another-project");
+        // If a privileged test runner can still open this file, its header remains unreadable.
+        fs::write(&unreadable, "incomplete metadata\n").unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        let offer = restarted.offer(data, "a", proof(&home));
+        fs::set_permissions(unreadable, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(offer, Offer::Interrupted { began: Some(5) });
+    }
+
+    #[test]
+    fn a_compressed_recent_rollout_does_not_hide_a_crash_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let home = data.join("codex");
+        let restarted = recorded_crash(data, &home);
+        let path = rollout(&home, TWO, "/another-project");
+        fs::rename(&path, path.with_extension("jsonl.zst")).unwrap();
+        assert_eq!(
+            restarted.offer(data, "a", proof(&home)),
+            Offer::Interrupted { began: Some(5) }
+        );
+    }
+
+    #[test]
+    fn a_large_shared_history_keeps_checking_for_related_rollouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let home = data.join("codex");
+        let restarted = recorded_crash(data, &home);
+        let saved = rollout(&home, ONE, "/a");
+        let archived = home.join("archived_sessions");
+        fs::create_dir(&archived).unwrap();
+        let archived_saved = archived.join(saved.file_name().unwrap());
+        fs::rename(&saved, &archived_saved).unwrap();
+        for index in 0..20_000 {
+            let path = saved.with_file_name(format!(
+                "rollout-2026-12-27T12-00-00-00000000-0006-7000-8000-{index:012x}.jsonl"
+            ));
+            fs::File::create(path).unwrap();
+        }
+        assert_eq!(
+            restarted.offer(data, "a", proof(&home)),
+            Offer::Interrupted { began: Some(5) }
+        );
+        let newer = rollout(&home, TWO, "/a/subfolder");
+        let archived_newer = archived.join(newer.file_name().unwrap());
+        fs::rename(newer, &archived_newer).unwrap();
+        assert_eq!(restarted.offer(data, "a", proof(&home)), unfinished(ONE));
+
+        fs::remove_file(archived_newer).unwrap();
+        fs::remove_file(archived_saved).unwrap();
+        assert_eq!(restarted.offer(data, "a", proof(&home)), unfinished(ONE));
+    }
+
+    #[test]
+    fn crash_recovery_uses_the_worktree_path_or_the_saved_fork_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let home = data.join("codex");
+        let restarted = recorded_crash(data, &home);
+        rollout(&home, TWO, "/alongside/subfolder");
+        assert_eq!(
+            restarted.offer(data, "a", proof(&home)),
+            Offer::Interrupted { began: Some(5) }
+        );
+        rollout(&home, TWO, "/a/subfolder");
+        assert_eq!(restarted.offer(data, "a", proof(&home)), unfinished(ONE));
+
+        rollout_from(&home, TWO, "/codex-created-worktree", Some(ONE));
+        assert_eq!(restarted.offer(data, "a", proof(&home)), unfinished(ONE));
     }
 
     #[test]
