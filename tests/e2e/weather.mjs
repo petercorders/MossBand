@@ -50,7 +50,8 @@ export async function weatherClearAndStill() {
   const { page, ok } = await open({ forestTime: rainDay, locale: "en-US", names, states: names.map(() => "unknown") });
   const floor = () => page.locator("#floor").screenshot({ style: "#placards { opacity: 0 !important; }" });
   const rain = page.locator("#forest-rain");
-  const clear = page.getByRole("button", { name: "Always show clear weather", exact: true });
+  const clear = page.getByRole("checkbox", { name: "Always show clear weather", exact: true });
+  const settings = page.getByRole("button", { name: "Forest settings" });
   await watchInk(page);
   await rain.waitFor({ state: "visible" });
   await ok("rain falls", async () => (await inkCount(page)).rain >= 3);
@@ -63,19 +64,23 @@ export async function weatherClearAndStill() {
   assert.deepEqual(await inkCount(page), before);
   assert((await floor()).equals(wet));
 
-  // The button follows daylight in keyboard order and remembers its choice across a launch.
-  await page.locator("#always-day").focus();
+  await settings.click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "always-day");
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement.id), "always-clear");
   await page.keyboard.press("Space");
-  assert.equal(await clear.getAttribute("aria-pressed"), "true");
+  assert(await clear.isChecked());
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "forest-settings");
   await ok("always clear dries the picture", async () => !(await floor()).equals(wet));
   const dry = await floor();
   await page.reload();
   await page.waitForSelector(".resident:not([hidden])");
-  assert.equal(await clear.getAttribute("aria-pressed"), "true");
   await ok("the saved choice starts with the same dry forest", async () => (await floor()).equals(dry));
-  await clear.click();
+  await settings.click();
+  assert(await clear.isChecked());
+  await clear.uncheck();
+  await page.keyboard.press("Escape");
   await ok("turning off clear restores the wet forest", async () => (await floor()).equals(wet));
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await rain.waitFor({ state: "visible" });
@@ -83,7 +88,7 @@ export async function weatherClearAndStill() {
 
 export async function weatherHidesAndWakes() {
   const { page, ok } = await open({ forestTime: rainDay, names, states: names.map(() => "unknown") });
-  assert.equal(await page.getByRole("button", { name: "늘 맑게 보기", exact: true }).getAttribute("aria-pressed"), "false");
+  assert.equal(await page.locator("#always-clear").isChecked(), false);
   const setHidden = (hidden) => page.evaluate((hidden) => {
     window.hiddenNow = hidden;
     document.dispatchEvent(new Event("visibilitychange"));

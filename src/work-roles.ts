@@ -1,4 +1,5 @@
 import type { WorkKind } from "./seats";
+import type { WorkSound } from "./forest-synth.ts";
 
 const jobs = {
   chop: ["split", "saw", "strip", "sweep"],
@@ -151,6 +152,22 @@ const actions: Record<ToolLoopRole, Action> = {
 
 export function hasToolLoop(role: Role | undefined): role is ToolLoopRole {
   return role !== undefined && Object.hasOwn(actions, role);
+}
+
+// Contacts within the tool keys above, for example a saw starting its stroke, the net entering the
+// creek, or the resident putting the greens into the trug. Quiet stretches have no sound cue.
+const toolSounds = {
+  saw: ["brush", [0.12, 0.78, 1.49, 2.16]], strip: ["brush", [0.37, 2.10]], sweep: ["brush", [0.46, 2.55]],
+  stack: ["wood", [0.99, 3.13]], bundle: ["brush", [1.58, 4.13]], sort: ["wood", [3.91]],
+  season: ["brush", [firstHerb + 0.22]], tend: ["brush", [0.88, 3.11]], taste: ["stir", [3.54]],
+  weed: ["brush", [1.14, 2.53]], sow: ["brush", [2.16, 3.70]], harvest: ["brush", [1.64, 2.45]],
+  prune: ["brush", [1.31, 3.81]], sift: ["brush", [0.28, 1.19, 2.02, 2.91]], pack: ["wood", [3.71]],
+  handline: ["splash", [7.49]], net: ["splash", [1.52]], bait: ["brush", [1.19]],
+} satisfies Record<ToolLoopRole, [WorkSound, number[]]>;
+
+export function toolWorkSound(role: ToolLoopRole) {
+  const [sound, beats] = toolSounds[role];
+  return { sound, beats, cycle: actions[role].keys.at(-1)![0] };
 }
 
 function segment(keys: readonly Key[], time: number) {

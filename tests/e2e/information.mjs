@@ -148,19 +148,21 @@ export async function diagnosticsLanguageAndSizes() {
 }
 
 export async function daylightSettingInInformation() {
-  for (const [locale, name, help, hemisphere] of [
-    ["ko-KR", "늘 낮으로 보기", "Mac의 시각에 관계없이 숲의 낮빛을 유지합니다.", "남반구 계절"],
-    ["en-US", "Always show daylight", "Keep the forest in daylight at any local time", "Southern Hemisphere seasons"],
+  for (const [locale, name, help, hemisphere, settings] of [
+    ["ko-KR", "늘 낮으로 보기", "Mac의 시각에 관계없이 숲의 낮빛을 유지합니다.", "남반구 계절", "숲 설정"],
+    ["en-US", "Always show daylight", "Keep the forest in daylight at any local time.", "Southern Hemisphere seasons", "Forest settings"],
   ]) {
     const { page } = await start(locale);
-    const sun = page.getByRole("button", { name, exact: true });
-    assert.equal(await sun.getAttribute("title"), help);
-    await sun.click();
-    assert.equal(await sun.getAttribute("aria-pressed"), "true");
+    await page.getByRole("button", { name: settings }).click();
+    const sun = page.getByRole("checkbox", { name, exact: true });
+    assert.equal(await page.locator(`#${await sun.getAttribute("aria-describedby")}`).textContent(), help);
+    await sun.check();
+    await page.keyboard.press("Escape");
     await page.click("#information");
     const storage = await page.locator("#information-about [data-t=informationWebkit]").textContent();
     assert(storage.includes(name), `${locale} lists the setting in WebKit storage`);
     assert(storage.includes(hemisphere), `${locale} lists the hemisphere setting in WebKit storage`);
+    assert(storage.includes(locale === "ko-KR" ? "숲의 소리와 크기" : "Forest sounds and volume"), `${locale} lists audio preferences`);
     const notifications = await page.locator("#information-about [data-t=informationNudges]").textContent();
     assert(notifications.includes("notifications.json"), `${locale} lists the local notification settings`);
   }

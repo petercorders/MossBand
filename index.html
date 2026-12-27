@@ -105,9 +105,7 @@
       <footer class="floor-footer">
         <div id="legend" class="legend" role="group" data-t-label="sessionStates"></div>
         <nav class="map-controls" data-t-label="mapControls">
-          <button id="always-day" class="icon-button" type="button" data-t-label="alwaysDay" data-t-title="alwaysDayHelp" aria-pressed="false">☀</button>
-          <button id="always-clear" class="icon-button" type="button" data-t-label="alwaysClear" data-t-title="alwaysClearHelp" aria-pressed="false">☂</button>
-          <button id="southern-seasons" class="icon-button" type="button" data-t-label="southernSeasons" data-t-title="southernSeasonsHelp" aria-pressed="false">⇄</button>
+          <button id="forest-settings" type="button" data-t="forestSettings" aria-haspopup="dialog" aria-controls="forest-settings-dialog"></button>
           <button id="still" class="icon-button" type="button" data-t-label="still" data-t-title="still" aria-pressed="false">❚❚</button>
           <button id="previous" class="icon-button" type="button" data-t-label="previous">‹</button>
           <span id="map-position" aria-live="polite">0 / 0</span>
@@ -321,6 +319,39 @@
         <button id="change-review-copy" type="button" data-t="noteCopy"></button>
         <button id="change-review-send" type="button" data-t="noteSend"></button>
       </div>
+    </dialog>
+    <dialog id="forest-settings-dialog" aria-labelledby="forest-settings-title">
+      <h2 id="forest-settings-title" data-t="forestSettings"></h2>
+      <div class="forest-settings-body">
+        <div class="forest-setting">
+          <input id="always-day" type="checkbox" aria-describedby="always-day-help" autofocus />
+          <label for="always-day" data-t="alwaysDay"></label>
+          <p id="always-day-help" data-t="alwaysDayHelp"></p>
+        </div>
+        <div class="forest-setting">
+          <input id="always-clear" type="checkbox" aria-describedby="always-clear-help" />
+          <label for="always-clear" data-t="alwaysClear"></label>
+          <p id="always-clear-help" data-t="alwaysClearHelp"></p>
+        </div>
+        <div class="forest-setting">
+          <input id="southern-seasons" type="checkbox" aria-describedby="southern-seasons-help" />
+          <label for="southern-seasons" data-t="southernSeasons"></label>
+          <p id="southern-seasons-help" data-t="southernSeasonsHelp"></p>
+        </div>
+        <div class="forest-setting">
+          <input id="forest-sound" type="checkbox" aria-describedby="forest-sound-help" />
+          <label for="forest-sound" data-t="forestSound"></label>
+          <p id="forest-sound-help" data-t="forestSoundHelp"></p>
+          <div class="forest-volume">
+            <label for="forest-volume" data-t="forestVolume"></label>
+            <output id="forest-volume-value" for="forest-volume" aria-hidden="true"></output>
+            <input id="forest-volume" type="range" min="0" max="100" value="35" />
+          </div>
+          <p id="forest-sound-status" role="status"></p>
+          <button id="forest-sound-retry" type="button" data-t="forestSoundRetry" hidden></button>
+        </div>
+      </div>
+      <form method="dialog"><button data-t="close"></button></form>
     </dialog>
     <dialog id="information-dialog" aria-labelledby="information-title">
       <h2 id="information-title" tabindex="-1"></h2>

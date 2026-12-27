@@ -9,25 +9,62 @@ const seats = names.map((_, i) => ({
   kind: ["gather", "water", "fish", "cook", "chop", "haul"][Math.floor(i / 4)],
 }));
 
+export async function forestSettingsFromOlderVersion() {
+  const { page, ok } = await open({ forestTime: date(12, 1, 10, 30), locale: "en-US", reducedMotion: "reduce",
+    viewport: { width: 420, height: 450 }, colorScheme: "dark" });
+  await page.evaluate(() => {
+    for (const key of ["always-day", "always-clear", "southern-seasons"]) localStorage.setItem(`agent-office.${key}`, "true");
+  });
+  await page.reload();
+  await ok("the original hemisphere setting is applied at startup", async () =>
+    await page.locator("#floor").getAttribute("data-season") === "summer");
+  const settings = page.getByRole("button", { name: "Forest settings" });
+  await settings.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Forest settings" });
+  await dialog.waitFor();
+  assert.deepEqual(await dialog.getByRole("checkbox").evaluateAll((choices) => choices.slice(0, 3).map((choice) => choice.checked)),
+    [true, true, true]);
+  const southern = dialog.getByRole("checkbox", { name: "Southern Hemisphere seasons" });
+  assert.match(await southern.evaluate((choice) => document.getElementById(choice.getAttribute("aria-describedby")).textContent),
+    /December is summer and June is winter/);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "always-day");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "southern-seasons");
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await ok("focus returns to the settings button", () => settings.evaluate((button) => button === document.activeElement));
+  await ok("the new selection is applied", async () => await page.locator("#floor").getAttribute("data-season") === "winter");
+  await settings.click();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+}
+
 export async function seasonClockAndHemisphere() {
   const { page, ok } = await open({ forestTime: date(11, 30, 23, 59), reducedMotion: "reduce", locale: "en-US" });
   const floor = page.locator("#floor");
+  const settings = page.getByRole("button", { name: "Forest settings" });
   const inSeason = (season) => floor.getAttribute("data-season").then((value) => value === season);
   await ok("the day before winter", () => inSeason("autumn"));
-  await page.locator("#always-day").click();
-  await page.locator("#always-clear").click();
+  await settings.click();
+  await page.locator("#always-day").check();
+  await page.locator("#always-clear").check();
+  await page.keyboard.press("Escape");
   const autumn = await floor.screenshot();
   await page.clock.setFixedTime(date(12, 1, 0));
   await ok("winter arrives with the window open and both overrides enabled", () => inSeason("winter"), true, 20_000);
   assert(!(await floor.screenshot()).equals(autumn));
 
-  const south = page.getByRole("button", { name: "Southern Hemisphere seasons" });
-  await south.click();
+  await settings.click();
+  const south = page.getByRole("checkbox", { name: "Southern Hemisphere seasons" });
+  await south.check();
   await ok("the southern season follows the same date", () => inSeason("summer"));
-  assert.equal(await south.getAttribute("aria-pressed"), "true");
   await page.reload();
   await ok("the southern choice survives reload", () => inSeason("summer"));
-  assert.equal(await south.getAttribute("aria-pressed"), "true");
+  await settings.click();
+  assert(await south.isChecked());
 }
 
 export async function snowWeatherAndWaiting() {
@@ -74,7 +111,9 @@ export async function snowWeatherAndWaiting() {
   assert.deepEqual(await page.evaluate(() => winterDraws), hidden);
   await page.evaluate(() => { window.hiddenNow = false; document.dispatchEvent(new Event("visibilitychange")); });
   await snow.waitFor({ state: "visible" });
-  await page.getByRole("button", { name: "Always show clear weather" }).click();
+  await page.getByRole("button", { name: "Forest settings" }).click();
+  await page.getByRole("checkbox", { name: "Always show clear weather" }).check();
+  await page.keyboard.press("Escape");
   await snow.waitFor({ state: "hidden", timeout: 3500 });
   assert.equal(await page.locator("#floor").getAttribute("data-season"), "winter");
 }

@@ -18,6 +18,7 @@ import {
 } from "./model";
 import { workSlot } from "./commons";
 import { keepFocus, usable } from "./focus";
+import { forestSettings } from "./forest-settings";
 import "./information";
 import { Lowered } from "./lowered";
 import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
@@ -616,26 +617,11 @@ function setFallback(enabled: boolean) {
   renderNotice();
 }
 
-function forestSetting(id: string, apply: (enabled: boolean) => void) {
-  const button = element<HTMLButtonElement>(id);
-  const key = `agent-office.${id}`;
-  try {
-    button.ariaPressed = String(localStorage.getItem(key) === "true");
-  } catch { /* This window can still change its preferences. */ }
-  button.addEventListener("click", () => {
-    const enabled = button.ariaPressed !== "true";
-    button.ariaPressed = String(enabled);
-    apply(enabled);
-    try {
-      localStorage.setItem(key, String(enabled));
-    } catch { /* The next window uses the default. */ }
-  });
-  return button;
-}
-
-const daylightButton = forestSetting("always-day", (enabled) => scene?.setAlwaysDay(enabled));
-const clearButton = forestSetting("always-clear", (enabled) => scene?.setAlwaysClear(enabled));
-const southernButton = forestSetting("southern-seasons", (enabled) => scene?.setSouthernSeasons(enabled));
+const forestOptions = forestSettings({
+  "always-day": (enabled) => scene?.setAlwaysDay(enabled),
+  "always-clear": (enabled) => scene?.setAlwaysClear(enabled),
+  "southern-seasons": (enabled) => scene?.setSouthernSeasons(enabled),
+});
 
 try {
   scene = new OfficeScene(map, element("map-track"), element<HTMLCanvasElement>("floor"), element("placards"),
@@ -646,7 +632,7 @@ try {
       }
       renderSelection();
     }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0,
-    daylightButton.ariaPressed === "true", clearButton.ariaPressed === "true", southernButton.ariaPressed === "true",
+    ...forestOptions.choices(),
     forestListens, ({ beside, nook, place }) => {
       const name = findSection(beside)?.room.name;
       const text = () => {
@@ -661,6 +647,7 @@ try {
       lastStop = text();
       announcer.say(text, "stop");
     });
+  forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);
   setFallback(true);
@@ -668,7 +655,7 @@ try {
 
 // The system's own setting already stops everything, and the list has nothing that moves.
 function renderStill() {
-  daylightButton.hidden = clearButton.hidden = southernButton.hidden = gridFallback;
+  forestOptions.hide(gridFallback);
   still.hidden = systemStill.matches || gridFallback;
   checkFocus();
 }

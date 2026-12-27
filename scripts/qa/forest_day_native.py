@@ -190,7 +190,7 @@ with (out / "app.log").open("w") as log:
         order("front")
         until(lambda: order("!!document.querySelector('.resident[data-desk=w0][data-waiting]:not([hidden])')"),
               "waiting resident was missing")
-        order("if (document.querySelector('#always-day').ariaPressed === 'true') document.querySelector('#always-day').click(); true")
+        order("if (document.querySelector('#always-day').checked) document.querySelector('#always-day').click(); true")
         order("if (document.querySelector('#still').ariaPressed !== 'true') document.querySelector('#still').click(); true")
         for width, height in ((1280, 840), (720, 560)):
             resize(width, height)
@@ -222,10 +222,15 @@ with (out / "app.log").open("w") as log:
         result = {"pictures": 8, "nightTourPictures": visits, "hiddenDraws": check_hidden(lambda: order("hide")),
                   "residents": 24, "nightTourResidents": len(visible)}
         if args.information:
+            order("document.querySelector('#forest-settings').click(); true")
             assert order("""(() => {
               const sun = document.querySelector('#always-day');
-              return sun.ariaLabel === 'Always show daylight' && sun.title === 'Keep the forest in daylight at any local time';
-            })()"""), "the sun's name or help was missing"
+              const help = document.getElementById(sun.getAttribute('aria-describedby'));
+              return document.querySelector('#forest-settings-dialog').open &&
+                sun.labels[0].textContent === 'Always show daylight' &&
+                help.textContent === 'Keep the forest in daylight at any local time.';
+            })()"""), "the daylight setting's name or help was missing"
+            order("document.querySelector('#forest-settings-dialog').close(); true")
             order("document.querySelector('#information').click(); true")
             assert order("""document.querySelector('#information-dialog').open &&
               document.querySelector('#information-about [data-t=informationWebkit]').textContent.includes('Always show daylight')"""), "Information did not list the daylight setting"
