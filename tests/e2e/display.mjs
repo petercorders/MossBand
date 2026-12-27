@@ -272,7 +272,8 @@ async function matrix(locale) {
       assert.equal(await rootFont(p, selector), 15, `${name} ${selector} text at 125%`);
     }
     await inspect(page, `${name} conversation choices`, {
-      controls: [...terminal.controls, ...choices], labels: [...terminal.labels, ...choices],
+      controls: [...terminal.controls, "#terminal-instruction", ...choices],
+      labels: [...terminal.labels, "#terminal-task label", "#terminal-task-help", ...choices],
     });
     await p.shot(`${name}-resume`);
     assert.deepEqual(await page.evaluate(() => fake.starts), []);

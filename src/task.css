@@ -60,6 +60,16 @@ body:has(#terminal-panel:not([hidden])) .robot-task[data-assigned] #robot-task-t
   background: var(--input-bg, #fffdf6);
   color: inherit;
 }
+@media (max-width: 840px) {
+  body:has(#terminal-task:not([hidden])) {
+    --forest-row: minmax(0, 1fr);
+    --terminal-row: auto;
+  }
+  #terminal-panel:has(#terminal-task:not([hidden])) {
+    max-height: 60dvh;
+    overflow-y: auto;
+  }
+}
 @media (prefers-color-scheme: dark) {
   #create-dialog[open] {
     color: #eee8da;
