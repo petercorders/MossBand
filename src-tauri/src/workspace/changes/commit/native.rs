@@ -313,18 +313,29 @@ fn comparison(git: &ReadGit<'_>, commit: &str, attempt: &Attempt) -> Result<Effe
         .take(81)
         .map(display)
         .collect();
+    let patchable = |path: &[u8]| {
+        allowed(path).is_some()
+            && diff.get(path).is_some_and(|row| {
+                [&row.old_mode, &row.new_mode]
+                    .iter()
+                    .all(|mode| matches!(mode.as_str(), "100644" | "100755" | "000000"))
+            })
+    };
     let names: Vec<_> = changed
         .iter()
         .copied()
         .take(81)
         .filter_map(|path| {
             let name = allowed(path)?;
+            if !patchable(path) {
+                return None;
+            }
             // A literal pathspec can also match descendants of a path that used
             // to be a file. Keep normal preview protections for the whole patch.
             let protected_descendant = diff.keys().any(|child| {
                 child
                     .strip_prefix(path)
-                    .is_some_and(|suffix| suffix.starts_with(b"/") && allowed(child).is_none())
+                    .is_some_and(|suffix| suffix.starts_with(b"/") && !patchable(child))
             });
             (!protected_descendant).then_some(name)
         })

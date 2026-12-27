@@ -891,6 +891,23 @@ fn ssh_signing_uses_an_isolated_unlocked_agent_and_refuses_a_missing_key() {
 }
 
 #[test]
+fn ssh_signing_does_not_run_a_default_key_command() {
+    let repo = Repo::new(false);
+    repo.write("readme.txt", "reviewed\n");
+    repo.perform(&["config", "gpg.format", "ssh"]);
+    repo.perform(&["config", "commit.gpgsign", "true"]);
+    repo.perform(&[
+        "config",
+        "gpg.ssh.defaultKeyCommand",
+        "touch default-key-ran",
+    ]);
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    assert_eq!(review.execution.signing.as_deref(), Some("ssh"));
+    assert_eq!(repo.commit(&review).unwrap_err().code, Code::CommitSigning);
+    assert!(!repo.tree.path.join("default-key-ran").exists());
+}
+
+#[test]
 fn tells_why_repository_states_and_unsupported_hooks_block_commits() {
     let repo = Repo::new(false);
     let verify = |code| assert_eq!(repo.action(Action::Status).unwrap_err().code, code);

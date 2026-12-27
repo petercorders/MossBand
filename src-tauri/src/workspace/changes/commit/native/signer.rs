@@ -1,11 +1,13 @@
 use super::*;
 
 const SSH_KEY_COMMAND: &str = "gpg.ssh.defaultKeyCommand";
+const SSH_SIGNING_KEY: &str = "user.signingkey";
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Signer {
     format: String,
     program: String,
+    ssh_key: Option<String>,
 }
 
 pub(super) fn configured(git: &ReadGit<'_>, format: Option<&str>) -> Result<Option<Signer>, Fault> {
@@ -53,17 +55,23 @@ pub(super) fn configured(git: &ReadGit<'_>, format: Option<&str>) -> Result<Opti
     {
         return Err(Fault::said(Code::CommitSigning, name));
     }
-    if format == "ssh"
-        && read("user.signingkey")?
-            .filter(|key| !key.is_empty())
-            .is_none()
-        && read(SSH_KEY_COMMAND)?.is_some()
-    {
-        return Err(Fault::said(Code::CommitSigning, SSH_KEY_COMMAND));
-    }
+    let ssh_key = if format == "ssh" {
+        let Some(key) = read(SSH_SIGNING_KEY)?.filter(|key| !key.is_empty()) else {
+            let setting = if read(SSH_KEY_COMMAND)?.is_some() {
+                SSH_KEY_COMMAND
+            } else {
+                SSH_SIGNING_KEY
+            };
+            return Err(Fault::said(Code::CommitSigning, setting));
+        };
+        Some(key)
+    } else {
+        None
+    };
     Ok(Some(Signer {
         format: format.into(),
         program,
+        ssh_key,
     }))
 }
 
@@ -106,6 +114,9 @@ impl Signer {
             .arg("-c")
             .arg(format!("gpg.{}.program={}", self.format, path.display()))
             .env("MOSSBAND_SIGNER", program);
+        if let Some(key) = &self.ssh_key {
+            command.arg("-c").arg(format!("user.signingkey={key}"));
+        }
         Ok(folder)
     }
 }

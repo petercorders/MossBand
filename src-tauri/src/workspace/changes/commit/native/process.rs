@@ -33,6 +33,7 @@ enum End {
     Failure,
     NotRun,
     HeadChanged,
+    CanceledBeforeStart,
     Canceled,
     TimedOut,
     SigningTimedOut,
@@ -57,13 +58,18 @@ impl Report {
     }
 
     pub fn never_started(&self) -> bool {
-        matches!(self.end, End::NotRun | End::HeadChanged)
+        matches!(
+            self.end,
+            End::NotRun | End::HeadChanged | End::CanceledBeforeStart
+        )
     }
 
     pub fn fault(self) -> Fault {
         match (self.end, self.hook, self.signing_failed) {
             (End::HeadChanged, _, _) => Code::CommitHeadChanged.into(),
-            (End::Canceled, _, _) => Fault::said(Code::CommitCanceled, self.output),
+            (End::Canceled | End::CanceledBeforeStart, _, _) => {
+                Fault::said(Code::CommitCanceled, self.output)
+            }
             (End::TimedOut, _, _) => Fault::said(Code::CommitRunTimeout, self.output),
             (End::SigningTimedOut, _, _) => Fault::said(Code::CommitSigning, self.output),
             (_, Some(hook), _) => Fault::with(Code::CommitHookFailed, hook)
@@ -159,7 +165,7 @@ pub fn helper() -> Result<(), Fault> {
     }
     let mut stdin = BufReader::new(std::io::stdin());
     let mut frame = String::new();
-    (&mut stdin).take(MAX_OUTPUT as u64).read_line(&mut frame)?;
+    (&mut stdin).take(MAX_OUTPUT).read_line(&mut frame)?;
     let request: Request = serde_json::from_str(&frame).map_err(|_| Code::CommitUnknown)?;
     let stop = Arc::new(AtomicBool::new(false));
     let disconnected = stop.clone();
@@ -175,7 +181,7 @@ pub fn helper() -> Result<(), Fault> {
 fn run_report(request: &Request, stop: &AtomicBool, timeout: Duration) -> Report {
     let result = if stop.load(Ordering::Relaxed) {
         Ok(Report {
-            end: End::Canceled,
+            end: End::CanceledBeforeStart,
             ..Report::default()
         })
     } else {
@@ -213,6 +219,8 @@ fn run(request: &Request, stop: &AtomicBool, timeout: Duration) -> Result<Report
             "maintenance.auto=false",
             "-c",
             "gc.auto=0",
+            "-c",
+            "gpg.ssh.defaultKeyCommand=/usr/bin/false",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -295,7 +303,7 @@ fn run(request: &Request, stop: &AtomicBool, timeout: Duration) -> Result<Report
     }
     if stop.load(Ordering::Relaxed) {
         return Ok(Report {
-            end: End::Canceled,
+            end: End::CanceledBeforeStart,
             ..Report::default()
         });
     }
@@ -543,6 +551,15 @@ mod tests {
         assert_eq!(report.fault().code, Code::CommitHeadChanged);
         let head = git(&repo.repo, &["rev-parse", "--verify", "HEAD"], TIME).unwrap();
         assert_eq!(text_line(&head).unwrap(), request.head);
+    }
+
+    #[test]
+    fn cancellation_before_launch_is_definitive_even_if_the_branch_moved() {
+        let (repo, request) = fixture();
+        fixture_git(&repo.repo, &["switch", "-c", "same-parent"]);
+        let report = run_report(&request, &AtomicBool::new(true), Duration::from_secs(3));
+        assert!(report.never_started());
+        assert_eq!(report.fault().code, Code::CommitCanceled);
     }
 
     #[test]
