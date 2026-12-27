@@ -147,11 +147,23 @@ pub(in crate::workspace::push) fn previous<G>(
 ) -> Result<Recovery, Fault> {
     tree.verify()?;
     let files = Files::new(tree, data)?;
-    let _lock = files.acquire(true)?;
-    let mut record = record_file::read::<Receipt>(&files.receipt).map_err(|_| Code::PullUnknown)?;
-    if record.newer() {
-        return Err(Code::PullUnknown.into());
-    }
+    let lease = files.acquire(false)?;
+    let read = || {
+        let record = record_file::read::<Receipt>(&files.receipt).map_err(|_| Code::PullUnknown)?;
+        if record.newer() {
+            return Err(Code::PullUnknown);
+        }
+        Ok(record)
+    };
+    let mut record = read()?;
+    let lease = if !record.missing && record.content.outcome == Outcome::Unknown {
+        drop(lease);
+        let exclusive = files.acquire(true)?;
+        record = read()?;
+        exclusive
+    } else {
+        lease
+    };
     let mut view = Recovery::default();
     let common = tree.recovery_admin_path();
     if !tree.matches_recovery_admin(&fs::symlink_metadata(common)?) {
@@ -185,6 +197,7 @@ pub(in crate::workspace::push) fn previous<G>(
         .manual
         .as_ref()
         .map_or("", |_| record.content.attempt.as_str());
+    drop(lease);
     view.retained = recover::prune(common, data, active);
     Ok(view)
 }

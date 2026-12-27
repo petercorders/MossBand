@@ -698,7 +698,7 @@ pub(super) fn prune(common: &Path, data: &Path, active: &str) -> Vec<Manual> {
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(common.join("mossband-pull-retention.lock"));
+        .open(common.join(".mossband-pull-retention.lock"));
     let Ok(lock) = lock else { return Vec::new() };
     if !lock.metadata().is_ok_and(|meta| meta.is_file())
         || rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err()
@@ -877,10 +877,10 @@ fn closed_archive(stage: &Path) -> bool {
     // A process with an old file open could write later without opening this folder.
     // Keep the archive if we cannot check, or if lsof reports any open descriptor.
     let child = Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-t", "+D"])
+        .args(["-nP", "-Fp", "+D"])
         .arg(stage)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn();
     let Ok(mut child) = child else { return false };
@@ -890,10 +890,16 @@ fn closed_archive(stage: &Path) -> bool {
         let _ = child.wait();
         return false;
     }
-    child.stderr.take().is_some_and(|mut stderr| {
-        let mut byte = [0];
-        stderr.read(&mut byte).is_ok_and(|count| count == 0)
-    })
+    // On macOS +D can exit 1 even with results. Inspect both streams.
+    let mut byte = [0];
+    child
+        .stdout
+        .take()
+        .is_some_and(|mut out| out.read(&mut byte).is_ok_and(|count| count == 0))
+        && child
+            .stderr
+            .take()
+            .is_some_and(|mut err| err.read(&mut byte).is_ok_and(|count| count == 0))
 }
 
 pub(super) fn checkpoint(point: &str) {
