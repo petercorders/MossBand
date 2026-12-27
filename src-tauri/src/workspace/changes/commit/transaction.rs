@@ -44,17 +44,31 @@ struct Attempt {
     index_warning: bool,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(untagged)]
 enum Record {
     Native(native::Attempt),
     Exact(Attempt),
+}
+
+#[derive(Deserialize)]
+struct RecordTag {
+    #[serde(default)]
+    native: bool,
 }
 
 pub(super) struct Journal<'a> {
     tree: &'a Worktree,
     record: PathBuf,
     lock: File,
+}
+
+impl Drop for Journal<'_> {
+    fn drop(&mut self) {
+        // On an ordinary return the Git child or helper has already finished. An
+        // explicit unlock also releases the flock if another thread just forked
+        // and still has a copy of the close-on-exec descriptor before its exec.
+        // If the app is killed, the helper keeps its inherited lock until cleanup.
+        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 pub(super) fn regular(path: &Path) -> Result<File, Fault> {
@@ -128,9 +142,22 @@ impl<'a> Journal<'a> {
         if !present(&self.record)? {
             return Ok(None);
         }
-        let record = serde_json::from_reader(regular(&self.record)?.take(MAX_OUTPUT))
-            .map_err(|_| Code::CommitUnknown)?;
-        Ok(Some(record))
+        let mut bytes = Vec::new();
+        regular(&self.record)?
+            .take(MAX_OUTPUT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_OUTPUT {
+            return Err(Code::CommitUnknown.into());
+        }
+        let tag: RecordTag = serde_json::from_slice(&bytes).map_err(|_| Code::CommitUnknown)?;
+        let record = if tag.native {
+            serde_json::from_slice(&bytes).map(Record::Native)
+        } else {
+            // Keep the original JSON format and deserialize Identity's u128
+            // directly. Serde's untagged-enum buffer does not handle that type.
+            serde_json::from_slice(&bytes).map(Record::Exact)
+        };
+        record.map(Some).map_err(|_| Code::CommitUnknown.into())
     }
 
     fn validate(&self, attempt: &Attempt) -> Result<(), Fault> {

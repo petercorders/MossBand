@@ -231,7 +231,6 @@ fn run(request: &Request, stop: &AtomicBool, timeout: Duration) -> Result<Report
         .env("GIT_TRACE2_CONFIG_PARAMS", "")
         .env("GIT_TRACE2_ENV_VARS", "")
         .env("GIT_NO_LAZY_FETCH", "1")
-        .env("LC_ALL", "C")
         .env(
             "PATH",
             std::env::join_paths(crate::terminal::codex_paths()).map_err(io::Error::other)?,
@@ -512,4 +511,53 @@ pub(super) fn safe_output(bytes: &[u8]) -> String {
         }
     }
     output.trim_end().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::tests::{fixture_git, Fixture};
+
+    fn fixture() -> (Fixture, Request) {
+        let repo = Fixture::new(true);
+        let head = git(&repo.repo, &["rev-parse", "--verify", "HEAD"], TIME).unwrap();
+        let reference = git(&repo.repo, &["symbolic-ref", "HEAD"], TIME).unwrap();
+        fs::write(repo.repo.join("readme.txt"), "reviewed\n").unwrap();
+        let request = Request {
+            cwd: repo.repo.clone(),
+            id: "00000000-0000-4000-8000-000000000005".into(),
+            reference: text_line(&reference).unwrap().into(),
+            head: text_line(&head).unwrap().into(),
+            paths: vec!["readme.txt".into()],
+            message: "reviewed change".into(),
+            sign: None,
+        };
+        (repo, request)
+    }
+
+    #[test]
+    fn native_launch_checks_a_switch_to_another_branch_at_the_same_commit() {
+        let (repo, request) = fixture();
+        fixture_git(&repo.repo, &["switch", "-c", "same-parent"]);
+        let report = run_report(&request, &AtomicBool::new(false), Duration::from_secs(3));
+        assert_eq!(report.fault().code, Code::CommitHeadChanged);
+        let head = git(&repo.repo, &["rev-parse", "--verify", "HEAD"], TIME).unwrap();
+        assert_eq!(text_line(&head).unwrap(), request.head);
+    }
+
+    #[test]
+    fn native_timeout_lets_git_clean_its_index_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let (repo, request) = fixture();
+        let folder = repo.repo.join("slow-hooks");
+        fs::create_dir(&folder).unwrap();
+        fixture_git(&repo.repo, &["config", "core.hooksPath", "slow-hooks"]);
+        let path = folder.join("pre-commit");
+        fs::write(&path, "#!/bin/sh\ntouch started\nsleep 120\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let report = run_report(&request, &AtomicBool::new(false), Duration::from_secs(2));
+        assert_eq!(report.fault().code, Code::CommitRunTimeout);
+        assert!(repo.repo.join("started").exists());
+        assert!(!repo.repo.join(".git/index.lock").exists());
+    }
 }

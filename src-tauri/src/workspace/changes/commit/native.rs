@@ -32,6 +32,7 @@ pub struct Effects {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Attempt {
+    native: bool,
     id: String,
     old_head: String,
     reference: String,
@@ -141,6 +142,7 @@ fn perform_once(
         sign,
     };
     let attempt = Attempt {
+        native: true,
         id,
         old_head: review.head.clone(),
         reference: review.branch.clone(),
