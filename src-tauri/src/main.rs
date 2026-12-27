@@ -555,6 +555,16 @@ async fn worktree_removal(
 }
 
 #[tauri::command]
+async fn worktree_changes(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    scope: workspace::changes::Scope,
+    selected: Option<String>,
+) -> Result<workspace::changes::View, Fault> {
+    blocking(move || workspace(&app)?.changes(&worktree_id, scope, selected.as_deref())).await
+}
+
+#[tauri::command]
 async fn worktree_remove(
     app: tauri::AppHandle,
     diagnostics: State<'_, Diagnostics>,
@@ -1129,6 +1139,7 @@ fn main() {
             readiness,
             worktree_create,
             worktree_removal,
+            worktree_changes,
             worktree_remove,
             worktree_start,
             editor_list,

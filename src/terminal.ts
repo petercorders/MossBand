@@ -74,6 +74,7 @@ export class WorktreeTerminal {
   private readonly output = byId("terminal-output");
   private readonly closeButton = byId<HTMLButtonElement>("terminal-close");
   private readonly filesButton = byId<HTMLButtonElement>("terminal-files");
+  private readonly changesButton = byId<HTMLButtonElement>("terminal-changes");
   private readonly createButton = byId<HTMLButtonElement>("terminal-create");
   private readonly removeButton = byId<HTMLButtonElement>("terminal-remove");
   private readonly startButton = byId<HTMLButtonElement>("terminal-start");
@@ -95,6 +96,7 @@ export class WorktreeTerminal {
     openCreate: (room: Room) => void,
     openRemove: (room: Room) => void,
     private readonly changed: (fresh?: boolean) => void,
+    openChanges: (room: Room, isCurrent: () => boolean) => void,
   ) {
     this.closeButton.addEventListener("click", () => this.close());
     this.panel.addEventListener("keydown", (event) => {
@@ -128,6 +130,12 @@ export class WorktreeTerminal {
     });
     this.createButton.addEventListener("click", () => {
       if (this.selection?.verified) openCreate(this.selection.room);
+    });
+    this.changesButton.addEventListener("click", () => {
+      const selection = this.selection;
+      if (!selection?.verified) return;
+      this.changesButton.focus();
+      openChanges(selection.room, () => this.selection === selection && selection.verified);
     });
     this.removeButton.addEventListener("click", () => {
       if (!this.selection?.verified) return;
@@ -295,7 +303,7 @@ export class WorktreeTerminal {
     if (!selection) return;
     const session = this.visibleSession();
     const busy = selection.checking || (selection.verified && this.starts.has(selection.room.id));
-    this.filesButton.hidden = this.createButton.hidden = !selection.verified;
+    this.filesButton.hidden = this.createButton.hidden = this.changesButton.hidden = !selection.verified;
     this.removeButton.hidden = !selection.verified || !!selection.room.main;
     this.filesButton.ariaBusy = String(selection.openingFiles);
     this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");

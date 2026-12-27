@@ -85,6 +85,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
       offers: {}, asked: [], failsToResume: false,
       files: {}, versions: {}, saves: [], recoveries: [], recoveryReads: [], recoveryReplies: [],
+      changes: {}, changeReads: [],
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
@@ -145,6 +146,14 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       metadata: { currentWindow: { label: "office" }, currentWebview: { windowLabel: "office", label: "office" } },
       transformCallback: (callback) => callbacks.push(callback) - 1,
       invoke: async (cmd, args) => {
+        if (cmd === "worktree_changes") {
+          fake.changeReads.push({ ...args });
+          const view = structuredClone(fake.changes[args.worktreeId]?.[args.scope]
+            ?? { base: null, files: [], partial: false, submodules: false, patches: {} });
+          await fake.held[`changes:${args.worktreeId}`];
+          const { patches, ...data } = view;
+          return { ...data, preview: patches?.[args.selected] ?? null };
+        }
         if (cmd === "plugin:event|listen") {
           if (args.event === "tauri://close-requested") closing.push(args.handler);
           if (args.event === "quit-expired") expiring.push(args.handler);

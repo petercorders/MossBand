@@ -93,7 +93,9 @@ In a crowded or narrow window, selected, focused, and waiting residents get prio
   <img src="docs/assets/readme/en/search.webp" alt="The worktree search in a narrow window includes a worktree marked Not started" width="640" />
 </p>
 
-### Edit files and recover drafts
+### Review changes, edit files, and recover drafts
+
+Open **Changes** in a resident’s session to see changed files, line counts, and the surrounding lines. Switch from **Uncommitted** to **All changes** when Mossband can verify where the branch was created. Select **Open in editor** to edit an available file.
 
 Open **Edit files** for quick edits in a worktree. Mossband warns you if the file changes on disk while you’re editing.
 

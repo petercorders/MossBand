@@ -430,6 +430,46 @@ pub fn read(root: Root<'_>, path: &str) -> Result<Document, Fault> {
     Ok(snapshot(&parent, name, OFlags::RDONLY)?.document)
 }
 
+pub(crate) fn allows_path(path: &str) -> bool {
+    path.len() <= 4096 && path.split('/').all(allowed_name)
+}
+
+pub(crate) fn can_preview(root: Root<'_>) -> bool {
+    directory(root, "").is_ok()
+}
+
+pub(crate) fn preview_text(bytes: Vec<u8>) -> Result<String, Fault> {
+    let text = String::from_utf8(bytes).map_err(|_| Code::NotText)?;
+    validate_text(&text)?;
+    Ok(text)
+}
+
+pub(crate) fn read_preview(root: Root<'_>, path: &str, limit: usize) -> Result<String, Fault> {
+    let (parent, name) = file_target(root, path)?;
+    let entry = preview_entry(&parent, name)?;
+    if entry.st_size > limit as _ {
+        return Err(Code::FileTooLarge.into());
+    }
+    let text = snapshot(&parent, name, OFlags::RDONLY)?.document.text;
+    if text.len() > limit {
+        return Err(Code::FileTooLarge.into());
+    }
+    Ok(text)
+}
+
+pub(crate) fn preview_size(root: Root<'_>, path: &str) -> Result<u64, Fault> {
+    let (parent, name) = file_target(root, path)?;
+    Ok(preview_entry(&parent, name)?.st_size as u64)
+}
+
+fn preview_entry(parent: &File, name: &str) -> Result<rustix::fs::Stat, Fault> {
+    let entry = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(entry.st_mode) != FileType::RegularFile || entry.st_nlink != 1 {
+        return Err(Code::FileBlocked.into());
+    }
+    Ok(entry)
+}
+
 #[derive(Default)]
 pub struct Editor {
     saving: Mutex<()>,
