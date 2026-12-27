@@ -625,13 +625,14 @@ function forestSetting(id: string, apply: (enabled: boolean) => void) {
     apply(enabled);
     try {
       localStorage.setItem(key, String(enabled));
-    } catch { /* The next window follows the local time. */ }
+    } catch { /* The next window uses the default. */ }
   });
   return button;
 }
 
 const daylightButton = forestSetting("always-day", (enabled) => scene?.setAlwaysDay(enabled));
 const clearButton = forestSetting("always-clear", (enabled) => scene?.setAlwaysClear(enabled));
+const southernButton = forestSetting("southern-seasons", (enabled) => scene?.setSouthernSeasons(enabled));
 
 try {
   scene = new OfficeScene(map, element("map-track"), element<HTMLCanvasElement>("floor"), element("placards"),
@@ -642,7 +643,7 @@ try {
       }
       renderSelection();
     }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0,
-    daylightButton.ariaPressed === "true", clearButton.ariaPressed === "true",
+    daylightButton.ariaPressed === "true", clearButton.ariaPressed === "true", southernButton.ariaPressed === "true",
     forestListens, ({ beside, nook, place }) => {
       const name = findSection(beside)?.room.name;
       const text = () => {
@@ -664,7 +665,7 @@ try {
 
 // The system's own setting already stops everything, and the list has nothing that moves.
 function renderStill() {
-  daylightButton.hidden = clearButton.hidden = gridFallback;
+  daylightButton.hidden = clearButton.hidden = southernButton.hidden = gridFallback;
   still.hidden = systemStill.matches || gridFallback;
   checkFocus();
 }

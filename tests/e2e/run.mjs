@@ -25,6 +25,7 @@ import * as residentColors from "./resident-colors.mjs";
 import * as restore from "./restore.mjs";
 import * as resume from "./resume.mjs";
 import * as search from "./search.mjs";
+import * as season from "./season.mjs";
 import * as sessions from "./sessions.mjs";
 import * as setup from "./setup.mjs";
 import * as stroll from "./stroll.mjs";
@@ -34,7 +35,7 @@ import * as wildlife from "./wildlife.mjs";
 import * as workRoles from "./work-roles.mjs";
 import * as weather from "./weather.mjs";
 
-const all = { ...access, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorLanguages, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
+const all = { ...access, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorLanguages, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...season, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
 const names = process.argv.slice(2);
 for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 let failed = 0;

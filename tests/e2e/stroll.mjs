@@ -341,7 +341,7 @@ export async function strollSit() {
   const p = await start({
     reducedMotion: "no-preference", states: ["unknown", "unknown", "unknown", "unknown"],
     // At noon the light does not change either.
-    forestTime: new Date("2026-12-26T12:00:00Z"), timezoneId: "UTC",
+    forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC",
   });
   const { page } = p;
   await countDraws(page);
@@ -499,7 +499,7 @@ export async function strollWorksiteDisappears() {
     const p = await start({
       names: ["숲 입구", "숲 가장자리"], seats: [four[0], { ...four[1], site: 3 }],
       states: ["unknown", "unknown"], reducedMotion,
-      forestTime: new Date("2026-12-26T12:00:00Z"), timezoneId: "UTC",
+      forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC",
     });
     const { page } = p;
     await page.selectOption("#room-select", "w1");
@@ -535,7 +535,7 @@ export async function strollWorksiteDisappears() {
 export async function strollPastimes() {
   const p = await start({
     reducedMotion: "no-preference", states: ["unknown", "unknown", "unknown", "unknown"],
-    forestTime: new Date("2026-12-26T12:00:00Z"), timezoneId: "UTC",
+    forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC",
   });
   const { page } = p;
   await countDraws(page);

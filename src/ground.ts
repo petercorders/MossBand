@@ -120,7 +120,7 @@ export class Ground {
   private readonly sites = new Map<number, { kind: WorkKind; workers: Spot[] }>();
   private readonly obstacles = new Map<number, Box[]>();
 
-  constructor(slots: readonly WorkSlot[] = []) {
+  constructor(slots: readonly WorkSlot[] = [], winter = false) {
     for (const { site, kind, origin, worker } of slots) {
       if (!this.sites.has(site)) this.sites.set(site, { kind, workers: [] });
       this.sites.get(site)!.workers.push({ x: origin + worker.x, z: worker.z });
@@ -151,7 +151,8 @@ export class Ground {
       const seat = { x, z: z + 0.12 };
       return { ...seat, key, kind: "log", site, front: { x, z: z + 0.62 }, face: 0, target: seat, needs: [seat] };
     }));
-    this.nooks = [...this.seats, ...sites.flatMap((site) => [-1, 1].map((side) => this.flowers(site, side))), ...this.shores()];
+    const flowers = winter ? [] : sites.flatMap((site) => [-1, 1].map((side) => this.flowers(site, side)));
+    this.nooks = [...this.seats, ...flowers, ...this.shores()];
   }
 
   private flowers(site: number, side: number): Nook {

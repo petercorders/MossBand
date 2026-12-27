@@ -41,12 +41,12 @@ export class ForestWeather {
   private before: Weather;
   private began?: number;
 
-  constructor(alwaysClear: boolean) {
-    this.before = this.colors = this.sample = alwaysClear ? clear : weatherAt(new Date());
+  constructor(alwaysClear: boolean, date = new Date()) {
+    this.before = this.colors = this.sample = alwaysClear ? clear : weatherAt(date);
   }
 
-  retarget(now: number, alwaysClear: boolean) {
-    const next = alwaysClear ? clear : weatherAt(new Date());
+  retarget(now: number, alwaysClear: boolean, date = new Date()) {
+    const next = alwaysClear ? clear : weatherAt(date);
     if (next.rain === this.sample.rain && next.wet === this.sample.wet) return;
     this.before = this.colors;
     this.sample = next;

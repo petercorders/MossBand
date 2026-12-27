@@ -3,10 +3,11 @@ import { states, type SeatedSection, type Section } from "./model";
 import { buildCast, buildResident, colorResidentLight } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWaysideFlowers,
-  buildWorkArea, colorCreek, decorateCreek, forestFloor, lightLantern, rainOnCreek, signByFeet, signPosition, trailPebbles, waysideStem,
+  buildWorkArea, colorCreek, colorScenery, decorateCreek, forestFloor, lightLantern, rainOnCreek, signByFeet, signPosition, trailPebbles, waysideStem,
 } from "./forest";
 import { ForestLight } from "./forest-light";
 import { ForestRain } from "./forest-rain";
+import { sameSeason, seasonAt, seasonWeight, type SeasonSample } from "./forest-season";
 import { ForestWeather } from "./forest-weather";
 import { departmentColors, logBench, siteLength, walkZ, waysideFlowers } from "./commons";
 import { Ground, type Landmark, type Nook, type Spot } from "./ground";
@@ -36,6 +37,9 @@ const dampGround = new T.Color(0x718591);
 const rainWater = new T.Color(0x547b89);
 const rainShallows = new T.Color(0x708c94);
 const rainGlint = new T.Color(0xc0d4d9);
+const frostSky = new T.Color(0xb1c8de);
+const frostGlow = new T.Color(0xaebad6);
+const frostWater = new T.Color(0x477788);
 // How long the first picture after a return waits to hear who still needs the user.
 const patience = 300;
 // The user's own resident comes into the forest along the trail, beside whatever is in the middle.
@@ -120,6 +124,9 @@ export class OfficeScene {
   private readonly light: ForestLight;
   private readonly weather: ForestWeather;
   private readonly rain: ForestRain;
+  private season: SeasonSample;
+  private frost: number;
+  private winter: boolean;
   private readonly water = new T.Color();
   private readonly shallows = new T.Color();
   private readonly glint = new T.Color();
@@ -214,6 +221,7 @@ export class OfficeScene {
     private readonly attentionHeight: () => number,
     private alwaysDay: boolean,
     private alwaysClear: boolean,
+    private southernSeasons: boolean,
     // Whether the arrow keys and Enter reach the user's resident now, and where they came to a stop.
     private readonly listening: () => boolean,
     private readonly stopped: (stop: Stop) => void,
@@ -230,9 +238,15 @@ export class OfficeScene {
     this.camera.updateMatrixWorld();
     this.right.setFromMatrixColumn(this.camera.matrixWorld, 0);
     this.heading = Math.atan2(-this.right.z, this.right.x);
+    const date = new Date();
     this.light = new ForestLight(alwaysDay);
-    this.weather = new ForestWeather(alwaysClear);
-    this.grove.raining = this.weather.raining;
+    this.weather = new ForestWeather(alwaysClear, date);
+    this.season = seasonAt(date, southernSeasons);
+    this.frost = seasonWeight(this.season, "winter");
+    this.winter = this.season.current === "winter";
+    this.paintSeason();
+    this.grove.raining = !this.winter && this.weather.raining;
+    this.grove.setWinter(this.winter, this.time);
     this.rain = new ForestRain(this.overlay);
     this.scene.background = this.sky;
     this.scene.fog = this.haze;
@@ -375,7 +389,7 @@ export class OfficeScene {
     this.grove.update(sections.map(({ room: { id }, slot, desk: { state, resting, waiting } }) => ({ id, slot, state, resting, waiting: !!waiting })),
       this.time, this.reduced);
     const { led, settled } = this.self;
-    const relocated = this.self.settle(new Ground(sections.map(({ slot }) => slot)), this.crowd());
+    const relocated = this.self.settle(new Ground(sections.map(({ slot }) => slot), this.winter), this.crowd());
     if (this.reduced) this.self.dodge(this.crowd());
     this.layoutParcels = sections.map(({ room }) => this.parcels.get(room.id)!);
     if (previous.some((parcel, index) => this.layoutParcels[index] !== parcel)) {
@@ -434,6 +448,11 @@ export class OfficeScene {
 
   setAlwaysClear(alwaysClear: boolean) {
     this.alwaysClear = alwaysClear;
+    this.wakeLight();
+  }
+
+  setSouthernSeasons(southern: boolean) {
+    this.southernSeasons = southern;
     this.wakeLight();
   }
 
@@ -812,22 +831,53 @@ export class OfficeScene {
     this.requestFrame();
   }
 
+  private paintSeason() {
+    this.canvas.dataset.season = this.season.current;
+    this.meadow.season(this.season);
+    colorScenery(this.season);
+  }
+
+  private updateSeason(date: Date) {
+    const next = seasonAt(date, this.southernSeasons);
+    if (sameSeason(next, this.season)) return false;
+    const winter = next.current === "winter";
+    if (this.winter !== winter) {
+      this.winter = winter;
+      this.grove.setWinter(winter, this.time);
+      const { led, settled } = this.self;
+      const slots = this.layoutParcels.map(({ section }) => section.slot);
+      this.self.settle(new Ground(slots, winter), this.crowd());
+      this.announceChange(led, settled);
+      this.stopWildlife();
+    }
+    this.season = next;
+    this.frost = seasonWeight(next, "winter");
+    this.paintSeason();
+    this.size = this.layout();
+    this.dirty = true;
+    return true;
+  }
+
   private paintLight(updateShadows = true) {
     const { sky, fill, ground, sun, water, bank, glint, fillStrength, sunStrength, lamp, direction,
       reflection, shadow, hazeNear, hazeFar } = this.light.colors;
-    const { rain, wet } = this.weather.colors;
-    this.sky.copy(sky).lerp(rainSky, rain * (1 - lamp) * 0.75).lerp(rainNight, rain * lamp * 0.76);
+    const { rain: shower, wet: moisture } = this.weather.colors;
+    const rain = this.winter ? 0 : shower;
+    const wet = this.winter ? 0 : moisture;
+    const clouds = this.winter ? shower * 0.62 : rain;
+    this.sky.copy(sky).lerp(frostSky, this.frost * (1 - lamp) * 0.72)
+      .lerp(this.winter ? frostSky : rainSky, clouds * (1 - lamp) * 0.75).lerp(rainNight, clouds * lamp * 0.76);
     this.haze.color.copy(this.sky);
-    this.haze.near = hazeNear - rain * 9;
-    this.haze.far = hazeFar - rain * 11;
-    this.fill.color.copy(fill).lerp(rainFill, rain * 0.73);
-    this.fill.groundColor.copy(ground).lerp(dampGround, wet * 0.60);
+    this.haze.near = hazeNear - clouds * 9;
+    this.haze.far = hazeFar - clouds * 11;
+    this.fill.color.copy(fill).lerp(rainFill, clouds * 0.73);
+    this.fill.groundColor.copy(ground).lerp(frostGlow, this.frost * 0.45).lerp(dampGround, wet * 0.60);
     this.fill.intensity = fillStrength;
     this.sun.color.copy(sun);
-    this.sun.intensity = sunStrength * (1 - rain * 0.43);
-    this.sun.shadow.intensity = shadow * (1 - rain * 0.45);
+    this.sun.intensity = sunStrength * (1 - clouds * 0.43);
+    this.sun.shadow.intensity = shadow * (1 - clouds * 0.45);
     this.sun.position.copy(direction).add(this.sun.target.position);
-    colorCreek(this.water.copy(water).lerp(rainWater, wet * 0.72),
+    colorCreek(this.water.copy(water).lerp(frostWater, this.frost * (1 - lamp) * 0.7).lerp(rainWater, wet * 0.72),
       this.shallows.copy(bank).lerp(rainShallows, wet * 0.68),
       this.glint.copy(glint).lerp(rainGlint, rain * 0.42), reflection + rain * 0.17);
     this.meadow.wet(wet);
@@ -845,18 +895,20 @@ export class OfficeScene {
     // comes back to the window finds the right light in the first picture.
     const focused = document.hasFocus();
     const steady = this.reduced || !focused || this.lightAway;
+    let seasonChanged = false;
     if (this.lightCheck) {
       this.lastClockCheck = Date.now();
+      const date = new Date();
       this.light.retarget(now, this.alwaysDay);
-      this.weather.retarget(now, this.alwaysClear);
-      this.grove.raining = this.weather.raining;
+      this.weather.retarget(now, this.alwaysClear, date);
+      seasonChanged = this.updateSeason(date);
+      this.grove.raining = !this.winter && this.weather.raining;
     }
     const daylightChanged = this.light.advance(now, steady);
     const weatherChanged = this.weather.advance(now, steady);
-    if (daylightChanged || weatherChanged) this.paintLight(daylightChanged);
-    const changed = daylightChanged || weatherChanged;
+    if (daylightChanged || weatherChanged || seasonChanged) this.paintLight(daylightChanged || seasonChanged);
+    const changed = daylightChanged || weatherChanged || seasonChanged;
     const fading = this.light.fading || this.weather.fading;
-    if (!fading && this.alwaysDay && this.alwaysClear) return changed;
     this.lightTimer = window.setTimeout(() => {
       this.lightPending = true;
       this.lightCheck = !fading;
@@ -881,8 +933,8 @@ export class OfficeScene {
       if (square) {
         const lamp = this.light.colors.lamp;
         const sighting = this.sightings++;
-        const kind = lamp > 0.77 && sighting % 3 === 1 ? "firefly"
-          : lamp < 0.5 && square.flowers && sighting % 2 === 0 ? "butterfly" : "ripple";
+        const kind = !this.winter && lamp > 0.77 && sighting % 3 === 1 ? "firefly"
+          : !this.winter && lamp < 0.5 && square.flowers && sighting % 2 === 0 ? "butterfly" : "ripple";
         this.wildlife.start(kind, now, index, square.fishing);
       }
     }
@@ -972,6 +1024,7 @@ export class OfficeScene {
       const parcels = this.layoutParcels.filter(({ section }) => section.slot.site === index);
       // Foreground canopies reach across the seams, including the one beside the bridge.
       const key = JSON.stringify([
+        this.season.from, this.season.to, this.season.mix,
         fishingSites.has(index - 1), fishingSites.has(index + 1),
         parcels.map(({ section: { room, slot } }) => [room.id, slot.seat, slot.kind]),
       ]);
@@ -1001,19 +1054,19 @@ export class OfficeScene {
     const group = new T.Group();
     const scenery = new T.Group();
     const fishing = parcels[0]?.section.slot.kind === "fish";
-    const paths = buildForestPaths(group, distance, start, end, fishing);
-    if (index === 0) buildCommons(scenery);
-    const plants = parcels.length ? buildWorkArea(scenery, parcels.map(({ section }) => section.slot)) : new Map<T.Group, number>();
+    const paths = buildForestPaths(group, distance, start, end, fishing, this.frost);
+    if (index === 0) buildCommons(scenery, this.season);
+    const plants = parcels.length ? buildWorkArea(scenery, parcels.map(({ section }) => section.slot), this.season.current) : new Map<T.Group, number>();
     if (index === 0 || parcels.length) {
       buildLogBench(scenery);
-      buildWaysideFlowers(scenery, index, plants);
+      buildWaysideFlowers(scenery, index, plants, this.season);
     }
     if (parcels.length) {
-      buildTreeBench(scenery, index);
+      buildTreeBench(scenery, index, this.season);
     }
-    buildForestEdge(scenery, distance, start, end, parcels.length > 0, fishingSites);
-    decorateCreek(scenery, distance, start, end, fishing);
-    trailPebbles(scenery, distance, start, end);
+    buildForestEdge(scenery, distance, start, end, parcels.length > 0, fishingSites, this.season);
+    decorateCreek(scenery, distance, start, end, fishing, this.season);
+    trailPebbles(scenery, distance, start, end, this.season);
     const batch = batchStatic(scenery, plants);
     group.add(batch.group);
     group.position.copy(this.right).multiplyScalar(distance);
@@ -1196,7 +1249,7 @@ export class OfficeScene {
     if (self.goal) model.mark.position.set(self.goal.x, forestFloor + 0.03, self.goal.z);
     if (model.group.visible) {
       const position = self.position();
-      this.bendFlower(position.pastime?.nook, model.pose(position, this.reduced));
+      this.bendFlower(position.pastime?.nook, model.pose(position, this.reduced, this.winter));
     }
     model.group.updateMatrixWorld();
     const feet = model.feet.getWorldPosition(this.point).project(this.camera);
@@ -1220,7 +1273,7 @@ export class OfficeScene {
   // Only residents near the view have a model. Walkers come and go without a new layout.
   private positionResidents({ width, height, halfWidth, minTarget }: ViewSize) {
     const steady = this.reduced;
-    const rain = this.weather.colors.rain;
+    const rain = this.winter ? 0 : this.weather.colors.rain;
     const dressTime = rain || this.dressing || this.dressedRain ? performance.now() : 0;
     const dressSteady = steady || this.lightAway || (dressTime > 0 && !document.hasFocus());
     this.dressing = false;
@@ -1242,7 +1295,7 @@ export class OfficeScene {
       const calls = callsOut(parcel);
       this.lookAtSelf(parcel, position);
       const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", calls, parcel.glance);
-      if ((rain || dressTime) && model.dress(position, rain, resting, !!waiting, dressTime, dressSteady)) this.dressing = true;
+      if (model.dress(position, rain, this.winter, resting, !!waiting, dressTime, dressSteady)) this.dressing = true;
       this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave";
       const seated = resting && (position.action === "rest" || (position.recline ?? 0) > 0.5);
@@ -1329,12 +1382,10 @@ export class OfficeScene {
     if (!this.size || !this.inView || document.hidden || this.lost || this.held) return;
     this.checkMotion();
     // A suspended computer can resume its animation loop before the clock timer runs.
-    if (!this.alwaysDay || !this.alwaysClear) {
-      const sinceClockCheck = Date.now() - this.lastClockCheck;
-      if (sinceClockCheck < -1000 || sinceClockCheck > 33_000) {
-        window.clearTimeout(this.lightTimer);
-        this.lightAway = this.lightPending = this.lightCheck = true;
-      }
+    const sinceClockCheck = Date.now() - this.lastClockCheck;
+    if (sinceClockCheck < -1000 || sinceClockCheck > 33_000) {
+      window.clearTimeout(this.lightTimer);
+      this.lightAway = this.lightPending = this.lightCheck = true;
     }
     const elapsed = this.lastDraw === undefined ? 0 : now - this.lastDraw;
     if (!this.dirty && this.lastDraw !== undefined && elapsed < frameInterval - early) {
@@ -1380,7 +1431,7 @@ export class OfficeScene {
         this.draw(this.size);
       }
       if (this.weather.colors.rain && focused && !this.reduced) {
-        this.rain.show(this.weather.colors.rain, this.size.width, this.size.height);
+        this.rain.show(this.winter ? "snow" : "rain", this.weather.colors.rain, this.size.width, this.size.height);
       } else if (weatherChanged) this.rain.stop();
       this.lightAway = false;
       this.dirty = false;
@@ -1484,7 +1535,7 @@ export class OfficeScene {
       this.renderer.setSize(width, height, false);
     }
     const start = import.meta.env.VITE_MOSSBAND_PERF ? performance.now() : 0;
-    const rain = this.weather.colors.rain;
+    const rain = this.winter ? 0 : this.weather.colors.rain;
     if (rain || this.lastCreekRain) {
       rainOnCreek(rain, this.reduced || !document.hasFocus() ? 0 : Math.floor(this.time * 8) / 8 * 0.78);
       this.lastCreekRain = rain;

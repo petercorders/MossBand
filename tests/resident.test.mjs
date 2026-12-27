@@ -13,6 +13,8 @@ const { potRing, workPlace, workSlot } = await import("../src/commons.ts");
 const { armLength, fishingPose, gatheringCycle, Glance, Grove, ladle, leisurePose, nextPastimePicture, nextWavePicture, nextWorkPicture, shoulders, stirringCycle } = await import("../src/motion.ts");
 const { buildSelf } = await import("../src/self.ts");
 const { Ground } = await import("../src/ground.ts");
+const { seasonAt } = await import("../src/forest-season.ts");
+const summer = seasonAt(new Date(2026, 6, 26));
 
 // A resident at work, and where the hands and what they hold really end up in the forest.
 function at(kind, seat) {
@@ -276,7 +278,7 @@ test("each work role holds its tool and has room beside the other three", () => 
     const { grove, models } = workCrew(kind, roles);
     const area = new Group();
     area.position.x = models[0].slot.origin;
-    buildWorkArea(area, models.map(({ slot }) => slot));
+    buildWorkArea(area, models.map(({ slot }) => slot), "summer");
     area.updateMatrixWorld(true);
     const supplies = [];
     area.traverse((part) => {
@@ -337,7 +339,7 @@ test("small tools open, close and lift independently of the larger tool or baske
   assert(point("water", 3, "carrot in trug", 2.43).visible);
   const { slot, tool, pose, place } = at("water", 3);
   const garden = new Group();
-  buildWorkArea(garden, [slot]);
+  buildWorkArea(garden, [slot], "summer");
   garden.updateMatrixWorld(true);
   const tops = new Box3().setFromObject(garden.getObjectByName("carrot tops"));
   pose(1.66);
@@ -349,7 +351,7 @@ test("the stacker's log settles on top of the pile", () => {
   const { id, slot, model, tool } = models[1];
   const area = new Group();
   area.position.x = slot.origin;
-  buildWorkArea(area, [slot]);
+  buildWorkArea(area, [slot], "summer");
   area.updateMatrixWorld(true);
   const pile = area.getObjectByName("stack supplies");
   const top = new Box3().setFromObject(pile.children.at(-1), true);
@@ -566,11 +568,11 @@ test("one resident opens the same clearing as a full crew", () => {
   for (const kind of Object.keys(workRoles)) {
     const slots = Array.from({ length: 4 }, (_, seat) => workSlot({ kind, site: 2, seat }));
     const full = new Group();
-    buildWorkArea(full, slots);
+    buildWorkArea(full, slots, "summer");
     const expected = paintOf(full);
     for (const slot of slots) {
       const single = new Group();
-      buildWorkArea(single, [slot]);
+      buildWorkArea(single, [slot], "summer");
       assert.deepEqual(paintOf(single), expected, `${kind} seat ${slot.seat}`);
     }
   }
@@ -579,9 +581,9 @@ test("one resident opens the same clearing as a full crew", () => {
 test("scenery is drawn in a few calls with every piece in its place and color, and only the flowers bend", () => {
   const slots = [0, 1, 2, 3].map((seat) => workSlot({ kind: "water", site: 0, seat }));
   const scenery = new Group();
-  buildCommons(scenery);
-  const plants = buildWorkArea(scenery, slots);
-  buildWaysideFlowers(scenery, 0, plants);
+  buildCommons(scenery, summer);
+  const plants = buildWorkArea(scenery, slots, summer.current);
+  buildWaysideFlowers(scenery, 0, plants, summer);
   const same = (now, before, what) => {
     assert.deepEqual([...now.keys()].sort(), [...before.keys()].sort());
     for (const [key, sums] of before) {
