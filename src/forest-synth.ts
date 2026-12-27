@@ -50,11 +50,11 @@ function bed(context: BaseAudioContext, random: () => number, output: AudioNode,
 }
 
 const work = {
-  wood: { length: 0.18, frequency: 670, q: 0.72, level: 0.24, tone: [144, 93, 0.07] },
-  brush: { length: 0.33, frequency: 1630, q: 0.66, level: 0.13 },
-  pour: { length: 0.97, frequency: 1910, q: 0.62, level: 0.15, tone: [410, 245, 0.014] },
-  splash: { length: 0.39, frequency: 1390, q: 0.64, level: 0.17, tone: [259, 115, 0.035] },
-  stir: { length: 0.42, frequency: 720, q: 0.85, level: 0.14, tone: [223, 198, 0.019] },
+  wood: { length: 0.18, frequency: 670, q: 0.72, level: 0.74, tone: [144, 93, 0.115] },
+  brush: { length: 0.33, frequency: 1630, q: 0.66, level: 0.66 },
+  pour: { length: 0.97, frequency: 1910, q: 0.62, level: 0.42, tone: [410, 245, 0.029] },
+  splash: { length: 0.39, frequency: 1390, q: 0.64, level: 0.59, tone: [259, 115, 0.066] },
+  stir: { length: 0.42, frequency: 720, q: 0.85, level: 0.54, tone: [223, 198, 0.044] },
 } as const;
 
 interface Voice {
@@ -79,6 +79,7 @@ export class ForestSynth {
   private nextCall = 0;
   private wind = 0.5;
   private tumble = 0.5;
+  private ripple = 0.4;
 
   constructor(context: BaseAudioContext, random = audioRandom()) {
     this.context = context;
@@ -90,7 +91,7 @@ export class ForestSynth {
     this.left = bed(context, random, this.output, 9.271, 720, 0.57, -0.48);
     this.right = bed(context, random, this.output, 13.847, 1150, 0.73, 0.40);
     this.air = bed(context, random, this.output, 11.173, 370, 0.53, 0.16);
-    this.rain = bed(context, random, this.output, 17.381, 2440, 0.52, 0);
+    this.rain = bed(context, random, this.output, 17.381, 3550, 0.82, 0);
     this.texture = this.left.source.buffer!;
   }
 
@@ -114,14 +115,16 @@ export class ForestSynth {
     const creek = (winter ? 0.65 : 1) * (1 - night * 0.17) * (1 - shower * 0.22);
     this.wind += (this.random() - this.wind) * 0.24;
     this.tumble += (this.random() - this.tumble) * 0.52;
-    this.left.gain.setTargetAtTime(creek * (0.109 + this.tumble * 0.11), at, 0.22);
-    this.right.gain.setTargetAtTime(creek * (0.126 + (1 - this.tumble) * 0.07), at, 0.27);
+    // Uneven swells in the two channels leave quiet pockets around the work sounds.
+    this.ripple += (this.random() ** 3 - this.ripple) * 0.55;
+    this.left.gain.setTargetAtTime(creek * (0.019 + this.tumble * 0.024 + this.ripple * 0.145), at, 0.16);
+    this.right.gain.setTargetAtTime(creek * (0.022 + (1 - this.tumble) * 0.04 + this.ripple * 0.095), at, 0.24);
     this.left.filter.frequency.setTargetAtTime(555 + this.tumble * 440, at, 0.30);
     this.right.filter.frequency.setTargetAtTime(950 + (1 - this.tumble) * 490, at, 0.43);
     this.air.filter.frequency.setTargetAtTime((winter ? 245 : 355) + this.wind * 275, at, 0.58);
-    this.air.gain.setTargetAtTime((0.055 + this.wind * 0.10) * (winter ? 0.5 : 1) * (1 - shower * 0.27), at, 0.65);
+    this.air.gain.setTargetAtTime((0.023 + this.wind * 0.06) * (winter ? 0.5 : 1) * (1 - shower * 0.27), at, 0.65);
     this.air.pan.setTargetAtTime(this.wind * 0.9 - 0.45, at, 0.85);
-    this.rain.gain.setTargetAtTime(winter ? 0 : shower * (0.28 + this.wind * 0.07), at, 0.53);
+    this.rain.gain.setTargetAtTime(winter ? 0 : shower * (0.14 + this.wind * 0.07), at, 0.53);
 
     if (this.nextCall === 0) this.nextCall = at + 1.8 + this.random() * 2;
     if (at < this.nextCall) return;
@@ -188,7 +191,7 @@ export class ForestSynth {
     filter.Q.value = profile.q;
     filter.frequency.setValueAtTime(profile.frequency * speed * 1.1, at);
     filter.frequency.exponentialRampToValueAtTime(profile.frequency * speed * 0.69, at + length);
-    const attack = sound === "pour" ? length * 0.15 : sound === "stir" ? length * 0.24 : 0.015;
+    const attack = sound === "pour" ? length * 0.15 : sound === "stir" ? length * 0.24 : sound === "wood" ? 0.017 : 0.026;
     source.connect(filter).connect(this.envelope(voice.gain, at, length, attack, profile.level));
     source.start(at, (this.texture.duration - 1.5) * this.random());
     source.stop(at + length);
