@@ -120,6 +120,28 @@ export async function strollElsewhere() {
   assert.deepEqual([now.x, now.y], [beside.x, beside.y], "editor");
 }
 
+export async function strollRepeatAcrossFocus() {
+  const p = await start({ reducedMotion: "reduce", sessions: { w0: { id: 20, state: "running", queue: [], input: "" } } });
+  const { page } = p;
+  await page.locator(".worksite[data-desk=w0]").click();
+  await page.click("#robot-open");
+  await p.ok("terminal focus", () => page.evaluate(() => document.activeElement?.matches(".xterm-helper-textarea")));
+  await page.keyboard.down("ArrowRight");
+  await page.focus("#map");
+  const before = await p.rests();
+  await page.keyboard.down("ArrowRight");
+  assert.deepEqual(await p.rests(), before, "the terminal's repeat does not start walking");
+  await page.keyboard.up("ArrowRight");
+  await page.keyboard.down("ArrowRight");
+  assert((await p.at()).x > before.x + 15, "a fresh press walks");
+  await page.focus("#room-select");
+  await page.focus("#map");
+  const returned = await p.rests();
+  await page.keyboard.down("ArrowRight");
+  assert.deepEqual(await p.rests(), returned, "returning to the forest requires a fresh press");
+  await page.keyboard.up("ArrowRight");
+}
+
 export async function strollClick() {
   const p = await start({ reducedMotion: "no-preference" });
   const { page } = p;
@@ -446,6 +468,43 @@ export async function strollSitStill() {
 
 const sessionCalls = (page) => page.evaluate(() => fake.log.filter((name) => name.startsWith("terminal_")).length);
 const pictures = (page) => page.evaluate(() => window.draws);
+
+export async function strollWorksiteDisappears() {
+  for (const reducedMotion of ["no-preference", "reduce"]) {
+    const p = await start({
+      names: ["숲 입구", "숲 가장자리"], seats: [four[0], { ...four[1], site: 3 }],
+      states: ["unknown", "unknown"], reducedMotion,
+      forestTime: new Date("2026-12-26T12:00:00Z"), timezoneId: "UTC",
+    });
+    const { page } = p;
+    await page.selectOption("#room-select", "w1");
+    await p.ok("at the outer worksite", async () => (await p.at()).view > 1000);
+    await p.ground(0.436, 0.475);
+    await p.ok("sits at the outer worksite", async () => (await p.news()).includes("통나무 의자에 앉았습니다."), true, 18000);
+    const sitting = await p.rests();
+    await countDraws(page);
+    await p.ok("the forest is resting", async () => {
+      const before = await pictures(page);
+      await page.waitForTimeout(250);
+      return await pictures(page) === before;
+    });
+    await page.evaluate(() => {
+      window.draws = 0;
+      fake.missingRooms = ["w0", "w1"];
+      document.querySelector("#refresh").click();
+    });
+    await p.ok("returns to the shortened forest and draws", async () => {
+      const at = await p.at();
+      return at.view === 0 && at.seen && at.sign === "나" && at.x > 900 && at.x < 1280 && await pictures(page) > 0;
+    });
+    await p.ok("leaving the seat and the new location are announced", async () => {
+      const news = await p.news();
+      return news.includes("통나무 의자에서 일어나") && news.includes("숲길에 왔습니다.");
+    });
+    assert((await p.at()).x < sitting.x - 500);
+    await p.shot(`stroll-worksite-gone-${reducedMotion}`);
+  }
+}
 
 // Fishing and watering by a click and by Enter. In between the last picture stays, and a step puts the tool away.
 export async function strollPastimes() {

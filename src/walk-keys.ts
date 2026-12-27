@@ -46,6 +46,7 @@ export function watchWalkKeys(steer: (direction: Spot | undefined, key: KeyChang
       if (!inForest(target) && !(target.matches("#placards .desk, #robot-bubble button") && inForest(map))) return;
       event.preventDefault();
       const repeats = held.includes(event.key);
+      if (event.repeat && !repeats) return;
       if (document.activeElement !== map) map.focus({ preventScroll: true });
       if (!repeats) held.push(event.key);
       steer(direction(), repeats ? "repeat" : "press");

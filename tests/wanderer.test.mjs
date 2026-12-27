@@ -19,6 +19,76 @@ function walk(me, seconds, crowd = [], each = () => {}) {
   }
 }
 
+test("the resident returns to walkable ground when the outer worksite disappears", () => {
+  const old = new Ground([workSlot({ kind: "chop", site: 3, seat: 0 })]);
+  const next = new Ground();
+  const home = { x: 27.06, z: walkZ(27.06) };
+  for (const [kind, still] of [
+    ["log", false], ["fish", false], ["water", false],
+    ["log", true], ["fish", true], ["water", true], ["walking", false], ["standing", false],
+  ]) {
+    const me = new Wanderer(home, old);
+    const nook = old.nooks.find((nook) => nook.kind === kind && nook.site === 3);
+    if (nook) {
+      if (still) me.settleAtOnce(nook);
+      else {
+        me.settleAt(nook, []);
+        walk(me, 8);
+      }
+      assert.equal(me.settled, kind);
+    } else if (kind === "walking") {
+      me.goTo({ x: 30, z: 1.2 }, []);
+      assert(me.led);
+    }
+    assert(me.x > next.east, kind);
+    const from = { x: me.x, z: me.z };
+    me.settle(next);
+    assert(next.free(me), JSON.stringify({ kind, from, at: [me.x, me.z] }));
+    assert(me.x >= next.east - 0.5, kind);
+    assert.equal(me.settled, undefined);
+    assert.equal(me.position().sit, 0);
+    assert.equal(me.position().pastime, undefined);
+    assert(!me.moving && !me.led);
+  }
+});
+
+test("new work at a standing resident's feet leaves them on nearby walkable ground", () => {
+  const from = { x: 0, z: -1.5 };
+  const me = new Wanderer(from);
+  const ground = new Ground(forest("chop"));
+  assert(!ground.free(me));
+  me.settle(ground);
+  assert(ground.free(me), JSON.stringify(me.position()));
+  assert(gap(from, me) < 0.61);
+  assert.equal(me.advance(frame, []), false, "already standing at the new place");
+});
+
+test("a click beside the flowers never walks through their corner", () => {
+  const from = { x: -3.58, z: -1.40 };
+  const to = { x: -3.58, z: -0.42 };
+  const ground = new Ground(forest("chop"));
+  const me = new Wanderer(from, ground);
+  assert(ground.free(from) && ground.free(to));
+  me.goTo(to, []);
+  for (let i = 0; i < 1200 && me.moving; i++) {
+    me.advance(1 / 120, []);
+    assert(ground.free(me), JSON.stringify(me.position()));
+  }
+  assert(gap(me, to) < 0.01, JSON.stringify(me.position()));
+});
+
+test("a diagonal key step also goes around the corner of the flowers", () => {
+  const from = { x: -3.93, z: -1.27 };
+  const me = new Wanderer(from);
+  me.steer({ x: 1, z: -1 });
+  me.advance(Math.sqrt(0.08 / 15), []);
+  assert(gap(from, me) > 0.01);
+  for (let part = 0; part <= 1; part += 0.025) {
+    const at = { x: from.x + (me.x - from.x) * part, z: from.z + (me.z - from.z) * part };
+    assert(me.ground.free(at), JSON.stringify(at));
+  }
+});
+
 test("a click is walked to and the walk ends there", () => {
   const me = new Wanderer({ x: -6, z: walkZ(-6) }, new Ground(forest("chop")));
   me.goTo({ x: 5, z: 1 }, []);

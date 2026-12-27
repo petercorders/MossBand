@@ -125,9 +125,9 @@ layout	src/bubble.ts	tail: target - along };	tail: over ? length / 2 + 12 : targ
 layout	src/bubble.ts	anchor.top - tailLength - depth	anchor.top + 60 - depth	말풍선이 주민을 덮음
 layout	src/style.css	bottom: calc(var(--below, 57px) + 5px);	bottom: 190px;	알림이 자리 이름표를 덮음
 layout	src/bubble.ts	tail: target - along };	tail: over ? target - along : 12 };	옆에 놓인 말풍선의 꼬리가 빗나감
-# Far models and sites alone cost no draw calls, because the renderer skips what is outside the view.
+# The cast batches resident bodies, so the test also measures instances submitted to draw calls.
 many	src/office.ts	if (Math.abs(position.x - this.offset) > halfWidth + 3) {	if (false as boolean) {	먼 주민까지 그림
-many	src/office.ts	parcel.model = buildResident(slot);	parcel.model = buildResident(slot); parcel.model.group.traverse((one) => { one.frustumCulled = false; });	먼 주민까지 그림
+many	src/office.ts	    this.motionParcels = candidates;	    this.motionParcels = this.layoutParcels;	먼 주민까지 그림
 many	src/office.ts	if (placed.has(parcel)) continue;\n      parcel.button.hidden = true;	if (placed.has(parcel)) continue;	지나온 자리가 보이는 채로 남음
 many	src/main.ts	else if (section.slot) scene?.goTo(locationId, reveal);	else if (section.slot) scene?.keepInView("");	고른 먼 자리로 가지 않음
 many	src/main.ts	goToRoom(sections.findIndex(({ room }) => room.id === locationId) - 1);	goToRoom(sections.findIndex(({ room }) => room.id === locationId) - 2);	이전 버튼이 하나를 건너뜀
@@ -645,13 +645,22 @@ resident	src/resident.ts	          sway = shake;\n          upper.rotation.set(l
 resident	src/resident.ts	.applyQuaternion(turned.copy(upper.quaternion).conjugate())		몸을 숙이면 손이 도구에서 떨어짐
 resident	src/resident.ts	tool.position.set(end.x, end.y, potDistance + end.z);	tool.position.set(end.x, end.y, 1 + end.z);	국자 끝이 냄비 밖을 저음
 resident	src/resident.ts	      tool.visible = working && !waving && 	      tool.visible = working && 	손을 흔들면서도 바구니와 국자를 들고 있음
-ground	src/ground.ts	return Math.abs(x - bridgeX) < 0.47;	return true;	내 주민이 물 위를 걸음
-ground	src/ground.ts	return Math.abs(x - bridgeX) < 0.47;	return false;	다리를 건널 수 없음
-ground	src/ground.ts	return !within(local, z, side, front, rear);	return true;	일터를 뚫고 걸음
-ground	src/ground.ts	used.workers.every((worker) => distance(worker, { x, z }) > 0.75)	true	낚시하는 주민을 뚫고 걸음
-ground	src/ground.ts	if ((used || site === 0) && within(local, z, logBench	if (false && within(local, z, logBench	통나무 의자를 뚫고 걸음
+ground	src/ground.ts	return Math.abs(x - bridgeX) < bridgeDeck;	return true;	내 주민이 물 위를 걸음
+ground	src/ground.ts	return Math.abs(x - bridgeX) < bridgeDeck;	return false;	다리를 건널 수 없음
+ground	src/ground.ts	          boxes.push(solid(x, side, front, rear));\n		일터를 뚫고 걸음
+ground	src/ground.ts	used.workers.every((worker) => distance(worker, { x, z }) > fishingRoom)	true	낚시하는 주민을 뚫고 걸음
+ground	src/ground.ts	        solid(x, logBench.length / 2, logBench.z + 0.27, logBench.z - 0.53),\n		통나무 의자를 뚫고 걸음
 ground	src/ground.ts	(crowded(there) ? 12 : 1)	1	서 있는 주민을 돌아가지 않음
 ground	src/ground.ts	if (rest < left) {	if (false) {	닿지 못하는 곳을 클릭하면 걷지 않음
+ground	src/ground.ts	          if (!this.clearLine(from, there)) continue;\n		시작점에서 막힌 모서리를 지나 격자로 들어감
+ground	src/ground.ts	if (total >= cost[next] || !this.clearLine(here, there)) continue;	if (total >= cost[next]) continue;	격자에서 막힌 모서리를 대각선으로 지남
+ground	src/ground.ts	if (reaches && rest < cell * 1.5 && this.clearLine(here, to)) {	if (reaches && rest < cell * 1.5) {	격자에서 목적지까지 막힌 곳을 지남
+ground	src/ground.ts	      if (this.obstacles.get(site)?.some((area) => cutsBox(area, from, to))) return false;\n		클릭 경로가 직선으로 꽃밭 모서리를 지남
+ground	src/ground.ts	outsideYard.some((area) => cutsBox(area, from, to, true))	outsideYard.some((area) => cutsBox(area, from, to))	쉼터 마당의 막힌 모서리를 지남
+wanderer	src/wanderer.ts	if (!ground.free(this.on?.kind === "log" ? this.on.front : this)) {	if (false) {	지형이 바뀐 뒤에도 막힌 자리에 남음
+wanderer	src/wanderer.ts	!this.ground.open(this, next)	!this.ground.free(next)	방향키의 대각선 걸음이 꽃밭 모서리를 지남
+walk-keys	src/walk-keys.ts	      if (event.repeat && !repeats) return;\n		다른 곳에서 누른 방향키의 반복으로 걷기 시작함
+stroll	src/office.ts	      this.arriveAtOnce(settled);	      this.invalidate();	줄어든 숲에서 새 위치를 알리지 않음
 wanderer	src/wanderer.ts	return gap < room && gap < distance(one, this) - 1e-6;	return false;	다른 주민을 뚫고 걸음
 wanderer	src/wanderer.ts	    this.makeRoom(crowd);\n    if (!this.moving)	    if (!this.moving)	일하러 가는 주민에게 비켜 주지 않음
 wanderer	src/wanderer.ts	if (this.blocked > patience) this.stop();	if (false) this.stop();	막힌 길 앞에서 끝없이 기다림
@@ -687,7 +696,7 @@ wanderer	src/wanderer.ts	      this.goal = this.nook = this.heading = undefined;
 wanderer	src/wanderer.ts	    if (this.on) return this.stay(seconds, crowd, shared);	    if (this.on && this.nook) return this.stay(seconds, crowd, shared);	앉은 채 미끄러져 감
 wanderer	src/wanderer.ts	Math.abs(turnOf(this.face, this.nook.face)) < 0.01	true	돌아서지 않고 앉거나 시작함
 wanderer	src/wanderer.ts	(this.nook ? !this.settled : this.on));	!!(this.nook || this.on));	앉아 있는 동안 계속 그림
-wanderer	src/wanderer.ts	if (!kept(this.on)) this.stand();		사라진 의자에 앉아 있음
+wanderer	src/wanderer.ts	if (rose) this.stand();		사라진 의자에 앉아 있음
 wanderer	src/wanderer.ts	    if (crowd.some((one) => distance(one, on) < room / 2)) return this.dodge(crowd);\n		자리에 갑자기 나타난 주민과 겹침
 wanderer	src/wanderer.ts	    if (this.on && this.nook && !claimed(this.on, crowd)) {	    if (this.on && this.nook) {	움직임을 줄이면 자리를 비키지 않음
 wanderer	src/wanderer.ts	    if (this.on) this.look = 	    if (false) this.look = 	앉아서 말을 걸면 상대를 보지 않음

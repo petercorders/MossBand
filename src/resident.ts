@@ -109,6 +109,7 @@ const rodSegments: Piece[] = rodSpine.slice(1).map(([y, z, radius], index) => {
   return [shape, index === 0 ? shoes : index < 3 ? 0xa9794c : 0xbd995f,
     [1, length, 1], [0, (startY + y) / 2, (startZ + z) / 2], Math.atan2(z - startZ, y - startY)];
 });
+const footRing = new T.RingGeometry(0.89, 1, 21, 1, 0.22, Math.PI * 1.76).rotateX(-Math.PI / 2);
 
 export function part(parent: T.Object3D, key: string, pieces: Piece[], material = fabric) {
   let geometry = meshes.get(key);
@@ -350,6 +351,7 @@ export function buildResident(slot: WorkSlot) {
     ]);
   }
   const legs = buildLegs(root);
+  let ripples: T.Mesh | undefined;
   // What stays level or rests in the pot does not lean with the body.
   const tool = joint(slot.kind === "gather" || slot.kind === "cook" ? root : upper, 0, 0, 0);
   if (slot.kind === "chop") axe(tool);
@@ -398,7 +400,7 @@ export function buildResident(slot: WorkSlot) {
     },
     pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false, met?: Glance) {
       const { x, y, z, face, action, stride = 0, carrying, lift = 0, stoop = 0, seat,
-        sit = 0, doze = 0, nod = 0, tilt = 0, gaze = 0, swing = 0 } = position;
+        sit = 0, doze = 0, nod = 0, tilt = 0, gaze = 0, swing = 0, recline = 0 } = position;
       const working = action === "work";
       // A raised hand has nothing over it, not even an answer to the user's own resident.
       const glance = waving ? undefined : met;
@@ -407,14 +409,21 @@ export function buildResident(slot: WorkSlot) {
       const gathering = handful && working && !waving ? gatheringPose(time - started, slot.index, steady) : undefined;
       const crouch = gathering?.crouch ?? position.crouch ?? 0;
       const underTree = seat === "tree";
+      const dipping = seat === "creek";
+      const knees = recline ? ease(recline * 2) : 0;
+      const leanBack = recline ? ease(recline * 2 - 1) : 0;
+      const bentToSit = recline ? crouched(knees) : undefined;
+      const sitBack = (bentToSit?.back ?? 0) * (1 - leanBack);
+      const sitDrop = bentToSit ? T.MathUtils.lerp(bentToSit.drop, 0.56, leanBack) : 0;
       // Weight goes forward over the feet halfway down to a seat.
       const tip = Math.sin(sit * Math.PI) * 0.42;
       const { bent, folded, back, drop } = crouched(crouch);
       let sway = 0;
 
       contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
-      root.position.set(x - Math.sin(face) * back, forestFloor + y + Math.abs(stride) * 0.088 - stoop * 0.094 - drop,
-        z - Math.cos(face) * back);
+      root.position.set(x - Math.sin(face) * (back + sitBack),
+        forestFloor + y + Math.abs(stride) * 0.088 - stoop * 0.094 - drop - sitDrop,
+        z - Math.cos(face) * (back + sitBack));
       root.rotation.y = face + (glance ? glance.body * glance.share : 0);
       upper.rotation.set((underTree ? -0.13 : 0.11) * sit + tip + stoop * 0.35, 0, underTree ? 0.07 * sit : 0);
       head.rotation.set((underTree ? 0.13 : 0.09) * sit - tip * 0.5 + stoop * 0.18, underTree && !waving ? -0.19 * sit : 0, 0);
@@ -427,6 +436,29 @@ export function buildResident(slot: WorkSlot) {
       left.scale.y = right.scale.y = 1;
       left.rotation.set(T.MathUtils.lerp(stride, underTree ? -0.36 : -0.60, sit), 0, -0.11);
       right.rotation.set(T.MathUtils.lerp(-stride, underTree ? -0.22 : -0.65, sit), 0, 0.11);
+      if (recline) {
+        upper.rotation.x += 0.31 * knees - 1.65 * leanBack;
+        head.rotation.x += 0.17 * leanBack;
+        left.rotation.set((0.94 - leanBack * 0.52) * knees, 0, -0.49 * knees);
+        right.rotation.set((0.89 - leanBack * 0.77) * knees, 0, 0.61 * knees);
+      }
+      if (dipping) {
+        upper.rotation.x += sit * 0.11;
+        head.rotation.x += sit * 0.24;
+        left.rotation.x += sit * 0.95;
+        right.rotation.x += sit * 0.91;
+      }
+      const soaking = dipping && sit > 0.80;
+      if (soaking) {
+        ripples ??= part(group, "foot ripples", [
+          [footRing, 0x91bcb3, [0.29, 1, 0.17], [0, 0, 0]],
+          [footRing, 0x80ada4, [0.39, 1, 0.22], [-0.013, 0, 0.043]],
+        ]);
+        const size = ease((sit - 0.80) / 0.20);
+        ripples.position.set(x + Math.sin(face) * 0.54, forestFloor + 0.042, z + Math.cos(face) * 0.54);
+        ripples.scale.set(size, 1, size);
+      }
+      if (ripples) ripples.visible = soaking;
       if (crouch) {
         // One hand on the knee, the one that can be seen out to a flower.
         const [out, knee] = Math.sin(face) < 0 ? [left, right] : [right, left];
@@ -523,13 +555,26 @@ export function buildResident(slot: WorkSlot) {
         right.scale.y = 1.4;
         head.rotation.y = 0;
       }
+      let sole = 0;
       legs.forEach(({ hip, shin }, index) => {
         const step = index ? stride : -stride;
-        hip.rotation.x = T.MathUtils.lerp(step - stoop * 0.47, underTree ? -1.69 : -1.48, sit) - bent;
-        shin.rotation.x = T.MathUtils.lerp(Math.max(0, -step) * 0.70 + stoop * 0.74, underTree ? 1.27 + index * 0.10 : 1.42, sit) +
+        const hipAngle = underTree ? -1.69 : dipping ? -1.54 : -1.48;
+        const shinAngle = underTree ? 1.27 + index * 0.10 : dipping ? 0.98 + index * 0.10 : 1.42;
+        hip.rotation.x = T.MathUtils.lerp(step - stoop * 0.47, hipAngle, sit) - bent;
+        shin.rotation.x = T.MathUtils.lerp(Math.max(0, -step) * 0.70 + stoop * 0.74, shinAngle, sit) +
           folded + swing * (index ? 0.38 : -0.38);
+        if (bentToSit) {
+          hip.rotation.x = T.MathUtils.lerp(-bentToSit.bent, index ? -1.91 : -1.68, leanBack);
+          shin.rotation.x = T.MathUtils.lerp(bentToSit.folded, index ? 0.75 : 0.28, leanBack);
+          const bootAngle = hip.rotation.x + shin.rotation.x;
+          const reach = Math.sin(bootAngle) * (bootAngle > 0 ? 0.216 : -0.096);
+          // The heel or toe supports the descent, then the legs slide out over the mat.
+          sole = Math.max(sole, thighLength * Math.cos(hip.rotation.x) + 0.375 * Math.cos(bootAngle) + reach - hip.position.y);
+        }
       });
-      feet.position.set(x + Math.sin(face) * 0.38 * sit, forestFloor + y + 0.03 + 0.275 * sit, z + Math.cos(face) * 0.38 * sit);
+      if (bentToSit) root.position.y = Math.max(root.position.y, forestFloor + 0.02 + sole);
+      const toes = 0.38 * sit + 0.46 * knees;
+      feet.position.set(x + Math.sin(face) * toes, forestFloor + y + 0.03 + 0.275 * sit, z + Math.cos(face) * toes);
       return sway;
     },
   };

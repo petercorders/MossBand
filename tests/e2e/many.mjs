@@ -8,20 +8,26 @@ async function start() {
   const { page } = p;
   await page.evaluate(() => {
     window.draws = 0;
+    window.instances = 0;
     for (const name of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"]) {
       const real = WebGL2RenderingContext.prototype[name];
-      WebGL2RenderingContext.prototype[name] = function (...args) { window.draws++; return real.apply(this, args); };
+      WebGL2RenderingContext.prototype[name] = function (...args) {
+        window.draws++;
+        if (name.endsWith("Instanced")) window.instances += args.at(-1);
+        return real.apply(this, args);
+      };
     }
   });
   // What one redraw costs and how many sites and residents it shows.
   const frame = () => page.evaluate(async () => {
     const next = () => new Promise((ok) => requestAnimationFrame(ok));
     await next(); await next();
-    window.draws = 0;
+    window.draws = window.instances = 0;
     window.dispatchEvent(new Event("focus"));
     await next(); await next();
     return {
       draws: window.draws,
+      instances: window.instances,
       sites: document.querySelectorAll(".worksite:not([hidden])").length,
       residents: document.querySelectorAll(".resident:not([hidden])").length,
     };
@@ -46,10 +52,11 @@ export async function manyDrawing() {
   // Enough that the sites in view are full, as they stay when there are many more.
   await p.grow(40);
   const small = await p.frame();
-  assert(small.draws > 0 && small.sites > 0, JSON.stringify(small));
+  assert(small.draws > 0 && small.instances > 0 && small.sites > 0, JSON.stringify(small));
   await p.grow();
   const large = await p.frame();
   assert(large.draws <= small.draws + 85, JSON.stringify({ small, large }));
+  assert(large.instances <= small.instances + 32, JSON.stringify({ small, large }));
   assert.deepEqual([large.sites, large.residents], [small.sites, small.residents]);
   assert(large.residents < 20);
 }

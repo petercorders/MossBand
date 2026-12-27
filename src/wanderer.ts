@@ -119,15 +119,23 @@ export class Wanderer {
     return !!(this.direction || this.linger > 0 || this.goal || (this.nook && !this.settled));
   }
 
-  // The forest changed. Whoever stands where something was built walks out of it.
-  settle(ground: Ground) {
+  // Recover before laying out the new forest, even if nobody would wake the next frame.
+  settle(ground: Ground, crowd: Neighbor[] = []) {
     this.ground = ground;
     this.aside = [];
     // The creek bends where somebody begins to fish.
     const kept = (nook?: Nook) => !nook || ground.nooks.some((one) => one.key === nook.key && distance(one, nook) < 0.01);
     if (!kept(this.nook)) this.stop();
-    if (!kept(this.on)) this.stand();
-    if (this.goal) this.plan(this.goal, []);
+    const rose = !kept(this.on);
+    if (rose) this.stand();
+    // The seat itself is solid ground for walking purposes, even when the scene still has the bench.
+    if (!ground.free(this.on?.kind === "log" ? this.on.front : this)) {
+      this.stop();
+      this.dodge(crowd);
+      return true;
+    }
+    if (this.goal) this.plan(this.goal, crowd);
+    return rose;
   }
 
   steer(direction: Spot | undefined) {
@@ -164,7 +172,7 @@ export class Wanderer {
     const standing = crowd.filter(({ ahead }) => !ahead.length);
     const taken = (at: Spot) => standing.some((one) => distance(one, at) < room + 0.08);
     this.goal = this.ground.nearest(spot, (at) => !taken(at));
-    this.path = this.ground.way(this, this.goal, taken);
+    this.path = this.ground.way(this.on?.front ?? this, this.goal, taken);
     this.goal = this.path.at(-1);
     this.blocked = 0;
   }
@@ -273,7 +281,11 @@ export class Wanderer {
     if (stands && this.nook) {
       // The way may have ended somewhere else.
       if (distance(this, this.nook.front) > 0.3) this.nook = undefined;
-      else if (Math.abs(turnOf(this.face, this.nook.face)) < 0.01) this.begin(this.nook);
+      else if (Math.abs(turnOf(this.face, this.nook.face)) < 0.01) {
+        this.face = this.nook.face;
+        this.heading = wanted = undefined;
+        this.begin(this.nook);
+      }
       else this.heading = this.nook.face;
     }
     if (stands) wanted ??= this.heading;
@@ -400,7 +412,7 @@ export class Wanderer {
   }
 
   private tryStep(next: Spot, crowd: Neighbor[]) {
-    if (!this.ground.free(next) || this.meets(next, crowd)) return false;
+    if (!this.ground.open(this, next) || this.meets(next, crowd)) return false;
     ({ x: this.x, z: this.z } = next);
     return true;
   }
@@ -410,15 +422,17 @@ export class Wanderer {
     for (let left = length; left > 1e-6 && this.path.length;) {
       const [next] = this.path;
       const gap = distance(this, next);
-      const share = Math.min(1, Math.min(left, step) / Math.max(gap, 1e-9));
-      const there = { x: this.x + (next.x - this.x) * share, z: this.z + (next.z - this.z) * share };
-      if (this.meets(there, crowd)) break;
+      const pace = Math.min(left, step, gap);
+      const share = pace === gap ? 1 : pace / gap;
+      const there = share === 1 ? next : { x: this.x + (next.x - this.x) * share, z: this.z + (next.z - this.z) * share };
+      if (!this.ground.free(there) || this.meets(there, crowd)) break;
       ({ x: this.x, z: this.z } = there);
-      left -= Math.min(gap, step);
+      left -= pace;
       if (share === 1) this.path.shift();
     }
     if (!this.path.length) {
       this.goal = undefined;
+      this.speed = 0;
       return;
     }
     if (distance(from, this) > 1e-4) {
@@ -449,7 +463,7 @@ export class Wanderer {
   }
 
   private makeRoom(crowd: Neighbor[], until = foresight) {
-    // A planned way may cut a corner by a hair.
+    // A resident can be between the log and its front just after getting up.
     if (!this.ground.free(this) && !this.path.length) {
       if (!this.aside.length) this.aside = [this.ground.nearest(this, (at) => crowd.every((one) => distance(one, at) >= room))];
       return;
@@ -483,8 +497,9 @@ export class Wanderer {
       for (const [across, down] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
         const next = { across: here.across + across, down: here.down + down, gone: here.gone + Math.hypot(across, down) * grid, before: at };
         const key = `${next.across}/${next.down}`;
-        if (seen.has(key) || !this.ground.free(spotAt(next))) continue;
-        const gap = gapAt(spotAt(next), next.gone);
+        const there = spotAt(next);
+        if (seen.has(key) || !this.ground.open(spot, there)) continue;
+        const gap = gapAt(there, next.gone);
         // Not through anybody. Whoever is already too close may only get away from them.
         if (gap < 0.5 && gap < gapAt(spot, here.gone)) continue;
         seen.add(key);

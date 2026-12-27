@@ -295,7 +295,7 @@ async function reachDraftAndRecovery({ page }) {
 }
 
 export async function editorInterruptedRecoveryCanBeReadAndDeleted() {
-  const p = await start({ locale: "en-US" });
+  const p = await start({ locale: "en-US", colorScheme: "dark" });
   const { page } = p;
   await page.evaluate(() => {
     fake.recoveries = [{
@@ -308,11 +308,19 @@ export async function editorInterruptedRecoveryCanBeReadAndDeleted() {
     fake.recoveryFault = { code: "recoveryProtectionFull" };
   });
   await page.click("#refresh");
-  await page.locator("#notice-recovery").click();
+  await p.show(0);
+  await page.click("#terminal-files");
+  await page.click("#editor-recovery");
   const history = page.locator("dialog[open]").filter({ has: page.locator("#editor-recovery-title") });
   assert.match(await history.locator("[role=status]").textContent(), /storage for interrupted saves is full/);
   await history.getByRole("button", { name: /View recovery file.*\/second\/previous/ }).click();
   await p.ok("matching recovery body", () => history.locator("#editor-recovery-text").inputValue(), "second interrupted edit");
+  assert.equal(await history.evaluate((el) => getComputedStyle(el).colorScheme), "dark");
+  await editorContrast(page, [
+    'dialog[aria-labelledby="editor-recovery-title"] [role=status]',
+    "#editor-recovery-text",
+  ], 4.5);
+  await p.shot("interrupted-recovery-dark");
   page.once("dialog", (confirmation) => confirmation.accept());
   await history.getByRole("button", { name: /Delete recovery file.*\/second\/previous/ }).click();
   await p.ok("only the reviewed entry is removed", () => history.getByRole("button", { name: /\/second\/previous/ }).count(), 0);
@@ -455,4 +463,230 @@ export async function editorDraftSurvivesFailedWindowClose() {
   await p.ok("quit asks again", p.prompt);
   await page.click("#editor-discard");
   await p.ok("actual window close clears the draft", () => page.evaluate(() => fake.closed === 1 && Object.keys(fake.drafts).length === 0));
+}
+
+export async function editorAppearanceKeepsBuffer() {
+  const p = await start({ colorScheme: "light" });
+  const { page } = p;
+  await p.show(0);
+  await page.evaluate(() => {
+    fake.listing = { entries: [{ name: "colors.py", directory: false }], limited: false };
+    fake.files.w0 = 'return "forest", True, 42 # note';
+  });
+  await page.click("#terminal-files");
+  await page.click(".editor-entry.file");
+  const code = page.locator(".cm-content");
+  await code.locator("span").first().waitFor();
+  const editor = await code.elementHandle();
+  const background = (selector) => page.locator(selector).evaluate((el) => getComputedStyle(el).backgroundColor);
+  const regions = ["dialog.editor", ".editor-files", ".editor-document", "#editor-filter"];
+  const palette = () => Promise.all(regions.map(background));
+  const outside = () => Promise.all([".topbar", "#terminal-panel", "#quit-dialog"].map(background));
+  const light = await palette();
+  const forest = await outside();
+  await p.shot("appearance-default-light");
+  await page.keyboard.press("Meta+ArrowLeft");
+  await page.keyboard.insertText("  ");
+  await page.keyboard.press("ArrowRight");
+  const source = await code.innerText();
+  assert.match(source, /^ {2}return/);
+  const cursor = () => code.evaluate((el) => {
+    const selection = getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return [[selection.anchorNode, selection.anchorOffset], [selection.focusNode, selection.focusOffset]]
+      .map(([node, offset]) => {
+        range.setEnd(node, offset);
+        return range.toString().length;
+      });
+  });
+  assert.deepEqual(await cursor(), [3, 3]);
+  await page.keyboard.press("Shift+ArrowRight");
+  const unchanged = async () => {
+    assert(await editor.evaluate((el) => el === document.activeElement), "same editor keeps focus");
+    assert.equal(await code.innerText(), source);
+    assert.deepEqual(await cursor(), [3, 4]);
+    assert.deepEqual(await outside(), forest);
+  };
+  await page.emulateMedia({ colorScheme: "dark" });
+  const dark = await palette();
+  for (const [index, color] of dark.entries()) {
+    assert.notEqual(color, light[index], regions[index] + " repaints on the open editor");
+  }
+  await unchanged();
+  const selection = page.locator(".cm-selectionBackground").first();
+  await selection.waitFor();
+  assert.equal(await selection.evaluate((el) => {
+    const swatch = document.createElement("span");
+    swatch.style.color = "var(--code-selection)";
+    el.append(swatch);
+    const matches = getComputedStyle(swatch).color === getComputedStyle(el).backgroundColor;
+    swatch.remove();
+    return matches;
+  }), true, "the focused selection uses the editor palette");
+  assert.match(await background(".cm-activeLine"), /^rgba\(/, "the active line lets the selection show through");
+  await p.shot("appearance-default-dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  assert.deepEqual(await palette(), light);
+  await unchanged();
+  await page.keyboard.press("Meta+z");
+  assert.equal(await code.innerText(), source.slice(2), "undo crosses both appearance changes");
+  await page.keyboard.press("Meta+Shift+z");
+  assert.equal(await code.innerText(), source, "redo restores the edit");
+}
+
+async function editorContrast(page, selectors, minimum, edges = []) {
+  const ratios = await page.evaluate(({ selectors, edges }) => {
+    const luminance = (color) => color.match(/[\d.]+/g).slice(0, 3)
+      .map((channel) => Number(channel) / 255)
+      .map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (foreground, background) => {
+      const ink = luminance(foreground);
+      const paper = luminance(background);
+      return (Math.max(ink, paper) + 0.05) / (Math.min(ink, paper) + 0.05);
+    };
+    const text = selectors.map((selector) => {
+      const el = document.querySelector(selector.replace("::placeholder", ""));
+      const style = getComputedStyle(el, selector.endsWith("::placeholder") ? "::placeholder" : null);
+      let surface = el;
+      while (getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)") surface = surface.parentElement;
+      return [selector, ratio(style.color, getComputedStyle(surface).backgroundColor),
+        Number(getComputedStyle(el).opacity) * Number(style.opacity), false];
+    });
+    return [...text, ...edges.map(([selector, property, surface]) => {
+      const style = getComputedStyle(document.querySelector(selector));
+      const adjacent = getComputedStyle(document.querySelector(surface)).backgroundColor;
+      const drawn = style[property + "Style"] !== "none" && parseFloat(style[property + "Width"]) > 0;
+      return [selector + " " + property, drawn ? ratio(style[property + "Color"], adjacent) : 0, 1, true];
+    })];
+  }, { selectors, edges });
+  for (const [selector, ratio, opacity, edge] of ratios) {
+    assert.equal(opacity, 1, selector + " uses opaque text");
+    const threshold = edge ? 3 : minimum;
+    assert(ratio >= threshold, `${selector} contrast ${ratio.toFixed(2)} < ${threshold}`);
+  }
+}
+
+export async function editorAppearanceContrast() {
+  for (const colorScheme of ["light", "dark"]) {
+    for (const locale of ["ko-KR", "en-US"]) {
+      const p = await start({ colorScheme, locale, viewport: { width: 720, height: 560 } });
+      const { page } = p;
+      await page.click("#large-text");
+      await seedDraft(p);
+      await page.evaluate(() => {
+        fake.listing = {
+          entries: [{ name: "source", directory: true }, { name: "readme.txt", directory: false }], limited: false,
+        };
+        fake.recoveries = [{
+          original: "/checkout/readme.txt", path: "/app/editor-recovery/save-1-0/previous",
+          changed: true, remove: "save-1-0",
+        }];
+      });
+      await p.show(0);
+      await page.click("#terminal-files");
+      await page.locator(".editor-entry.file").waitFor();
+      await page.locator("#editor-recovery").waitFor();
+      const prefix = `appearance-${colorScheme}-${locale}`;
+      const check = async (state, selectors) => {
+        const dialog = page.locator("dialog[open]").last();
+        for (const contrast of ["no-preference", "more"]) {
+          await page.emulateMedia({ contrast });
+          const enhanced = contrast === "more" || colorScheme === "dark";
+          const disabled = enhanced ? selectors.disabled ?? [] : [];
+          await editorContrast(page, [...selectors.text, ...disabled], contrast === "more" ? 7 : 4.5,
+            enhanced ? selectors.edges ?? [] : []);
+          const shell = await dialog.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const actions = el.querySelector(".editor-footer, form > .editor-actions");
+            return {
+              dark: getComputedStyle(el).colorScheme === "dark",
+              fits: el.scrollWidth <= el.clientWidth && box.bottom <= innerHeight && box.top >= 0 &&
+                actions.getBoundingClientRect().bottom <= box.bottom,
+            };
+          });
+          assert.equal(shell.dark, colorScheme === "dark", state + " dialog follows the editor appearance");
+          assert(shell.fits, state + " dialog fits at 720×560");
+        }
+        await p.shot(`${prefix}-${state}`);
+      };
+      await page.fill("#editor-filter", "not-found");
+      await page.locator("#editor-list-note").waitFor();
+      await check("filter", { text: ["#editor-filter", "#editor-list-note", "#editor-empty"] });
+      await page.fill("#editor-filter", "");
+      await page.click(".editor-entry.file");
+      await p.ok("source opened", async () => (await p.content()).trim(), "fixture w0");
+      await page.hover(".editor-entry.folder");
+      await page.locator("#editor-filter").focus();
+      await check("files", {
+        text: ["#editor-title", "#editor-path", "#editor-folder", "#editor-filter::placeholder",
+          ".editor-entry.folder", ".editor-entry[aria-current]", "#editor-close", "#editor-recovery-note", "#editor-check"],
+        disabled: ["#editor-up", "#editor-save"],
+        edges: [["#editor-filter", "outline", ".editor-files"], ["#editor-filter", "borderTop", ".editor-files"],
+          ["#editor-close", "borderTop", "dialog.editor"], ["#editor-save", "borderTop", "dialog.editor"],
+          [".editor-entry[aria-current]", "borderTop", ".editor-files"]],
+      });
+      if (colorScheme === "dark") {
+        const folder = page.locator(".editor-entry.folder");
+        const entry = page.locator(".editor-entry[aria-current]");
+        const fill = (target) => target.evaluate((el) => getComputedStyle(el).backgroundColor);
+        const hovered = await fill(folder);
+        const selected = await fill(entry);
+        await entry.hover();
+        assert.notEqual(await fill(folder), hovered, "hover distinguishes an unselected row");
+        assert.notEqual(hovered, selected, "selected and hovered rows are distinct");
+        assert.notEqual(await fill(entry), selected, "hover is visible on the selected row");
+      }
+      const menu = page.locator(".editor-prompt[open]").last();
+      await page.click("#editor-recovery");
+      await check("recovery", { text: ["#editor-recovery-title", ".editor-prompt[open] textarea", ".editor-prompt[open] li button"] });
+      await menu.getByRole("button").last().click();
+      await page.click("#editor-drafts");
+      await menu.locator("li button").waitFor();
+      await check("drafts", { text: ["#editor-drafts-title", ".editor-prompt[open] li button"] });
+      await menu.locator("li button").click();
+      await page.locator(review).waitFor();
+      await check("draft-review", { text: ["#editor-draft-title", ".editor-draft-path", ".editor-draft-compare span",
+        ".editor-draft-compare textarea", "#editor-draft-resume", "#editor-draft-discard"] });
+      await page.keyboard.press("Escape");
+      await menu.getByRole("button").last().click();
+      await p.append("unsaved");
+      await page.click("#editor-close");
+      await check("close", { text: ["#editor-prompt-title", "#editor-prompt-text", "#editor-discard", "#editor-prompt-save"] });
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => { fake.versions.w0 = "2"; fake.files.w0 = "mixed\r\nline\nendings"; });
+      await page.click("#editor-check");
+      await page.locator("#editor-alert").waitFor();
+      await check("conflict", { text: ["#editor-alert-text", "#editor-copy", "#editor-reload"], disabled: ["#editor-save"] });
+      await page.click("#editor-copy");
+      await check("copy", { text: ["#editor-copy-title", "#editor-copy-text"] });
+      await menu.getByRole("button").last().click();
+      await page.click("#editor-reload");
+      await page.click("#editor-discard");
+      await p.ok("mixed line endings open read-only", () => page.locator(".cm-content").getAttribute("aria-readonly"), "true");
+      await check("read-only", { text: ["#editor-status", ".cm-content"], disabled: ["#editor-save"] });
+      if (colorScheme === "dark" && locale === "en-US") {
+        await page.click("#editor-close");
+        await page.click("#terminal-close");
+        await page.keyboard.press("Escape");
+        await p.ok("forest notices are clear of the resident card", () => page.locator("#robot-bubble").isVisible(), false);
+        const fromForest = async (name) => {
+          await menu.waitFor();
+          const colors = () => menu.evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).colorScheme]);
+          const dark = await colors();
+          await page.emulateMedia({ colorScheme: "light" });
+          assert.deepEqual(await colors(), dark, name + " keeps the forest appearance");
+          await page.emulateMedia({ colorScheme: "dark" });
+        };
+        await page.click("#notice-recovery");
+        await fromForest("recovery history");
+        await page.keyboard.press("Escape");
+        await page.click("#notice-drafts");
+        await fromForest("draft list");
+        await menu.locator("li button").click();
+        await fromForest("draft comparison");
+      }
+    }
+  }
 }
