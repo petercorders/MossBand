@@ -152,6 +152,7 @@
 .editor-tab button[role="tab"] {
   display: block;
   min-width: 0;
+  width: max-content;
   padding-inline: 8px 4px;
   white-space: nowrap;
   overflow: hidden;

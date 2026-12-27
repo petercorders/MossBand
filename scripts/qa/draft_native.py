@@ -557,6 +557,11 @@ def recover_tabs(app, out):
         assert all(lab.checkpointed(text) for text in changes.values())
         assert lab.do('document.querySelectorAll("[role=tab][aria-selected]").length') == 3
         assert lab.do('document.querySelectorAll(\'[role=tab][aria-selected="true"]\').length') == 1
+        assert lab.do('''[...document.querySelectorAll(".editor-tab-name, .editor-tab-folder:not([hidden])")].every((label) => {
+          const button = label.closest("button");
+          const right = button.getBoundingClientRect().right - parseFloat(getComputedStyle(button).paddingRight);
+          return label.getBoundingClientRect().right <= right + 1;
+        })'''), "The labels of the three short file names should fit without truncation"
 
         # A commit is blocked even when the selected tab has no outstanding change.
         lab.click("#editor-save")
