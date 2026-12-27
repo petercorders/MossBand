@@ -103,9 +103,9 @@ export async function walkingRested() {
 
 // Small movements on a seat come and go. In between, and always with reduced motion, nothing is drawn.
 export async function restingDrawsOnlyWhatMoves() {
-  const names = ["이끼", "물레", "여울", "고사리"];
   for (const reducedMotion of ["no-preference", "reduce"]) {
-    const p = await open({ names, states: ["running", "unknown", "unknown", "unknown"], forestSeed: 7, reducedMotion });
+    // Residents with unknown sessions can go fishing or walking. Measure a single sitter.
+    const p = await open({ names: ["이끼"], forestSeed: 7, reducedMotion });
     const { page } = p;
     await page.evaluate(() => {
       window.draws = 0;

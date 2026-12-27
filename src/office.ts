@@ -511,7 +511,10 @@ export class OfficeScene {
     if (!direction) {
       const { led } = this.self;
       this.self.steer(undefined);
-      if (led && !this.self.led) this.announceStop();
+      if (led && !this.self.led) {
+        this.checkNewsApproach(this.listening());
+        this.announceStop();
+      }
       return;
     }
     if (key === "press") this.follow();
@@ -523,8 +526,8 @@ export class OfficeScene {
     const now = performance.now();
     if (key === "release" || (key === "repeat" && now - this.lastHop < hopTime)) return;
     this.lastHop = now;
-    this.self.hop(direction, this.crowd());
-    this.arriveAtOnce();
+    const moved = this.self.hop(direction, this.crowd());
+    this.arriveAtOnce(undefined, moved);
   }
 
   // The place on the ground that is seen at this point of the picture.
@@ -561,7 +564,7 @@ export class OfficeScene {
       return;
     }
     this.self.jump({ x, z }, this.crowd());
-    this.arriveAtOnce();
+    this.arriveAtOnce(undefined, true);
   }
 
   showNewsPaper(unread: boolean) {
@@ -570,12 +573,12 @@ export class OfficeScene {
     this.invalidate();
   }
 
-  private checkNewsApproach() {
+  private checkNewsApproach(arrived: boolean) {
     const gap = Math.hypot(this.self.x - newsBoard.x, this.self.z - newsBoard.z);
     if (gap > newsBoard.reach + 0.25) this.nearBoard = false;
-    if (gap < newsBoard.reach && this.self.z > newsBoard.z && !this.nearBoard && this.openNews()) {
+    // A path to a resident may pass in front of the board. Open on arrival.
+    if (arrived && gap < newsBoard.reach && this.self.z > newsBoard.z && !this.nearBoard && this.openNews()) {
       this.nearBoard = true;
-      this.self.stop();
     }
   }
 
@@ -726,12 +729,12 @@ export class OfficeScene {
     return closest;
   }
 
-  private arriveAtOnce(left?: Nook["kind"]) {
+  private arriveAtOnce(left?: Nook["kind"], approached = false) {
     this.panTo(1);
     this.invalidate();
     this.sinkTo(1);
     this.invalidate();
-    this.checkNewsApproach();
+    this.checkNewsApproach(approached);
     this.announceStop(left, true);
   }
 
@@ -1551,7 +1554,7 @@ export class OfficeScene {
   private stroll(seconds: number, shared = false) {
     const { led, settled } = this.self;
     const walked = this.self.advance(seconds, this.crowd(), shared);
-    if (walked && led) this.checkNewsApproach();
+    if (walked) this.checkNewsApproach(led && !this.self.led && !this.self.settled && this.listening());
     this.announceChange(led, settled);
     const share = 1 - Math.exp(-seconds * 5);
     // Both, so no shortcut.
