@@ -9,6 +9,8 @@ mod transaction;
 const MAX_SELECTED: usize = 40;
 const MAX_REVIEW: usize = 2 * 1024 * 1024;
 const MAX_MESSAGE: usize = 16 * 1024;
+const HOOKS_PATH: &str = "core.hooksPath";
+const FSMONITOR: &str = "core.fsmonitor";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -171,17 +173,17 @@ fn repository_state(git: &ReadGit<'_>, locked_by_us: bool) -> Result<(String, St
     }
     let configured = unavailable(super::git(
         &git.tree.path,
-        &["config", "--path", "--get", "core.hooksPath"],
+        &["config", "--path", "--get", HOOKS_PATH],
         TIME,
     ))?;
     let directory = match configured.as_deref().map(text_line).transpose()? {
-        Some("") => return Err(Fault::with(Code::CommitHook, "core.hooksPath")),
+        Some("") => return Err(Fault::with(Code::CommitHook, HOOKS_PATH)),
         Some(path) => git.tree.path.join(path),
         None => git.tree.project.git_dir.join("hooks"),
     };
     let fsmonitor = unavailable(super::git(
         &git.tree.path,
-        &["config", "--get", "core.fsmonitor"],
+        &["config", "--get", FSMONITOR],
         TIME,
     ))?;
     if fsmonitor
@@ -195,7 +197,7 @@ fn repository_state(git: &ReadGit<'_>, locked_by_us: bool) -> Result<(String, St
             )
         })
     {
-        return Err(Fault::with(Code::CommitHook, "core.fsmonitor"));
+        return Err(Fault::with(Code::CommitHook, FSMONITOR));
     }
     for name in [
         "pre-commit",
