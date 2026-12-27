@@ -309,7 +309,7 @@ exec /usr/bin/sandbox-exec -p {shlex.quote(PROFILE)} {shlex.quote(CODEX)} "$@"
 
     def clear_prompts(self, *, directory=False, hooks=True):
         if directory:
-            until(lambda: re.search(r"(trust.{0,60}(folder|directory|project)|understand.{0,50}risk)", self.screen(), re.I | re.S),
+            until(lambda: re.search(r"(trust.{0,60}(folder|directory|project|workspace)|understand.{0,50}risk)", self.screen(), re.I | re.S),
                   "Codex did not ask to trust the test folder")
             assert self.turns() == [], "a model request preceded directory consent"
             self.computer("get-app-state", shot="directory-trust")
@@ -425,6 +425,22 @@ def long(lab):
     lab.exact_request(task)
 
 
+def login(lab):
+    config = lab.codex / "config.toml"
+    raw = config.read_text()
+    config.write_text(raw.replace('env_key = "PROBE_KEY"', 'requires_openai_auth = true'))
+    text = TEXT + "MOSSBAND-LOGIN-PROBE-263"
+    lab.launch("en")
+    lab.create("login-task", text)
+    lab.panel("login-task")
+    until(lambda: re.search(r"sign in with (chatgpt|device)|provide your (openai )?api key",
+                            lab.screen(), re.I), "Codex did not show isolated login")
+    assert "MOSSBAND-LOGIN-PROBE-263" not in lab.screen()
+    assert not lab.turns()
+    assert lab.drafts()[0]["text"] == text
+    lab.computer("get-app-state", shot="login")
+
+
 def failed(lab):
     (lab.root / "fail-start").touch()
     lab.launch()
@@ -520,7 +536,7 @@ def main():
     assert args.binary and args.out and CODEX
     out = args.out.resolve()
     out.mkdir()
-    cases = {"first": first, "long": long, "failed": failed,
+    cases = {"first": first, "long": long, "login": login, "failed": failed,
              "resume": lambda lab: previous(lab, True), "new": lambda lab: previous(lab, False)}
     for phase in ["before-git", "after-git", "ready", "before-spawn", "after-spawn"]:
         cases[phase] = lambda lab, phase=phase: interrupted(lab, phase)
