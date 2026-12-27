@@ -265,7 +265,10 @@ const changes = new WorktreeChanges(async (room, path, current) => {
   const button = element<HTMLButtonElement>("terminal-changes");
   if (usable(button)) button.focus({ preventScroll: true });
   else restoreDeskFocus();
-}, (room) => terminal.review(room));
+}, (room) => terminal.review(room), (room) => {
+  const state = snapshot?.rooms.find(({ id }) => id === room.id)?.state ?? room.state;
+  return state === "running" || state === "unknown";
+});
 watchDisplay(element<HTMLButtonElement>("large-text"), () => terminal.displayChanged());
 
 const quit = new QuitGuard(

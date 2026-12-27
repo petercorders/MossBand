@@ -211,6 +211,52 @@
 #change-review-details summary { cursor: pointer; }
 #change-review-send:not(:disabled) { background: var(--changes-selection); border-color: var(--changes-focus); font-weight: 650; }
 
+#changes-commit-dialog {
+  width: min(670px, calc(100vw - 28px));
+  padding: 0;
+  overflow: hidden;
+}
+#changes-commit-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+#changes-commit-dialog > * { margin: 0; padding: 11px 16px; min-width: 0; }
+.commit-heading, .commit-footer { background: var(--changes-files); }
+.commit-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--changes-rule); }
+.commit-body { overflow: auto; }
+.commit-body h3 { margin: 4px 0 8px; font-size: .875rem; overflow-wrap: anywhere; }
+.commit-body > label { display: block; margin-block: 12px 4px; font-weight: 650; }
+#commit-message { min-height: 52px; max-height: 24dvh; }
+#commit-count, #commit-empty, #commit-risk, #commit-omitted, #commit-review p { color: var(--changes-muted); }
+#commit-choices { list-style: none; padding: 0; margin: 0; }
+#commit-choices li { border-bottom: 1px solid var(--changes-rule); padding: 6px 0; }
+#commit-choices label { display: flex; align-items: baseline; gap: 9px; overflow-wrap: anywhere; }
+#commit-choices label:has(input:disabled) { color: var(--changes-muted); }
+#commit-choices input { flex: none; margin: 0; accent-color: var(--changes-focus); }
+.commit-file-detail { display: block; margin-inline-start: 24px; color: var(--changes-muted); font-size: .75rem; }
+#commit-files details { margin-bottom: 7px; padding: 5px 8px; border: 1px solid var(--changes-rule); border-radius: 6px; }
+#commit-files summary { cursor: pointer; overflow-wrap: anywhere; font-weight: 650; }
+.commit-review-status { display: inline-block; margin-inline-start: 8px; color: var(--changes-muted); font-size: .75rem; font-weight: 400; }
+#commit-files pre {
+  overflow: auto;
+  max-height: 28dvh;
+  margin: 5px 0 0;
+  padding: 6px;
+  background: var(--changes-code);
+  color: var(--changes-ink);
+  font: .8125rem/1.45 Menlo, Monaco, "Apple SD Gothic Neo", monospace;
+  tab-size: 4;
+}
+#commit-files pre span { display: block; width: max-content; min-width: 100%; }
+#commit-files pre .plus { color: var(--changes-added); background: var(--changes-added-bg); }
+#commit-files pre .minus { color: var(--changes-removed); background: var(--changes-removed-bg); }
+.commit-footer { border-top: 1px solid var(--changes-rule); }
+.commit-footer .changes-actions { justify-content: flex-end; flex-wrap: wrap; }
+#commit-problem { color: var(--changes-removed); white-space: pre-line; max-height: 20dvh; overflow: auto; }
+#commit-receipt { color: var(--changes-added); font-weight: 650; }
+#changes-commit-dialog :is(#commit-confirm, #commit-next):not(:disabled) {
+  background: var(--changes-selection);
+  border-color: var(--changes-focus);
+  font-weight: 650;
+}
+
 @media (max-width: 660px) {
   #changes-dialog { width: calc(100vw - 18px); height: calc(100dvh - 18px); }
   .changes-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(80px, min(32%, 170px)) minmax(0, 1fr); }

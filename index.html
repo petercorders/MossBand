@@ -185,6 +185,41 @@
         <p id="changes-note-hint" role="status"></p>
         <button id="changes-note-add" type="button" data-t="noteSelected" hidden></button>
         <button id="changes-note-review" type="button" data-t="noteReview" disabled></button>
+        <button id="changes-commit" type="button" data-t="commitOpen" hidden></button>
+      </footer>
+    </dialog>
+    <dialog id="changes-commit-dialog" class="changes-note-dialog" aria-labelledby="commit-title">
+      <header class="commit-heading">
+        <h2 id="commit-title" data-t="commitTitle"></h2>
+        <button id="commit-close" type="button" data-t-label="closePanel" autofocus>×</button>
+      </header>
+      <div class="commit-body">
+        <p id="commit-receipt" role="status"></p>
+        <p id="commit-risk"></p>
+        <section id="commit-select" aria-labelledby="commit-select-title">
+          <h3 id="commit-select-title" data-t="commitSelect"></h3>
+          <p id="commit-omitted"></p>
+          <p id="commit-empty"></p>
+          <ul id="commit-choices"></ul>
+          <p id="commit-count"></p>
+        </section>
+        <section id="commit-review" aria-labelledby="commit-branch" hidden>
+          <h3 id="commit-branch" tabindex="-1"></h3>
+          <div id="commit-files"></div>
+          <p data-t="commitNotesKept"></p>
+        </section>
+        <label for="commit-message" data-t="commitMessageLabel"></label>
+        <textarea id="commit-message" rows="3" maxlength="16384" aria-describedby="commit-status"></textarea>
+      </div>
+      <footer class="commit-footer">
+        <p id="commit-problem" role="alert"></p>
+        <p id="commit-status" role="status"></p>
+        <div class="changes-actions">
+          <button id="commit-check" type="button" data-t="commitCheck" hidden></button>
+          <button id="commit-back" type="button" data-t="commitBack" hidden></button>
+          <button id="commit-next" type="button" data-t="commitNext"></button>
+          <button id="commit-confirm" type="button" data-t="commitConfirm" hidden></button>
+        </div>
       </footer>
     </dialog>
     <dialog id="change-note-dialog" class="changes-note-dialog" aria-labelledby="change-note-title">

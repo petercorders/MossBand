@@ -67,6 +67,26 @@ pub enum Code {
     GitUnreadable,
     GitFailed,
     GitListTooLarge,
+    CommitBusy,
+    CommitLocked,
+    CommitOperation,
+    CommitConflict,
+    CommitDetached,
+    CommitSigning,
+    CommitHook,
+    CommitIdentity,
+    CommitIndex,
+    CommitSelection,
+    CommitProtected,
+    CommitSpecial,
+    CommitHiddenIndex,
+    CommitFilter,
+    CommitPartlyStaged,
+    CommitUnreadable,
+    CommitChanged,
+    CommitHeadChanged,
+    CommitMessage,
+    CommitUnknown,
     // Sessions.
     TerminalsUnreadable,
     SessionsRunning,
@@ -144,6 +164,11 @@ impl Fault {
         let mut fault = Self::from(code);
         fault.cause = Some(Box::new(cause));
         fault
+    }
+
+    pub fn with_cause(mut self, cause: Fault) -> Self {
+        self.cause = Some(Box::new(cause));
+        self
     }
 }
 

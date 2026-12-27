@@ -94,6 +94,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       offers: {}, asked: [], failsToResume: false,
       files: {}, versions: {}, saves: [], recoveries: [], recoveryReads: [], recoveryReplies: [],
       changes: {}, changeReads: [], reviews: [], reviewStatus: {}, reviewSent: [], reviewLost: false,
+      commits: [], commitResults: {}, commitFaults: {},
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
@@ -161,6 +162,28 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           await fake.held[`changes:${args.worktreeId}`];
           const { patches, ...data } = view;
           return { ...data, preview: patches?.[args.selected] ?? null };
+        }
+        if (cmd === "worktree_commit") {
+          const { worktreeId, action } = args;
+          fake.commits.push(structuredClone(args));
+          await fake.held[`commit:${action.kind}`];
+          const fault = fake.commitFaults[action.kind];
+          const receipt = fake.commitResults[worktreeId];
+          if (fault && receipt && action.kind === "status") return { kind: "blocked", problem: fault, receipt };
+          if (fault) throw fault;
+          const pending = fake.changes[worktreeId]?.pending;
+          if (action.kind === "status") return receipt ?? { kind: "ready" };
+          if (action.kind === "prepare") return {
+            kind: "prepared", review: { branch: `refs/heads/${pending.base.branch}`, branchLabel: pending.base.branch, head: pending.base.commit,
+              files: action.files.map((selection) => ({ selection, version: selection.path })) },
+            files: action.files.map(({ path }) => ({ patch: pending.patches?.[path]?.patch ?? "", oldMode: "100644", newMode: "100644" })),
+          };
+          const selected = new Set(action.review.files.map(({ selection }) => selection.path));
+          pending.files = pending.files.filter(({ path }) => !selected.has(path));
+          const result = { kind: "committed", commit: "b".repeat(40), attempt: action.attempt };
+          fake.commitResults[worktreeId] = result;
+          if (fake.commitReplyLost) throw new Error("commit reply lost");
+          return result;
         }
         if (cmd === "plugin:event|listen") {
           if (args.event === "tauri://close-requested") closing.push(args.handler);
@@ -546,6 +569,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const blocked = fake.reviewStatus[id];
           if (blocked) return { kind: blocked };
           if (action.kind === "status") return { kind: "ready" };
+          if (fake.reviewReject) return { kind: "rejected" };
           fake.reviewSent.push(structuredClone(args));
           const index = Number(id.slice(1));
           fake.reports[index] = "request";
