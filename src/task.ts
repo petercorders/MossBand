@@ -4,18 +4,19 @@ import { errorText, isFault } from "./model";
 import { t } from "./text";
 import "./task.css";
 
-export type DraftStage = "creating" | "ready" | "starting" | "failed" | "uncertain";
+export type DraftStage = "creating" | "ready" | "starting" | "failed" | "creationUnknown" | "uncertain";
 export interface AssignmentDraft {
   id: string;
   text: string;
   name: string;
   worktree: string | null;
   checkout: string | null;
+  plannedPath?: string | null;
   stage: DraftStage;
 }
 
-export function instruction(text: string) {
-  return { id: newNoteId(), text };
+export function instruction(text: string, replaces?: string) {
+  return { id: newNoteId(), text, replaces };
 }
 
 export function writingTask(input: HTMLTextAreaElement, changed: () => void) {
@@ -54,6 +55,7 @@ export function draftStage(stage: DraftStage) {
     case "ready": return t.taskRetained;
     case "creating":
     case "starting": return t.taskInProgress;
+    case "creationUnknown": return t.taskCreationInterrupted;
     case "uncertain": return t.taskUnknown;
   }
 }

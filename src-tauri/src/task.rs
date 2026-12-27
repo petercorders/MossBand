@@ -29,6 +29,7 @@ const MAX_RECORD: u64 = 256 * 1024;
 pub struct Instruction {
     pub id: String,
     pub text: String,
+    replaces: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -45,7 +46,9 @@ pub enum Stage {
     Ready,
     Starting,
     Failed,
+    CreationUnknown,
     Uncertain,
+    Retired,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -57,13 +60,15 @@ pub struct Draft {
     name: String,
     worktree: Option<String>,
     checkout: Option<String>,
+    planned_path: Option<PathBuf>,
+    replaces: Option<String>,
+    #[serde(default)]
+    earlier_delivery_unknown: bool,
     pub stage: Stage,
 }
 
 #[derive(Default)]
 pub struct Assignments {
-    // A retained or discarded attempt cannot execute twice during this app's lifetime.
-    used: HashSet<Thread>,
     busy: HashSet<Thread>,
     accepted: HashSet<Thread>,
 }
@@ -125,14 +130,18 @@ pub(super) async fn task_create(
         let data = workspace.data();
         let office = app.state::<Office>();
         let id = instruction.id.clone();
-        let draft = office
-            .assignments()?
-            .create(data, instruction, name.clone())?;
+        let base = workspace.resolve(&worktree_id)?;
+        let draft = office.assignments()?.create(
+            data,
+            instruction,
+            name.clone(),
+            Some(base.project_id()),
+        )?;
         let room = match workspace.create_confirmed(&worktree_id, &name, &expected) {
             Ok(room) => room,
             Err(error) => {
                 let stage = if error.code == Code::WorktreePartlyCreated {
-                    Stage::Uncertain
+                    Stage::CreationUnknown
                 } else {
                     Stage::Failed
                 };
@@ -210,12 +219,29 @@ impl Assignments {
         data: &Path,
         input: Instruction,
         branch: String,
+        project: Option<&str>,
     ) -> Result<Draft, Fault> {
         let attempt = id(&input.id)?;
         validate(&input.text)?;
-        if branch.len() > 64 {
+        if input.replaces.is_some() {
+            return Err(Code::TaskUnavailable.into());
+        }
+        if branch.is_empty()
+            || branch.len() > 64
+            || !branch.as_bytes()[0].is_ascii_alphanumeric()
+            || !branch
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        {
             return Err(Code::BadBranchName.into());
         }
+        let planned_path = project
+            .map(|project| {
+                data.canonicalize()
+                    .map(|data| data.join("worktrees").join(project).join(&branch))
+            })
+            .transpose()
+            .map_err(storage)?;
         let draft = Draft {
             id: attempt.to_string(),
             text: input.text,
@@ -223,6 +249,9 @@ impl Assignments {
             name: branch,
             worktree: None,
             checkout: None,
+            planned_path,
+            replaces: None,
+            earlier_delivery_unknown: false,
             stage: Stage::Creating,
         };
         self.add(data, attempt, &draft)?;
@@ -259,6 +288,21 @@ impl Assignments {
             Assignment::New(input) => {
                 let attempt = id(&input.id)?;
                 validate(&input.text)?;
+                let source = input.replaces.as_deref().map(id).transpose()?;
+                let earlier_delivery_unknown = if let Some(source) = source {
+                    let prior = read(data, source)?.ok_or(Code::TaskUnavailable)?;
+                    if self.busy.contains(&source)
+                        || self.accepted.contains(&source)
+                        || prior.text != input.text
+                        || !prior.can_recover_at(tree)?
+                    {
+                        return Err(Code::TaskUnavailable.into());
+                    }
+                    matches!(prior.stage, Stage::Starting | Stage::Uncertain)
+                        || prior.earlier_delivery_unknown
+                } else {
+                    false
+                };
                 let mut draft = Draft {
                     id: attempt.to_string(),
                     text: input.text,
@@ -272,10 +316,17 @@ impl Assignments {
                     }),
                     worktree: None,
                     checkout: None,
+                    planned_path: None,
+                    replaces: source.map(|source| source.to_string()),
+                    earlier_delivery_unknown,
                     stage: Stage::Starting,
                 };
                 draft.bind(tree)?;
                 self.add(data, attempt, &draft)?;
+                // Keep one copy of the text. The new copy is durable before the old one goes.
+                if let Some(source) = source {
+                    retire(data, source)?;
+                }
                 draft
             }
             Assignment::Created { id: raw } => {
@@ -302,24 +353,35 @@ impl Assignments {
     pub fn finish(&mut self, data: &Path, mut draft: Draft, stage: Stage) -> Result<(), Fault> {
         let attempt = id(&draft.id)?;
         self.busy.remove(&attempt);
-        if self.accepted.remove(&attempt) {
-            return erase(data, attempt);
+        if self.accepted.contains(&attempt) {
+            return self.publish_receipt(data, attempt);
         }
-        draft.stage = stage;
+        draft.stage = if stage == Stage::Failed && draft.earlier_delivery_unknown {
+            Stage::Uncertain
+        } else {
+            stage
+        };
         write(data, &draft)
     }
 
     pub fn accepted(&mut self, data: &Path, raw: &str) -> Result<(), Fault> {
         let attempt = id(raw)?;
-        if self.busy.contains(&attempt) {
-            self.accepted.insert(attempt);
-            Ok(())
-        } else {
-            erase(data, attempt)
-        }
+        self.accepted.insert(attempt);
+        self.publish_receipt(data, attempt)
     }
 
-    pub fn list(&self, data: &Path) -> Result<Vec<Draft>, Fault> {
+    fn publish_receipt(&mut self, data: &Path, attempt: Thread) -> Result<(), Fault> {
+        if !self.busy.contains(&attempt) {
+            retire(data, attempt)?;
+            self.accepted.remove(&attempt);
+        }
+        Ok(())
+    }
+
+    pub fn list(&mut self, data: &Path) -> Result<Vec<Draft>, Fault> {
+        for attempt in self.accepted.clone() {
+            let _ = self.publish_receipt(data, attempt);
+        }
         let dir = folder(data)?;
         let mut drafts = Vec::new();
         for entry in fs::read_dir(dir).map_err(storage)? {
@@ -344,13 +406,27 @@ impl Assignments {
             let Some(mut draft) = read(data, attempt)? else {
                 continue;
             };
-            if matches!(draft.stage, Stage::Creating | Stage::Starting)
-                && !self.busy.contains(&attempt)
-            {
-                draft.stage = Stage::Uncertain;
+            if draft.stage == Stage::Retired {
+                continue;
+            }
+            if !self.busy.contains(&attempt) {
+                draft.stage = match draft.stage {
+                    Stage::Creating => Stage::CreationUnknown,
+                    Stage::Starting => Stage::Uncertain,
+                    stage => stage,
+                };
             }
             drafts.push(draft);
         }
+        // Interruption between persisting a replacement and retiring its source can leave both files.
+        let replaced: HashSet<_> = drafts
+            .iter()
+            .filter_map(|draft| draft.replaces.clone())
+            .collect();
+        for source in &replaced {
+            retire(data, id(source)?)?;
+        }
+        drafts.retain(|draft| !replaced.contains(&draft.id));
         drafts.sort_unstable_by(|left, right| {
             left.created
                 .cmp(&right.created)
@@ -364,22 +440,34 @@ impl Assignments {
         if self.busy.contains(&attempt) {
             return Err(Code::TaskUnavailable.into());
         }
-        erase(data, attempt)?;
-        self.used.insert(attempt);
-        Ok(())
+        retire(data, attempt)
     }
 
-    fn add(&mut self, data: &Path, attempt: Thread, draft: &Draft) -> Result<(), Fault> {
-        if self.used.contains(&attempt) || read(data, attempt)?.is_some() {
+    fn add(&self, data: &Path, attempt: Thread, draft: &Draft) -> Result<(), Fault> {
+        if read(data, attempt)?.is_some() {
             return Err(Code::TaskUnavailable.into());
         }
-        write(data, draft)?;
-        self.used.insert(attempt);
-        Ok(())
+        write(data, draft)
     }
 }
 
 impl Draft {
+    fn can_recover_at(&self, tree: &Worktree) -> Result<bool, Fault> {
+        if self.stage == Stage::Retired {
+            return Ok(false);
+        }
+        let key = tree.checkout()?;
+        if self.checkout.as_deref() == Some(key.as_str()) {
+            return Ok(true);
+        }
+        // Before the new checkout could be recorded, the confirmed app-owned path can offer
+        // recovery. The user must still choose to send it in the open worktree panel.
+        Ok(self.checkout.is_none()
+            && matches!(self.stage, Stage::Creating | Stage::CreationUnknown)
+            && self.planned_path.as_deref() == Some(tree.path.as_path())
+            && tree.branch.as_deref() == Some(self.name.as_str()))
+    }
+
     fn bind(&mut self, tree: &Worktree) -> Result<(), Fault> {
         tree.verify()?;
         self.checkout = Some(tree.checkout()?);
@@ -443,15 +531,26 @@ fn write(data: &Path, draft: &Draft) -> Result<(), Fault> {
         .map_err(storage)
 }
 
-fn erase(data: &Path, attempt: Thread) -> Result<(), Fault> {
-    let dir = folder(data)?;
-    match fs::remove_file(dir.join(format!("{attempt}.json"))) {
-        Ok(()) => File::open(dir)
-            .and_then(|dir| dir.sync_all())
-            .map_err(storage),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(storage(error)),
+fn retire(data: &Path, attempt: Thread) -> Result<(), Fault> {
+    if read(data, attempt)?.is_some_and(|draft| draft.stage != Stage::Retired) {
+        // Keep a durable replay fence without the instruction or its location.
+        write(
+            data,
+            &Draft {
+                id: attempt.to_string(),
+                text: String::new(),
+                created: 0,
+                name: String::new(),
+                worktree: None,
+                checkout: None,
+                planned_path: None,
+                replaces: None,
+                earlier_delivery_unknown: false,
+                stage: Stage::Retired,
+            },
+        )?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -467,6 +566,7 @@ mod tests {
         Instruction {
             id: ID.into(),
             text: TASK.into(),
+            replaces: None,
         }
     }
 
@@ -493,15 +593,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
         let mut live = Assignments::default();
-        assert!(live.create(data, instruction(), "fern".into()).is_ok());
+        assert!(live
+            .create(data, instruction(), "fern".into(), None)
+            .is_ok());
         assert_eq!(live.list(data).unwrap()[0].stage, Stage::Creating);
-        assert!(live.create(data, instruction(), "fern".into()).is_err());
+        assert!(live
+            .create(data, instruction(), "fern".into(), None)
+            .is_err());
         assert!(live.discard(data, ID).is_err());
 
         let mut reopened = Assignments::default();
         let mut drafts = reopened.list(data).unwrap();
         let draft = drafts.pop().unwrap();
-        assert_eq!(draft.stage, Stage::Uncertain);
+        assert_eq!(draft.stage, Stage::CreationUnknown);
         assert_eq!(draft.text.as_bytes(), TASK.as_bytes());
         assert_eq!(
             fs::metadata(folder(data).unwrap().join(format!("{ID}.json")))
@@ -511,10 +615,14 @@ mod tests {
                 & 0o777,
             0o600,
         );
-        assert!(reopened.create(data, instruction(), "fern".into()).is_err());
+        assert!(reopened
+            .create(data, instruction(), "fern".into(), None)
+            .is_err());
         reopened.discard(data, ID).unwrap();
         assert!(reopened.list(data).unwrap().is_empty());
-        assert!(reopened.create(data, instruction(), "fern".into()).is_err());
+        assert!(Assignments::default()
+            .create(data, instruction(), "fern".into(), None)
+            .is_err());
     }
 
     #[test]
@@ -524,7 +632,9 @@ mod tests {
         let workspace = fixture.workspace();
         let data = workspace.data();
         let mut tasks = Assignments::default();
-        let reserved = tasks.create(data, instruction(), "fern".into()).unwrap();
+        let reserved = tasks
+            .create(data, instruction(), "fern".into(), None)
+            .unwrap();
         let child = workspace.create(&main.id, "fern").unwrap();
         tasks.created(data, reserved, Ok(&child)).unwrap();
         assert_eq!(tasks.list(data).unwrap()[0].stage, Stage::Ready);
@@ -545,6 +655,91 @@ mod tests {
         assert_eq!(kept[0].stage, Stage::Failed);
         assert_eq!(kept[0].worktree.as_deref(), Some(child.id.as_str()));
         assert_eq!(workspace.resolve(&child.id).unwrap().path, child.path);
+    }
+
+    #[test]
+    fn a_crash_after_git_keeps_a_recoverable_task_at_the_planned_checkout() {
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let data = workspace.data();
+        let base = workspace.resolve(&main.id).unwrap();
+        let mut original = Assignments::default();
+        original
+            .create(data, instruction(), "fern".into(), Some(base.project_id()))
+            .unwrap();
+        let child = workspace.create(&main.id, "fern").unwrap();
+
+        let mut reopened = Assignments::default();
+        let drafts = reopened.list(data).unwrap();
+        assert_eq!(drafts[0].stage, Stage::CreationUnknown);
+        assert!(!drafts[0].can_recover_at(&base).unwrap());
+        let created = workspace.resolve(&child.id).unwrap();
+        assert!(drafts[0].can_recover_at(&created).unwrap());
+        let retry = || {
+            Assignment::New(Instruction {
+                id: "8942016d-018c-430e-a7f9-47baf45974c0".into(),
+                text: TASK.into(),
+                replaces: Some(ID.into()),
+            })
+        };
+        assert!(reopened.start(data, retry(), &base).is_err());
+        let replacement = reopened.start(data, retry(), &created).unwrap();
+        assert_eq!(replacement.text, TASK);
+        let old = read(data, id(ID).unwrap()).unwrap().unwrap();
+        assert_eq!(old.stage, Stage::Retired);
+        assert!(old.text.is_empty());
+        reopened.finish(data, replacement, Stage::Failed).unwrap();
+        assert_eq!(reopened.list(data).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_retry_does_not_hide_the_earlier_unknown_delivery() {
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let data = workspace.data();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let mut tasks = Assignments::default();
+        let original = tasks
+            .start(data, Assignment::New(instruction()), &tree)
+            .unwrap();
+        tasks.finish(data, original, Stage::Uncertain).unwrap();
+        let retry = Assignment::New(Instruction {
+            id: "8942016d-018c-430e-a7f9-47baf45974c0".into(),
+            text: TASK.into(),
+            replaces: Some(ID.into()),
+        });
+        let replacement = tasks.start(data, retry, &tree).unwrap();
+        tasks.finish(data, replacement, Stage::Failed).unwrap();
+        assert_eq!(tasks.list(data).unwrap()[0].stage, Stage::Uncertain);
+    }
+
+    #[test]
+    fn retrying_an_already_received_draft_waits_for_a_new_user_decision() {
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let data = workspace.data();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let mut tasks = Assignments::default();
+        let original = tasks
+            .start(data, Assignment::New(instruction()), &tree)
+            .unwrap();
+        tasks.finish(data, original, Stage::Uncertain).unwrap();
+        tasks.accepted(data, ID).unwrap();
+
+        let mut reopened = Assignments::default();
+        let retry = Assignment::New(Instruction {
+            id: "8942016d-018c-430e-a7f9-47baf45974c0".into(),
+            text: TASK.into(),
+            replaces: Some(ID.into()),
+        });
+        assert!(reopened.start(data, retry, &tree).is_err());
+        assert!(reopened
+            .start(data, Assignment::New(instruction()), &tree)
+            .is_err());
+        assert!(reopened.list(data).unwrap().is_empty());
     }
 
     #[test]

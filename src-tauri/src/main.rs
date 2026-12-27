@@ -815,7 +815,7 @@ fn terminal_activity(
             let office = app.state::<Office>();
             let mut assignments = office.assignments()?;
             for id in accepted {
-                assignments.accepted(workspace.data(), &id)?;
+                let _ = assignments.accepted(workspace.data(), &id);
             }
             Ok(())
         });

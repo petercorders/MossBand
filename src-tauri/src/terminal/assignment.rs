@@ -53,12 +53,12 @@ impl AssignedWork {
         }
     }
 
-    pub(super) fn observe(
+    pub(super) fn remember(
         &mut self,
         cwd: &Path,
         target: Option<(Talk, Instant, Option<u64>)>,
         report: Option<Report>,
-    ) -> Option<String> {
+    ) {
         if matches!(
             report,
             Some(Report::Done | Report::Interrupted | Report::Quiet)
@@ -93,6 +93,15 @@ impl AssignedWork {
             }
         }
         self.visible = !self.ended && !matches!(report, Some(Report::Using(_)));
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        cwd: &Path,
+        target: Option<(Talk, Instant, Option<u64>)>,
+        report: Option<Report>,
+    ) -> Option<String> {
+        self.remember(cwd, target, report);
         if let Some(first) = self
             .first
             .as_ref()

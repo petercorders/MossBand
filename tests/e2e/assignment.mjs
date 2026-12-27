@@ -55,7 +55,9 @@ export async function assignAfterFailedLaunch() {
   assert.equal(await page.locator("#terminal-start").textContent(), "새 대화에 일 맡기기");
   await page.click("#terminal-start");
   await p.ok("one start", () => page.evaluate(() => fake.starts.length), 1);
-  assert.deepEqual(await page.evaluate(() => fake.assignments.map(({ instruction }) => instruction.text)), [task, task]);
+  const assigned = await page.evaluate(() => fake.assignments.map(({ instruction }) => instruction));
+  assert.deepEqual(assigned.map((item) => item.text), [task, task]);
+  assert.equal(assigned[1].replaces, assigned[0].id, "the retry supersedes only the saved text it used");
 }
 
 export async function assignedResumeChoice() {

@@ -353,7 +353,8 @@ exec /usr/bin/sandbox-exec -p {shlex.quote(PROFILE)} {shlex.quote(CODEX)} "$@"
         return requests
 
     def drafts(self):
-        return [json.loads(path.read_text()) for path in sorted((self.data / "assignments").glob("*.json"))]
+        records = [json.loads(path.read_text()) for path in sorted((self.data / "assignments").glob("*.json"))]
+        return [record for record in records if record["stage"] != "retired"]
 
     def kill(self):
         if self.app and self.app.poll() is None:
@@ -462,11 +463,23 @@ def interrupted(lab, phase):
     else:
         until(lambda: lab.room_id(f"stopped-{phase}"), "worktree disappeared during recovery")
     assert len(lab.turns()) == (1 if phase == "after-spawn" else 0)
+    if phase == "after-git":
+        lab.panel(f"stopped-{phase}")
+        lab.wait_button("#terminal-task-recover")
+        lab.click("#terminal-task-recover")
+        assert lab.js('document.querySelector("#terminal-instruction").value') == TEXT
+        assert not lab.turns()
+        lab.click("#terminal-close")
     lab.click("#information")
     lab.click("#information-task-details summary")
     until(lambda: lab.js('document.querySelector("#information-task-drafts textarea")?.value === ' + json.dumps(TEXT)), "no preserved task in Information")
     wording = lab.js('document.querySelector("#information-task-drafts li p").textContent')
-    assert ("아직 맡기지 않은" if phase == "ready" else "도착했는지 확인할 수 없습니다") in wording, wording
+    expected = {
+        "ready": "아직 맡기지 않은",
+        "before-git": "자리 만들기 확인",
+        "after-git": "자리 만들기 확인",
+    }.get(phase, "도착했는지 확인할 수 없습니다")
+    assert expected in wording, wording
     lab.computer("get-app-state", shot="recovered")
 
 

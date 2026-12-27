@@ -263,6 +263,9 @@ impl Session {
         let worked = self.pty.output.progress().1.is_some();
         let follower = self.follower.take();
         if let Some(activity) = self.activity.take() {
+            if let Some(assignment) = &mut self.assignment {
+                assignment.remember(&self.tree.path, activity.review_target(), activity.report());
+            }
             self.finishing = Some(activity.finish(follower, worked));
         } else if let Some(follower) = follower {
             // The socket could not start. Record unobserved work without doing disk I/O here.

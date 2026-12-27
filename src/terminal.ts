@@ -63,6 +63,7 @@ interface Selection {
   // Absent until the answer is there. No session can be started meanwhile.
   offer?: Offer;
   savedTask?: AssignmentDraft;
+  recoveredTask?: AssignmentDraft;
   taskUncertain?: boolean;
   error?: Said;
 }
@@ -121,7 +122,10 @@ export class WorktreeTerminal {
       const selection = this.selection;
       const saved = selection?.savedTask;
       if (!selection || !this.startable(selection) || (!saved && !selection.taskUncertain)) return;
-      if (saved && !this.taskInput.value.trim()) this.taskInput.value = saved.text;
+      if (saved && (!this.taskInput.value.trim() || this.taskInput.value === saved.text)) {
+        this.taskInput.value = saved.text;
+        selection.recoveredTask = saved;
+      }
       selection.savedTask = undefined;
       selection.taskUncertain = false;
       this.render();
@@ -467,10 +471,14 @@ export class WorktreeTerminal {
   private async loadTask(selection: Selection) {
     const drafts = await taskDrafts().catch(() => []);
     if (this.selection !== selection) return;
-    selection.savedTask = drafts.filter((draft) =>
-      (draft.worktree === selection.room.id || !!draft.checkout && draft.checkout === selection.room.checkoutKey) &&
-      (draft.stage === "ready" || draft.stage === "failed" || draft.stage === "uncertain")
-    ).at(-1);
+    const room = selection.room;
+    selection.savedTask = drafts.filter((draft) => {
+      if (draft.stage === "creationUnknown") {
+        return draft.plannedPath === room.path && draft.name === room.branch;
+      }
+      return (draft.worktree === room.id || !!draft.checkout && draft.checkout === room.checkoutKey) &&
+        (draft.stage === "ready" || draft.stage === "failed" || draft.stage === "uncertain");
+    }).at(-1);
     this.render();
   }
 
@@ -482,7 +490,8 @@ export class WorktreeTerminal {
     if (!room) return;
     this.closeButton.focus({ preventScroll: true });
     const text = this.taskInput.value;
-    const task = this.launch(selection, room, resume, text.trim() ? instruction(text) : undefined);
+    const source = selection.recoveredTask?.text === text ? selection.recoveredTask.id : undefined;
+    const task = this.launch(selection, room, resume, text.trim() ? instruction(text, source) : undefined);
     this.starts.set(selection.room.id, task);
     this.render();
   }
