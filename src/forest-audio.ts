@@ -36,6 +36,12 @@ export interface ForestSoundScene extends ForestAmbience {
   workers: readonly SoundWorker[];
 }
 
+// The renderer need not draw a held pose to keep time. Use the same elapsed-time ceiling its next
+// render will use, so contacts inside the rest happen on time without requiring another picture.
+export function forestSoundClock(clock: number, drawnAt: number | undefined, nap: number, now: number) {
+  return drawnAt === undefined ? clock : clock + Math.min(Math.max(0, now - drawnAt), 100 + nap) / 1000;
+}
+
 export function workSounds(before: ForestSoundScene | undefined, after: ForestSoundScene): ForestVoice[] {
   if (!before || before.steady !== after.steady || before.clock === after.clock) return [];
   return after.workers.flatMap(({ id, kind, index, started, face, pan, level }) => {
@@ -200,7 +206,9 @@ export class ForestAudio {
         synth.ambience(scene, at);
         const sounds = workSounds(this.previous, scene);
         if (sounds.length) synth.play(sounds, at);
-        this.previous = scene;
+        // An early render may move an estimate slightly backwards. Keep the last crossing until
+        // the scene catches up, so a contact between those two clocks cannot sound twice.
+        if (!this.previous || this.previous.steady !== scene.steady || scene.clock >= this.previous.clock) this.previous = scene;
       };
       tick();
       this.update = window.setInterval(tick, 55);

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { defaultForestAudio, readForestAudio, workSounds } from "../src/forest-audio.ts";
+import { defaultForestAudio, forestSoundClock, readForestAudio, workSounds } from "../src/forest-audio.ts";
 import { ForestSynth } from "../src/forest-synth.ts";
-import { workSoundCue } from "../src/motion.ts";
+import { nextWorkPicture, workSoundCue } from "../src/motion.ts";
 
 test("sound starts off and accepts only a saved boolean and a finite volume", () => {
   for (const value of [null, "broken", "{}", "null", "false"]) assert.deepEqual(readForestAudio(value), defaultForestAudio);
@@ -46,6 +46,17 @@ test("only residents still visible at the same worksite can sound", () => {
   assert.deepEqual(workSounds(before, { ...after, workers: [] }), []);
   assert.deepEqual(workSounds(before, { ...after, steady: true }), []);
   assert.deepEqual(workSounds(before, { ...after, workers: [{ ...worker, started: 1.21 }] }), []);
+});
+
+test("a contact inside a held pose is heard without redrawing the forest or replaying a sleep", () => {
+  const drawn = 1.276;
+  const nap = (nextWorkPicture("haul", 2, 0, drawn) - drawn) * 1000;
+  assert(nap > 800, "the picture does not need to be drawn again for the contact");
+  const clock = (milliseconds) => forestSoundClock(drawn, 1000, nap, milliseconds);
+  assert.equal(workSoundCue("haul", 2, 0, clock(1290), clock(1335), 0), "brush");
+  assert.equal(workSoundCue("haul", 2, 0, clock(1335), clock(1390), 0), undefined);
+  assert(clock(8000) < 2.21, "the clock does not advance through a long interruption");
+  assert.equal(forestSoundClock(drawn, undefined, nap, 8000), drawn);
 });
 
 function standIn() {

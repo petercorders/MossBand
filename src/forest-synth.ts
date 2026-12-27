@@ -16,6 +16,12 @@ export interface ForestVoice {
 export const maxWorkVoices = 3;
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
+function audioRandom() {
+  // Generating a noise buffer must not consume the forest's randomness for residents and wildlife.
+  let seed = crypto.getRandomValues(new Uint32Array(1))[0];
+  return () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+}
+
 function noise(context: BaseAudioContext, seconds: number, random: () => number) {
   const length = Math.ceil(context.sampleRate * seconds);
   const buffer = context.createBuffer(1, length, context.sampleRate);
@@ -74,7 +80,7 @@ export class ForestSynth {
   private wind = 0.5;
   private tumble = 0.5;
 
-  constructor(context: BaseAudioContext, random = Math.random) {
+  constructor(context: BaseAudioContext, random = audioRandom()) {
     this.context = context;
     this.random = random;
     this.output = context.createGain();

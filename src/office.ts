@@ -8,7 +8,7 @@ import {
 import { ForestLight } from "./forest-light";
 import { ForestRain } from "./forest-rain";
 import { sameSeason, seasonAt, seasonWeight, type SeasonSample } from "./forest-season";
-import type { ForestSoundScene, SoundWorker } from "./forest-audio";
+import { forestSoundClock, type ForestSoundScene, type SoundWorker } from "./forest-audio";
 import { ForestWeather } from "./forest-weather";
 import { departmentColors, logBench, siteLength, walkZ, waysideFlowers } from "./commons";
 import { Ground, type Landmark, type Nook, type Spot } from "./ground";
@@ -469,9 +469,10 @@ export class OfficeScene {
       workers.push({ id, kind: slot.kind, index: slot.index, started: this.grove.workStarted(id), face: position.face,
         pan: x * 0.83, level: Math.max(0.19, 0.78 - Math.abs(x) * 0.26 - (y + 1) * 0.18) });
     }
+    const now = performance.now();
     return {
       season: this.season.current, precipitation: this.weather.colors.rain, night: this.light.colors.lamp,
-      clock: this.reduced ? performance.now() / 1000 : this.time, steady: this.reduced, workers,
+      clock: this.reduced ? now / 1000 : forestSoundClock(this.time, this.lastDraw, this.nap, now), steady: this.reduced, workers,
     };
   }
 
