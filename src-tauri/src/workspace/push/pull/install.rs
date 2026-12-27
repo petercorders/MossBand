@@ -276,14 +276,12 @@ impl<'a> Install<'a> {
         Ok(())
     }
 
-    pub(super) fn settle(mut self) -> Result<(), Fault> {
-        super::recover::release_lock(
+    pub(super) fn settle(self) -> Result<(), Fault> {
+        recover::release_lock(
             self.path(),
             &self.lock,
             self.prior.unwrap_or(self.candidate),
-        )?;
-        self.prior = None;
-        Ok(())
+        )
     }
 
     fn owns_lock(&self, expected: (u64, u64)) -> bool {

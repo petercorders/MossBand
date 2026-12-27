@@ -20,7 +20,7 @@ const LOG: &str = "pull --ff-only: Fast-forward";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(in crate::workspace::push) enum Outcome {
+pub(crate) enum Outcome {
     #[default]
     Unknown,
     Applied,
@@ -216,7 +216,7 @@ fn reconcile<G>(
         Outcome::Stopped
     };
     let repair_job = Job::default();
-    let stable = || {
+    let stable = || -> Result<bool, Fault> {
         tree.verify()?;
         Ok(
             branch(&repair_job, &tree.path)?.as_deref() == Some(&receipt.branch)
@@ -583,7 +583,7 @@ fn execute(path: &Path, request: &Request<'_>, lease: &File) -> Result<(), Fault
     if let Some(problem) = blocked.into_iter().next() {
         return Err(problem);
     }
-    let branch = format!("refs/heads/{}", request.branch);
+    let branch_ref = format!("refs/heads/{}", request.branch);
     let track = local_optional(
         &job,
         request.cwd,
@@ -660,7 +660,7 @@ fn execute(path: &Path, request: &Request<'_>, lease: &File) -> Result<(), Fault
     check(&job, request)?;
     if !checked_here(&job, request.cwd, request.branch)?
         || local_optional(&job, request.cwd, &["symbolic-ref", "--quiet", "HEAD"])?.as_deref()
-            != Some(&branch)
+            != Some(&branch_ref)
     {
         return Err(Code::PullCheckout.into());
     }
