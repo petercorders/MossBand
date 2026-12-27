@@ -6,7 +6,7 @@
 //! window that starts over gets the recent output once more. Nothing is written to disk.
 
 use crate::{
-    attention::{Attention, Waiting},
+    attention::{Attention, Composer, Waiting},
     fault::Code,
 };
 use portable_pty::MasterPty;
@@ -187,6 +187,16 @@ impl Output {
             .filter(|_| followed && kept.end.is_none())
     }
 
+    /// Keeps the status and the inspected bytes together while the owner decides whether to write.
+    pub fn with_composer<T>(&self, inspect: impl FnOnce(Composer, bool, u64) -> T) -> T {
+        let kept = self.shared.kept();
+        let (mut state, paste) = kept.attention.composer();
+        if kept.end.is_some() || kept.stopped {
+            state = Composer::Unknown;
+        }
+        inspect(state, paste, kept.end())
+    }
+
     #[cfg(test)]
     pub fn behind(&self) -> u64 {
         let kept = self.shared.kept();
@@ -256,6 +266,7 @@ impl Shared {
             }
             // SAFETY: the owner keeps fd open until this thread has ended, and buffer is writable
             // for its full length.
+            let mut kept = self.kept();
             let length = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
             if length == 0 {
                 break End::Closed;
@@ -268,7 +279,6 @@ impl Shared {
                     _ => break End::Failed(error.to_string()),
                 }
             }
-            let mut kept = self.kept();
             kept.add(&buffer[..length as usize]);
             if let Some(drain) = &mut kept.drain {
                 drain.quiet_until = Instant::now() + DRAIN_QUIET;

@@ -93,7 +93,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
       offers: {}, asked: [], failsToResume: false,
       files: {}, versions: {}, saves: [], recoveries: [], recoveryReads: [], recoveryReplies: [],
-      changes: {}, changeReads: [],
+      changes: {}, changeReads: [], reviews: [], reviewStatus: {}, reviewSent: [], reviewLost: false,
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
@@ -537,6 +537,22 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         }
         // Like Terminals::get: a session is reached only by its own worktree and number.
         const missing = session ? session.id !== args.id : fake.attach?.id !== args.id;
+        if (cmd === "terminal_review") {
+          if (!session || missing || session.state !== "running") return { kind: "ended" };
+          const { action } = args;
+          fake.reviews.push(structuredClone(args));
+          await fake.held[`review:${id}:${action.kind}`];
+          if (fake.missingRooms?.includes(id) || fake.sessions[id]?.id !== args.id) return { kind: "ended" };
+          const blocked = fake.reviewStatus[id];
+          if (blocked) return { kind: blocked };
+          if (action.kind === "status") return { kind: "ready" };
+          fake.reviewSent.push(structuredClone(args));
+          const index = Number(id.slice(1));
+          fake.reports[index] = "request";
+          await fake.held[`review:${id}:response`];
+          if (fake.reviewLost) throw new Error("reply lost");
+          return { kind: "sent" };
+        }
         if (["terminal_read", "terminal_write", "terminal_resize"].includes(cmd) && missing) throw { code: "sessionGone" };
         if (cmd === "terminal_resize") {
           fake.resizes.push({ worktreeId: id, cols: args.cols, rows: args.rows });

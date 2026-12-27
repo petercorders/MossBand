@@ -6,6 +6,7 @@
 
 use serde::Serialize;
 use std::{
+    collections::HashSet,
     sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
 };
@@ -21,6 +22,15 @@ static WAITS: AtomicU64 = AtomicU64::new(0);
 pub enum Kind {
     Permission,
     Question,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Composer {
+    Unknown,
+    Idle,
+    Working,
+    Waiting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -43,6 +53,8 @@ enum Scan {
     Command(Vec<u8>),
     /// ESC inside a command, which either ends it or starts another sequence.
     CommandEscape(Vec<u8>),
+    Csi,
+    Mode(Vec<u8>),
 }
 
 pub struct Attention {
@@ -53,6 +65,12 @@ pub struct Attention {
     ready: bool,
     /// When it first worked on a request.
     worked: Option<SystemTime>,
+    composer: Composer,
+    bracketed_paste: bool,
+    drawing: bool,
+    cursor: bool,
+    secondary: HashSet<String>,
+    too_many_secondary: bool,
 }
 
 impl Attention {
@@ -62,6 +80,12 @@ impl Attention {
             waiting: None,
             ready: false,
             worked: None,
+            composer: Composer::Unknown,
+            bracketed_paste: false,
+            drawing: false,
+            cursor: true,
+            secondary: HashSet::new(),
+            too_many_secondary: false,
         }
     }
 
@@ -82,6 +106,15 @@ impl Attention {
         self.waiting_at(SystemTime::now())
     }
 
+    pub fn composer(&self) -> (Composer, bool) {
+        let status = if self.secondary.is_empty() && !self.too_many_secondary {
+            self.composer
+        } else {
+            Composer::Waiting
+        };
+        (status, self.bracketed_paste && !self.drawing && self.cursor)
+    }
+
     #[cfg(target_os = "macos")]
     pub fn wait_number(&self) -> Option<u64> {
         self.waiting.map(|(number, _, _)| number)
@@ -96,9 +129,33 @@ impl Attention {
                 }
                 (Scan::Command(command), 0x1b) => Scan::CommandEscape(command),
                 (Scan::Escape | Scan::CommandEscape(_), b']') => Scan::Command(Vec::new()),
+                (Scan::Escape, b'[') => Scan::Csi,
+                (Scan::Csi, b'?') => Scan::Mode(Vec::new()),
+                (Scan::Mode(params), b'h' | b'l') => {
+                    let on = byte == b'h';
+                    for mode in params.split(|&byte| byte == b';') {
+                        match mode {
+                            b"25" => self.cursor = on,
+                            b"2004" => self.bracketed_paste = on,
+                            b"2026" => self.drawing = on,
+                            _ => {}
+                        }
+                    }
+                    Scan::Text
+                }
+                (Scan::Mode(mut params), 0x20..=0x3f) if params.len() < 64 => {
+                    params.push(byte);
+                    Scan::Mode(params)
+                }
                 (Scan::Escape | Scan::CommandEscape(_), b'c') => {
                     // A full terminal reset removes every status.
                     self.waiting = None;
+                    self.composer = Composer::Unknown;
+                    self.bracketed_paste = false;
+                    self.drawing = false;
+                    self.cursor = true;
+                    self.secondary.clear();
+                    self.too_many_secondary = false;
                     Scan::Text
                 }
                 (_, 0x1b) => Scan::Escape,
@@ -120,16 +177,31 @@ impl Attention {
         else {
             return;
         };
-        let (mut state, mut kind, mut app) = ("", "", "");
+        let (mut state, mut kind, mut app, mut child) = ("", "", "", None);
         for (key, value) in pairs.split(':').filter_map(|pair| pair.split_once('=')) {
             match key.trim() {
                 "state" => state = value.trim(),
                 "kind" => kind = value.trim(),
                 "app" => app = value.trim(),
                 // A part of the program, such as a dialog before the session has started.
-                "id" => return,
+                "id" => child = Some(value.trim()),
                 _ => {}
             }
+        }
+        if let Some(id) = child {
+            // Startup and secondary prompts can have their own status. A root report does not
+            // prove those have closed, so remember each active status independently.
+            match state {
+                "blocked" | "working" if self.secondary.len() < 64 => {
+                    self.secondary.insert(id.to_owned());
+                }
+                "blocked" | "working" => self.too_many_secondary = true,
+                "idle" | "done" | "error" | "clear" => {
+                    self.secondary.remove(id);
+                }
+                _ => {}
+            }
+            return;
         }
         let kind = match (state, app, kind) {
             ("blocked", "codex", "permission") => Some(Kind::Permission),
@@ -140,9 +212,17 @@ impl Attention {
         };
         if app == "codex" {
             self.ready = true;
+            self.composer = match state {
+                "idle" | "done" => Composer::Idle,
+                "working" => Composer::Working,
+                "blocked" => Composer::Waiting,
+                _ => Composer::Unknown,
+            };
             if state == "working" {
                 self.worked.get_or_insert(now);
             }
+        } else {
+            self.composer = Composer::Unknown;
         }
         self.waiting = kind.map(|kind| match self.waiting {
             Some(same) if same.1 == kind => same,
@@ -166,6 +246,24 @@ mod tests {
 
     const APPROVAL: &str = "\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\";
     const QUESTION: &str = "\x1b]7501;state=blocked:app=codex:kind=question\x1b\\";
+
+    #[test]
+    fn a_composer_needs_complete_terminal_modes_and_no_secondary_wait() {
+        let mut attention = Attention::new();
+        attention.read(b"\x1b[?2004h\x1b]7501;state=idle:app=codex\x07");
+        assert_eq!(attention.composer(), (Composer::Idle, true));
+        attention.read(b"\x1b[?25;2026h\x1b[?25l");
+        assert_eq!(attention.composer(), (Composer::Idle, false));
+        attention
+            .read(b"\x1b[?25h\x1b[?2026l\x1b]7501;state=blocked:app=codex:id=startup/hooks\x07");
+        assert_eq!(attention.composer(), (Composer::Waiting, true));
+        attention.read(
+            b"\x1b]7501;state=clear:id=startup/hooks\x07\x1b]7501;state=working:app=codex\x07",
+        );
+        assert_eq!(attention.composer(), (Composer::Working, true));
+        attention.read(b"\x1bc");
+        assert_eq!(attention.composer(), (Composer::Unknown, false));
+    }
 
     fn after(output: &[&str]) -> Option<Kind> {
         let mut attention = Attention::new();

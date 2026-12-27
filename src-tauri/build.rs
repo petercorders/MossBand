@@ -33,6 +33,7 @@ fn main() {
             "terminal_read",
             "terminal_activity",
             "terminal_write",
+            "terminal_review",
             "terminal_resize",
             "quit_check",
             "quit_unsaved",

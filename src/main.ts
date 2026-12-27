@@ -265,12 +265,14 @@ const changes = new WorktreeChanges(async (room, path, current) => {
   const button = element<HTMLButtonElement>("terminal-changes");
   if (usable(button)) button.focus({ preventScroll: true });
   else restoreDeskFocus();
-});
+}, (room) => terminal.review(room));
 watchDisplay(element<HTMLButtonElement>("large-text"), () => terminal.displayChanged());
 
 const quit = new QuitGuard(
   () => invoke<EndingSession[]>("quit_check"),
   (ids) => invoke<boolean | null>("quit_approve", { ids }),
+  undefined,
+  () => changes.quitWarning(),
 );
 
 // The only listener: each one closes the window by itself unless it prevents that. This one always

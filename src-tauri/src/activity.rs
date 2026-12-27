@@ -221,6 +221,7 @@ struct Tracker {
     state: Report,
     tool: Option<Tool>,
     seen: Instant,
+    prompt: Option<(Talk, Instant, Option<u64>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +242,7 @@ impl Tracker {
             state: Report::None,
             tool: None,
             seen: now,
+            prompt: None,
         }
     }
 
@@ -298,14 +300,17 @@ impl Tracker {
             self.start_ms = start_ms;
             self.awaiting_prompt = !matches!(signal, Signal::Prompt { .. });
             self.tool = None;
+            self.prompt = None;
         } else if matches!(signal, Signal::Prompt { .. }) && self.awaiting_prompt {
             self.awaiting_prompt = false;
+            self.prompt = talk.map(|talk| (talk, now, start_ms));
             return Receipt::Current;
         }
         match signal {
             Signal::Prompt { .. } => {
                 self.state = Report::Request;
                 self.tool = None;
+                self.prompt = talk.map(|talk| (talk, now, start_ms));
             }
             Signal::Tool { id, step, .. } => {
                 self.state = Report::Working;
@@ -518,6 +523,11 @@ impl Activity {
     pub fn report(&self) -> Option<Report> {
         let tracker = self.tracker.lock().ok()?;
         Some(tracker.report(Instant::now()))
+    }
+
+    pub fn review_target(&self) -> Option<(Talk, Instant, Option<u64>)> {
+        let tracker = self.tracker.lock().ok()?;
+        (!tracker.ambiguous).then_some(tracker.prompt).flatten()
     }
 }
 

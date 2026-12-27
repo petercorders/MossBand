@@ -37,6 +37,7 @@
     "allow-terminal-read",
     "allow-terminal-activity",
     "allow-terminal-write",
+    "allow-terminal-review",
     "allow-terminal-resize",
     "allow-quit-check",
     "allow-quit-unsaved",

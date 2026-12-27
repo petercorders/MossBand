@@ -7,6 +7,7 @@ import { recordOutput } from "./perf";
 import { onLanguage } from "./language";
 import { errorText, isFault, type Desk, type Room, type Said, type SessionState } from "./model";
 import { language, t } from "./text";
+import { reviewConnection } from "./terminal-review";
 
 interface Opened {
   id: number;
@@ -47,6 +48,7 @@ interface Session extends Opened {
   pending: Uint8Array[];
   pendingBytes: number;
   writing: boolean;
+  resizing: number;
   error?: Said;
 }
 
@@ -149,6 +151,21 @@ export class WorktreeTerminal {
     }).observe(this.output);
     onLanguage(() => this.relabel());
     this.relabel();
+  }
+
+  review(room: Room) {
+    const selection = this.selection;
+    const session = this.sessions.get(room.id);
+    if (!selection || selection.room !== room || !session) return reviewConnection();
+    return reviewConnection({
+      worktreeId: room.id, id: session.id, terminal: session.terminal,
+      position: () => session.position,
+      current: () => this.selection === selection && this.sessions.get(room.id) === session
+        && selection.verified && session.state === "running" && !session.unavailable,
+      // Rust also checks that the displayed output position matches the live PTY.
+      settled: () => !session.writing && !session.pendingBytes && !session.resizing
+        && !session.incomplete && session.position >= session.sent,
+    });
   }
 
   // The names xterm gives its own parts. Its input field keeps the one it was made with.
@@ -491,7 +508,7 @@ export class WorktreeTerminal {
     });
     const session: Session = {
       ...opened, roomId, projectId: room.projectId, terminal, fit, host, reading: false, position: 0, skipped: false, incomplete: false, drained: false, unavailable: false,
-      pending: [], pendingBytes: 0, writing: false,
+      pending: [], pendingBytes: 0, writing: false, resizing: 0,
     };
     this.sessions.set(roomId, session);
     terminal.onResize(({ cols, rows }) => this.sendSize(session, cols, rows));
@@ -503,9 +520,10 @@ export class WorktreeTerminal {
   private sendSize(session: Session, cols: number, rows: number) {
     if (session.state !== "running" || session.unavailable) return;
     const room = this.worktrees.get(session.roomId);
+    session.resizing++;
     void invoke("terminal_resize", { id: session.id, worktreeId: session.roomId, cols, rows }).catch((error: unknown) => {
       if (this.worktrees.get(session.roomId) === room) this.report(session, error);
-    });
+    }).finally(() => { session.resizing--; });
   }
 
   private show(session: Session) {
