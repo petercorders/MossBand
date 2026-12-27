@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { open } from "./harness.mjs";
 
 const names = Array.from({ length: 24 }, (_, i) => `Grove ${i + 1}`);
-const noon = new Date("2026-12-26T12:00:00Z");
+const noon = new Date("2026-07-26T12:00:00Z");
 const options = { names, timezoneId: "UTC", forestTime: noon, locale: "en-US" };
 
 export async function wildlifeStops() {

@@ -3,16 +3,15 @@ import { weatherAt } from "../../src/forest-weather.ts";
 import { open } from "./harness.mjs";
 
 const names = ["Alder", "Mallow", "Moss", "Violet", "Sedge", "Sorrel", "Larch", "Jasmine"];
-const timeAt = (day, minute) => new Date(Date.UTC(2026, 11, day) + minute * 60_000);
-const clearDay = timeAt(1, 600);
-const rainDay = timeAt(1, 630);
+const timeAt = (day, minute) => new Date(Date.UTC(2026, 6, day) + minute * 60_000);
+const rainDay = timeAt(22, 630);
 const seatsFor = (list) => list.map((_, i) => ({
   id: `w${i}`, project: "p0", site: Math.floor(i / 4), seat: i % 4, kind: ["chop", "water", "haul", "fish"][Math.floor(i / 4)],
 }));
 
 function phases(day, start, end) {
   const samples = Array.from({ length: (end - start) * 6 },
-    (_, i) => weatherAt(new Date(2026, 11, day, 0, start, i * 10)));
+    (_, i) => weatherAt(new Date(2026, 6, day, 0, start, i * 10)));
   const first = samples.findIndex(({ rain }) => rain > 0);
   const onset = samples.findIndex(({ rain }) => rain >= 0.3);
   const shower = samples.findIndex(({ rain }) => rain === 1);
@@ -109,7 +108,7 @@ export async function weatherHidesAndWakes() {
   const hidden = await inkCount(page);
   await page.waitForTimeout(275);
   assert.deepEqual(await inkCount(page), hidden);
-  const midnight = timeAt(2, 0);
+  const midnight = timeAt(23, 0);
   await clock(page, midnight, false);
   await page.evaluate(() => armWeatherPicture());
   await setHidden(false);
@@ -158,7 +157,7 @@ export async function weatherPictures() {
   // Compare the approach to the village with a wider view farther along the creek.
   const village = [...names, "Fern", "Juniper", "Birch", "Hazel", "Pine", "Ivy", "Redbud", "Plum"];
   for (const [framing, width, height] of [["near", 1180, 880], ["far", 1440, 650]]) {
-    for (const [light, times] of [["day", phases(1, 600, 660)], ["night", phases(26, 60, 140)]]) {
+    for (const [light, times] of [["day", phases(22, 600, 660)], ["night", phases(21, 0, 60)]]) {
       const p = await open({ forestTime: times[0][1], forestSeed: 41, locale: "en-US", names: village,
         seats: seatsFor(village), viewport: { width, height } });
       if (framing === "far") {

@@ -36,7 +36,7 @@ export async function worksiteSignsLeaveRoomForTheCrew() {
   })));
   const { page } = await open({
     seats, names: seats.map(({ seat }) => names[seat]), project: "Grove", locale: "en-US", reducedMotion: "reduce",
-    viewport: { width: 1440, height: 540 }, forestTime: new Date("2026-12-26T00:00:00Z"), timezoneId: "UTC",
+    viewport: { width: 1440, height: 540 }, forestTime: new Date("2026-07-26T00:00:00Z"), timezoneId: "UTC",
   });
   for (const [site, kind] of kinds.entries()) {
     const first = site * names.length;

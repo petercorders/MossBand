@@ -148,9 +148,9 @@ export async function diagnosticsLanguageAndSizes() {
 }
 
 export async function daylightSettingInInformation() {
-  for (const [locale, name, help] of [
-    ["ko-KR", "늘 낮으로 보기", "Mac의 시각에 관계없이 숲의 낮빛을 유지합니다."],
-    ["en-US", "Always show daylight", "Keep the forest in daylight at any local time"],
+  for (const [locale, name, help, hemisphere] of [
+    ["ko-KR", "늘 낮으로 보기", "Mac의 시각에 관계없이 숲의 낮빛을 유지합니다.", "남반구 계절"],
+    ["en-US", "Always show daylight", "Keep the forest in daylight at any local time", "Southern Hemisphere seasons"],
   ]) {
     const { page } = await start(locale);
     const sun = page.getByRole("button", { name, exact: true });
@@ -160,6 +160,7 @@ export async function daylightSettingInInformation() {
     await page.click("#information");
     const storage = await page.locator("#information-about [data-t=informationWebkit]").textContent();
     assert(storage.includes(name), `${locale} lists the setting in WebKit storage`);
+    assert(storage.includes(hemisphere), `${locale} lists the hemisphere setting in WebKit storage`);
     const notifications = await page.locator("#information-about [data-t=informationNudges]").textContent();
     assert(notifications.includes("notifications.json"), `${locale} lists the local notification settings`);
   }
