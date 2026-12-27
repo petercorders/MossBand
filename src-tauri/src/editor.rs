@@ -369,12 +369,17 @@ fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Fault
 }
 
 fn open_regular(parent: &File, name: &str, access: OFlags) -> Result<File, Fault> {
-    Ok(File::from(fs::openat(
+    open_regular_descriptor(parent, name, access).map_err(Fault::from)
+}
+
+fn open_regular_descriptor(parent: &File, name: &str, access: OFlags) -> rustix::io::Result<File> {
+    fs::openat(
         parent,
         name,
         access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
-    )?))
+    )
+    .map(File::from)
 }
 
 fn snapshot_open(mut file: File, links: u64) -> Result<Snapshot, Fault> {
@@ -436,6 +441,23 @@ fn snapshot_text(file: &mut File, links: u64, limit: usize) -> Result<(Metadata,
 pub fn read(root: Root<'_>, path: &str) -> Result<Document, Fault> {
     let (parent, name) = file_target(root, path)?;
     Ok(snapshot(&parent, name, OFlags::RDONLY)?.document)
+}
+
+pub(crate) fn replacement_version(root: Root<'_>, path: &str) -> Result<String, Fault> {
+    use rustix::io::Errno;
+    let (parent, name) = file_target(root, path)?;
+    preview_entry(&parent, name)?;
+    // Use the same file access as Save. Opening the descriptor does not write.
+    let file =
+        open_regular_descriptor(&parent, name, OFlags::RDWR).map_err(|error| match error {
+            Errno::ACCESS | Errno::PERM | Errno::ROFS => Fault::from(Code::FileReadOnly),
+            _ => error.into(),
+        })?;
+    let opened = snapshot_open(file, 1)?;
+    if opened.metadata.permissions().readonly() {
+        return Err(Code::FileReadOnly.into());
+    }
+    Ok(opened.document.version)
 }
 
 pub(crate) fn allows_path(path: &str) -> bool {
@@ -1005,6 +1027,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn checks_replacement_access_without_writing() {
+        let fixture = Fixture::new();
+        let file = fixture.0.join("notes.txt");
+        fixture.put("notes.txt", "Original\n");
+        let root = Root::fixture(&fixture.0);
+        assert_eq!(
+            replacement_version(root, "notes.txt").unwrap(),
+            read(root, "notes.txt").unwrap().version
+        );
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(read(root, "notes.txt").is_ok());
+        assert_eq!(
+            replacement_version(root, "notes.txt").unwrap_err().code,
+            Code::FileReadOnly
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "Original\n");
     }
 
     #[test]
