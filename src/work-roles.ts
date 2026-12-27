@@ -4,22 +4,25 @@ const jobs = {
   chop: ["split", "saw", "strip", "sweep"],
   haul: ["carry", "stack", "bundle", "sort"],
   cook: ["stir", "season", "tend", "taste"],
-} as const satisfies Partial<Record<WorkKind, readonly [string, string, string, string]>>;
+  water: ["pour", "weed", "sow", "harvest"],
+  gather: ["pick", "prune", "sift", "pack"],
+  fish: ["cast", "handline", "net", "bait"],
+} as const satisfies Record<WorkKind, readonly [string, string, string, string]>;
 
 type Role = (typeof jobs)[keyof typeof jobs][number];
-export type ToolLoopRole = Exclude<Role, "split" | "carry" | "stir">;
+export type ToolLoopRole = Exclude<Role, "split" | "carry" | "stir" | "pour" | "pick" | "cast">;
 
 export function workRole(kind: WorkKind, seat: number): Role | undefined {
-  return kind === "chop" || kind === "haul" || kind === "cook" ? jobs[kind][seat] : undefined;
+  return jobs[kind][seat];
 }
 
 // The tool's grip, from the resident's feet, followed by the body and tool angles.
-type Pose = readonly [x: number, y: number, forward: number, lean: number, crouch: number, pitch: number, roll: number];
+type Pose = readonly [x: number, y: number, forward: number, lean: number, crouch: number, pitch: number, roll: number, detail: number];
 type Key = readonly [seconds: number, pose: Pose];
 type Action = { still: Pose; keys: readonly Key[] };
 
-const pose = (x: number, y: number, forward: number, lean: number, crouch = 0, pitch = 0, roll = 0): Pose =>
-  [x, y, forward, lean, crouch, pitch, roll];
+const pose = (x: number, y: number, forward: number, lean: number, crouch = 0, pitch = 0, roll = 0, detail = 0): Pose =>
+  [x, y, forward, lean, crouch, pitch, roll, detail];
 
 const sawBack = pose(0.01, 0.75, 0.31, 0.50, 0.39);
 const sawForward = pose(0.01, 0.75, 0.57, 0.62, 0.39);
@@ -44,6 +47,38 @@ const pokerBack = pose(-0.09, 0.84, 0.34, 0.43, 0.36, 0.78, 0.07);
 const pokerIn = pose(-0.03, 0.78, 0.47, 0.66, 0.36, 0.91, -0.07);
 const cup = pose(0.03, 0.96, 0.40, 0.08);
 const sip = pose(0.02, 1.40, 0.47, 0.03, 0, -0.51);
+const hoeRest = pose(0, 0.91, 0.38, 0.23, 0.10, 0.33, 0.13);
+const hoeOut = pose(-0.07, 0.86, 0.62, 0.61, 0.25, 0.64, -0.10);
+const hoeIn = pose(0.05, 0.85, 0.47, 0.41, 0.25, 0.45, 0.15);
+const seedsUp = pose(0, 0.82, 0.40, 0.40, 0.48, 0.14);
+const seedsIn = pose(-0.15, 0.50, 0.53, 0.68, 0.83, 0.13, 0.13);
+const seedsAlong = pose(0.14, 0.50, 0.54, 0.68, 0.83, 0.15, -0.12);
+const trug = pose(-0.06, 0.87, 0.43, 0.13, 0, -0.13);
+const trugLoaded = pose(-0.06, 0.87, 0.43, 0.13, 0, -0.13, 0, 3);
+const gatherGreens = pose(0.08, 0.49, 0.48, 0.73, 0.79, 0.12);
+const takeGreens = pose(0.08, 0.49, 0.48, 0.73, 0.79, 0.12, 0, 1);
+const layGreens = pose(0.08, 0.49, 0.48, 0.73, 0.79, 0.12, 0, 2);
+const showGreens = pose(-0.05, 0.75, 0.50, 0.36, 0.31, 0.44, -0.16, 3);
+const shearsBack = pose(0.03, 0.93, 0.30, 0.16, 0, -0.32, 0, 1);
+const openHigh = pose(0.09, 0.85, 0.59, 0.42, 0.16, -0.11, -0.16, 1);
+const snipHigh = pose(0.09, 0.85, 0.59, 0.42, 0.16, -0.11, -0.16);
+const openLow = pose(0.02, 0.64, 0.52, 0.41, 0.59, 0.11, 0.16, 1);
+const snipLow = pose(0.02, 0.64, 0.52, 0.41, 0.59, 0.11, 0.16);
+const tray = pose(0.04, 0.91, 0.43, 0.10, 0, -0.17);
+const siftLeft = pose(-0.06, 0.89, 0.48, 0.14, 0, -0.13, 0.30);
+const siftRight = pose(0.16, 0.88, 0.48, 0.16, 0, -0.13, -0.28);
+const crock = pose(-0.04, 0.97, 0.44, 0.15, 0, -0.28);
+const fillCrock = pose(0.06, 0.60, 0.46, 0.43, 0.65, -0.43, 0.16, 1);
+const liftCrock = pose(0.04, 0.95, 0.44, 0.19, 0.15, -0.20, 0, 1);
+const sealCrock = pose(-0.09, 1.10, 0.49, 0.27, 0, -0.34);
+const spool = pose(0.08, 0.86, 0.41, 0.12, 0.16, 0.10, -0.34);
+const takeLine = pose(-0.04, 1.02, 0.47, 0.23, 0.08, 0.06, 0.38);
+const netReady = pose(0.04, 0.99, 0.43, 0.16, 0, 0.43, -0.12);
+const netDown = pose(-0.05, 0.90, 0.54, 0.40, 0.36, 0.72, 0.12);
+const netSweep = pose(0.12, 0.86, 0.56, 0.43, 0.39, 0.67, -0.09);
+const baitTin = pose(-0.05, 0.84, 0.40, 0.22, 0.35, -0.20, 0, 0.55);
+const hookDown = pose(0.04, 0.70, 0.53, 0.57, 0.60, 0.08, 0.12);
+const checkHook = pose(0.06, 1.02, 0.43, 0.20, 0.26, -0.30, -0.13, 1);
 
 const actions: Record<ToolLoopRole, Action> = {
   saw: { still: sawBack, keys: [
@@ -78,6 +113,39 @@ const actions: Record<ToolLoopRole, Action> = {
   taste: { still: cup, keys: [
     [0, cup], [1.7, sip], [2.4, sip], [3.6, cup], [6.6, cup],
   ] },
+  weed: { still: hoeRest, keys: [
+    [0, hoeRest], [0.78, hoeOut], [1.49, hoeIn], [2.14, hoeOut], [2.94, hoeIn],
+    [3.79, hoeRest], [6.7, hoeRest],
+  ] },
+  sow: { still: seedsIn, keys: [
+    [0, seedsUp], [1.36, seedsIn], [1.88, seedsIn], [3.42, seedsAlong], [3.92, seedsAlong],
+    [5.01, seedsUp], [8.3, seedsUp],
+  ] },
+  harvest: { still: trug, keys: [
+    [0, trug], [1.17, gatherGreens], [1.66, takeGreens], [2.43, layGreens], [3.51, trugLoaded],
+    [4.58, showGreens], [5.83, showGreens], [6.92, trugLoaded], [8.9, trugLoaded],
+  ] },
+  prune: { still: snipHigh, keys: [
+    [0, shearsBack], [0.94, openHigh], [1.32, snipHigh], [2.06, shearsBack], [3.34, openLow],
+    [3.83, snipLow], [5.31, shearsBack], [8.3, shearsBack],
+  ] },
+  sift: { still: tray, keys: [
+    [0, tray], [0.95, siftRight], [1.82, siftLeft], [2.72, siftRight], [3.51, siftLeft],
+    [4.34, tray], [7.8, tray],
+  ] },
+  pack: { still: crock, keys: [
+    [0, crock], [1.43, fillCrock], [2.10, fillCrock], [2.96, liftCrock], [3.71, sealCrock], [4.40, sealCrock],
+    [5.73, crock], [9.2, crock],
+  ] },
+  handline: { still: spool, keys: [
+    [0, spool], [6, spool], [7.50, takeLine], [8.1, takeLine], [9.62, spool], [12.4, spool],
+  ] },
+  net: { still: netReady, keys: [
+    [0, netReady], [1.52, netDown], [2.86, netSweep], [3.48, netSweep], [4.85, netReady], [9.2, netReady],
+  ] },
+  bait: { still: baitTin, keys: [
+    [0, baitTin], [1.17, hookDown], [2.61, checkHook], [3.50, checkHook], [4.89, baitTin], [9.8, baitTin],
+  ] },
 };
 
 export function hasToolLoop(role: Role | undefined): role is ToolLoopRole {
@@ -107,7 +175,7 @@ export function toolPose(role: ToolLoopRole, elapsed: number, steady: boolean): 
   const t = (time - from) / (until - from);
   const share = t * t * (3 - 2 * t);
   const at = (i: number) => before[i] + (after[i] - before[i]) * share;
-  return [at(0), at(1), at(2), at(3), at(4), at(5), at(6)];
+  return [at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7)];
 }
 
 export function nextToolChange(role: ToolLoopRole, elapsed: number, calm: number) {

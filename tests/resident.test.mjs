@@ -37,25 +37,23 @@ function at(kind, seat) {
 }
 
 test("one hand of a berry picker holds the basket while the other brings the berries from the bush", () => {
-  for (let seat = 0; seat < 4; seat++) {
-    const { slot, tool, handful, pose, place } = at("gather", seat);
-    let closest = Infinity, inBasket = 0;
-    for (let time = 0; time < gatheringCycle * 2; time += 0.05) {
-      const hands = pose(time);
-      const basket = place(tool), berries = place(handful);
-      const [holds, picks] = hands[0].distanceTo(basket) < hands[1].distanceTo(basket) ? hands : hands.toReversed();
-      assert(holds.distanceTo(basket) < 0.06, `the basket is ${holds.distanceTo(basket)} away at ${time}`);
-      assert(picks.distanceTo(berries) < 0.06, `the berries are ${picks.distanceTo(berries)} away at ${time}`);
-      closest = Math.min(closest, Math.hypot(picks.x - slot.target.x, picks.z - slot.target.z));
-      inBasket += handful.visible && Math.hypot(picks.x - basket.x, picks.z - basket.z) < 0.15;
-    }
-    assert(closest < 0.6 && inBasket > 10, `${closest} ${inBasket}`);
-    pose(1.5, false, true);
-    assert.deepEqual([tool.visible, handful.visible], [false, false]);
-    // With reduced motion the basket is held as well, and the other hand is empty.
-    assert(Math.min(...pose(1.5, true).map((hand) => hand.distanceTo(place(tool)))) < 0.06);
-    assert.deepEqual([tool.visible, handful.visible], [true, false]);
+  const { slot, tool, handful, pose, place } = at("gather", 0);
+  let closest = Infinity, inBasket = 0;
+  for (let time = 0; time < gatheringCycle * 2; time += 0.05) {
+    const hands = pose(time);
+    const basket = place(tool), berries = place(handful);
+    const [holds, picks] = hands[0].distanceTo(basket) < hands[1].distanceTo(basket) ? hands : hands.toReversed();
+    assert(holds.distanceTo(basket) < 0.06, `the basket is ${holds.distanceTo(basket)} away at ${time}`);
+    assert(picks.distanceTo(berries) < 0.06, `the berries are ${picks.distanceTo(berries)} away at ${time}`);
+    closest = Math.min(closest, Math.hypot(picks.x - slot.target.x, picks.z - slot.target.z));
+    inBasket += handful.visible && Math.hypot(picks.x - basket.x, picks.z - basket.z) < 0.15;
   }
+  assert(closest < 0.6 && inBasket > 10, `${closest} ${inBasket}`);
+  pose(1.5, false, true);
+  assert.deepEqual([tool.visible, handful.visible], [false, false]);
+  // With reduced motion the basket is held as well, and the other hand is empty.
+  assert(Math.min(...pose(1.5, true).map((hand) => hand.distanceTo(place(tool)))) < 0.06);
+  assert.deepEqual([tool.visible, handful.visible], [true, false]);
 });
 
 test("both hands of a cook stay on the ladle while its end goes round in the pot", () => {
@@ -224,6 +222,9 @@ const workRoles = {
   chop: ["split", "saw", "strip", "sweep"],
   haul: ["carry", "stack", "bundle", "sort"],
   cook: ["stir", "season", "tend", "taste"],
+  water: ["pour", "weed", "sow", "harvest"],
+  gather: ["pick", "prune", "sift", "pack"],
+  fish: ["cast", "handline", "net", "bait"],
 };
 
 const gripPoints = {
@@ -236,6 +237,22 @@ const gripPoints = {
   season: [[-0.13, 0.012, -0.014], [0.13, 0.012, -0.014]],
   tend: [[0, 0, -0.12], [0, 0, 0.04]],
   taste: [[-0.114, 0, 0], [0.150, 0.027, 0]],
+  weed: [[-0.086, 0, -0.09], [0.086, -0.10, 0.09]],
+  sow: [[-0.13, 0, 0], [0.13, 0, 0]],
+  harvest: [[-0.26, 0.04, 0], [0, 0, 0]],
+  prune: [[0, 0, -0.21], [0, 0, -0.21]],
+  sift: [[-0.26, 0, 0.01], [0.26, 0, 0.01]],
+  pack: [[-0.16, 0, 0], [0.063, 0.014, -0.02]],
+  handline: [[-0.14, 0, 0], [0.14, 0, 0]],
+  net: [[-0.065, 0, -0.17], [0.065, 0, -0.045]],
+  bait: [[-0.15, 0, 0], [0, 0, 0]],
+};
+
+const movingGrips = {
+  harvest: [null, "harvest grip"],
+  prune: ["left shears grip", "right shears grip"],
+  pack: [null, "crock lid grip"],
+  bait: [null, "bait hook grip"],
 };
 
 function workCrew(kind, roles) {
@@ -276,7 +293,9 @@ test("each work role holds its tool and has room beside the other three", () => 
           assert(tool.visible, id);
           for (const [index, arm] of arms.entries()) {
             const hand = arm.localToWorld(new Vector3(0, -armLength, 0));
-            const distance = tool.worldToLocal(hand).distanceTo(new Vector3(...grips[index]));
+            const name = movingGrips[id]?.[index];
+            const grip = name ? tool.getObjectByName(name) : tool;
+            const distance = grip.worldToLocal(hand).distanceTo(new Vector3(...grips[index]));
             assert(distance < 0.07, `${id}'s hand is ${distance} from its grip at ${time}`);
           }
         }
@@ -296,6 +315,24 @@ test("each work role holds its tool and has room beside the other three", () => 
       }
     }
   }
+});
+
+test("small tools open, close and lift independently of the larger tool or basket", () => {
+  const point = (kind, seat, part, time) => {
+    const { tool, pose } = at(kind, seat);
+    pose(time);
+    const detail = tool.getObjectByName(part);
+    return { position: detail.position, angle: detail.rotation.y, visible: detail.visible };
+  };
+  const blade = (time) => point("gather", 1, "left shears grip", time);
+  assert(blade(0.94).angle - blade(1.32).angle > 0.28);
+  const cap = (time) => point("gather", 3, "crock lid grip", time);
+  assert(cap(2.1).position.distanceTo(cap(4.4).position) > 0.19);
+  const hook = (time) => point("fish", 3, "bait hook grip", time);
+  assert(hook(2.61).position.y - hook(1.17).position.y > 0.14);
+  const carrot = (time) => point("water", 3, "harvest grip", time);
+  assert(carrot(1.7).visible && !carrot(2.43).visible);
+  assert(carrot(1.7).position.z - carrot(2.43).position.z > 0.16);
 });
 
 test("the stacker's log settles on top of the pile", () => {
@@ -323,21 +360,35 @@ test("a wait interrupts each job and returning to work restores the same tool", 
       const { model, tool, arms } = models.find((person) => person.id === id);
       const one = crew.find((person) => person.id === id);
       const start = 1.5;
+      const neighbors = (time) => models.filter((person) => person.id !== id).map(({ id, model }) => {
+        model.pose(grove.position(id, time), time, grove.workStarted(id), false);
+        return partsOf(model);
+      });
+      const beforeWait = neighbors(start);
       model.pose(grove.position(id, start), start, grove.workStarted(id), false);
       assert(tool.visible, id);
-      grove.update([{ ...one, waiting: true }], start, false);
+      const withState = (state) => crew.map((other) => other === one ? { ...one, ...state } : other);
+      const float = model.group.getObjectByName("handline cork");
+      const line = model.group.getObjectByProperty("type", "Line");
+      assert(!float || (float.visible && line.visible));
+      grove.update(withState({ waiting: true }), start, false);
+      assert.deepEqual(neighbors(start), beforeWait, `${id} waits while the others keep working`);
       const waiting = grove.position(id, start);
       assert.equal(waiting.action, id === "carry" ? "walk" : "wave", id);
       model.pose(waiting, start, grove.workStarted(id), false, true);
       assert(!tool.visible, `${id} puts the tool away`);
+      assert(!float || (!float.visible && !line.visible));
       assert(arms[1].rotation.z > 2, `${id} waves`);
-      grove.update([one], start + 0.15, false);
+      const beforeReturn = neighbors(start + 0.15);
+      grove.update(crew, start + 0.15, false);
+      assert.deepEqual(neighbors(start + 0.15), beforeReturn, `${id} returns while the others keep working`);
       for (let time = start + 0.15; time <= 10; time += 0.035) grove.advance(time, () => true);
       const back = grove.position(id, 10, true);
       assert.equal(back.action, "work", id);
       model.pose(back, 10, grove.workStarted(id), true);
       assert(tool.visible, `${id} works again`);
-      grove.update([{ ...one, resting: true }], 11, true);
+      assert(!float || (float.visible && line.visible));
+      grove.update(withState({ resting: true }), 11, true);
       const rest = grove.position(id, 11, true);
       assert.equal(rest.action, "rest", id);
       model.pose(rest, 11, grove.workStarted(id), true);
@@ -353,6 +404,8 @@ test("a role stops asking for pictures while its tool and hands are still", () =
     assert(nextWorkPicture(kind, index, started, started + moving) - started - moving < 0.06);
     assert(nextWorkPicture(kind, index, started, started + holding) - started - holding > 0.8);
   }
+  const handline = workSlot({ kind: "fish", site: 2, seat: 1 });
+  assert(nextWorkPicture("fish", handline.index, 12, 12) - 12 >= 5, "the handline waits for its float");
 });
 
 // At the usual size of the window a resident is about 90 pixels tall, so 0.01 is half a pixel.
@@ -382,7 +435,8 @@ test("the picture of somebody at work rests only while they do not move, and qui
         assert(shown - drawn < 0.034 || step < 0.17 || step === Infinity, `${kind} ${seat}: ${step} from ${drawn} to ${shown}`);
         drawn = shown;
       }
-      assert(pictures / seconds < most && pictures / seconds > 4, `${kind} ${seat}: ${pictures / seconds} pictures a second`);
+      const minimum = kind === "fish" && seat === 1 ? 1 : 4;
+      assert(pictures / seconds < most && pictures / seconds > minimum, `${kind} ${seat}: ${pictures / seconds} pictures a second`);
     }
   }
 });
@@ -411,9 +465,11 @@ test("the parts of all residents of one shape are drawn at once, each where its 
   const cast = buildCast();
   const troupe = new Group();
   const models = Array.from({ length: 12 }, (_, index) => {
-    const slot = workSlot({ kind: index < 8 ? "chop" : "gather", site: index >> 2, seat: index % 4 });
+    const slot = workSlot(index < 8
+      ? { kind: "chop", site: index >> 2, seat: index % 4 }
+      : { kind: "gather", site: index - 6, seat: 0 });
     const model = buildResident(slot);
-    model.pose({ x: index * 2, z: index % 3, y: 0, face: index, action: "work" }, 3 + index, 0, false);
+    model.pose({ x: index * 2, z: index % 3, y: 0, face: index, action: "work" }, 3 + index, 0, index >= 8);
     troupe.add(model.group);
     return model;
   });
@@ -509,10 +565,12 @@ test("scenery is drawn in a few calls with every piece in its place and color, a
   assert.deepEqual(shapes, group.children.filter(({ isInstancedMesh }) => !isInstancedMesh).map(({ geometry }) => geometry));
   const matrices = () => group.children.flatMap(({ isInstancedMesh, instanceMatrix }) => isInstancedMesh ? [...instanceMatrix.array] : []);
   const straight = matrices();
-  sway(slots[1].index, 0.3);
+  sway(slots[0].index, 0.3);
   const bent = matrices().filter((value, index) => Math.abs(value - straight[index]) > 0.001).length;
   assert(bent > 8 && bent < straight.length / 4, `${bent} of ${straight.length}`);
-  sway(slots[1].index, 0);
+  sway(slots[0].index, 0);
+  matrices().forEach((value, index) => assert(Math.abs(value - straight[index]) < 1e-5));
+  for (const slot of slots.slice(1)) sway(slot.index, 0.3);
   matrices().forEach((value, index) => assert(Math.abs(value - straight[index]) < 1e-5));
 });
 

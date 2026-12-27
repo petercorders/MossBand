@@ -11,6 +11,7 @@ interface Sign {
   lift: number;
   shown: boolean;
   canLift: boolean;
+  below?: boolean;
 }
 
 const edge = 3;
@@ -73,8 +74,8 @@ export function namePreviewBox(anchor: SignBox, width: number, height: number, b
   }
 }
 
-// Signs only compete with the other anchors in this view. A sign can stay in its previous lane,
-// rise one line from its anchor, or give way. Walkers keep their sign next to them.
+// Signs only compete with the other anchors in this view. A sign can keep its lane, move one line
+// away from its resident, or give way. Walkers keep their sign next to them.
 export function fitSigns<T extends Sign>(signs: T[], { width, height }: { width: number; height: number }, bubble?: SignBox, preview?: SignBox) {
   const occupied: SignBox[] = [];
   if (bubble) occupied.push(bubble);
@@ -82,7 +83,7 @@ export function fitSigns<T extends Sign>(signs: T[], { width, height }: { width:
   const result = new Map<T, number>();
   for (const sign of signs.sort((a, b) => b.priority - a.priority)) {
     const { box } = sign;
-    const raise = box.bottom - box.top + gutter;
+    const raise = (box.bottom - box.top + gutter) * (sign.below ? -1 : 1);
     const choices = sign.canLift ? sign.lift ? [raise, 0] : [0, raise] : [0];
     // A moving neighbor must clear a little extra space before a hidden label comes back.
     const gap = sign.shown ? gutter : 2 * gutter;

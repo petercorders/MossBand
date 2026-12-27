@@ -256,6 +256,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   box-shadow: 0 0 2px #253a30;
   pointer-events: none;
 }
+#placards .worksite[data-sign-lowered]::after { top: auto; bottom: 100%; }
 #placards .worksite .desk-label {
   min-height: 31px;
   max-width: min(152px, 24vw, max(var(--nameplate-min, 88px), var(--worksite-label-width, 152px)));

@@ -3,7 +3,7 @@ import { states, type SeatedSection, type Section } from "./model";
 import { buildCast, buildResident, colorResidentLight } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWaysideFlowers,
-  buildWorkArea, colorCreek, decorateCreek, forestFloor, lightLantern, signPosition, trailPebbles, waysideStem,
+  buildWorkArea, colorCreek, decorateCreek, forestFloor, lightLantern, signByFeet, signPosition, trailPebbles, waysideStem,
 } from "./forest";
 import { ForestLight } from "./forest-light";
 import { departmentColors, logBench, siteLength, walkZ, waysideFlowers } from "./commons";
@@ -944,7 +944,7 @@ export class OfficeScene {
       }
 
       for (const parcel of parcels) {
-        this.placeWorksite(parcel, square.group.localToWorld(this.point.set(...signPosition(parcel.section.slot))).project(this.camera), size);
+        this.placeWorksite(parcel, square.group.localToWorld(this.point.set(...signPosition(parcel.section.slot, height))).project(this.camera), size);
       }
     }
     this.size = size;
@@ -992,9 +992,10 @@ export class OfficeScene {
     const halfWidth = button.offsetWidth / 2;
     const height = button.offsetHeight;
     const left = T.MathUtils.clamp(x, halfWidth + 3, size.width - halfWidth - 3);
-    const bottom = T.MathUtils.clamp(y, height + 3, size.height - 3);
+    const anchor = signByFeet(parcel.section.slot, size.height) ? y + height + 5 : y;
+    const bottom = T.MathUtils.clamp(anchor, height + 3, size.height - 3);
     parcel.worksite = { left: left - halfWidth, top: bottom - height, right: left + halfWidth, bottom };
-    if (bottom - height - parcel.lift < 3) parcel.lift = 0;
+    if (bottom - height - parcel.lift < 3 || bottom - parcel.lift > size.height - 3) parcel.lift = 0;
     button.style.left = `${left}px`;
     this.liftSign(parcel, parcel.lift);
   }
@@ -1002,7 +1003,8 @@ export class OfficeScene {
   private liftSign(parcel: Parcel, lift: number) {
     parcel.lift = lift;
     parcel.button.style.top = `${parcel.worksite!.bottom - lift}px`;
-    parcel.button.style.setProperty("--sign-lift", `${lift}px`);
+    parcel.button.style.setProperty("--sign-lift", `${Math.abs(lift)}px`);
+    parcel.button.toggleAttribute("data-sign-lowered", lift < 0);
   }
 
   private hoverSign(button?: HTMLButtonElement) {
@@ -1049,13 +1051,15 @@ export class OfficeScene {
     this.signSelection = selected;
     this.signResident = resident;
     this.signObstacle = bubble;
-    const candidates: { parcel: Parcel; node: HTMLElement; box: SignBox; priority: number; lift: number; canLift: boolean; shown: boolean }[] = [];
+    const candidates: { parcel: Parcel; node: HTMLElement; box: SignBox; priority: number; lift: number; canLift: boolean;
+      shown: boolean; below?: boolean }[] = [];
     for (const parcel of this.placed) {
-      const { worksite: box, button, residentButton, section: { room: { id }, desk: { waiting } }, lift } = parcel;
+      const { worksite: box, button, residentButton, section: { room: { id }, desk: { waiting }, slot }, lift } = parcel;
       if (!box) continue;
       const priority = id === selected || button === focus || residentButton === focus ? 4
         : id === this.focus?.id || button === this.hovered ? 3 : waiting ? 2 : 0;
-      candidates.push({ parcel, node: button, box, priority, lift, canLift: true, shown: !button.hasAttribute("data-sign-hidden") });
+      candidates.push({ parcel, node: button, box, priority, lift, canLift: true,
+        shown: !button.hasAttribute("data-sign-hidden"), below: signByFeet(slot, this.size.height) });
     }
     for (const parcel of this.nearby) {
       const { residentButton: button, residentLabel: node, resident: anchor } = parcel;

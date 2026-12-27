@@ -252,8 +252,26 @@ function shelter(parent: T.Group) {
   }
 }
 
-export function signPosition(slot: WorkSlot): XYZ {
-  return [slot.x, slot.kind === "fish" ? 2.17 : 1.55, slot.z];
+export function signPosition(slot: WorkSlot, viewHeight: number): XYZ {
+  const { worker, kind, seat } = slot;
+  if (signByFeet(slot, viewHeight)) {
+    // The front berry workers face outward, leaving room for their labels on either side of the bench.
+    // At the chopping block, draw the label inward to leave the wayside flowers open to clicks.
+    const inset = kind === "chop" ? -0.93 : kind === "gather" ? 0.20 : 0;
+    const alongBench = Math.sign(worker.x) * inset;
+    return [worker.x + alongBench, forestFloor, worker.z + 0.15];
+  }
+  if (kind === "fish") {
+    // Give close names a little more space along the bank without moving the fishing spots.
+    return [worker.x + (seat - 1.5) * 0.25, 2.19, worker.z - 0.12];
+  }
+  return [slot.x, 1.55, slot.z];
+}
+
+// In a shallow view the session panel leaves the notice below the forest. In a taller view the
+// nearer row can put its signs by their feet, clear of the hands of the resident behind them.
+export function signByFeet(slot: WorkSlot, viewHeight: number) {
+  return viewHeight >= 200 && slot.kind !== "fish" && slot.seat < 2;
 }
 
 export function buildCommons(parent: T.Group) {
@@ -332,21 +350,26 @@ export function buildTreeBench(parent: T.Group, site: number) {
   piece(parent, box, wood, [length - 0.06, 0.06, 0.36], [x, forestFloor + height - 0.03, z]);
 }
 
-// The props in the middle are shared. Each reserved seat adds its own block, logs or flowers.
+// The shared clearing and each seat's supplies stay put when the crew changes.
 export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
   const plants = new Map<T.Group, number>();
   const [{ kind, origin, site }] = slots;
   const { x, z } = siteCenter;
   const y = forestFloor;
   if (kind === "fish") {
-    for (const { worker, index } of slots) {
+    for (let seat = 0; seat < seatsPerSite; seat++) {
+      const slot = workSlot({ kind, site, seat });
+      const { worker, index } = slot;
       piece(parent, clearingShape, bank, [0.63, 1, 0.32], [worker.x, y + 0.011, worker.z - 0.05], false);
       piece(parent, stone, rocks[index % rocks.length], [0.24, 0.13, 0.19],
         [worker.x - 0.56, y + 0.08, worker.z + 0.25]).rotation.y = index;
+      if (workRole(kind, seat) === "net") {
+        creel(parent, worker.x + 0.64, y, worker.z - 0.17);
+      }
     }
     return plants;
   }
-  if (kind === "gather") berryGarden(parent, x, z, slots, plants);
+  if (kind === "gather") berryGarden(parent, x, z, site, plants);
   else if (kind === "cook") hearth(parent, x, z, site, plants);
   else piece(parent, clearingShape, workGround, [3.62, 1, 2.02], [x, y + 0.012, z], false);
   if (kind === "chop") woodStore(parent, x, z, 3);
@@ -357,18 +380,10 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
         piece(parent, cylinder, timber, [0.07, 1.16, 0.07], [x + side * 0.72, y + 0.58, z + post]);
       }
     }
-  } else if (kind === "water") flowerBed(parent, x, z);
+  } else if (kind === "water") gardenBed(parent, x, z, site, plants);
   // Supplies belong to the clearing, even when only one of these places is occupied.
   if (kind === "chop" || kind === "haul") {
     for (let seat = 0; seat < seatsPerSite; seat++) prepareWood(parent, workSlot({ kind, site, seat }));
-  }
-  if (kind === "water") {
-    for (const slot of slots) {
-      const { x, z, stem } = wateringFlower(slot);
-      const { index } = slot;
-      const plant = flowerPatch(parent, x, z, index, stem)!;
-      plants.set(plant, index);
-    }
   }
   for (const side of [-1, 1]) {
     fern(parent, x + side * 3.14, z - 3.22, 0.63, site + side);
@@ -385,14 +400,22 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
 }
 
 // Bushes all around, also where nobody picks yet, and a barrow for the harvest in the middle.
-function berryGarden(parent: T.Group, x: number, z: number, slots: WorkSlot[], plants: Map<T.Group, number>) {
+function berryGarden(parent: T.Group, x: number, z: number, site: number, plants: Map<T.Group, number>) {
   piece(parent, clearingShape, bank, [3.05, 1, 2.08], [x, forestFloor + 0.012, z], false);
   for (let seat = 0; seat < seatsPerSite; seat++) {
-    const { target, index } = workSlot({ kind: "gather", site: slots[0].site, seat });
+    const { target, index } = workSlot({ kind: "gather", site, seat });
     const bush = berryBush(parent, target.x, target.z, index);
-    if (slots.some((slot) => slot.seat === seat)) plants.set(bush, index);
+    if (workRole("gather", seat) === "pick") plants.set(bush, index);
   }
   barrow(parent, x, z);
+}
+
+function creel(parent: T.Group, x: number, y: number, z: number) {
+  piece(parent, cylinder, endgrain, [0.18, 0.36, 0.18], [x, y + 0.18, z]);
+  for (const height of [0.10, 0.23, 0.36]) {
+    piece(parent, cylinder, wood, [0.19, 0.042, 0.19], [x, y + height, z]);
+  }
+  piece(parent, cylinder, bark, [0.147, 0.018, 0.147], [x, y + 0.385, z]);
 }
 
 function berryBush(parent: T.Group, x: number, z: number, seed: number) {
@@ -403,7 +426,7 @@ function berryBush(parent: T.Group, x: number, z: number, seed: number) {
   const y = forestFloor;
   // The side towards the resident is the same on every bush, so that a hand always finds berries.
   const lobes: [number, number, number, number][] = [
-    [0, 0.42, 0, 0.55], [-side * 0.16, 0.78, 0.04, 0.38], [side * 0.22, 0.60, -0.30, 0.42],
+    [0, 0.42, 0, 0.55], [-side * 0.081, 0.78, 0.04, 0.36], [side * 0.22, 0.60, -0.30, 0.42],
     [side * 0.26, 0.50 + random(seed) * 0.1, 0.30, 0.43], [side * 0.18, 0.92 + random(seed + 3) * 0.12, -0.06, 0.29],
   ];
   for (const [index, [dx, dy, dz, radius]] of lobes.entries()) {
@@ -411,7 +434,7 @@ function berryBush(parent: T.Group, x: number, z: number, seed: number) {
   }
   const dot = (dx: number, dy: number, dz: number) =>
     piece(bush, oval, berries, [0.062, 0.06, 0.062], [dx, y + dy, dz], false);
-  for (const [forward, height, near] of [[0.47, 0.94, 0.17], [0.42, 1.01, 0.02], [0.51, 0.62, 0.18], [0.50, 0.55, 0.06], [0.45, 0.78, 0.27]]) {
+  for (const [forward, height, near] of [[0.40, 0.94, 0.17], [0.38, 0.99, 0.02], [0.51, 0.62, 0.18], [0.50, 0.55, 0.06], [0.45, 0.78, 0.27]]) {
     dot(-side * forward, height, near);
   }
   for (const [index, [dx, dy, dz, radius]] of lobes.entries()) {
@@ -631,7 +654,7 @@ function woodStore(parent: T.Group, x: number, z: number, rows: number) {
   }
 }
 
-function flowerBed(parent: T.Group, x: number, z: number) {
+function gardenBed(parent: T.Group, x: number, z: number, site: number, plants: Map<T.Group, number>) {
   const y = forestFloor;
   const width = 1.46, depth = 1.36;
   piece(parent, clearingShape, soil, [width, 1, depth], [x, y + 0.018, z], false);
@@ -647,6 +670,50 @@ function flowerBed(parent: T.Group, x: number, z: number) {
     piece(parent, cylinder, iron, [0.27, 0.055, 0.27], [x, y + height, barrelZ]);
   }
   piece(parent, cylinder, creekEdge, [0.225, 0.025, 0.225], [x, y + 0.40, barrelZ]);
+  for (const across of [-0.28, 0.28]) {
+    piece(parent, oval, endgrain, [0.105, 0.03, 0.84], [x + across, y + 0.037, z], false);
+    for (const along of [-0.57, -0.24, 0.10, 0.44, 0.69]) {
+      for (const side of [-1, 1]) {
+        piece(parent, oval, shrubs[side < 0 ? 1 : 2], [0.058, 0.11, 0.036],
+          [x + across + side * 0.046, y + 0.13, z + along], false).rotation.z = -side * 0.62;
+      }
+    }
+  }
+  for (let seat = 0; seat < seatsPerSite; seat++) {
+    const slot = workSlot({ kind: "water", site, seat });
+    const role = workRole(slot.kind, seat);
+    if (role === "pour") {
+      const { x, z, stem } = wateringFlower(slot);
+      plants.set(flowerPatch(parent, x, z, slot.index, stem)!, slot.index);
+      continue;
+    }
+    const row = new T.Group();
+    row.position.set(slot.worker.x, y, slot.worker.z);
+    row.rotation.y = Math.atan2(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
+    parent.add(row);
+    piece(row, clearingShape, soil, [0.43, 1, 0.60], [0, 0.027, 0.98], false);
+    if (role === "weed") {
+      for (const [across, forward] of [[-0.23, 0.70], [0.19, 0.93], [-0.13, 1.29]]) {
+        for (const side of [-1, 1]) {
+          piece(row, oval, shrubs[2], [0.025, 0.11, 0.026], [across + side * 0.026, 0.091, forward], false).rotation.z = -side * 0.53;
+        }
+      }
+    } else if (role === "sow") {
+      for (const across of [-0.24, 0, 0.24]) {
+        piece(row, oval, endgrain, [0.056, 0.032, 0.36], [across, 0.048, 0.89], false);
+        piece(row, oval, birch, [0.045, 0.023, 0.040], [across, 0.076, 0.62], false);
+      }
+    } else if (role === "harvest") {
+      for (const [across, forward] of [[0.13, 0.72], [-0.26, 1.32], [0.28, 1.13]]) {
+        for (let leaf = 0; leaf < 4; leaf++) {
+          const angle = leaf * Math.PI / 2 + 0.34;
+          const green = piece(row, oval, shrubs[leaf % 2], [0.067, 0.14, 0.045],
+            [across + Math.sin(angle) * 0.08, 0.125, forward + Math.cos(angle) * 0.08], false);
+          green.rotation.set(0.78, angle, 0, "YXZ");
+        }
+      }
+    }
+  }
 }
 
 // Beside the log bench. The stem at the outer corner bends when the user's own resident waters it. Stems of a

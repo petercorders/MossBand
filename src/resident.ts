@@ -107,6 +107,13 @@ const logPieces: Piece[] = [
 ];
 const wrap = new T.TorusGeometry(0.137, 0.025, 5, 10).rotateY(Math.PI / 2);
 const campCup = new T.TorusGeometry(0.118, 0.022, 5, 10).rotateX(Math.PI / 2);
+const netRim = new T.TorusGeometry(0.208, 0.024, 5, 12).rotateX(-Math.PI / 2);
+const leaves = 0x658748;
+const cloth = 0xe3c779;
+const greens: Piece[] = [-0.17, 0, 0.17].flatMap((x, n): Piece[] => [
+  [oval, n % 2 ? 0xb9bc61 : leaves, [0.103, 0.13, 0.099], [x, 0.075, 0], n * 0.45 - 0.3],
+  [oval, 0xcf7848, [0.058, 0.069, 0.058], [x * 0.71, 0.035, 0.13]],
+]);
 
 const choreTools: Record<ToolLoopRole, Tool> = {
   saw: {
@@ -171,7 +178,102 @@ const choreTools: Record<ToolLoopRole, Tool> = {
       [campCup, 0x559797, [0.75, 0.85, 0.65], [0.115, 0.027, 0], Math.PI / 2],
     ],
   },
+  weed: {
+    hands: [[-0.086, 0, -0.09], [0.086, -0.10, 0.09]],
+    pieces: [
+      [cylinder, paleWood, [0.044, 1.04, 0.044], [0, -0.19, 0.28], 2.07],
+      [heldLog, woodHandle, [0.19, 0.059, 0.059], [-0.005, 0, -0.09]],
+      [heldLog, woodHandle, [0.19, 0.059, 0.059], [0.005, -0.10, 0.09]],
+      [box, 0x51686b, [0.19, 0.13, 0.062], [0, -0.48, 0.68], -0.24],
+      [box, steel, [0.21, 0.027, 0.063], [0, -0.55, 0.69], -0.24],
+    ],
+  },
+  sow: {
+    hands: [[-0.13, 0, 0], [0.13, 0, 0]],
+    pieces: [
+      [heldLog, paleWood, [0.43, 0.054, 0.054], [0, 0, 0]],
+      [cylinder, woodHandle, [0.044, 0.42, 0.044], [0, -0.21, 0]],
+      [oval, 0x9f6844, [0.042, 0.08, 0.041], [0, -0.39, 0]],
+      [oval, cloth, [0.11, 0.095, 0.075], [-0.21, -0.10, 0.025]],
+      [cylinder, woodHandle, [0.044, 0.038, 0.037], [-0.21, -0.03, 0.025]],
+    ],
+  },
+  harvest: {
+    hands: [[-0.26, 0.04, 0], [0, 0, 0]],
+    pieces: [
+      [oval, woodHandle, [0.29, 0.135, 0.17], [0, -0.06, 0]],
+      [cylinder, paleWood, [0.31, 0.051, 0.19], [0, 0.005, 0]],
+      ...[-0.26, 0.26].map((x): Piece => [box, paleWood, [0.13, 0.055, 0.092], [x, 0.04, 0]]),
+      ...greens,
+    ],
+  },
+  prune: {
+    hands: [[0, 0, -0.21], [0, 0, -0.21]],
+    pieces: [[cylinder, woodHandle, [0.028, 0.080, 0.028], [0, 0, 0.12]]],
+  },
+  sift: {
+    hands: [[-0.26, 0, 0.01], [0.26, 0, 0.01]],
+    pieces: [
+      [cylinder, paleWood, [0.29, 0.079, 0.21], [0, -0.025, 0.035]],
+      [cylinder, woodHandle, [0.255, 0.027, 0.179], [0, 0.02, 0.035]],
+      ...[-0.27, 0.27].map((x): Piece => [heldLog, paleWood, [0.11, 0.045, 0.045], [x, 0, 0.01]]),
+      ...Array.from({ length: 11 }, (_, n): Piece => [oval, n % 3 ? berry : 0xd9605a,
+        [0.048, 0.040, 0.048], [Math.sin(n * 2.4) * 0.18, 0.048, 0.035 + Math.cos(n * 2.4) * 0.13]]),
+    ],
+  },
+  pack: {
+    hands: [[-0.16, 0, 0], [0.063, 0.014, -0.02]],
+    pieces: [
+      [oval, 0x8870a5, [0.18, 0.16, 0.17], [0, -0.035, 0.015]],
+      [campCup, 0xa688b0, [1.24, 1.20, 1], [0, 0.103, 0.015]],
+      [box, linen, [0.12, 0.10, 0.032], [0.037, 0.027, 0.163], -0.11],
+      [oval, berry, [0.062, 0.046, 0.024], [0.037, 0.025, 0.182]],
+      [oval, berry, [0.110, 0.040, 0.102], [0, 0.111, 0.013]],
+    ],
+  },
+  handline: {
+    hands: [[-0.14, 0, 0], [0.14, 0, 0]],
+    pieces: [
+      [heldLog, paleWood, [0.37, 0.08, 0.085], [0, 0, 0]],
+      [heldLog, linen, [0.17, 0.093, 0.093], [0, 0, 0]],
+      ...[-0.095, 0.095].map((x): Piece => [heldLog, woodHandle, [0.042, 0.114, 0.114], [x, 0, 0]]),
+    ],
+  },
+  net: {
+    hands: [[-0.065, 0, -0.17], [0.065, 0, -0.045]],
+    pieces: [
+      [cylinder, paleWood, [0.043, 1.25, 0.043], [0, 0, 0.405], Math.PI / 2],
+      [cylinder, woodHandle, [0.067, 0.15, 0.067], [0, 0, -0.106], Math.PI / 2],
+      [netRim, woodHandle, [1, 1, 1.12], [0, 0, 1.13]],
+      ...[-0.13, -0.065, 0, 0.065, 0.13].map((x): Piece =>
+        [box, 0xb4caba, [0.014, 0.013, 0.42 - Math.abs(x) * 0.53], [x, -0.035, 1.13]]),
+      ...[-0.13, -0.065, 0, 0.065, 0.13].map((z): Piece =>
+        [box, 0xb4caba, [0.39 - Math.abs(z) * 0.53, 0.013, 0.014], [0, -0.041, 1.13 + z]]),
+    ],
+  },
+  bait: {
+    hands: [[-0.15, 0, 0], [0, 0, 0]],
+    pieces: [
+      [cylinder, 0x638989, [0.171, 0.11, 0.15], [-0.048, -0.028, 0.02]],
+      [campCup, steel, [1.26, 1.14, 1.1], [-0.048, 0.024, 0.02]],
+      [oval, woodHandle, [0.102, 0.025, 0.083], [-0.055, 0.027, 0.02]],
+      [oval, 0xc89274, [0.043, 0.035, 0.055], [-0.02, 0.047, 0.047]],
+    ],
+  },
 };
+
+function pruningBlades(tool: T.Group) {
+  return [-1, 1].map((side) => {
+    const blade = joint(tool, 0, side * 0.017, 0.12);
+    blade.name = side < 0 ? "left shears grip" : "right shears grip";
+    part(blade, "shears blade", [
+      [cylinder, 0xa96548, [0.044, 0.21, 0.046], [0, 0, -0.185], Math.PI / 2],
+      [box, steel, [0.064, 0.031, 0.27], [0, 0, 0.106]],
+      [oval, steel, [0.048, 0.023, 0.079], [0, 0, 0.24]],
+    ]);
+    return blade;
+  });
+}
 const meshes = new Map<string, T.BufferGeometry>();
 const rodSpine = [
   [-0.16, 0, 0.037], [0.22, 0, 0.035], [0.77, 0.027, 0.025],
@@ -319,6 +421,33 @@ export function fishingTackle(root: T.Group, upper: T.Group, tool: T.Group, rodT
   };
 }
 
+function fishingHandline(root: T.Group, tool: T.Group, distance: number) {
+  const points = new T.BufferAttribute(new Float32Array(9), 3).setUsage(T.DynamicDrawUsage);
+  const shape = new T.BufferGeometry().setAttribute("position", points);
+  const line = new T.Line(shape, fishingLine);
+  line.frustumCulled = false;
+  root.add(line);
+  const float = part(root, "handline cork", [
+    [oval, 0xb45d3d, [0.059, 0.039, 0.059], [0, 0.01, 0]],
+    [oval, cloth, [0.042, 0.032, 0.042], [0, 0.033, 0]],
+  ]);
+  const from = new T.Vector3();
+  return {
+    hide() { line.visible = float.visible = false; },
+    dispose: () => shape.dispose(),
+    pose(back: number, drop: number) {
+      line.visible = float.visible = true;
+      from.set(0, 0, 0.093).applyQuaternion(tool.quaternion).add(tool.position);
+      float.position.set(-0.12, 0.05 + drop, distance + back - from.y * 0.12);
+      const { x, y, z } = float.position;
+      points.setXYZ(0, from.x, from.y, from.z);
+      points.setXYZ(1, (from.x + x) / 2, (from.y + y) / 2 - 0.10, (from.z + z) / 2);
+      points.setXYZ(2, x, y + 0.04, z);
+      points.needsUpdate = true;
+    },
+  };
+}
+
 const dropCount = 6;
 
 // The water between the can and the flower. `landing` is given from the feet.
@@ -430,15 +559,41 @@ export function buildResident(slot: WorkSlot) {
   const legs = buildLegs(root);
   let ripples: T.Mesh | undefined;
   // What stays level or rests in the pot does not lean with the body.
-  const tool = joint(slot.kind === "gather" || slot.kind === "cook" || chore ? root : upper, 0, 0, 0);
+  const tool = joint(role === "pick" || role === "stir" || chore ? root : upper, 0, 0, 0);
   tool.name = role ?? slot.kind;
   if (role === "split") axe(tool);
   else if (role === "carry") armful(tool);
-  else if (slot.kind === "water") wateringCan(tool);
-  else if (slot.kind === "gather") berryBasket(tool);
+  else if (role === "pour") wateringCan(tool);
+  else if (role === "pick") berryBasket(tool);
   else if (role === "stir") soupLadle(tool);
   else if (chore) part(tool, chore === "sort" ? "stack" : chore, choreTools[chore].pieces);
-  const handful = slot.kind === "gather" ? part(root, "handful", [
+  const cropGrip = role === "harvest" ? joint(tool, 0, 0, 0) : undefined;
+  if (cropGrip) {
+    cropGrip.name = "harvest grip";
+    part(cropGrip, "picked carrot", [
+      [oval, 0xcf7848, [0.053, 0.114, 0.043], [0, -0.073, 0.012], -0.32],
+      [oval, leaves, [0.045, 0.062, 0.035], [0, 0.047, 0.025], 0.42],
+    ]);
+  }
+  const blades = role === "prune" ? pruningBlades(tool) : undefined;
+  const heldLid = role === "pack" ? joint(tool, 0, 0, 0) : undefined;
+  if (heldLid) {
+    heldLid.name = "crock lid grip";
+    part(heldLid, "crock lid", [
+      [cylinder, cloth, [0.163, 0.051, 0.148], [0, 0, 0]],
+      [oval, woodHandle, [0.046, 0.037, 0.044], [0.022, 0.033, 0]],
+    ]);
+  }
+  const heldHook = role === "bait" ? joint(tool, 0, 0, 0) : undefined;
+  if (heldHook) {
+    heldHook.name = "bait hook grip";
+    part(heldHook, "bait hook", [
+      [campCup, steel, [0.32, 0.40, 0.30], [0, -0.062, 0.022], Math.PI / 2],
+      [oval, 0xd48c72, [0.039, 0.056, 0.034], [-0.017, -0.082, 0.021]],
+      [box, linen, [0.052, 0.09, 0.024], [0, -0.016, 0.012], -0.32],
+    ]);
+  }
+  const handful = role === "pick" ? part(root, "handful", [
     [oval, berry, [0.055, 0.052, 0.055], [-0.035, 0, 0]],
     [oval, 0xd9605a, [0.052, 0.05, 0.052], [0.04, 0.012, 0.012]],
     [oval, berry, [0.05, 0.05, 0.05], [0.004, 0.044, 0.028]],
@@ -452,11 +607,11 @@ export function buildResident(slot: WorkSlot) {
   ]) : undefined;
   if (herbs) herbs.visible = false;
   const steam = role === "stir" ? new T.InstancedMesh(oval, steamCloud, 3) : undefined;
-  const potDistance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
-  const tackle = slot.kind === "fish" ? fishingTackle(root, upper, tool, slot.seat === 3 ? 0.035 : -0.22) : undefined;
-  const castDistance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
+  const targetDistance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
+  const tackle = role === "cast" ? fishingTackle(root, upper, tool, -0.22) : undefined;
+  const handline = role === "handline" ? fishingHandline(root, tool, targetDistance) : undefined;
   const landing = new T.Vector3();
-  const drops = slot.kind === "water" ? wateringDrops(root, upper, tool, landing) : undefined;
+  const drops = role === "pour" ? wateringDrops(root, upper, tool, landing) : undefined;
   const stem = wateringFlower(slot);
   const stemHeight = patchFlowerHeight(slot.index, stem.stem);
   const droplet = new T.Matrix4();
@@ -473,6 +628,11 @@ export function buildResident(slot: WorkSlot) {
   };
   const hold = new T.Vector3();
   const shaft = new T.Vector3();
+  const grip = (arm: T.Group, anchor: T.Group | undefined, point: XYZ) => {
+    hold.set(...point);
+    if (anchor) hold.applyQuaternion(anchor.quaternion).add(anchor.position);
+    reach(arm, hold.applyQuaternion(tool.quaternion).add(tool.position));
+  };
   const looking = new T.Quaternion();
   const lookAngles = new T.Euler(0, 0, 0, "YXZ");
 
@@ -480,6 +640,7 @@ export function buildResident(slot: WorkSlot) {
     group, crown, feet,
     dispose() {
       tackle?.dispose();
+      handline?.dispose();
       drops?.dispose();
       steam?.dispose();
     },
@@ -553,23 +714,43 @@ export function buildResident(slot: WorkSlot) {
         out.scale.y = 1 + 0.30 * crouch;
       }
       tool.visible = working && !waving && (role !== "carry" || !!carrying);
-      if (tool.visible) tackle?.pose(fishingPose(time - started, slot.index, steady), castDistance, time - started);
+      if (tool.visible) tackle?.pose(fishingPose(time - started, slot.index, steady), targetDistance, time - started);
       else tackle?.hide();
+      if (!tool.visible) handline?.hide();
       drops?.hide();
       if (steam) steam.visible = false;
       if (handful) handful.visible = !!gathering?.berries;
       if (herbs) herbs.visible = false;
       if (tool.visible) {
         if (chore && doing) {
-          const [x, y, forward, lean, , pitch, roll] = doing;
+          const [x, y, forward, lean, , pitch, roll, detail] = doing;
           const { hands } = choreTools[chore];
           upper.rotation.set(lean, 0, roll * 0.1);
           const sip = chore === "taste" ? (y - 0.96) * 0.68 : 0;
           head.rotation.set(lean * 0.5 + crouch * 0.18 - sip, 0, 0);
           tool.position.set(x, y + drop, forward + back);
           tool.rotation.set(pitch, 0, roll);
-          reach(left, hold.set(...hands[0]).applyQuaternion(tool.quaternion).add(tool.position));
-          reach(right, hold.set(...hands[1]).applyQuaternion(tool.quaternion).add(tool.position));
+          if (cropGrip) {
+            const toBed = Math.max(0, 1 - Math.abs(detail - 1));
+            cropGrip.position.set(0.26 - toBed * 0.135, 0.04 - toBed * 0.025, toBed * 0.185);
+            cropGrip.visible = detail >= 1 && detail < 2;
+          }
+          if (blades) {
+            const open = 0.25 + detail * 0.37;
+            blades[0].rotation.y = open;
+            blades[1].rotation.y = -open;
+          }
+          if (heldLid) {
+            heldLid.position.set(detail * 0.185, 0.146 + detail * 0.075, 0.014 - detail * 0.05);
+            heldLid.rotation.z = detail * -0.65;
+          }
+          if (heldHook) {
+            heldHook.position.set(-0.009 + detail * 0.225, 0.13 + detail * 0.17, 0.045 - detail * 0.03);
+            heldHook.rotation.z = detail * -0.45;
+          }
+          grip(left, blades?.[0], hands[0]);
+          grip(right, blades?.[1] ?? cropGrip ?? heldLid ?? heldHook, hands[1]);
+          handline?.pose(back, drop);
           if (chore === "tend") sway = steady ? 0 : 0.7 * (forward - 0.34);
           if (herbs && !steady) {
             const fall = fallingHerbs(time - started);
@@ -608,7 +789,7 @@ export function buildResident(slot: WorkSlot) {
           const { end, hold: { x, y, z }, lean, roll, look } = stirringPose(time - started, time, slot.index, face, steady);
           upper.rotation.set(lean, 0, roll);
           head.rotation.set(look - lean, 0, 0);
-          tool.position.set(end.x, end.y, potDistance + end.z);
+          tool.position.set(end.x, end.y, targetDistance + end.z);
           shaft.set(x, y, z).sub(tool.position).normalize();
           tool.quaternion.setFromUnitVectors(up, shaft);
           reach(left, hold.set(x, y, z));
@@ -621,7 +802,7 @@ export function buildResident(slot: WorkSlot) {
               const rise = (time * 0.31 + index / steam.count + slot.index * 0.21) % 1;
               const size = 0.23 * Math.sqrt(rise) * (1 - ease((rise - 0.55) / 0.45));
               droplet.makeScale(size, size * 0.9, size);
-              droplet.setPosition(Math.sin(rise * 5 + index * 2.1) * 0.09, potRing.height + 0.08 + rise * 1.6, potDistance - 0.22);
+              droplet.setPosition(Math.sin(rise * 5 + index * 2.1) * 0.09, potRing.height + 0.08 + rise * 1.6, targetDistance - 0.22);
               steam.setMatrixAt(index, droplet);
             }
             steam.instanceMatrix.needsUpdate = true;

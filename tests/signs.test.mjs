@@ -45,6 +45,15 @@ test("a displaced sign stays where it was while space returns", () => {
   assert.equal(fitSigns([lifted], bounds).get(lifted), 29);
 });
 
+test("a label under a resident moves down a lane when a longer name needs its place", () => {
+  const chosen = at(area(28, 52, 144, 83), 2);
+  const front = { ...at(area(100, 52, 198, 83)), below: true };
+  const fit = fitSigns([chosen, front], bounds);
+  assert.equal(fit.get(chosen), 0);
+  assert.equal(fit.get(front), -35);
+  assert.equal(fitSigns([chosen, front], { ...bounds, height: 108 }).has(front), false);
+});
+
 test("obstacles and the forest's edges reserve space before signs", () => {
   const edge = at(area(0, 30, 40, 55));
   const blocked = at(area(60, 18, 123, 42));
