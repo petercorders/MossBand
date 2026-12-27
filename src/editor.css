@@ -150,23 +150,25 @@
 }
 .editor .editor-tab button:focus-visible { outline-offset: -2px; }
 .editor-tab button[role="tab"] {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  display: block;
   min-width: 0;
   padding-inline: 8px 4px;
   white-space: nowrap;
-}
-.editor-tab-name, .editor-tab-folder {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.editor-tab-name { min-width: 0; max-width: 150px; }
-.editor-tab-folder:not([hidden]) { max-width: 104px; font-size: 0.9em; color: var(--code-gutter-ink); }
+.editor-tab-folder:not([hidden]) {
+  margin-inline-start: 4px;
+  font-size: 0.9em;
+  color: var(--code-gutter-ink);
+}
 .editor-tab[data-preview] .editor-tab-name { font-style: italic; }
 .editor-tab[data-dirty] .editor-tab-state, .editor-tab[data-conflict] .editor-tab-state {
-  flex: 0 0 7px;
+  display: inline-block;
+  width: 7px;
   height: 7px;
+  margin-inline-end: 5px;
+  vertical-align: 0.06em;
   border-radius: 50%;
   background: var(--code-focus);
 }
