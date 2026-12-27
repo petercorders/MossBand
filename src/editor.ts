@@ -4,6 +4,7 @@ import { Compartment, EditorState, Text, Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { invoke } from "@tauri-apps/api/core";
+import { EditorFileSearch, fileSearchHighlights } from "./editor-file-search";
 import { EditorFind, findShortcut, type FindTarget } from "./editor-find";
 import { loadEditorLanguage } from "./editor-language";
 import { fill, onLanguage } from "./language";
@@ -70,6 +71,7 @@ interface Buffer {
   languageReady?: boolean;
   editable: boolean;
   writeBlocked?: Fault["code"] | null;
+  replaceBlocked?: boolean;
   offer: DraftOffer | null;
   ticket: number;
   sequence: number;
@@ -131,6 +133,7 @@ const editorMarkup = `
         <button id="editor-tabs-back" class="editor-tabs-scroll" type="button" data-t-label="editorTabsBack" hidden>‹</button>
         <div id="editor-tabs" role="tablist" data-t-label="editorTabs" aria-orientation="horizontal"></div>
         <button id="editor-tabs-forward" class="editor-tabs-scroll" type="button" data-t-label="editorTabsForward" hidden>›</button>
+        <button id="editor-search-open" type="button" data-t="editorSearchFile" aria-controls="editor-search" aria-keyshortcuts="Meta+F Control+F"></button>
         <button id="editor-line" type="button" data-t="editorGoLine" aria-keyshortcuts="Control+G"></button>
       </div>
       <div id="editor-alert" class="editor-alert" hidden>
@@ -139,6 +142,28 @@ const editorMarkup = `
           <button id="editor-copy" type="button" data-t="editorCopy"></button>
           <button id="editor-reload" type="button" data-t="editorReload"></button>
         </div>
+      </div>
+      <div id="editor-search" role="search" data-t-label="editorSearchFile" hidden>
+        <div class="editor-search-row">
+          <textarea id="editor-search-query" rows="1" data-t-label="editorSearchQuery" data-t-placeholder="editorSearchQuery"
+            aria-describedby="editor-search-count" aria-controls="editor-content" spellcheck="false" autocapitalize="off"></textarea>
+          <button id="editor-search-prev" type="button" data-t-label="editorSearchPrev" data-t-title="editorSearchPrev" aria-keyshortcuts="Shift+Enter">↑</button>
+          <button id="editor-search-next" type="button" data-t-label="editorSearchNext" data-t-title="editorSearchNext" aria-keyshortcuts="Enter">↓</button>
+          <button id="editor-search-toggle-replace" type="button" data-t="editorSearchReplace" aria-expanded="false" aria-controls="editor-search-replace-row"></button>
+          <button id="editor-search-close" type="button" data-t-label="editorSearchClose" data-t-title="editorSearchClose">×</button>
+        </div>
+        <div class="editor-search-options">
+          <label><input id="editor-search-case" type="checkbox"><span data-t="editorFindCase"></span></label>
+          <label><input id="editor-search-word" type="checkbox"><span data-t="editorSearchWord"></span></label>
+          <span id="editor-search-count" role="status" aria-atomic="true"></span>
+        </div>
+        <div id="editor-search-replace-row" class="editor-search-row" hidden>
+          <textarea id="editor-search-replacement" rows="1" data-t-label="editorSearchReplacement" data-t-placeholder="editorSearchReplacement"
+            aria-controls="editor-content" spellcheck="false" autocapitalize="off"></textarea>
+          <button id="editor-search-replace-one" type="button" data-t="editorSearchReplaceOne"></button>
+          <button id="editor-search-replace-all" type="button" data-t="editorSearchReplaceAll"></button>
+        </div>
+        <p id="editor-search-feedback" role="status" aria-atomic="true"></p>
       </div>
       <div id="editor-content" hidden></div>
       <p id="editor-empty" data-t="editorEmpty"></p>
@@ -371,6 +396,8 @@ export class WorktreeEditor {
     </form>`);
   private readonly filter = this.get<HTMLInputElement>("editor-filter");
   private readonly find = new EditorFind((target) => void this.selectFile(target.path, false, target));
+  private readonly fileSearch = new EditorFileSearch(this.get("editor-search"), MAX_BYTES,
+    (view) => this.canReplace(view), (view, current) => this.checkReplacementDisk(view, current));
   private readonly saveButton = this.get<HTMLButtonElement>("editor-save");
   private readonly status = this.get("editor-status");
   private readonly content = this.get("editor-content");
@@ -431,23 +458,29 @@ export class WorktreeEditor {
     this.get("editor-close").addEventListener("click", () => void this.leave());
     this.dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
-      void this.leave();
+      if (!this.inComposition && !this.fileSearch.inComposition && !this.fileSearch.close()) void this.leave();
     });
     this.dialog.addEventListener("pointerdown", (event) => {
       if (this.inComposition && !this.content.contains(event.target as Node)) event.preventDefault();
     }, true);
     this.dialog.addEventListener("keydown", (event) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || this.inComposition) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || this.inComposition ||
+          this.fileSearch.inComposition) return;
       const mode = findShortcut(event);
       if (mode) {
         event.preventDefault();
         if (!event.repeat) this.openFind(mode, document.activeElement as HTMLElement);
         return;
       }
+      if (event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyF") {
+        event.preventDefault();
+        if (!event.repeat && !this.transitioning) this.fileSearch.open();
+        return;
+      }
       // Taken here: a browser closes a dialog on a repeated Escape even if its cancel is prevented.
       if (event.key === "Escape") {
         event.preventDefault();
-        void this.leave();
+        if (!event.repeat && !this.fileSearch.close()) void this.leave();
         return;
       }
       if (this.tabShortcut(event)) return;
@@ -455,6 +488,9 @@ export class WorktreeEditor {
         event.preventDefault();
         if (!event.repeat && !this.transitioning) void this.save();
       }
+    });
+    this.get("editor-search-open").addEventListener("click", () => {
+      if (!this.transitioning && !this.inComposition && !this.fileSearch.inComposition) this.fileSearch.open();
     });
     this.get("editor-line").addEventListener("click", () => this.openLine());
     this.tabBack.addEventListener("click", () => this.tabList.scrollBy(-this.tabList.clientWidth * 0.8, 0));
@@ -1087,6 +1123,7 @@ export class WorktreeEditor {
     this.reload.disabled = !!buffer?.saving || this.transitioning;
     this.get<HTMLButtonElement>("editor-drafts").disabled = this.transitioning;
     this.get<HTMLButtonElement>("editor-line").disabled = !buffer || this.transitioning;
+    this.get<HTMLButtonElement>("editor-search-open").disabled = !buffer || this.transitioning || this.inComposition;
     this.get<HTMLButtonElement>("editor-find-files").disabled = !this.findReady || this.transitioning;
     this.get<HTMLButtonElement>("editor-find-contents").disabled = !this.findReady || this.transitioning;
     // A button that turns off drops the focus, and then Escape would not reach the key listener.
@@ -1107,6 +1144,7 @@ export class WorktreeEditor {
       buffer?.offer ? t.editorDraftFile : "", buffer?.draftWarning?.(),
       otherDrafts.length ? t.editorDraftOtherFailed(otherDrafts.join(", ")) : ""].filter(Boolean).join(" ");
     if (this.status.textContent !== status) this.status.textContent = status;
+    this.fileSearch.render();
     this.renderTabs();
   }
 
@@ -1403,7 +1441,7 @@ export class WorktreeEditor {
         EditorView.clipboardInputFilter.of((text) => text.replace(/\r\n?|\n/g, separator)),
       ],
       this.readOnly.of(EditorState.readOnly.of(!editable || !!offer)),
-      lineNumbers(), highlightActiveLine(), highlightSpecialChars(), drawSelection(), bracketMatching(), indentOnInput(),
+      lineNumbers(), highlightActiveLine(), highlightSpecialChars(), drawSelection(), bracketMatching(), indentOnInput(), fileSearchHighlights,
       history(), keymap.of([...defaultKeymap, ...historyKeymap]), codeColors, this.language.of([]),
       EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off" }), this.wording.of(codeWords()),
       EditorState.transactionFilter.of((change) => {
@@ -1424,6 +1462,7 @@ export class WorktreeEditor {
       EditorView.updateListener.of((update) => {
         if (this.buffer !== buffer || update.view !== this.view) return;
         buffer.state = update.state;
+        this.fileSearch.update(update);
         if (!update.docChanged) return;
         buffer.preview = false;
         buffer.info = this.info = undefined;
@@ -1481,13 +1520,25 @@ export class WorktreeEditor {
           if (this.view === view) view.scrollDOM.scrollTo(left, top);
         },
       });
-      view.contentDOM.addEventListener("compositionstart", () => { this.composing = true; });
+      view.contentDOM.addEventListener("compositionstart", () => {
+        this.composing = true;
+        this.fileSearch.render();
+      });
       view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(() => {
         if (this.view !== view) return;
         this.composing = false;
+        this.render();
       }));
+      this.fileSearch.attach(view);
       void this.applyLanguage(buffer, view);
       this.renderList();
+      // Let the tab and its layout mount before reading geometry. WebKit can
+      // pause the animation frame CodeMirror uses to measure a hidden window.
+      if (document.hidden) queueMicrotask(() => {
+        if (this.view !== view) return;
+        view.requestMeasure();
+        view.coordsAtPos(0);
+      });
     }
     this.render();
     const buttons = this.tabButtons.get(buffer);
@@ -1499,7 +1550,7 @@ export class WorktreeEditor {
   private detach() {
     this.clearDraftRetry();
     if (this.view && this.buffer) {
-      this.buffer.state = this.view.state;
+      this.buffer.state = this.fileSearch.detach(this.view);
       this.buffer.scroll = { top: this.view.scrollDOM.scrollTop, left: this.view.scrollDOM.scrollLeft };
       this.buffer.checkRequest = undefined;
       // Complete the final checkpoint, then the detached tab needs no timers or editor view.
@@ -1662,25 +1713,61 @@ export class WorktreeEditor {
     const { room, buffer } = this;
     if (!room || !buffer || buffer.checkRequest || this.transitioning || buffer.saving || this.worktreeMissing) return;
     const version = buffer.version;
+    const forReplacement = manual && !!buffer.replaceBlocked;
     const request = buffer.checkRequest = {};
     const current = () => this.room === room && this.buffer === buffer && buffer.version === version &&
       buffer.checkRequest === request && !buffer.saving && !this.transitioning && !this.worktreeMissing;
     if (manual) this.info = undefined;
     this.render();
     try {
-      const live = await invoke<string>("editor_version", { worktreeId: room.id, path: buffer.path });
+      const live = await invoke<string>("editor_version", { worktreeId: room.id, path: buffer.path, forReplacement });
       if (!current()) return;
       if (live !== version) buffer.conflict ||= kept({ code: "fileChanged" });
       else if (manual) {
         buffer.conflict = undefined;
-        buffer.info = () => t.editorSame;
+        if (forReplacement) buffer.replaceBlocked = false;
+        if (!buffer.replaceBlocked) buffer.info = () => t.editorSame;
       }
     } catch (error) {
-      if (current()) buffer.conflict ||= kept(error);
+      if (current()) {
+        if (forReplacement && isFault(error) && error.code === "fileReadOnly") buffer.info = () => t.faults.fileReadOnly;
+        else buffer.conflict ||= kept(error);
+      }
     } finally {
       if (buffer.checkRequest === request) buffer.checkRequest = undefined;
       this.render();
     }
+  }
+
+  private canReplace(view: EditorView) {
+    const { buffer } = this;
+    return this.view === view && !!buffer && buffer.editable && !buffer.conflict &&
+      !view.state.readOnly && !buffer.replaceBlocked && !buffer.saving && !this.inComposition &&
+      !this.transitioning && !this.worktreeMissing;
+  }
+
+  private async checkReplacementDisk(view: EditorView, current: () => boolean) {
+    const { room, buffer } = this;
+    if (!room || !buffer || !this.canReplace(view)) return false;
+    const version = buffer.version;
+    const sameOperation = () => current() && this.room === room && this.buffer === buffer && buffer.version === version;
+    try {
+      const live = await invoke<string>("editor_version", { worktreeId: room.id, path: buffer.path, forReplacement: true });
+      if (!sameOperation()) return false;
+      if (live === version) return true;
+      buffer.conflict ||= kept({ code: "fileChanged" });
+    } catch (error) {
+      if (!sameOperation()) return false;
+      if (isFault(error) && error.code === "fileReadOnly") {
+        this.info = undefined;
+        buffer.replaceBlocked = true;
+        buffer.info = () => t.faults.fileReadOnly;
+      } else buffer.conflict ||= kept(error);
+    }
+    // A concurrent check may have read the file before this mismatch was known.
+    buffer.checkRequest = undefined;
+    this.render();
+    return false;
   }
 
   private copyBuffer() {
@@ -1886,6 +1973,7 @@ export class WorktreeEditor {
       if (choice === "cancel" || !await this.closeBuffers(buffers, choice === "discard")) return false;
       if (this.copyDialog.open) this.copyDialog.close();
       if (this.recoveryDialog.open) this.recoveryDialog.close();
+      this.fileSearch.reset();
       this.room = undefined;
       this.listingRequest++;
       this.listingNow = false;

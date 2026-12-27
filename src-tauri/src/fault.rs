@@ -143,6 +143,7 @@ pub enum Code {
     FileBlocked,
     FileChanged,
     FileMissing,
+    FileReadOnly,
     FileTooLarge,
     NotText,
     MixedLineEndings,
