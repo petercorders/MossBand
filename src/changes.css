@@ -25,7 +25,7 @@
   box-shadow: 0 24px 64px #15251d62;
 }
 #changes-dialog { width: min(960px, calc(100vw - 36px)); height: min(680px, calc(100dvh - 36px)); }
-#changes-dialog[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; }
+#changes-dialog[open] { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; }
 #changes-dialog::backdrop, .changes-note-dialog::backdrop { background: var(--dialog-backdrop, #162b2266); }
 #changes-dialog :focus-visible, .changes-note-dialog :focus-visible { outline-color: var(--changes-focus); }
 #changes-dialog h2, #changes-dialog h3, #changes-dialog p, .changes-note-dialog h2, .changes-note-dialog p {
@@ -49,6 +49,21 @@
 #changes-dialog button:disabled, .changes-note-dialog button:disabled { opacity: .58; cursor: default; }
 #changes-dialog #changes-close { width: 34px; flex: none; font-size: 1.125rem; }
 .changes-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+#changes-remote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--changes-rule);
+}
+#changes-remote > div { min-width: 0; }
+#changes-remote-status { font-size: .875rem; }
+#changes-remote-time, #push-time { color: var(--changes-muted); font-size: .75rem; }
+#changes-remote-commits { flex-basis: 100%; font-size: .8125rem; }
+#changes-remote-commits summary { width: fit-content; cursor: pointer; }
+#changes-remote-list { max-height: 5rem; overflow: auto; }
 .changes-toolbar fieldset { padding: 0; border: 0; margin: 0; min-inline-size: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .changes-toolbar label {
   position: relative;
@@ -211,16 +226,16 @@
 #change-review-details summary { cursor: pointer; }
 #change-review-send:not(:disabled) { background: var(--changes-selection); border-color: var(--changes-focus); font-weight: 650; }
 
-#changes-commit-dialog {
+#changes-commit-dialog, #changes-push-dialog {
   width: min(670px, calc(100vw - 28px));
   padding: 0;
   overflow: hidden;
 }
-#changes-commit-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-#changes-commit-dialog > * { margin: 0; padding: 11px 16px; min-width: 0; }
+#changes-commit-dialog[open], #changes-push-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+#changes-commit-dialog > *, #changes-push-dialog > * { margin: 0; padding: 11px 16px; min-width: 0; }
 .commit-heading, .commit-footer { background: var(--changes-files); }
 .commit-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--changes-rule); }
-.commit-body { overflow: auto; }
+.commit-body, .push-body { overflow: auto; }
 .commit-body h3 { margin: 4px 0 8px; font-size: .875rem; overflow-wrap: anywhere; }
 .commit-body > label { display: block; margin-block: 12px 4px; font-weight: 650; }
 #commit-message { min-height: 52px; max-height: 24dvh; }
@@ -251,11 +266,32 @@
 .commit-footer .changes-actions { justify-content: flex-end; flex-wrap: wrap; }
 #commit-problem { color: var(--changes-removed); white-space: pre-line; max-height: 20dvh; overflow: auto; }
 #commit-receipt { color: var(--changes-added); font-weight: 650; }
-#changes-commit-dialog :is(#commit-confirm, #commit-next):not(:disabled) {
+#commit-remaining { color: var(--changes-muted); }
+:is(#commit-confirm, #commit-next, #commit-push, #push-confirm):not(:disabled) {
   background: var(--changes-selection);
   border-color: var(--changes-focus);
   font-weight: 650;
 }
+.push-body > :not(:first-child) { margin-block-start: 10px; }
+#push-status { font-weight: 650; }
+#push-destination {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 12px;
+  padding: 10px;
+  border: 1px solid var(--changes-rule);
+  border-radius: 6px;
+  background: var(--changes-files);
+}
+#push-destination dt { color: var(--changes-muted); }
+#push-destination dd { margin: 0; overflow-wrap: anywhere; }
+#push-commits summary { cursor: pointer; }
+:is(#push-commit-list, #changes-remote-list) { padding-inline-start: 25px; margin-block: 5px 0; overflow-wrap: anywhere; }
+:is(#push-commit-list, #changes-remote-list) li { padding: 4px 0; }
+:is(#push-commit-list, #changes-remote-list) code { color: var(--changes-muted); }
+#push-hook { color: var(--changes-muted); font-size: .875rem; }
+#push-progress { width: 100%; accent-color: var(--changes-focus); }
+#push-problem { color: var(--changes-removed); white-space: pre-wrap; unicode-bidi: plaintext; }
 
 @media (max-width: 660px) {
   #changes-dialog { width: calc(100vw - 18px); height: calc(100dvh - 18px); }
@@ -263,6 +299,7 @@
   .changes-files { border-inline-end: 0; border-bottom: 1px solid var(--changes-rule); }
   .changes-body header { min-height: 38px; padding: 5px 10px; }
   .changes-heading, .changes-toolbar { padding: 8px 10px; }
+  #changes-remote { padding-inline: 10px; }
   #changes-patch .changes-code-line::before { width: 6ch; }
   .changes-note-footer { padding: 6px 8px; }
   .terminal-header { column-gap: 5px; }

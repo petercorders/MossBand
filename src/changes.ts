@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ChangeNotesPanel, lineLabel } from "./change-notes-panel";
-import { ChangeCommit } from "./change-commit";
+import { ChangeCommit, type CommitFile } from "./change-commit";
+import { ChangePush } from "./change-push";
 import { anchorLines, lineMatch, patchRows, type NoteTarget, type PatchRow, type Scope } from "./changes-notes";
 import { onLanguage } from "./language";
 import { openModal } from "./modal";
@@ -49,6 +50,13 @@ const statuses = () => ({ added: t.changesAdded, modified: t.changesModified, de
 const notices = () => ({ hidden: t.changesHidden, binaryOrLarge: t.changesBinary, link: t.changesLink,
   submodule: t.changesSubmodule, unavailable: t.changesUnavailable });
 
+function commitFiles(view: View): CommitFile[] {
+  return view.files.map(({ path, previous, notice, status }) => ({ path, previous,
+    status: () => statuses()[status],
+    unavailable: notice ? () => notices()[notice] : status === "conflict" ? () => t.faults.commitConflict : undefined,
+  }));
+}
+
 function byId<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T;
 }
@@ -86,6 +94,7 @@ export class WorktreeChanges {
   private readonly reviewNotes = byId<HTMLButtonElement>("changes-note-review");
   private readonly commitButton = byId<HTMLButtonElement>("changes-commit");
   private readonly commit: ChangeCommit;
+  private readonly push = new ChangePush();
   private readonly noteCards = byId("changes-file-notes");
   private readonly notes = new ChangeNotesPanel(() => { this.verifyNotes(); this.render(); });
   private shown?: Shown;
@@ -93,6 +102,7 @@ export class WorktreeChanges {
   private timer?: number;
   private reading = false;
   private queued = false;
+  private commitRefresh = false;
   private editorRoom?: Room;
   private rows = "";
   private patchKey = "";
@@ -105,15 +115,17 @@ export class WorktreeChanges {
   constructor(private readonly openFile: (room: Room, path: string, current: () => boolean) => Promise<void>,
     private readonly restoreFocus: () => void, private readonly reviewSession: (room: Room) => ReviewConnection,
     residentMayWrite: (room: Room) => boolean) {
-    this.commit = new ChangeCommit(() => this.request(), () => this.commitButton.focus(), residentMayWrite);
+    this.commit = new ChangeCommit((committed) => {
+      if (committed) {
+        this.commitRefresh = true;
+        this.push.invalidate();
+      }
+      this.request();
+    }, () => this.commitButton.focus(), residentMayWrite, () => this.push.open());
     this.commitButton.addEventListener("click", () => {
       const shown = this.shown;
       if (!shown?.view || shown.scope !== "pending" || shown.viewScope !== "pending") return;
-      const files = shown.view.files.map(({ path, previous, notice, status }) => ({ path, previous,
-        status: () => statuses()[status],
-        unavailable: notice ? () => notices()[notice] : status === "conflict" ? () => t.faults.commitConflict : undefined,
-      }));
-      this.commit.open(shown.room, files, shown.view.partial, () => this.shown === shown && shown.current());
+      this.commit.open(shown.room, commitFiles(shown.view), shown.view.partial, () => this.shown === shown && shown.current());
     });
     this.closeButton.addEventListener("click", () => this.close());
     this.dialog.addEventListener("cancel", (event) => { event.preventDefault(); this.close(); });
@@ -145,6 +157,7 @@ export class WorktreeChanges {
   open(room: Room, current: () => boolean) {
     if (this.shown) return;
     this.shown = { room, current, scope: "pending" };
+    this.push.bind(room, current);
     this.revision++;
     this.list.scrollTop = this.patch.scrollTop = this.patch.scrollLeft = 0;
     say(byId("changes-room"), room.name);
@@ -175,10 +188,12 @@ export class WorktreeChanges {
     if (!this.shown) return;
     this.shown = undefined;
     this.commit.close(true);
+    this.push.detach();
     this.notes.close();
     this.picked = undefined;
     this.revision++;
     this.queued = false;
+    this.commitRefresh = false;
     window.clearTimeout(this.timer);
     this.dialog.close();
     say(byId("changes-room"), "");
@@ -229,7 +244,9 @@ export class WorktreeChanges {
     this.verify();
     const shown = this.shown;
     if (this.reading || !shown || document.hidden) return;
-    if (this.covered()) return this.later();
+    if (this.covered() && !this.commitRefresh) return this.later();
+    const afterCommit = this.commitRefresh;
+    this.commitRefresh = false;
     this.reading = true;
     this.queued = false;
     const revision = this.revision;
@@ -241,12 +258,14 @@ export class WorktreeChanges {
       shown.viewScope = shown.scope;
       shown.view = view;
       shown.error = undefined;
+      if (afterCommit) this.commit.remainingChanges(shown.room, commitFiles(view), view.partial);
       if (this.verifyNotes()) this.notes.refresh();
       this.render();
     } catch (error) {
       if (!current()) return;
       if (shown.viewScope) shown.scope = shown.viewScope;
       shown.error = () => errorText(error);
+      if (afterCommit) this.commit.changesFailed(shown.room, error);
       this.render();
     } finally {
       this.reading = false;

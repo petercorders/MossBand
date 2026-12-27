@@ -101,6 +101,8 @@ Select a changed line, or hold Shift to select a range in the same block. Choose
 
 Use **Prepare commit…** under **Uncommitted** to choose whole files, write a message, and review the branch and patches before committing locally. Mossband checks that the chosen files still match the review and preserves staged changes in other files. Reopen the commit panel to check the result if the window closed during a commit.
 
+Choose **Check remote** in Changes or **Push…** after a commit to see which commits would go to the remote branch. Review the destination and confirm the push. Git runs the repository’s pre-push hook and uses your credential helper or SSH agent. After pushing to GitHub, open the comparison and pull request page in your browser.
+
 Open **Edit files** for quick edits in a worktree. Mossband warns you if the file changes on disk while you’re editing.
 
 The editor recognizes JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS, JSON, Markdown, YAML, TOML, shell scripts such as `setup.sh`, SQL, and files such as `Dockerfile`. Syntax colors, indentation, and bracket matching work offline. Files with unrecognized names open as plain text.

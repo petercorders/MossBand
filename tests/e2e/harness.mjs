@@ -95,6 +95,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       files: {}, versions: {}, saves: [], recoveries: [], recoveryReads: [], recoveryReplies: [],
       changes: {}, changeReads: [], reviews: [], reviewStatus: {}, reviewSent: [], reviewLost: false,
       commits: [], commitResults: {}, commitFaults: {},
+      pushes: [], pushView: null, pushedView: null, pushFaults: {},
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
@@ -184,6 +185,15 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           fake.commitResults[worktreeId] = result;
           if (fake.commitReplyLost) throw new Error("commit reply lost");
           return result;
+        }
+        if (cmd === "worktree_push") {
+          const { action } = args;
+          fake.pushes.push(structuredClone(args));
+          await fake.held[`push:${action.kind}`];
+          if (fake.pushFaults[action.kind]) throw fake.pushFaults[action.kind];
+          if (action.kind === "check") return { kind: "checked", view: structuredClone(fake.pushView) };
+          if (action.kind === "push") return { kind: "pushed", view: structuredClone(fake.pushedView), trackingWarning: false };
+          return { kind: "done" };
         }
         if (cmd === "plugin:event|listen") {
           if (args.event === "tauri://close-requested") closing.push(args.handler);

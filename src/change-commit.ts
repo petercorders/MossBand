@@ -48,6 +48,8 @@ interface Open {
   picked: Set<string>;
   prepared?: Prepared;
   receipt?: string;
+  remaining?: { files: CommitFile[]; partial: boolean };
+  remainingProblem?: unknown;
   indexWarning?: boolean;
   resultUnknown: boolean;
   notRecorded?: boolean;
@@ -75,19 +77,28 @@ export class ChangeCommit {
   private readonly confirm = element<HTMLButtonElement>("commit-confirm");
   private readonly check = element<HTMLButtonElement>("commit-check");
   private readonly closeButton = element<HTMLButtonElement>("commit-close");
+  private readonly continueButton = element<HTMLButtonElement>("commit-continue");
+  private readonly push = element<HTMLButtonElement>("commit-push");
   private readonly drafts = new Map<string, Draft>();
   private openView?: Open;
 
   constructor(
-    private readonly refreshed: () => void,
+    private readonly refreshed: (committed: boolean) => void,
     private readonly restoreFocus: () => void,
     private readonly residentMayWrite: (room: Room) => boolean,
+    private readonly openPush: () => void,
   ) {
     this.next.addEventListener("click", () => void this.prepare());
     this.confirm.addEventListener("click", () => void this.commit());
     this.check.addEventListener("click", () => void this.status());
     this.closeButton.addEventListener("click", () => this.close());
     this.back.addEventListener("click", () => this.backToSelection());
+    this.continueButton.addEventListener("click", () => this.continue());
+    this.push.addEventListener("click", () => {
+      if (!this.openView?.current()) return;
+      this.close(true);
+      this.openPush();
+    });
     this.message.addEventListener("input", () => {
       const view = this.openView;
       if (!view || view.busy) return;
@@ -128,12 +139,27 @@ export class ChangeCommit {
     else this.render();
   }
 
+  remainingChanges(room: Room, files: CommitFile[], partial: boolean) {
+    const view = this.openView;
+    if (!view?.receipt || view.room !== room) return;
+    view.remaining = { files, partial };
+    view.remainingProblem = undefined;
+    this.render();
+  }
+
+  changesFailed(room: Room, error: unknown) {
+    const view = this.openView;
+    if (!view?.receipt || view.room !== room) return;
+    view.remainingProblem = error;
+    this.render();
+  }
+
   close(detach = false) {
     if (!this.openView || !detach && this.openView.busy === "commit") return;
     this.openView = undefined;
     this.dialog.close();
     if (!detach) this.restoreFocus();
-    this.refreshed();
+    this.refreshed(false);
   }
 
   private readDraft(key: string): Draft {
@@ -228,7 +254,7 @@ export class ChangeCommit {
       }
       if (this.identity(view)) {
         this.showResult(view, answer);
-        this.refreshed();
+        if (!view.receipt) this.refreshed(false);
       }
     } catch (error) {
       view.resultUnknown = unknown(error);
@@ -243,7 +269,7 @@ export class ChangeCommit {
     } finally {
       view.busy = undefined;
       this.render();
-      if (this.identity(view)) (view.resultUnknown ? this.check : view.receipt ? this.closeButton : this.next).focus();
+      if (this.identity(view)) (view.resultUnknown ? this.check : view.receipt ? element("commit-receipt") : this.next).focus();
     }
   }
 
@@ -255,16 +281,17 @@ export class ChangeCommit {
       view.problem = answer.problem;
       return;
     }
-    if (answer.kind === "committed") {
+    if (answer.kind === "committed" && pending === answer.attempt) {
       view.receipt = answer.commit;
       view.indexWarning = answer.indexWarning;
-      if (pending === answer.attempt) {
-        view.draft.message = this.message.value = "";
-        view.prepared = undefined;
-        view.picked.clear();
-        view.files = [];
-        this.renderChoices(view);
-      }
+      view.remaining = undefined;
+      view.remainingProblem = undefined;
+      view.draft.message = this.message.value = "";
+      view.prepared = undefined;
+      view.picked.clear();
+      view.files = [];
+      this.renderChoices(view);
+      this.refreshed(true);
     }
     if (pending && (answer.kind !== "committed" || pending !== answer.attempt)) {
       view.notRecorded = true;
@@ -280,6 +307,20 @@ export class ChangeCommit {
     view.prepared = undefined;
     this.render();
     this.next.focus();
+  }
+
+  private continue() {
+    const view = this.openView;
+    if (!view?.remaining || this.continueButton.disabled || !this.identity(view)) return;
+    view.files = view.remaining.files;
+    view.partial = view.remaining.partial;
+    view.receipt = undefined;
+    view.remaining = undefined;
+    view.remainingProblem = undefined;
+    view.indexWarning = undefined;
+    this.renderChoices(view);
+    this.render();
+    (this.choices.querySelector<HTMLInputElement>("input:not(:disabled)") ?? this.closeButton).focus();
   }
 
   private label(file: Pick) {
@@ -367,10 +408,17 @@ export class ChangeCommit {
     const blocked = !!view.resultUnknown || view.problem && isFault(view.problem) &&
       ["commitLocked", "commitBusy", "commitDetached", "commitSigning", "commitHook", "commitConflict",
         "commitOperation", "commitIdentity", "commitIndex", "worktreeNoCommit", "worktreeUnsaved"].includes(view.problem.code);
-    this.select.hidden = !!view.prepared;
-    this.review.hidden = !view.prepared;
+    const done = !!view.receipt;
+    this.select.hidden = done || !!view.prepared;
+    this.review.hidden = done || !view.prepared;
     this.back.hidden = this.confirm.hidden = !view.prepared;
-    this.next.hidden = !!view.prepared || !view.files.length;
+    this.next.hidden = done || !!view.prepared || !view.files.length;
+    element("commit-risk").hidden = done;
+    element("commit-result").hidden = !done;
+    element("commit-message-label").hidden = this.message.hidden = done;
+    this.continueButton.hidden = this.push.hidden = !done;
+    this.continueButton.disabled = busy || !!blocked || !view.remaining?.files.length;
+    this.push.disabled = busy;
     this.check.hidden = !view.resultUnknown && !blocked;
     this.check.disabled = busy;
     this.closeButton.disabled = view.busy === "commit";
@@ -389,9 +437,13 @@ export class ChangeCommit {
     element("commit-risk").textContent = this.residentMayWrite(view.room) ? t.commitResident : "";
     element("commit-receipt").textContent = view.receipt ? t.commitCreated(view.receipt.slice(0, 12)) : "";
     element("commit-receipt").title = view.receipt ?? "";
+    element("commit-remaining").textContent = view.remaining
+      ? (view.remaining.partial ? t.commitRemainingPartial : t.commitRemaining)(view.remaining.files.length)
+      : view.remainingProblem ? t.commitRemainingFailed : done ? t.commitReadingRemaining : "";
     const activity = view.busy === "commit" ? t.commitWriting : view.busy ? t.commitChecking : "";
     element("commit-status").textContent = activity || (!valid && view.draft.message.trim() ? t.faults.commitMessage : "");
     element("commit-problem").textContent = view.problem ? errorText(view.problem) : view.resultUnknown ? t.faults.commitUnknown
-      : view.notRecorded ? t.commitNotRecorded : view.indexWarning ? t.commitIndexWarning : "";
+      : view.notRecorded ? t.commitNotRecorded : view.indexWarning ? t.commitIndexWarning
+      : view.remainingProblem ? errorText(view.remainingProblem) : "";
   }
 }
