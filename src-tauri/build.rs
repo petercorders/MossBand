@@ -24,6 +24,8 @@ fn main() {
             "editor_save",
             "editor_draft",
             "editor_recovery",
+            "editor_recovery_preview",
+            "editor_recovery_open",
             "terminal_attach",
             "terminal_start",
             "conversation_offer",

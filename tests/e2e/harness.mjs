@@ -84,7 +84,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
       // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
       offers: {}, asked: [], failsToResume: false,
-      files: {}, versions: {}, saves: [], recoveries: [], added: [], bases: {}, createErrors: [], creates: [],
+      files: {}, versions: {}, saves: [], recoveries: [], recoveryReads: [], recoveryReplies: [],
+      recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: null, editorMissing: false,
@@ -101,7 +102,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       fake.lost = { code: "storage" };
       fake.drafts["w0/readme.txt"] = { id: "w0/readme.txt", original: "/x/0/readme.txt", worktreeId: "w0",
         path: "readme.txt", text: "draft kept on disk", revision: "r1", base: "0", expired: false };
-      fake.recoveries = [{ original: "/x/0/readme.txt", path: "/app/recovery/previous", changed: true }];
+      fake.recoveries = [{ original: "/x/0/readme.txt", path: "/app/recovery/previous", changed: true, preview: "fallback",
+        text: "recovery kept on disk" }];
     }
     fake.damages = 0;
     fake.restores = [];
@@ -248,15 +250,31 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           damageList(null);
           return missing ? null : "/app/projects-damaged-x/projects.json";
         }
-        if (cmd === "editor_list") return fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
+        // Mirrors the editor's name rules. The fake has no file metadata or links.
+        const allowedEditorName = (name) => {
+          const lower = name.toLowerCase();
+          return name.length && new TextEncoder().encode(name).length <= 255 && !/[/:\\\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(name)
+            && (!name.startsWith(".") || [".gitignore", ".gitattributes", ".editorconfig", ".github"].includes(lower))
+            && !["node_modules", "target", "secrets", "credentials", "keychains", "shadow", "service-account.json"].includes(lower)
+            && ![".env", "id_rsa", "id_ed25519", "id_ecdsa", "credentials.", "secrets.", "token."].some((prefix) => lower.startsWith(prefix))
+            && ![".pem", ".key", ".p12", ".pfx", ".kdbx", ".jks", ".keystore", ".secret"].some((suffix) => lower.endsWith(suffix));
+        };
+        if (cmd === "editor_list") {
+          if (args.path && !args.path.split("/").every(allowedEditorName)) throw { code: "fileBlocked" };
+          const listing = fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
+          return { ...listing, entries: listing.entries.filter(({ name }) => allowedEditorName(name)) };
+        }
+        if (["editor_read", "editor_open", "editor_version", "editor_save"].includes(cmd)
+            && !args.path.split("/").every(allowedEditorName)) throw { code: "fileBlocked" };
         const version = (id = args.worktreeId) => fake.versions[id] ?? "1";
         const disk = (id) => {
           const text = fake.files[id] ?? "hello\n";
           const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
           return { text, version: version(id), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
         };
-        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i, path: "/x/" + i, main: i === 0, state: fake.states[i] });
-        const offer = ({ id, revision, original, expired }) => ({ id, revision, original, expired });
+        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i,
+          path: fake.roomPaths?.[`w${i}`] ?? `/x/${i}`, main: i === 0, state: fake.states[i] });
+        const offer = ({ id, revision, original, expired, written }) => ({ id, revision, original, expired, written });
         const openFile = (id, path, taken = null) => {
           const key = `${id}/${path}`;
           const current = disk(id);
@@ -297,13 +315,14 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             if (fake.saveAndDraftUnconfirmed) return { version: saved, draftWarning: true, durabilityWarning: true };
             clear(active, args.draft);
           }
-          return { version: saved, draftWarning: false };
+          return { version: saved, draftWarning: false, recoveryWarning: fake.recoveryFault?.code === "recoveryProtectionFull" };
         }
         if (cmd === "editor_draft") {
           const action = args.action;
           if (action.kind === "list") return {
             entries: Object.values(fake.drafts).filter((record) => record.revision !== fake.draftActive?.claimed).map(offer),
             unreadable: !!fake.draftCorrupt,
+            damaged: fake.draftDamaged,
           };
           if (action.kind === "discardOnClose") {
             fake.draftCloseAttempts = (fake.draftCloseAttempts ?? 0) + 1;
@@ -356,7 +375,45 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           }
           throw new Error("unknown draft action");
         }
-        if (cmd === "editor_recovery") return { entries: structuredClone(fake.recoveries) };
+        if (cmd === "editor_recovery") {
+          if (args.remove) {
+            fake.recoveryDeletes.push(args.remove);
+            const index = fake.recoveries.findIndex((entry) => entry.remove === args.remove);
+            if (index < 0) throw { code: "fileChanged" };
+            fake.recoveries.splice(index, 1);
+            fake.recoveryFault = null;
+          }
+          return { entries: structuredClone(fake.recoveries), fault: fake.recoveryFault };
+        }
+        if (cmd === "editor_recovery_preview" || cmd === "editor_recovery_open") {
+          const record = fake.recoveries.find((entry) => entry.preview === args.id);
+          if (!record) throw { code: "fileChanged" };
+          if (record.unreadable) throw { code: "notText" };
+          const index = Number(args.worktreeId?.slice(1));
+          const root = names[index] && `${room(names[index], index).path}/`;
+          const path = root && record.original?.startsWith(root) ? record.original.slice(root.length) : null;
+          const live = fake.projects && names[index] && path && !fake.editorMissing ? disk(args.worktreeId) : null;
+          const matchesCheckout = !!live && (!record.checkout || record.checkout === args.worktreeId);
+          const breaks = [...new Set(record.text.match(/\r\n|\r|\n/g))];
+          const lineSeparator = breaks.length > 1 ? null : breaks[0] ?? "\n";
+          if (cmd === "editor_recovery_preview") {
+            fake.recoveryReads.push(args.id);
+            await fake.held[`recovery:${args.id}`];
+            fake.recoveryReplies.push(args.id);
+            return { disk: live, text: record.text, matchesCheckout, lineSeparator };
+          }
+          fake.recoveryLoads.push(args.id);
+          if (!live) throw { code: "fileMissing" };
+          if (!matchesCheckout) throw { code: "worktreeChanged" };
+          if (live.version !== args.version) throw { code: "fileChanged" };
+          if (!live.lineSeparator || !lineSeparator) throw { code: "mixedLineEndings" };
+          const active = args.discard && getActive(args.discard);
+          const key = `${args.worktreeId}/${path}`;
+          const existing = fake.drafts[key];
+          if (existing && !(active?.id === key && active.claimed === existing.revision)) throw { code: "recoveryDraftExists" };
+          if (active) clear(active, args.discard);
+          return [path, { ...openFile(args.worktreeId, path), draftText: record.text }];
+        }
         const sessionId = (id, i) => fake.sessions[id]?.id ?? i + 1;
         if (cmd === "office_snapshot") { if (fake.lost) throw fake.lost; if (typeof args.fresh !== "boolean") throw "fresh"; fake.fresh.push(args.fresh); await fake.held["snapshot"]; }
         if (cmd === "office_snapshot") {
@@ -366,6 +423,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           return { projects: structuredClone(listed), projectCount: listed.length,
             retainedMissingSessions: fake.retainedMissingSessions,
             recoveries: structuredClone(fake.recoveries),
+            recoveryFault: fake.recoveryFault,
             draftNotice: !!fake.draftCorrupt || Object.values(fake.drafts).some((record) => record.revision !== fake.draftActive?.claimed),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added].filter((one) => !fake.missingRooms?.includes(one.id))).map((one, i) => {

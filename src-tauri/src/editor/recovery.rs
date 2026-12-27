@@ -19,7 +19,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Mutex, MutexGuard, PoisonError,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const FOLDER: &str = "editor-recovery";
@@ -28,6 +28,11 @@ const RECORD: &str = "record.json";
 const UNVERIFIED_RECORD: &str = "record-unverified.json";
 const COUNT_LIMIT: usize = 16;
 const BYTE_LIMIT: u64 = 16 * 1024 * 1024;
+// A staged editor document is at most MAX_BYTES. Completed versions have a separate budget.
+const INTERRUPTED_LIMIT: usize = 16;
+const SAVE: &str = "save-";
+const TRANSIENT: &str = "transient-";
+const UNKEPT: &str = "unkept-";
 const AGE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const STAGE_GRACE: Duration = Duration::from_secs(120);
 const RECORD_LIMIT: u64 = 64 * 1024;
@@ -42,6 +47,8 @@ pub struct Recovery {
     removed_path: Option<PathBuf>,
     removed: bool,
     remove: Option<String>,
+    preview: Option<String>,
+    created: Option<u64>,
     changed: bool,
     interrupted: bool,
     unreadable: bool,
@@ -51,16 +58,22 @@ pub struct Recovery {
 pub struct History {
     pub entries: Vec<Recovery>,
     pub fault: Option<Fault>,
+    #[serde(skip)]
+    protected: usize,
+    #[serde(skip)]
+    missed: bool,
 }
 
 impl Recovery {
-    fn removed(record: Record, path: PathBuf) -> Self {
+    fn removed(record: Record, path: PathBuf, created: Option<u64>) -> Self {
         Self {
             original: Some(record.original),
             path: None,
             removed_path: Some(path),
             removed: true,
             remove: None,
+            preview: None,
+            created,
             changed: true,
             interrupted: false,
             unreadable: false,
@@ -68,8 +81,8 @@ impl Recovery {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-struct Record {
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct Record {
     original: PathBuf,
     fingerprint: String,
     replacement: (u64, u64),
@@ -77,6 +90,34 @@ struct Record {
     /// Exchange stages start with the replacement and normally end with this inode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original_identity: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<String>,
+}
+
+impl Record {
+    pub(super) fn target(&self, root: Root<'_>) -> Result<(&str, super::Document, bool), Fault> {
+        let path = self
+            .original
+            .strip_prefix(root.path)
+            .ok()
+            .and_then(Path::to_str)
+            .filter(|path| !path.is_empty())
+            .ok_or(Code::WorktreeChanged)?;
+        let (parent, name) = super::file_target(root, path)?;
+        let current = snapshot(&parent, name, OFlags::RDONLY)?;
+        // Older records can prove that the original or the installed replacement
+        // is still present at this path.
+        let matches = match &self.checkout {
+            Some(checkout) => root
+                .worktree
+                .is_some_and(|tree| tree.checkout().is_ok_and(|known| known == *checkout)),
+            None => {
+                let current = identity(&current.metadata);
+                self.original_identity == Some(current) || self.replacement == current
+            }
+        };
+        Ok((path, current.document, matches))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -170,7 +211,7 @@ impl Store {
         if inside(&store.dir, identity(&root.metadata()?))? {
             return Err(Code::RecoveryUnavailable.into());
         }
-        store.sweep(SystemTime::now(), false)?;
+        store.scan(SystemTime::now(), false)?;
         Ok(store)
     }
 
@@ -196,7 +237,7 @@ impl Store {
                 return Err(Code::RecoveryUnavailable.into());
             }
             archive.remember(&store)?;
-            store.sweep(SystemTime::now(), false)?;
+            store.scan(SystemTime::now(), false)?;
             Ok(store)
         };
         let mut failure = Fault::from(Code::RecoveryUnavailable);
@@ -273,6 +314,7 @@ impl Store {
         &self,
         seen: &mut HashSet<(u64, u64)>,
         history: &mut History,
+        report: bool,
     ) -> Result<(), Fault> {
         for entry in Dir::read_from(&self.dir)? {
             let entry = entry?;
@@ -284,27 +326,27 @@ impl Store {
             }
             let mut read = || {
                 let Some(location) = read_json::<Location>(&self.dir, name)? else {
-                    return Ok(Vec::new());
+                    return Ok(History::default());
                 };
                 let dir = match open_directory(&location.path).and_then(check_private) {
                     Ok(dir) => dir,
-                    Err(error) if error.code == Code::FileMissing => return Ok(Vec::new()),
+                    Err(error) if error.code == Code::FileMissing => return Ok(History::default()),
                     Err(error) => return Err(error),
                 };
                 if identity(&dir.metadata()?) != location.identity {
                     return Err(Code::RecoveryUnavailable.into());
                 }
                 if !seen.insert(location.identity) {
-                    return Ok(Vec::new());
+                    return Ok(History::default());
                 }
                 Self {
                     path: location.path,
                     dir,
                 }
-                .sweep(SystemTime::now(), true)
+                .scan(SystemTime::now(), report)
             };
             match read() {
-                Ok(entries) => history.entries.extend(entries),
+                Ok(found) => history.merge(found),
                 Err(error) => history.fault = Some(error),
             }
         }
@@ -312,6 +354,15 @@ impl Store {
     }
 
     pub fn read(data: &Path) -> Result<History, Fault> {
+        Self::collect(data, true)
+    }
+
+    pub fn can_protect(data: &Path, slots: usize) -> bool {
+        Self::collect(data, false)
+            .is_ok_and(|history| history.protected <= INTERRUPTED_LIMIT - slots)
+    }
+
+    fn collect(data: &Path, report: bool) -> Result<History, Fault> {
         let mut history = History::default();
         let mut seen = HashSet::new();
         let mut readable = false;
@@ -328,14 +379,14 @@ impl Store {
             })();
             match result {
                 Ok(store) => {
-                    match store.sweep(SystemTime::now(), true) {
-                        Ok(entries) => {
+                    match store.scan(SystemTime::now(), report) {
+                        Ok(found) => {
                             readable = true;
-                            history.entries.extend(entries);
+                            history.merge(found);
                         }
                         Err(error) => history.fault = Some(error),
                     }
-                    if let Err(error) = store.local_history(&mut seen, &mut history) {
+                    if let Err(error) = store.local_history(&mut seen, &mut history, report) {
                         history.fault = Some(error);
                     }
                 }
@@ -348,43 +399,97 @@ impl Store {
                 return Err(error);
             }
         }
+        if report {
+            if history.protected >= INTERRUPTED_LIMIT {
+                history.fault = Some(Code::RecoveryProtectionFull.into());
+            } else if history.missed {
+                history.fault = Some(Code::RecoveryInterruptedUnkept.into());
+            }
+        }
         Ok(history)
     }
 
-    pub fn remove_damaged(data: &Path, id: &str) -> Result<(), Fault> {
+    fn with_entry<T>(
+        data: &Path,
+        id: &str,
+        deleting: bool,
+        action: impl FnOnce(&File, Option<Record>) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         let path = Self::read(data)?
             .entries
             .into_iter()
-            .find(|entry| entry.remove.as_deref() == Some(id))
+            .find(|entry| {
+                let key = if deleting {
+                    &entry.remove
+                } else {
+                    &entry.preview
+                };
+                key.as_deref() == Some(id)
+            })
             .and_then(|entry| entry.path)
             .ok_or(Code::FileChanged)?;
         let folder = path.parent().ok_or(Code::RecoveryUnavailable)?;
         let dir = Locked::now(check_private(open_directory(folder)?)?)?;
         let stat = fs::statat(&dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)?;
+        let record = read_record(&dir).ok().flatten();
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-            || damaged_id(&dir, &stat)? != id
-            || matches!(read_record(&dir), Ok(Some(_)))
+            || protected_id(&dir, &stat)? != id
+            || deleting
+                && record
+                    .as_ref()
+                    .is_some_and(|record| !prepared(record, &stat))
         {
             return Err(Code::FileChanged.into());
         }
-        fs::unlinkat(&dir, PREVIOUS, AtFlags::empty())?;
-        dir.sync_all()?;
-        Ok(())
+        action(&dir, record)
     }
 
-    pub fn stage(&self) -> Result<Stage, Fault> {
-        Stage::create(self, "save-", true)
+    pub fn remove_protected(data: &Path, id: &str) -> Result<(), Fault> {
+        Self::with_entry(data, id, true, |dir, record| {
+            if record.is_some() {
+                fs::unlinkat(dir, RECORD, AtFlags::empty())?;
+            }
+            fs::unlinkat(dir, PREVIOUS, AtFlags::empty())?;
+            dir.sync_all()?;
+            Ok(())
+        })
     }
 
+    pub(super) fn preview(
+        data: &Path,
+        id: &str,
+    ) -> Result<(super::Document, Option<Record>), Fault> {
+        Self::with_entry(data, id, false, |dir, record| {
+            let file = snapshot(dir, PREVIOUS, OFlags::RDONLY)?;
+            if protected_id(dir, &fs::statat(dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)?)? != id {
+                return Err(Code::FileChanged.into());
+            }
+            Ok((file.document, record))
+        })
+    }
+
+    pub fn stage(&self, protect: bool) -> Result<Stage, Fault> {
+        Stage::create(self, if protect { SAVE } else { TRANSIENT }, true)
+    }
+
+    #[cfg(test)]
     pub fn sweep(&self, now: SystemTime, report: bool) -> Result<Vec<Recovery>, Fault> {
+        Ok(self.scan(now, report)?.entries)
+    }
+
+    fn scan(&self, now: SystemTime, report: bool) -> Result<History, Fault> {
         let _turn = turn();
         let mut entries = Vec::new();
         let mut notices = Vec::new();
         for entry in Dir::read_from(&self.dir)? {
             let entry = entry?;
             let name = entry.file_name();
-            let removed = name.to_bytes().starts_with(b"pruned-");
-            if !removed && !name.to_bytes().starts_with(b"save-") {
+            let removed = name.to_bytes().starts_with(b"pruned-")
+                || name.to_bytes().starts_with(UNKEPT.as_bytes());
+            if !removed
+                && !name.to_bytes().starts_with(SAVE.as_bytes())
+                && !name.to_bytes().starts_with(TRANSIENT.as_bytes())
+            {
                 continue;
             }
             let Ok(dir) = fs::openat(&self.dir, name, DIRECTORY, Mode::empty()) else {
@@ -414,15 +519,15 @@ impl Store {
         };
         let mut used = 0;
         let mut count = 0;
-        let mut recovery = Vec::new();
+        let mut history = History::default();
         for (created, name, dir) in entries {
+            let created_at = created
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|time| time.as_secs());
             let record = read_record(&dir);
-            if now.duration_since(created).unwrap_or_default() < STAGE_GRACE
-                && matches!(record, Ok(None))
-            {
-                continue;
-            }
             let Ok(label) = name.to_str() else { continue };
+            let transient = label.starts_with(TRANSIENT);
             let path = self.path.join(label).join(PREVIOUS);
             let stat = match fs::statat(&dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
@@ -431,27 +536,53 @@ impl Store {
                 Err(rustix::io::Errno::NOENT) => None,
                 _ => continue,
             };
-            let record = match record {
-                Ok(Some(record)) => record,
-                other => {
-                    if let Some(stat) = stat {
-                        if report {
-                            recovery.push(Recovery {
-                                original: None,
-                                path: Some(path),
-                                removed_path: None,
-                                removed: false,
-                                remove: Some(damaged_id(&dir, &stat)?),
-                                changed: false,
-                                interrupted: false,
-                                unreadable: false,
-                            });
-                        }
-                    } else if matches!(other, Ok(None)) {
-                        let _ = remove(&self.dir, &name, &dir);
+            let record_missing = matches!(record, Ok(None));
+            let record = record.ok().flatten();
+            let interrupted = stat
+                .as_ref()
+                .zip(record.as_ref())
+                .is_some_and(|(stat, record)| prepared(record, stat));
+            if let Some(stat) = stat.as_ref().filter(|_| interrupted || record.is_none()) {
+                if transient && (interrupted || record_missing) {
+                    // The protection budget was already full when this save began. Its
+                    // temporary replacement can be cleared without evicting protected text.
+                    // Keep the notice across scans and restarts, like ordinary pruning notices.
+                    let retired =
+                        std::ffi::CString::new(format!("{UNKEPT}{label}")).expect("stage name");
+                    if fs::renameat(&self.dir, &name, &self.dir, &retired).is_ok() {
+                        notices.push((now, retired, dir));
+                        continue;
                     }
-                    continue;
                 }
+                history.protected += 1;
+                if report {
+                    let checked = record.as_ref().map(|record| {
+                        snapshot(&dir, PREVIOUS, OFlags::RDONLY)
+                            .and_then(|file| fingerprint(&file))
+                            .map(|value| value != record.prepared)
+                    });
+                    let id = protected_id(&dir, stat)?;
+                    history.entries.push(Recovery {
+                        original: record.map(|record| record.original),
+                        path: Some(path),
+                        removed_path: None,
+                        removed: false,
+                        preview: Some(id.clone()),
+                        remove: Some(id),
+                        created: created_at,
+                        changed: matches!(checked, Some(Ok(true))),
+                        interrupted,
+                        unreadable: matches!(checked, Some(Err(_))),
+                    });
+                }
+                continue;
+            }
+            let Some(record) = record else {
+                if record_missing && now.duration_since(created).unwrap_or_default() >= STAGE_GRACE
+                {
+                    let _ = remove(&self.dir, &name, &dir);
+                }
+                continue;
             };
             let Some(stat) = stat else {
                 if too_old(created) || count == COUNT_LIMIT {
@@ -459,7 +590,9 @@ impl Store {
                 } else {
                     count += 1;
                     if report {
-                        recovery.push(Recovery::removed(record, path));
+                        history
+                            .entries
+                            .push(Recovery::removed(record, path, created_at));
                     }
                 }
                 continue;
@@ -467,7 +600,7 @@ impl Store {
             let bytes = payload_bytes(&stat);
             if too_old(created) || count == COUNT_LIMIT || bytes > BYTE_LIMIT - used {
                 let retired =
-                    std::ffi::CString::new(format!("pruned-{}", &label[5..])).expect("stage name");
+                    std::ffi::CString::new(format!("pruned-{label}")).expect("stage name");
                 if fs::renameat(&self.dir, &name, &self.dir, &retired).is_ok() {
                     let _ = fs::unlinkat(&dir, PREVIOUS, AtFlags::empty());
                     notices.push((now, retired, dir));
@@ -477,25 +610,20 @@ impl Store {
             used = used.saturating_add(bytes).min(BYTE_LIMIT);
             count = (count + 1).min(COUNT_LIMIT);
             if report {
-                // A crash before the exchange can leave the prepared file as the only copy.
-                let prepared = record.replacement == (stat.st_dev as u64, stat.st_ino);
-                let baseline = if prepared {
-                    record.prepared
-                } else {
-                    record.fingerprint
-                };
                 let checked =
                     snapshot(&dir, PREVIOUS, OFlags::RDONLY).and_then(|file| fingerprint(&file));
                 let unreadable = checked.is_err();
-                let changed = checked.is_ok_and(|value| value != baseline);
-                recovery.push(Recovery {
+                let changed = checked.is_ok_and(|value| value != record.fingerprint);
+                history.entries.push(Recovery {
                     original: Some(record.original),
                     path: Some(path),
                     removed_path: None,
                     removed: false,
                     remove: None,
+                    preview: Some(protected_id(&dir, &stat)?),
+                    created: created_at,
                     changed,
-                    interrupted: prepared && !changed && !unreadable,
+                    interrupted: false,
                     unreadable,
                 });
             }
@@ -504,26 +632,51 @@ impl Store {
         for (index, (modified, name, dir)) in notices.into_iter().enumerate() {
             if index >= COUNT_LIMIT || too_old(modified) {
                 let _ = remove(&self.dir, &name, &dir);
+            } else if name.to_bytes().starts_with(UNKEPT.as_bytes()) {
+                match fs::unlinkat(&dir, PREVIOUS, AtFlags::empty()) {
+                    Ok(()) | Err(rustix::io::Errno::NOENT) => history.missed = true,
+                    Err(error) => return Err(error.into()),
+                }
             } else if let Ok(Some(record)) = read_record(&dir) {
                 match fs::unlinkat(&dir, PREVIOUS, AtFlags::empty()) {
                     Ok(()) | Err(rustix::io::Errno::NOENT) => {
                         if report {
                             let label = name.to_string_lossy();
-                            let former = self
-                                .path
-                                .join(format!("save-{}", &label["pruned-".len()..]));
-                            recovery.push(Recovery::removed(record, former.join(PREVIOUS)));
+                            let former = &label["pruned-".len()..];
+                            let former =
+                                if former.starts_with(SAVE) || former.starts_with(TRANSIENT) {
+                                    self.path.join(former)
+                                } else {
+                                    self.path.join(format!("{SAVE}{former}"))
+                                };
+                            history.entries.push(Recovery::removed(
+                                record,
+                                former.join(PREVIOUS),
+                                None,
+                            ));
                         }
                     }
                     Err(error) => return Err(error.into()),
                 }
             }
         }
-        Ok(recovery)
+        Ok(history)
     }
 }
 
-fn damaged_id(dir: &File, stat: &fs::Stat) -> Result<String, Fault> {
+impl History {
+    fn merge(&mut self, found: Self) {
+        self.entries.extend(found.entries);
+        self.protected += found.protected;
+        self.missed |= found.missed;
+    }
+}
+
+fn prepared(record: &Record, stat: &fs::Stat) -> bool {
+    record.replacement == (stat.st_dev as u64, stat.st_ino)
+}
+
+fn protected_id(dir: &File, stat: &fs::Stat) -> Result<String, Fault> {
     let (device, inode) = identity(&dir.metadata()?);
     Ok(format!(
         "{device:x}-{inode:x}-{:x}-{:x}-{:x}",
@@ -693,6 +846,7 @@ impl Stage {
         replacement: (u64, u64),
         prepared: String,
         original_identity: Option<(u64, u64)>,
+        checkout: Option<&str>,
     ) -> Result<(), Fault> {
         let record = Record {
             original: original.into(),
@@ -700,6 +854,7 @@ impl Stage {
             replacement,
             prepared,
             original_identity,
+            checkout: checkout.map(str::to_owned),
         };
         let bytes = serde_json::to_vec(&record)
             .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
@@ -781,6 +936,10 @@ impl Stage {
             before_swap(attempt);
             if self.swap(parent, name).is_err() {
                 break;
+            }
+            #[cfg(test)]
+            if let Some(step) = super::SAVE_TEST_STEP.get() {
+                step("after-rollback");
             }
             let Ok(displaced) = entry_stamp(&self.dir, c"previous") else {
                 break;
@@ -882,7 +1041,7 @@ impl Drop for Stage {
                     path: self.parent_path.clone(),
                     dir,
                 }
-                .sweep(SystemTime::now(), false);
+                .scan(SystemTime::now(), false);
             }
         }
     }
@@ -1301,7 +1460,7 @@ pub mod tests {
         let root = tempfile::tempdir().unwrap();
         let checkout = File::open(root.path()).unwrap();
         let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
-        let mut stage = store.stage().unwrap();
+        let mut stage = store.stage(true).unwrap();
         let folder = store.path.join(stage.name.to_str().unwrap());
         std::fs::write(folder.join("pending"), "copy in progress").unwrap();
         assert!(store
@@ -1338,8 +1497,10 @@ pub mod tests {
             .iter()
             .find_map(|entry| entry.remove.as_deref())
             .unwrap();
-        assert!(Store::remove_damaged(data.path(), "unlisted").is_err());
-        Store::remove_damaged(data.path(), id).unwrap();
+        assert!(Store::remove_protected(data.path(), "unlisted").is_err());
+        std::fs::remove_file(folder.join(RECORD)).unwrap();
+        std::fs::create_dir(folder.join(RECORD)).unwrap();
+        Store::remove_protected(data.path(), id).unwrap();
         assert!(!folder.join(PREVIOUS).exists());
     }
 

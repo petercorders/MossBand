@@ -205,7 +205,7 @@ export async function strollTalk() {
 
 // Whoever carries logs comes by and leaves again, while the user's resident stands and waits.
 export async function strollOffer() {
-  const p = await start({ reducedMotion: "no-preference", seats: four.map((seat) => ({ ...seat, kind: "haul" })) });
+  const p = await start({ names: ["이끼"], reducedMotion: "no-preference", seats: [{ ...four[0], kind: "haul" }] });
   await p.ground(0.33, 0.34);
   const middle = () => p.page.evaluate(() => { const box = document.querySelector("#self-sign").getBoundingClientRect(); return Math.round(box.x + box.width / 2); });
   const signs = new Set();
@@ -218,6 +218,31 @@ export async function strollOffer() {
   await p.ok("again", async () => (await p.at()).sign, "나", 10000);
   await p.ok("and again", async () => (await p.at()).sign, "↵ 이끼에게 말 걸기", 10000);
   assert(Math.abs(await middle() - stands) <= 1, "nobody moved for it");
+}
+
+// Check the same waiting spot with each worker alone, then with both in reach.
+export async function strollSteadyOffers() {
+  const seats = [four[0], four[2]];
+  const names = ["이끼", "여울"];
+  const hints = names.map((name) => `↵ ${name}에게 말 걸기`);
+  for (const present of [[0], [1], [0, 1]]) {
+    const p = await start({ reducedMotion: "no-preference", names: present.map((index) => names[index]),
+      seats: present.map((index, id) => ({ ...seats[index], id: `w${id}` })) });
+    await p.ground(0.35, 0.315);
+    const expected = present.map((index) => hints[index]);
+    await p.ok("offers a nearby worker", async () => expected.includes((await p.at()).sign));
+    const chosen = (await p.rests()).sign;
+    assert(expected.includes(chosen));
+    const seen = await p.page.evaluate(() => new Promise((done) => {
+      const node = document.querySelector("#self-sign");
+      const read = () => node.hasAttribute("data-sign-hidden") ? "" : node.textContent;
+      const signs = new Set([read()]);
+      const observer = new MutationObserver(() => signs.add(read()));
+      observer.observe(node, { childList: true, attributes: true, attributeFilter: ["data-sign-hidden"] });
+      setTimeout(() => { observer.disconnect(); done([...signs]); }, 3400);
+    }));
+    assert.deepEqual(seen, [chosen]);
+  }
 }
 
 // The view goes along, and stays where the user moves it until they walk again.

@@ -94,6 +94,8 @@ export interface Recovery {
   path: string | null;
   removedPath?: string | null;
   remove?: string | null;
+  preview?: string | null;
+  created?: number | null;
   removed?: boolean;
   changed: boolean;
   interrupted: boolean;

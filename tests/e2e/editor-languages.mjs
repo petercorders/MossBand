@@ -17,7 +17,6 @@ const examples = [
   ["config.yml", "active: true", "active"],
   ["Cargo.toml", "[package]\nversion = \"1.0\"", "version"],
   ["setup.sh", "export FOREST=green", "export"],
-  [".zshrc", "export FOREST=green", "export"],
   ["query.sql", "SELECT color FROM trees;", "SELECT"],
   ["Dockerfile", "FROM scratch", "FROM"],
   ["Containerfile.dev", "FROM scratch", "FROM"],
@@ -51,12 +50,15 @@ async function start(names, options) {
 }
 
 export async function editorLanguageSyntax() {
-  const p = await start([...examples.map(([name]) => name), "tag.tsx"]);
+  const p = await start([...examples.map(([name]) => name), "tag.tsx", ".zshrc", ".env.local"]);
   const scripts = [];
   p.page.on("request", (request) => {
     if (request.resourceType() === "script") scripts.push(request.url());
   });
   await p.show();
+  await p.page.getByRole("button", { name: "setup.sh", exact: true }).waitFor();
+  assert.equal(await p.page.getByRole("button", { name: ".zshrc", exact: true }).count(), 0);
+  assert.equal(await p.page.getByRole("button", { name: ".env.local", exact: true }).count(), 0);
   await p.choose("unknown.txt", "def greet():");
   assert.equal(await p.content.locator("span").count(), 0);
   const shellScripts = scripts.length;
@@ -84,7 +86,7 @@ export async function editorLanguageIndentAndBrackets() {
     ["page.html", "<main>", "  ", "html"],
     ["README.md", "- Forest", "- ", "markdown"],
     ["Cargo.toml", "items = [", "  ", "toml"],
-    [".zshrc", "if true; then", "  ", "shell"],
+    ["setup.sh", "if true; then", "  ", "shell"],
   ];
   const p = await start([...cases.map(([name]) => name), "paired.rs", "script.sh", "literal.toml"]);
   const { page } = p;
@@ -169,7 +171,7 @@ export async function editorLanguageStale() {
             path: "plain.txt", text: "def plain(): pass", revision: "r1", base: "1", expired: false };
         });
         await page.click("#editor-drafts");
-        await page.getByRole("button", { name: "/x/0/plain.txt", exact: true }).click();
+        await page.locator(".editor-draft-list").getByRole("button", { name: /\/x\/0\/plain\.txt$/ }).click();
         await page.click("#editor-draft-resume");
         await p.ok("recovered draft", () => p.content.innerText(), "def plain(): pass");
       } else {

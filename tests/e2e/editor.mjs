@@ -121,21 +121,21 @@ export async function editorLateWriteRecovery() {
     fake.release.snapshot();
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await p.ok("old recovery cleared", () => page.locator("#editor-recovery").isVisible(), false);
+  await p.ok("old recovery notice cleared", () => page.locator("#editor-recovery-note").isVisible(), false);
   await p.append("saved in Mossband");
   await page.click("#editor-save");
   await p.ok("save written", async () => (await p.saves()).length, 1);
   await page.evaluate(([original, path]) => { fake.recoveries = [{ original, path, changed: false }]; }, [original, recovery]);
-  await p.ok("recovery available", () => page.locator("#editor-recovery").isVisible());
+  await page.click("#editor-recovery");
+  await recoveryHistory(page).getByText("이전 버전", { exact: true }).waitFor();
   assert.equal(await page.locator("#editor-recovery-note").isVisible(), false);
   await page.evaluate(() => { fake.recoveries[0].changed = true; });
   await p.ok("late write shown", () => page.locator("#editor-recovery-note").isVisible());
   assert.match(await p.content(), /saved in Mossband/);
-  await page.click("#editor-recovery");
-  assert.equal(await page.locator(".editor-prompt[open] textarea").inputValue(), `별도로 변경된 버전 · ${original}\n${recovery}`);
+  await recoveryHistory(page).getByText("별도로 변경된 버전", { exact: true }).waitFor();
+  await recoveryHistory(page).getByTitle(original, { exact: true }).waitFor();
   await page.evaluate(() => { fake.recoveries[0].path = null; });
-  await p.ok("missing recovery explained", () =>
-    page.locator(".editor-prompt[open] textarea").inputValue().then((value) => value.includes("보관 한도")));
+  await recoveryHistory(page).getByText(/복구 파일이 보관 한도를 넘었거나 옮겨졌습니다/).waitFor();
   assert.match(await page.locator("#editor-recovery-note").textContent(), /이전 파일의 상태를 확인/);
 }
 
@@ -291,7 +291,244 @@ async function reachDraftAndRecovery({ page }) {
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await page.click("#notice-recovery");
-  assert.match(await page.locator("dialog[open] textarea").inputValue(), /\/app\/recovery\/previous/);
+  const history = page.locator(".editor-recovery-history");
+  await history.getByRole("button", { name: /내용 비교.*\/app\/recovery\/previous/ }).click();
+  await history.getByText("recovery kept on disk").waitFor();
+  assert.equal(await history.locator("#editor-recovery-load").isDisabled(), true);
+}
+
+async function seedRecoveries(page) {
+  await page.evaluate(() => {
+    fake.recoveries = [
+      { original: "/x/0/readme.txt", path: "/app/recovery/first/previous", preview: "first", remove: "first",
+        interrupted: true, text: "first interrupted edit\n", created: 1786182000 },
+      { original: "/x/0/readme.txt", path: "/app/recovery/second/previous", preview: "second", remove: "second",
+        interrupted: true, text: "second interrupted edit\n" },
+      { original: "/x/1/readme.txt", path: "/app/recovery/other/previous", preview: "other",
+        changed: true, text: "other worktree's previous version\n", created: 1786172000 },
+    ];
+  });
+  await page.click("#refresh");
+}
+
+const recoveryHistory = (page) => page.locator(".editor-recovery-history");
+const compare = (page, id) => recoveryHistory(page).locator(`button[data-preview="${id}"]`);
+const removeRecovery = (page, id) => recoveryHistory(page).locator(`button[data-remove="${id}"]`);
+const deletePrompt = (page) => page.locator('dialog[aria-labelledby="editor-recovery-delete-title"]');
+
+export async function editorInterruptedRecoveryCanBeReadAndDeleted() {
+  const p = await start({ locale: "en-US", colorScheme: "dark" });
+  const { page } = p;
+  await seedRecoveries(page);
+  await page.evaluate(() => {
+    fake.recoveryFault = { code: "recoveryProtectionFull" };
+  });
+  await page.click("#refresh");
+  await p.show(0);
+  await page.click("#terminal-files");
+  await page.click("#editor-recovery");
+  const history = recoveryHistory(page);
+  assert.match(await history.locator(".editor-history-notice").textContent(), /storage for interrupted saves is full/);
+  await compare(page, "second").focus();
+  await page.keyboard.press("Enter");
+  await p.ok("matching recovery body", () => history.locator("#editor-recovery-text").textContent(), "second interrupted edit\n");
+  assert.equal(await history.locator("#editor-recovery-disk").textContent(), "fixture w0\n");
+  assert.equal(await history.locator("#editor-recovery-text mark").textContent(), "second interrupted edit\n");
+  assert.equal(await history.locator(".editor-history-row").filter({ has: page.locator('button[data-preview="second"]') }).locator("time").textContent(), "Time unknown");
+  assert.equal(await history.evaluate((el) => getComputedStyle(el).colorScheme), "dark");
+  await editorContrast(page, [
+    ".editor-history-notice",
+    "#editor-recovery-text", "#editor-recovery-text mark",
+  ], 4.5);
+  await p.shot("interrupted-recovery-dark");
+  await removeRecovery(page, "second").click();
+  assert.match(await deletePrompt(page).innerText(), /readme.txt\s+\/app\/recovery\/second\/previous/);
+  await page.keyboard.press("Escape");
+  assert.equal(await removeRecovery(page, "second").isVisible(), true);
+  await removeRecovery(page, "second").click();
+  await deletePrompt(page).getByRole("button", { name: "Delete recovery file" }).click();
+  await p.ok("only the reviewed entry is removed", () => compare(page, "second").count(), 0);
+  assert.equal(await compare(page, "first").count(), 1);
+  assert.equal(await history.locator("#editor-recovery-text").isVisible(), false);
+}
+
+export async function editorRecoveryLatePreviewAndChangedDelete() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await seedRecoveries(page);
+  await p.show(0);
+  await page.click("#terminal-files");
+  await page.click("#editor-recovery");
+  await page.evaluate(() => gate("recovery:first"));
+  await compare(page, "first").click();
+  await p.ok("first preview was requested", () => page.evaluate(() => fake.recoveryReads[0]), "first");
+  await compare(page, "second").click();
+  const contents = () => page.locator("#editor-recovery-text").textContent();
+  await p.ok("second preview arrived first", contents, "second interrupted edit\n");
+  await page.evaluate(() => fake.release["recovery:first"]());
+  await p.ok("first request returned last", () => page.evaluate(() => fake.recoveryReplies.join(",")), "second,first");
+  assert.equal(await contents(), "second interrupted edit\n");
+
+  await removeRecovery(page, "first").click();
+  await page.evaluate(() => {
+    const old = fake.recoveries.shift();
+    fake.recoveries.unshift({ ...old, preview: "replacement", remove: "replacement" });
+    document.querySelector("#refresh").click();
+  });
+  await p.ok("replacement is already in the list", () => compare(page, "replacement").count(), 1);
+  await deletePrompt(page).getByRole("button", { name: "Delete recovery file" }).click();
+  await p.ok("disappearing entry is explained",
+    () => recoveryHistory(page).locator(".editor-history-feedback").textContent(),
+    "This recovery item is no longer in the list.");
+  assert.deepEqual(await page.evaluate(() => fake.recoveryDeletes), []);
+  assert.equal(await compare(page, "replacement").count(), 1);
+  assert.equal(await contents(), "second interrupted edit\n");
+}
+
+export async function editorRecoveryLoadKeepsUnsavedAndChecksDestination() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await seedRecoveries(page);
+  await p.show(0);
+  await p.edit(0);
+  await p.append("local edit");
+  await page.click("#editor-recovery");
+  const load = page.locator("#editor-recovery-load");
+  await compare(page, "other").click();
+  await recoveryHistory(page).getByText(/belongs to another worktree/).waitFor();
+  assert.equal(await load.isDisabled(), true);
+  assert.deepEqual(await page.evaluate(() => fake.recoveryLoads), []);
+  await compare(page, "second").click();
+  await load.click();
+  await page.keyboard.press("Escape");
+  assert.match(await p.content(), /local edit/);
+  assert.deepEqual(await page.evaluate(() => fake.recoveryLoads), []);
+
+  await page.evaluate(() => { fake.editorMissing = true; });
+  await load.click();
+  await page.click("#editor-discard");
+  await recoveryHistory(page).locator(".editor-history-feedback").waitFor();
+  assert.match(await p.content(), /local edit/);
+  assert.deepEqual(await p.saves(), []);
+  await compare(page, "second").click();
+  await recoveryHistory(page).getByText(/original file or worktree could not be opened/).waitFor();
+  assert.equal(await load.isDisabled(), true);
+
+  await page.evaluate(() => { fake.editorMissing = false; });
+  await compare(page, "second").click();
+  await page.evaluate(() => { fake.versions.w0 = "2"; fake.files.w0 = "external version\n"; });
+  await load.click();
+  await page.click("#editor-discard");
+  await recoveryHistory(page).locator(".editor-history-feedback").waitFor();
+  assert.match(await p.content(), /local edit/);
+  assert.deepEqual(await p.saves(), []);
+
+  await compare(page, "second").click();
+  await load.click();
+  await page.click("#editor-discard");
+  await p.ok("recovery in editor", async () => (await p.content()).trim(), "second interrupted edit");
+  assert.equal(await page.evaluate(() => fake.files.w0), "external version\n");
+  assert.deepEqual(await p.saves(), []);
+  await page.click("#editor-save");
+  await p.ok("explicit save applies the loaded text", () => page.evaluate(() => fake.files.w0), "second interrupted edit\n");
+  assert.equal(await page.evaluate(() => fake.recoveries.length), 3);
+}
+
+export async function editorRecoverySaveAndLoadOfSameFile() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await seedRecoveries(page);
+  await p.show(0);
+  await p.edit(0);
+  await p.append("save this first");
+  await page.click("#editor-recovery");
+  await compare(page, "first").click();
+  await page.click("#editor-recovery-load");
+  await page.click("#editor-prompt-save");
+  await p.ok("saved and opened the selected recovery", async () => (await p.content()).trim(), "first interrupted edit");
+  assert.match(await page.evaluate(() => fake.files.w0), /save this first/);
+  assert.equal((await p.saves()).length, 1);
+}
+
+export async function editorRecoveryChoosesTheVerifiedCheckout() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.roomPaths = { w1: "/x/0/nested" };
+    fake.recoveries = [{ original: "/x/0/nested/readme.txt", path: "/app/recovery/nested/previous",
+      preview: "nested", remove: "nested", checkout: "w0", interrupted: true, text: "saved by the outer worktree\n" }];
+  });
+  await page.click("#refresh");
+  await page.click("#notice-recovery");
+  await compare(page, "nested").click();
+  await page.click("#editor-recovery-load");
+  await p.ok("outer worktree won the comparison", async () => (await p.content()).trim(), "saved by the outer worktree");
+  assert.equal(await page.locator("#editor-title").textContent(), "이끼");
+  assert.equal(await page.locator("#editor-path").getAttribute("title"), "nested/readme.txt");
+  assert.deepEqual(await p.saves(), []);
+}
+
+export async function editorRecoveryHistoryAppearance() {
+  for (const colorScheme of ["light", "dark"]) {
+    const p = await start({ colorScheme, viewport: { width: 550, height: 760 } });
+    const { page } = p;
+    await p.show(0);
+    await page.click("#terminal-files");
+    await page.click("#editor-recovery");
+    await recoveryHistory(page).getByText("보관된 복구 파일이 없습니다.").waitFor();
+    await p.shot(`recovery-empty-${colorScheme}`);
+    await page.keyboard.press("Escape");
+    await page.click("#editor-drafts");
+    await page.getByText("보관된 편집 초안이 없습니다.").waitFor();
+    await p.shot(`drafts-empty-${colorScheme}`);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const name = "긴한글파일이름이보이는지확인하는작업기록".repeat(3);
+      for (let i = 0; i < 12; i++) {
+        const path = `${name}${i}.txt`;
+        const original = `/x/0/${path}`;
+        fake.recoveries.push({ original, path: `/app/recovery/${i}/previous`, preview: `rec-${i}`, remove: `rec-${i}`,
+          interrupted: true, text: "복구한 글입니다.\n", created: 1786182000 - i * 60 });
+        fake.drafts[`w0/${path}`] = { id: `w0/${path}`, revision: "r1", original, worktreeId: "w0", path,
+          text: "임시로 저장한 글", base: "1", expired: false, written: 1786182000 - i * 60 };
+      }
+      document.querySelector("#refresh").click();
+    });
+    await page.click("#editor-recovery");
+    await p.ok("many recovery files", () => recoveryHistory(page).locator("li").count(), 12);
+    assert.equal(await recoveryHistory(page).locator("ul").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+    await p.shot(`recovery-many-${colorScheme}`);
+    await compare(page, "rec-0").click();
+    await p.ok("comparison is available at narrow width", () => page.locator("#editor-recovery-text").textContent(), "복구한 글입니다.\n");
+    await p.shot(`recovery-compare-${colorScheme}`);
+    await page.getByRole("button", { name: "목록으로" }).focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await compare(page, "rec-0").evaluate((button) => document.activeElement === button), true);
+    await page.keyboard.press("Escape");
+    await page.click("#editor-drafts");
+    const drafts = page.locator(".editor-draft-list");
+    await p.ok("many drafts", () => drafts.locator("li").count(), 12);
+    assert.equal(await drafts.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+    await p.shot(`drafts-many-${colorScheme}`);
+  }
+}
+
+export async function editorDamagedDraftShowsTheOriginalAndArchive() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.draftCorrupt = true;
+    fake.draftDamaged = [{
+      original: "/x/0/readme.txt",
+      archive: "/app/editor-drafts/damaged-test/draft",
+    }];
+  });
+  await page.click("#refresh");
+  await page.click("#notice-drafts");
+  const drafts = page.locator("dialog[open]").filter({ has: page.locator("#editor-drafts-title") });
+  const row = drafts.locator("li").filter({ hasText: "Unreadable draft" });
+  await row.getByTitle("/x/0/readme.txt", { exact: true }).waitFor();
+  await row.getByText("/app/editor-drafts/damaged-test/draft", { exact: true }).waitFor();
 }
 
 export async function editorDraftComparesAndNeverWritesUntilSave() {
@@ -485,7 +722,7 @@ export async function editorAppearanceKeepsBuffer() {
   assert.equal(await code.innerText(), source, "redo restores the edit");
 }
 
-async function editorContrast(page, selectors, minimum, edges) {
+async function editorContrast(page, selectors, minimum, edges = []) {
   const ratios = await page.evaluate(({ selectors, edges }) => {
     const luminance = (color) => color.match(/[\d.]+/g).slice(0, 3)
       .map((channel) => Number(channel) / 255)
@@ -534,6 +771,7 @@ export async function editorAppearanceContrast() {
           changed: true, remove: "save-1-0",
         }];
       });
+      await page.click("#refresh");
       await p.show(0);
       await page.click("#terminal-files");
       await page.locator(".editor-entry.file").waitFor();
@@ -549,7 +787,7 @@ export async function editorAppearanceContrast() {
             enhanced ? selectors.edges ?? [] : []);
           const shell = await dialog.evaluate((el) => {
             const box = el.getBoundingClientRect();
-            const actions = el.querySelector(".editor-footer, form > .editor-actions");
+            const actions = el.querySelector(".editor-footer, form > .editor-actions, .editor-history-header");
             return {
               dark: getComputedStyle(el).colorScheme === "dark",
               fits: el.scrollWidth <= el.clientWidth && box.bottom <= innerHeight && box.top >= 0 &&
@@ -590,8 +828,9 @@ export async function editorAppearanceContrast() {
       }
       const menu = page.locator(".editor-prompt[open]").last();
       await page.click("#editor-recovery");
-      await check("recovery", { text: ["#editor-recovery-title", ".editor-prompt[open] textarea", ".editor-prompt[open] li button"] });
-      await menu.getByRole("button").last().click();
+      await recoveryHistory(page).locator("li button").first().waitFor();
+      await check("recovery", { text: ["#editor-recovery-title", ".editor-prompt[open] li button"] });
+      await page.keyboard.press("Escape");
       await page.click("#editor-drafts");
       await menu.locator("li button").waitFor();
       await check("drafts", { text: ["#editor-drafts-title", ".editor-prompt[open] li button"] });
@@ -600,7 +839,7 @@ export async function editorAppearanceContrast() {
       await check("draft-review", { text: ["#editor-draft-title", ".editor-draft-path", ".editor-draft-compare span",
         ".editor-draft-compare textarea", "#editor-draft-resume", "#editor-draft-discard"] });
       await page.keyboard.press("Escape");
-      await menu.getByRole("button").last().click();
+      await page.keyboard.press("Escape");
       await p.append("unsaved");
       await page.click("#editor-close");
       await check("close", { text: ["#editor-prompt-title", "#editor-prompt-text", "#editor-discard", "#editor-prompt-save"] });
