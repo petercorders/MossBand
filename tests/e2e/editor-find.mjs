@@ -71,7 +71,7 @@ export async function editorSearchCurrentFileNavigation() {
   assert.equal(await p.panel.getByRole("button", { name: "다음 일치" }).count(), 1);
   await p.query.press("Escape");
   assert.equal(await p.panel.isVisible(), false);
-  await page.locator(".cm-content").evaluate((element) => {
+  await page.locator("dialog.editor").evaluate((element) => {
     element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", repeat: true, bubbles: true, cancelable: true }));
   });
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));

@@ -4,30 +4,6 @@ import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror
 import { findFileMatches, matchAtOrAfter, prepareFileReplacement, type FileMatches } from "./editor-text-search";
 import { t } from "./text";
 
-export const fileSearchMarkup = `
-  <div id="editor-search" role="search" data-t-label="editorSearchFile" hidden>
-    <div class="editor-search-row">
-      <textarea id="editor-search-query" rows="1" data-t-label="editorSearchQuery" data-t-placeholder="editorSearchQuery"
-        aria-describedby="editor-search-count" aria-controls="editor-content" spellcheck="false" autocapitalize="off"></textarea>
-      <button id="editor-search-prev" type="button" data-t-label="editorSearchPrev" data-t-title="editorSearchPrev" aria-keyshortcuts="Shift+Enter">↑</button>
-      <button id="editor-search-next" type="button" data-t-label="editorSearchNext" data-t-title="editorSearchNext" aria-keyshortcuts="Enter">↓</button>
-      <button id="editor-search-toggle-replace" type="button" data-t="editorSearchReplace" aria-expanded="false" aria-controls="editor-search-replace-row"></button>
-      <button id="editor-search-close" type="button" data-t-label="editorSearchClose" data-t-title="editorSearchClose">×</button>
-    </div>
-    <div class="editor-search-options">
-      <label><input id="editor-search-case" type="checkbox"><span data-t="editorFindCase"></span></label>
-      <label><input id="editor-search-word" type="checkbox"><span data-t="editorSearchWord"></span></label>
-      <span id="editor-search-count" role="status" aria-atomic="true"></span>
-    </div>
-    <div id="editor-search-replace-row" class="editor-search-row" hidden>
-      <textarea id="editor-search-replacement" rows="1" data-t-label="editorSearchReplacement" data-t-placeholder="editorSearchReplacement"
-        aria-controls="editor-content" spellcheck="false" autocapitalize="off"></textarea>
-      <button id="editor-search-replace-one" type="button" data-t="editorSearchReplaceOne"></button>
-      <button id="editor-search-replace-all" type="button" data-t="editorSearchReplaceAll"></button>
-    </div>
-    <p id="editor-search-feedback" role="status" aria-atomic="true"></p>
-  </div>`;
-
 const setMatches = StateEffect.define<FileMatches | undefined>();
 // Changing CodeMirror's language recreates the view plugins.
 const searchMatches = StateField.define<FileMatches | undefined>({
