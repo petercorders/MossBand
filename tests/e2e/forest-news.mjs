@@ -132,3 +132,22 @@ export async function forestNewsSummerNight() {
   await page.locator("#forest-news-entries [data-new]").first().waitFor();
   await shot("news-summer-night-new-sheet");
 }
+
+export async function forestNewsFromThePath() {
+  const { page, ok } = await open({ ...defaults, forestTime: new Date("2026-07-26T12:00:00Z") });
+  const floor = page.locator("#floor");
+  const dialog = page.getByRole("dialog", { name: "Forest news" });
+  await ok("the clearing is drawn", () => page.locator(".resident[data-desk=w0]").isVisible());
+  const box = await floor.boundingBox();
+  // The board face, then a point on the ground in front of its two posts.
+  const at = (x, y) => page.mouse.click(box.x + x * box.width, box.y + y * box.height);
+  await at(0.241, 0.4);
+  await dialog.waitFor({ timeout: 5000 });
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await at(0.242, 0.483);
+  await dialog.waitFor({ timeout: 5000 });
+  await page.keyboard.press("Escape");
+  await ok("walking to the board hands keyboard focus back to the map", () =>
+    page.evaluate(() => document.activeElement.id === "map"));
+}

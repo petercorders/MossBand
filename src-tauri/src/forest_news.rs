@@ -5,9 +5,9 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::mpsc::{self, SyncSender},
+    sync::mpsc::{self, RecvTimeoutError, Sender},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
 
@@ -247,7 +247,6 @@ impl Store {
         entry.place = self.places.get(&entry.resident.id).copied();
         self.record.entries.push(entry);
         self.dirty = true;
-        self.flush();
         true
     }
 
@@ -271,7 +270,41 @@ impl Store {
         }
     }
 
+    fn clear(&mut self) {
+        let cleared = Record {
+            seen: self.record.sequence,
+            entries: Vec::new(),
+            ..self.record.clone()
+        };
+        match save(&self.path, &cleared) {
+            Ok(()) => {
+                self.record = cleared;
+                self.dirty = false;
+                self.storage = Storage::Ready;
+            }
+            Err(error) => {
+                self.storage = Storage::Unavailable;
+                // The rename may have happened before a directory sync failed. A later read
+                // must never retry the deletion, and memory should agree with what is on disk.
+                if load(&self.path).is_ok_and(|disk| {
+                    disk.entries.is_empty()
+                        && disk.sequence == cleared.sequence
+                        && disk.seen == cleared.seen
+                }) {
+                    self.record = cleared;
+                    self.dirty = false;
+                } else if error.kind() == io::ErrorKind::InvalidData
+                    || record_file::is_newer(&error)
+                {
+                    self.storage = Storage::Protected;
+                    self.record = Record::default();
+                }
+            }
+        }
+    }
+
     fn view(&mut self, action: Action) -> View {
+        let clearing = matches!(action, Action::Clear);
         if self.storage != Storage::Protected {
             match action {
                 Action::Read => {}
@@ -283,14 +316,12 @@ impl Store {
                     self.dirty = true;
                 }
                 Action::Seen { .. } => {}
-                Action::Clear => {
-                    self.record.entries.clear();
-                    self.record.seen = self.record.sequence;
-                    self.dirty = true;
-                }
+                Action::Clear => self.clear(),
             }
         }
-        self.flush();
+        if !clearing {
+            self.flush();
+        }
         View {
             seen: self.record.seen,
             entries: self.record.entries.clone(),
@@ -314,27 +345,54 @@ enum Message {
 }
 
 #[derive(Clone)]
-pub struct News(SyncSender<Message>);
+pub struct News(Sender<Message>);
 
 impl News {
     pub fn open(folder: &Path, changed: impl Fn() + Send + 'static) -> io::Result<Self> {
         let path = folder.join("forest-news.json");
-        let (send, receive) = mpsc::sync_channel(256);
+        let (send, receive) = mpsc::channel();
         thread::Builder::new()
             .name("forest-news".into())
             .spawn(move || {
                 let mut store = Store::open(path, now());
                 store.flush();
-                while let Ok(message) = receive.recv() {
-                    match message {
-                        Message::Note(entry) => {
-                            if store.note(entry) {
-                                changed();
+                loop {
+                    // Nothing wakes the writer on an empty board. On a full one, the oldest item
+                    // expires even if the window stays hidden and nobody opens the board.
+                    let next = store
+                        .record
+                        .entries
+                        .last()
+                        .map(|entry| entry.at + RETENTION_MS);
+                    let message = match next {
+                        Some(at) => {
+                            receive.recv_timeout(Duration::from_millis(at.saturating_sub(now())))
+                        }
+                        None => receive.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    };
+                    let first = match message {
+                        Ok(message) => message,
+                        Err(RecvTimeoutError::Timeout) => {
+                            store.flush();
+                            changed();
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
+                    // A quick succession of observations shares one write. An action still takes
+                    // effect in order, so a clear cannot erase a later note.
+                    let mut noted = false;
+                    for message in std::iter::once(first).chain(receive.try_iter().take(63)) {
+                        match message {
+                            Message::Note(entry) => noted |= store.note(entry),
+                            Message::View(action, answer) => {
+                                let _ = answer.send(store.view(action));
                             }
                         }
-                        Message::View(action, answer) => {
-                            let _ = answer.send(store.view(action));
-                        }
+                    }
+                    if noted {
+                        store.flush();
+                        changed();
                     }
                 }
             })?;
@@ -373,7 +431,7 @@ impl Reporter {
     }
 
     fn send(&self, kind: Kind, commit: Option<String>) {
-        let _ = self.news.0.try_send(Message::Note(Entry {
+        let _ = self.news.0.send(Message::Note(Entry {
             number: 0,
             at: now(),
             resident: self.resident.clone(),
@@ -485,6 +543,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unsaved_clear_keeps_the_history_and_cannot_be_retried_by_a_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let mut store = Store::open(path.clone(), at);
+        assert!(store.note(row(0, at, Kind::Finished)));
+        store.flush();
+        store.path = path.join("invalid-parent");
+        let failed = store.view(Action::Clear);
+        assert!(failed.storage == Storage::Unavailable);
+        assert_eq!(failed.entries.len(), 1);
+        store.path = path.clone();
+        assert_eq!(store.view(Action::Read).entries.len(), 1);
+        assert_eq!(load(&path).unwrap().entries.len(), 1);
+    }
+
+    #[test]
     fn damaged_and_newer_storage_starts_empty_and_preserves_original_bytes() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("forest-news.json");
@@ -505,6 +580,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
         let mut store = Store::open(path.clone(), at);
         assert!(store.note(row(0, at, Kind::Finished)));
+        store.flush();
         fs::write(&path, "{external change").unwrap();
         assert!(store.note(row(0, at, Kind::Question)));
         let view = store.view(Action::Read);

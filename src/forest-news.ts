@@ -43,7 +43,7 @@ type View = {
 };
 
 type Action = { kind: "read" | "clear" } | { kind: "seen"; through: number } | { kind: "places"; places: Record<string, WorkKind> };
-type Message = "gone" | "noLongerWaiting" | "checking" | "unavailable" | "cannotVisit" | "cleared";
+type Message = "gone" | "noLongerWaiting" | "checking" | "unavailable" | "cannotVisit" | "clearFailed" | "cleared";
 type Visit = (target: NewsTarget, current: () => boolean) => Promise<(() => void) | Message>;
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -198,7 +198,7 @@ export class ForestNews {
     confirmation.focus();
     const view = await this.request({ kind: "clear" });
     this.clearing = confirm.disabled = cancel.disabled = false;
-    this.clearMessage = view.storage === "ready" ? "cleared" : "unavailable";
+    this.clearMessage = view.storage === "ready" ? "cleared" : "clearFailed";
     clearStatus.textContent = t.forestNewsMessages[this.clearMessage];
     confirmation.close();
   }
@@ -256,8 +256,10 @@ export class ForestNews {
       li.append(button);
       return li;
     };
-    const focused = (document.activeElement as HTMLElement | null)?.dataset.newsRow;
+    const active = document.activeElement as HTMLElement | null;
+    const focused = active?.dataset.newsRow;
     const scroll = body.scrollTop;
+    const top = focused ? active?.getBoundingClientRect().top : undefined;
     waitingRows.replaceChildren(...this.waiting.map(({ resident, waiting, at, place }) =>
       row({ ...resident, kind: waiting.kind, wait: waiting.number }, at, place, `waiting/${resident.id}`, false)));
     entries.replaceChildren(...this.view.entries.map(({ resident, kind, at, place, number }) =>
@@ -266,6 +268,10 @@ export class ForestNews {
     if (focused) {
       const keep = Array.from(dialog.querySelectorAll<HTMLElement>("[data-news-row]")).find((item) => item.dataset.newsRow === focused);
       (keep ?? title).focus({ preventScroll: true });
+      if (keep && top !== undefined) {
+        body.scrollTop += keep.getBoundingClientRect().top - top;
+        return;
+      }
     }
     body.scrollTop = scroll;
   }

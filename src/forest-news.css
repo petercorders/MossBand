@@ -52,9 +52,8 @@
 .forest-news-dialog h2 { margin: 0; font: 500 1.6rem/1.1 Georgia, "Apple SD Gothic Neo", serif; }
 .forest-news-dialog h3 { margin: 0 0 0.52rem; font-size: 0.9rem; }
 .forest-news-dialog footer { border-top: 1px solid var(--rule); color: var(--muted-news); }
-.forest-news-dialog footer:has(> p:empty) { display: none; }
+.forest-news-dialog footer:has(> p:empty) { padding-block: 0; border: 0; }
 .forest-news-dialog footer > p { margin: 0; font-size: 0.875rem; }
-#forest-news-status:empty, #forest-news-clear-status:empty { display: none; }
 #forest-news-body { overflow: auto; padding: 1rem 1.25rem; min-height: 5.5rem; }
 #forest-news-body ul, #forest-news-body ol { padding: 0; margin: 0; list-style: none; display: grid; gap: 0.46rem; }
 #forest-news-waiting { margin-bottom: 1.15rem; }

@@ -306,10 +306,6 @@ impl Tracker {
             self.prompt = talk.map(|talk| (talk, now, start_ms));
             return Receipt::Current;
         }
-        // A late tool, prompt or interrupt from the completed turn cannot put it back to work.
-        if !new_turn && self.state == Report::Done && !matches!(signal, Signal::Stop { .. }) {
-            return Receipt::Ignored;
-        }
         match signal {
             Signal::Prompt { .. } => {
                 self.state = Report::Request;
@@ -805,7 +801,7 @@ pub mod tests {
                 },
                 100
             ),
-            (None, Report::Done)
+            (None, Report::Using(Step::Read))
         ));
         assert!(matches!(
             apply(Signal::Prompt { turn: 2 }, 200),

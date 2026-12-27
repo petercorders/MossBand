@@ -152,6 +152,7 @@ const ko = {
     checking: "숲 소식을 확인하는 중입니다.",
     unavailable: "숲 소식 저장소를 사용할 수 없습니다.",
     cannotVisit: "지금은 이 주민의 워크트리를 확인할 수 없습니다.",
+    clearFailed: "숲 소식이 지워졌는지 확인할 수 없습니다.",
     cleared: "저장된 숲 소식을 지웠습니다.",
   },
   forestNewsKinds: {
@@ -980,6 +981,7 @@ const en: Sentences = {
     checking: "Checking the forest news.",
     unavailable: "Forest news storage is unavailable.",
     cannotVisit: "This resident’s worktree could not be checked.",
+    clearFailed: "Could not confirm that forest news was cleared.",
     cleared: "Saved forest news was cleared.",
   },
   forestNewsKinds: {
