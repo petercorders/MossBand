@@ -1,7 +1,7 @@
 // Where the user's own resident can walk: over the bridge, around the worksites, and near everybody.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, treeBench, walkZ, workSlot } from "../src/commons.ts";
+import { benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, siteLength, treeBench, walkZ, waysideFlowers, workSlot } from "../src/commons.ts";
 import { Ground } from "../src/ground.ts";
 import { room, talkReach, Wanderer } from "../src/wanderer.ts";
 
@@ -18,6 +18,97 @@ function* along(from, way, stride = 0.05) {
     from = to;
   }
 }
+
+test("line checks agree with closely spaced points in either direction", (t) => {
+  let seed = 0x71f95;
+  const random = () => ((seed = Math.imul(seed, 1664525) + 1013904223 | 0) >>> 0) / 2 ** 32;
+  const layouts = [[], ...kinds.map((kind, i) => [[0, kind], [2, kinds[(i + 1) % kinds.length]]]),
+    kinds.map((kind, site) => [site, kind])];
+  let open = 0;
+  let closed = 0;
+  let blockedEnds = 0;
+  let sampledMoreClosely = 0;
+  const falseClosures = [];
+  const blockedPoint = (ground, from, to, stride) => {
+    const steps = Math.ceil(gap(from, to) / stride);
+    for (let step = 1; step < steps; step++) {
+      const share = step / steps;
+      const at = { x: from.x + (to.x - from.x) * share, z: from.z + (to.z - from.z) * share };
+      if (!ground.free(at)) return at;
+    }
+  };
+
+  for (const layout of layouts) {
+    const slots = layout.flatMap(([site, kind]) => [0, 1, 2, 3].map((seat) => workSlot({ kind, site, seat })));
+    const ground = new Ground(slots);
+    const creek = (x) => {
+      const site = Math.round(x / siteLength);
+      return layout.some(([index, kind]) => index === site && kind === "fish") ? fishingCreekZ(x, site * siteLength) : creekZ(x);
+    };
+    const compare = (from, to) => {
+      if (!ground.free(from) || !ground.free(to)) {
+        assert(!ground.open(from, to) && !ground.open(to, from), JSON.stringify({ layout, from, to }));
+        blockedEnds++;
+        return;
+      }
+      const forward = ground.clearLine(from, to);
+      const backward = ground.clearLine(to, from);
+      const describe = (at) => JSON.stringify({ layout, from, to, at, forward, backward });
+      let blocked = blockedPoint(ground, from, to, 0.002);
+      // An exact test can see an intersection between samples, especially at a grazing corner.
+      if (!blocked && !forward && !backward) {
+        blocked = blockedPoint(ground, from, to, 0.00002);
+        if (blocked) sampledMoreClosely++;
+      }
+      if (blocked) {
+        assert(!forward && !backward, describe(blocked));
+        closed++;
+      } else if (forward && backward) open++;
+      else falseClosures.push(describe());
+    };
+    const centers = [
+      { x: bridgeX, z: creek(bridgeX) }, { x: bridgeX, z: creek(bridgeX) - 1.45 },
+      { x: bridgeX, z: creek(bridgeX) + 1.45 }, benchSpot,
+      ...[-1, 1].flatMap((side) => [0.47, 1.2].map((offset) => {
+        const x = bridgeX + side * offset;
+        return { x, z: creek(x) - 1.45 };
+      })),
+      ...[-1, 1].map((side) => ({ x: benchSpot.x + side * 3, z: 7 })),
+      { x: -7, z: 6 }, { x: 7.4, z: 6 }, { x: ground.west, z: -2.6 }, { x: ground.east, z: -4.6 },
+      ...slots.filter(({ seat, kind }) => seat === 0 || kind === "fish").map(worker),
+    ];
+    for (const site of [0, ...layout.map(([site]) => site)]) {
+      const x = site * siteLength;
+      centers.push({ x, z: logBench.z }, { x, z: treeBench.z }, { x: x + siteLength / 2, z: -4.6 });
+      for (const side of [-1, 1]) {
+        centers.push({ x: x + side * waysideFlowers.x, z: waysideFlowers.z });
+        const bankX = x + side * 4.5;
+        centers.push({ x: bankX, z: creek(bankX) + side * (creekWidth(bankX) + 0.3) });
+      }
+    }
+    for (let i = 0; i < 4000; i++) {
+      const center = centers[i % centers.length];
+      const radius = [0.55, 1.5, 4, 9][Math.floor(random() * 4)];
+      const point = () => ({ x: center.x + (random() - 0.5) * radius * 2, z: center.z + (random() - 0.5) * radius * 2 });
+      compare(point(), point());
+    }
+  }
+  t.diagnostic(`${open} open, ${closed} blocked between endpoints, ${blockedEnds} blocked at endpoints`);
+  t.diagnostic(`${sampledMoreClosely} found by finer sampling, ${falseClosures.length} false closures`);
+  assert(open > 3000 && closed > 1000, "both clear and blocked ground are exercised");
+  assert.equal(falseClosures.length, 0, falseClosures.slice(0, 4).join("\n"));
+});
+
+test("a line through the exact corner of the shelter yard is blocked", () => {
+  const ground = new Ground();
+  for (const side of [-1, 1]) {
+    const x = benchSpot.x + side * 3;
+    const from = { x: x + side * 0.5, z: 6.5 };
+    const to = { x: x - side * 0.5, z: 7.5 };
+    assert(ground.free(from) && ground.free(to) && !ground.free({ x, z: 7 }));
+    assert(!ground.open(from, to) && !ground.open(to, from), JSON.stringify({ from, to }));
+  }
+});
 
 test("each part of the way is walkable, including where arrow keys can go", () => {
   let seed = 71;

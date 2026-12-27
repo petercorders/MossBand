@@ -61,8 +61,9 @@ const box = (x: number, side: number, north: number, south: number): Box =>
   ({ west: x - side, east: x + side, north, south });
 const solid = (x: number, side: number, front: number, rear: number) =>
   box(x, side + girth, rear - girth, front + girth);
-const contains = ({ west, east, north, south }: Box, x: number, z: number) =>
-  x > west && x < east && z > north && z < south;
+const contains = ({ west, east, north, south }: Box, x: number, z: number, closed = false) => closed
+  ? x >= west && x <= east && z >= north && z <= south
+  : x > west && x < east && z > north && z < south;
 const shelter = solid(benchSpot.x, 1.1, benchSpot.z + 0.34, 4.9);
 const outsideYard = [
   box(benchSpot.x, Infinity, yard, Infinity),
@@ -72,16 +73,18 @@ const outsideYard = [
 const creekCuts = [bridgeX - bridgePosts, bridgeX - bridgeDeck, bridgeX + bridgeDeck, bridgeX + bridgePosts];
 
 // The inside of a box can be crossed for much less than a step at its corner.
-function cutsBox({ west, east, north, south }: Box, from: Spot, to: Spot) {
+function cutsBox({ west, east, north, south }: Box, from: Spot, to: Spot, closed = false) {
   const dx = to.x - from.x;
   const dz = to.z - from.z;
-  if (Math.max(from.x, to.x) <= west || Math.min(from.x, to.x) >= east ||
-      Math.max(from.z, to.z) <= north || Math.min(from.z, to.z) >= south) return false;
+  const misses = (a: number, b: number, low: number, high: number) => closed
+    ? Math.max(a, b) < low || Math.min(a, b) > high
+    : Math.max(a, b) <= low || Math.min(a, b) >= high;
+  if (misses(from.x, to.x, west, east) || misses(from.z, to.z, north, south)) return false;
   const enter = Math.max(0, dx ? ((dx > 0 ? west : east) - from.x) / dx : 0,
     dz ? ((dz > 0 ? north : south) - from.z) / dz : 0);
   const leave = Math.min(1, dx ? ((dx > 0 ? east : west) - from.x) / dx : 1,
     dz ? ((dz > 0 ? south : north) - from.z) / dz : 1);
-  return enter < leave;
+  return closed ? enter <= leave : enter < leave;
 }
 
 // The bank is curved. Endpoints prove the interval if the segment is steeper than the
@@ -189,7 +192,7 @@ export class Ground {
     if (z > creek) {
       if (x < farBank.west || x > farBank.east) return false;
       if (contains(shelter, x, z)) return false;
-      return z < (Math.abs(x - benchSpot.x) < 3 ? yard : south);
+      return z < south || !outsideYard.some((area) => contains(area, x, z, true));
     }
     if (z < (used ? clearedTreeLine : treeLine) || distance({ x, z }, pine) < pine.radius) return false;
     if (this.obstacles.get(site)?.some((area) => contains(area, x, z))) return false;
@@ -218,7 +221,7 @@ export class Ground {
     const projection = ({ x, z }: Spot) => ((x - from.x) * dx + (z - from.z) * dz) / squared;
     const maxZ = Math.max(from.z, to.z);
     if ((maxZ > shelter.north && cutsBox(shelter, from, to)) ||
-        (maxZ > south && outsideYard.some((area) => cutsBox(area, from, to))) ||
+        (maxZ >= south && outsideYard.some((area) => cutsBox(area, from, to, true))) ||
         (first <= -1 && Math.min(from.z, to.z) < pine.z + pine.radius && maxZ > pine.z - pine.radius &&
           distance(pine, point(Math.min(1, Math.max(0, projection(pine))))) < pine.radius)) return false;
     let fishing = false;

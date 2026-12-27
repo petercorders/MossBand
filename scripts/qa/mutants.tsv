@@ -656,9 +656,11 @@ ground	src/ground.ts	          if (!this.clearLine(from, there)) continue;\n		�
 ground	src/ground.ts	if (total >= cost[next] || !this.clearLine(here, there)) continue;	if (total >= cost[next]) continue;	격자에서 막힌 모서리를 대각선으로 지남
 ground	src/ground.ts	if (reaches && rest < cell * 1.5 && this.clearLine(here, to)) {	if (reaches && rest < cell * 1.5) {	격자에서 목적지까지 막힌 곳을 지남
 ground	src/ground.ts	      if (this.obstacles.get(site)?.some((area) => cutsBox(area, from, to))) return false;\n		클릭 경로가 직선으로 꽃밭 모서리를 지남
+ground	src/ground.ts	outsideYard.some((area) => cutsBox(area, from, to, true))	outsideYard.some((area) => cutsBox(area, from, to))	쉼터 마당의 막힌 모서리를 지남
 wanderer	src/wanderer.ts	if (!ground.free(this.on?.kind === "log" ? this.on.front : this)) {	if (false) {	지형이 바뀐 뒤에도 막힌 자리에 남음
 wanderer	src/wanderer.ts	!this.ground.open(this, next)	!this.ground.free(next)	방향키의 대각선 걸음이 꽃밭 모서리를 지남
 walk-keys	src/walk-keys.ts	      if (event.repeat && !repeats) return;\n		다른 곳에서 누른 방향키의 반복으로 걷기 시작함
+stroll	src/office.ts	      this.arriveAtOnce(settled);	      this.invalidate();	줄어든 숲에서 새 위치를 알리지 않음
 wanderer	src/wanderer.ts	return gap < room && gap < distance(one, this) - 1e-6;	return false;	다른 주민을 뚫고 걸음
 wanderer	src/wanderer.ts	    this.makeRoom(crowd);\n    if (!this.moving)	    if (!this.moving)	일하러 가는 주민에게 비켜 주지 않음
 wanderer	src/wanderer.ts	if (this.blocked > patience) this.stop();	if (false) this.stop();	막힌 길 앞에서 끝없이 기다림
