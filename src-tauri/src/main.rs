@@ -617,11 +617,11 @@ async fn worktree_commit(
             .map_err(|_| Code::System)?
             .as_deref()
             == Some(tree.project_id());
-        if unsaved && !matches!(action, Action::Status) {
+        if unsaved && !matches!(action, Action::Status | Action::Cancel { .. }) {
             return Err(Code::WorktreeUnsaved.into());
         }
         let receipt = commit::dispatch(&tree, workspace.data(), action)?;
-        if unsaved && !matches!(receipt, Answer::Blocked { .. }) {
+        if unsaved && !matches!(receipt, Answer::Blocked { .. } | Answer::Done) {
             return Ok(Answer::Blocked {
                 receipt: Box::new(receipt),
                 problem: Code::WorktreeUnsaved.into(),
@@ -1154,6 +1154,13 @@ fn is_first(app: &tauri::AppHandle) -> bool {
 }
 
 fn main() {
+    use workspace::changes::commit;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|flag| flag == commit::HELPER_FLAG)
+    {
+        return commit::run_helper();
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|flag| flag == activity::HOOK_FLAG)

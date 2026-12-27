@@ -258,7 +258,7 @@ export async function commitChangedAndReopeningUncertainResult() {
   await page.click("#changes-commit");
   await p.ok("reopened confirmed result", () => dialog.locator("#commit-receipt").textContent(), "커밋 bbbbbbbbbbbb을 만들었습니다.");
   assert.equal(await dialog.locator(commitMessage).inputValue(), "");
-  assert.match(await dialog.locator("#commit-problem").textContent(), /서명하도록 설정/);
+  assert.match(await dialog.locator("#commit-problem").textContent(), /에이전트로 비대화형 서명/);
   await page.evaluate(() => { delete fake.commitFaults.status; });
   await dialog.locator("#commit-check").focus();
   await page.keyboard.press("Enter");
@@ -452,6 +452,57 @@ export async function pushReviewClosesWhenTheWorktreeDisappears() {
   assert.equal(await page.locator("#push-confirm").isVisible(), false);
   assert.deepEqual(await page.evaluate(() => fake.pushes.map(({ worktreeId, action }) => [worktreeId, action.kind])),
     [["w0", "check"], ["w1", "check"]]);
+}
+
+
+export async function commitHooksAndSigningAreReviewedAndCancelable() {
+  const p = await notesFixture({ viewport: { width: 740, height: 620 }, colorScheme: "dark", locale: "en-US" });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.commitExecution = { hooks: ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"], signing: "ssh" };
+  });
+  const dialog = await committing(p);
+  await dialog.locator(commitMessage).fill("Reviewed message");
+  await page.click("#commit-next");
+  await p.ok("hooks listed before confirmation", () => dialog.locator("#commit-hooks").isVisible());
+  assert.match(await dialog.locator("#commit-hooks").textContent(), /pre-commit, prepare-commit-msg, commit-msg, post-commit/);
+  assert.match(await dialog.locator("#commit-signing").textContent(), /ssh|SSH/);
+  assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 0);
+  await dialog.screenshot({ path: path.join(shots, "commit-hook-review-dark-narrow.png") });
+  await page.evaluate(() => { gate("commit:commit"); });
+  await dialog.getByRole("button", { name: "Commit selected files" }).click();
+  const cancel = dialog.getByRole("button", { name: "Cancel commit" });
+  await cancel.focus();
+  await page.keyboard.press("Enter");
+  await p.ok("cancel is sent", () => page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "cancel").length), 1);
+  assert.match(await dialog.locator("#commit-status").textContent(), /Stopping Git/);
+  await page.evaluate(() => {
+    fake.commitFaults.commit = { code: "commitHookFailed", value: "pre-commit", detail: "node: command not found" };
+    fake.release["commit:commit"]();
+  });
+  await p.ok("hook output announced", () => dialog.locator("#commit-problem").textContent()?.then((text) => text?.includes("node: command not found")));
+  assert.match(await dialog.locator("#commit-problem").textContent(), /pre-commit/);
+  assert.equal(await dialog.locator(commitMessage).inputValue(), "Reviewed message");
+  await dialog.screenshot({ path: path.join(shots, "commit-hook-failure-dark-narrow.png") });
+
+  await page.evaluate(() => {
+    delete fake.commitFaults.commit;
+    fake.commitEffects = { changedPaths: ["a.txt", "hook-added.txt"],
+      actualPatch: "+formatted output", actualMessage: "Message from the hook", postCommitProblem: true,
+      output: "post-commit failed" };
+  });
+  await page.click("#commit-next");
+  await page.click("#commit-confirm");
+  await p.ok("commit receipt after post-commit failure", () => dialog.locator("#commit-receipt").isVisible());
+  assert.match(await dialog.locator("#commit-effects").textContent(), /differs from the reviewed patch or message/);
+  assert.match(await dialog.locator("#commit-effects").textContent(), /Post-commit/);
+  await dialog.getByText("Differences from the review").click();
+  assert.match(await dialog.locator("#commit-effect-paths").textContent(), /hook-added.txt/);
+  assert.equal(await dialog.locator("#commit-effect-message").textContent(), "Message from the hook");
+  assert.equal(await dialog.locator("#commit-effect-patch").textContent(), "+formatted output");
+  await dialog.getByText("Output from Git and hooks").click();
+  assert.match(await dialog.locator("#commit-output").textContent(), /post-commit failed/);
+  await dialog.screenshot({ path: path.join(shots, "commit-hook-success-dark-narrow.png") });
 }
 
 export async function commitResultCanContinueAndStartPush() {

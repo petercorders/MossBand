@@ -74,6 +74,12 @@ pub enum Code {
     CommitDetached,
     CommitSigning,
     CommitHook,
+    CommitSetupChanged,
+    CommitStageNew,
+    CommitHookFailed,
+    CommitGitFailed,
+    CommitCanceled,
+    CommitRunTimeout,
     CommitIdentity,
     CommitIndex,
     CommitSelection,
@@ -159,6 +165,10 @@ pub struct Fault {
 }
 
 impl Fault {
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+
     pub fn with(code: Code, value: impl std::fmt::Display) -> Self {
         let mut fault = Self::from(code);
         fault.value = Some(value.to_string());

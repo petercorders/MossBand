@@ -4,13 +4,23 @@
 use super::*;
 use std::os::unix::fs::MetadataExt;
 
+mod native;
 mod transaction;
+
+pub use native::{run_helper, HELPER_FLAG};
 
 const MAX_SELECTED: usize = 40;
 const MAX_REVIEW: usize = 2 * 1024 * 1024;
 const MAX_MESSAGE: usize = 16 * 1024;
 const HOOKS_PATH: &str = "core.hooksPath";
 const FSMONITOR: &str = "core.fsmonitor";
+const SIGN_FORMAT: &str = "gpg.format";
+const COMMIT_HOOKS: [&str; 4] = [
+    "pre-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -22,6 +32,9 @@ pub enum Action {
     Commit {
         review: Review,
         message: String,
+        attempt: String,
+    },
+    Cancel {
         attempt: String,
     },
 }
@@ -46,14 +59,19 @@ pub enum Answer {
         attempt: String,
         #[serde(rename = "indexWarning")]
         index_warning: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        effects: Option<native::Effects>,
     },
     NotCommitted {
         attempt: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<Fault>,
     },
     Blocked {
         receipt: Box<Answer>,
         problem: Fault,
     },
+    Done,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -63,6 +81,21 @@ pub struct Review {
     branch_label: String,
     head: String,
     files: Vec<ReviewedPath>,
+    #[serde(default)]
+    execution: Execution,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+struct Execution {
+    hooks: Vec<String>,
+    signing: Option<String>,
+    stamp: String,
+}
+
+impl Execution {
+    fn native(&self) -> bool {
+        !self.hooks.is_empty() || self.signing.is_some()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -80,7 +113,7 @@ pub struct ReviewedFile {
     new_mode: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 struct Entry {
     mode: String,
     object: String,
@@ -94,6 +127,7 @@ struct Candidate {
     text: String,
     /// HEAD and index entries for both sides of a rename take part in the review.
     version: String,
+    untracked: bool,
 }
 
 fn unavailable(command: Result<Vec<u8>, Fault>) -> Result<Option<Vec<u8>>, Fault> {
@@ -140,7 +174,10 @@ fn present(path: &Path) -> Result<bool, Fault> {
     }
 }
 
-fn repository_state(git: &ReadGit<'_>, locked_by_us: bool) -> Result<(String, String), Fault> {
+fn repository_state(
+    git: &ReadGit<'_>,
+    locked_by_us: bool,
+) -> Result<(String, String, Execution), Fault> {
     let admin = &git.tree.admin;
     if !locked_by_us && (present(&admin.join("index.lock"))? || present(&admin.join("HEAD.lock"))?)
     {
@@ -168,9 +205,46 @@ fn repository_state(git: &ReadGit<'_>, locked_by_us: bool) -> Result<(String, St
     }
     let reference = checked_ref(git)?;
     let head = git.head()?.ok_or(Code::WorktreeNoCommit)?;
-    if setting(git, "commit.gpgsign")?.as_deref() == Some("true") {
-        return Err(Code::CommitSigning.into());
+    let execution = execution(git)?;
+    for kind in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+        let identity = git
+            .original(&["var", kind])
+            .map_err(|err| Fault::because(Code::CommitIdentity, err))?;
+        let identity = text_line(&identity)?;
+        let (person, _) = identity.rsplit_once("> ").ok_or(Code::CommitIdentity)?;
+        let (name, email) = person.rsplit_once(" <").ok_or(Code::CommitIdentity)?;
+        if name.trim().is_empty() || email.trim().is_empty() {
+            return Err(Code::CommitIdentity.into());
+        }
     }
+    if !present(&git.shadow.path().join("index"))?
+        || !git
+            .run(&["rev-parse", "--shared-index-path"], true, false)?
+            .is_empty()
+        || git.original(&["rev-parse", "--show-ref-format"])? != b"files\n"
+        || setting(git, "core.sparseCheckout")?.as_deref() == Some("true")
+        || setting(git, "core.splitIndex")?.as_deref() == Some("true")
+    {
+        return Err(Code::CommitIndex.into());
+    }
+    Ok((reference, head, execution))
+}
+
+fn execution(git: &ReadGit<'_>) -> Result<Execution, Fault> {
+    let signing = if setting(git, "commit.gpgsign")?.as_deref() == Some("true") {
+        let format = unavailable(git.original(&["config", "--get", SIGN_FORMAT]))?;
+        let format = format
+            .as_deref()
+            .map(text_line)
+            .transpose()?
+            .unwrap_or("openpgp");
+        if !matches!(format, "openpgp" | "ssh" | "x509") {
+            return Err(Fault::said(Code::CommitSigning, SIGN_FORMAT));
+        }
+        Some(format.to_owned())
+    } else {
+        None
+    };
     let configured = unavailable(super::git(
         &git.tree.path,
         &["config", "--path", "--get", HOOKS_PATH],
@@ -199,17 +273,27 @@ fn repository_state(git: &ReadGit<'_>, locked_by_us: bool) -> Result<(String, St
     {
         return Err(Fault::with(Code::CommitHook, FSMONITOR));
     }
-    for name in [
-        "pre-commit",
-        "prepare-commit-msg",
-        "commit-msg",
-        "post-commit",
-        "post-index-change",
-        "reference-transaction",
-    ] {
-        match fs::metadata(directory.join(name)) {
+    let mut hooks = Vec::new();
+    let mut identities = Vec::new();
+    for name in COMMIT_HOOKS
+        .into_iter()
+        .chain(["post-index-change", "reference-transaction"])
+    {
+        let path = directory.join(name);
+        match fs::metadata(&path) {
             Ok(meta) if meta.is_file() && meta.mode() & 0o111 != 0 => {
-                return Err(Fault::with(Code::CommitHook, name));
+                if !COMMIT_HOOKS.contains(&name) {
+                    return Err(Fault::with(Code::CommitHook, name));
+                }
+                hooks.push(name.to_owned());
+                identities.push((
+                    path,
+                    meta.dev(),
+                    meta.ino(),
+                    meta.mode(),
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                ));
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -217,28 +301,23 @@ fn repository_state(git: &ReadGit<'_>, locked_by_us: bool) -> Result<(String, St
             Err(error) => return Err(error.into()),
         }
     }
-    for kind in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
-        let identity = git
-            .original(&["var", kind])
-            .map_err(|err| Fault::because(Code::CommitIdentity, err))?;
-        let identity = text_line(&identity)?;
-        let (person, _) = identity.rsplit_once("> ").ok_or(Code::CommitIdentity)?;
-        let (name, email) = person.rsplit_once(" <").ok_or(Code::CommitIdentity)?;
-        if name.trim().is_empty() || email.trim().is_empty() {
-            return Err(Code::CommitIdentity.into());
-        }
-    }
-    if !present(&git.shadow.path().join("index"))?
-        || !git
-            .run(&["rev-parse", "--shared-index-path"], true, false)?
-            .is_empty()
-        || git.original(&["rev-parse", "--show-ref-format"])? != b"files\n"
-        || setting(git, "core.sparseCheckout")?.as_deref() == Some("true")
-        || setting(git, "core.splitIndex")?.as_deref() == Some("true")
-    {
-        return Err(Code::CommitIndex.into());
-    }
-    Ok((reference, head))
+    let stamp = if !hooks.is_empty() || signing.is_some() {
+        let config = super::git(&git.tree.path, &["config", "--null", "--list"], TIME)?;
+        transaction::index_version(
+            &[
+                config,
+                serde_json::to_vec(&identities).map_err(std::io::Error::other)?,
+            ]
+            .concat(),
+        )
+    } else {
+        String::new()
+    };
+    Ok(Execution {
+        hooks,
+        signing,
+        stamp,
+    })
 }
 
 fn selections(files: &[Selection]) -> Result<Vec<&str>, Fault> {
@@ -490,6 +569,7 @@ impl Contents<'_> {
         }
         let version = key(&(&selection, old, staged, &new, previous, from_stage))?;
         Ok(Candidate {
+            untracked: old.is_none() && staged.is_none(),
             selection,
             old: previous.cloned(),
             new,
@@ -571,13 +651,16 @@ fn candidates(
 }
 
 fn prepare(git: &ReadGit<'_>, files: Vec<Selection>) -> Result<Answer, Fault> {
-    let (reference, head) = repository_state(git, false)?;
+    let (reference, head, execution) = repository_state(git, false)?;
     let candidates = candidates(git, &head, files)?;
     let mut reviewed = Vec::new();
     let mut patches = Vec::new();
     let mut remaining = MAX_REVIEW;
     for candidate in candidates {
         let candidate = candidate?;
+        if execution.native() && candidate.untracked {
+            return Err(Fault::with(Code::CommitStageNew, &candidate.selection.path));
+        }
         let old = match &candidate.old {
             Some(entry) => git.blob(&entry.object)?,
             None => String::new(),
@@ -607,15 +690,19 @@ fn prepare(git: &ReadGit<'_>, files: Vec<Selection>) -> Result<Answer, Fault> {
             branch: reference,
             head,
             files: reviewed,
+            execution,
         },
         files: patches,
     })
 }
 
 fn recheck(git: &ReadGit<'_>, review: &Review, locked: bool) -> Result<Vec<Candidate>, Fault> {
-    let (reference, head) = repository_state(git, locked)?;
+    let (reference, head, execution) = repository_state(git, locked)?;
     if reference != review.branch || head != review.head {
         return Err(Code::CommitHeadChanged.into());
+    }
+    if execution != review.execution {
+        return Err(Code::CommitSetupChanged.into());
     }
     let files = review
         .files
@@ -638,6 +725,13 @@ fn recheck(git: &ReadGit<'_>, review: &Review, locked: bool) -> Result<Vec<Candi
 }
 
 pub fn dispatch(tree: &Worktree, data: &Path, action: Action) -> Result<Answer, Fault> {
+    if let Action::Cancel { attempt } = action {
+        if !valid_attempt(&attempt) {
+            return Err(Code::CommitUnknown.into());
+        }
+        native::cancel(&data.join("commit-attempts"), &tree.checkout()?, &attempt);
+        return Ok(Answer::Done);
+    }
     let stored = transaction::Journal::lock(tree, data)?;
     let answer = stored.recover()?;
     match action {
@@ -662,24 +756,29 @@ pub fn dispatch(tree: &Worktree, data: &Path, action: Action) -> Result<Answer, 
             if message.is_empty() || message.len() > MAX_MESSAGE || message.contains('\0') {
                 return Err(Code::CommitMessage.into());
             }
-            if attempt.len() != 36
-                || !attempt
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-            {
+            if !valid_attempt(&attempt) {
                 return Err(Code::CommitUnknown.into());
             }
             match &answer {
                 Answer::Committed { attempt: done, .. }
-                | Answer::NotCommitted { attempt: done }
+                | Answer::NotCommitted { attempt: done, .. }
                     if done == &attempt =>
                 {
                     Ok(answer)
                 }
+                _ if review.execution.native() => stored.perform_native(&review, message, attempt),
                 _ => stored.perform(&review, message, attempt),
             }
         }
+        Action::Cancel { .. } => unreachable!(),
     }
+}
+
+fn valid_attempt(id: &str) -> bool {
+    id.len() == 36
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
 }
 
 #[cfg(test)]

@@ -20,6 +20,7 @@ interface Review {
   branchLabel: string;
   head: string;
   files: { selection: Pick; version: string }[];
+  execution?: { hooks: string[]; signing: string | null };
 }
 
 interface Patch {
@@ -29,8 +30,20 @@ interface Patch {
 }
 
 type Prepared = { kind: "prepared"; review: Review; files: Patch[] };
-type Receipt = { kind: "ready" } | { kind: "committed"; commit: string; attempt: string; indexWarning?: boolean }
-  | { kind: "notCommitted"; attempt: string };
+interface Effects {
+  changedPaths: string[];
+  omittedPaths?: string[];
+  workingPaths?: string[];
+  actualPatch?: string | null;
+  actualMessage: string | null;
+  differentParent: boolean;
+  branchUnverified?: boolean;
+  comparisonUnavailable: boolean;
+  postCommitProblem: boolean;
+  output: string;
+}
+type Receipt = { kind: "ready" } | { kind: "committed"; commit: string; attempt: string; indexWarning?: boolean; effects?: Effects }
+  | { kind: "notCommitted"; attempt: string; problem?: Fault };
 type Answer = Prepared | Receipt | { kind: "blocked"; receipt: Receipt; problem: Fault };
 
 interface Draft {
@@ -51,6 +64,8 @@ interface Open {
   remaining?: { files: CommitFile[]; partial: boolean };
   remainingProblem?: unknown;
   indexWarning?: boolean;
+  effects?: Effects;
+  canceling?: boolean;
   resultUnknown: boolean;
   notRecorded?: boolean;
   busy?: "prepare" | "commit" | "check";
@@ -75,6 +90,7 @@ export class ChangeCommit {
   private readonly next = element<HTMLButtonElement>("commit-next");
   private readonly back = element<HTMLButtonElement>("commit-back");
   private readonly confirm = element<HTMLButtonElement>("commit-confirm");
+  private readonly cancel = element<HTMLButtonElement>("commit-cancel");
   private readonly check = element<HTMLButtonElement>("commit-check");
   private readonly closeButton = element<HTMLButtonElement>("commit-close");
   private readonly continueButton = element<HTMLButtonElement>("commit-continue");
@@ -90,6 +106,7 @@ export class ChangeCommit {
   ) {
     this.next.addEventListener("click", () => void this.prepare());
     this.confirm.addEventListener("click", () => void this.commit());
+    this.cancel.addEventListener("click", () => void this.cancelCommit());
     this.check.addEventListener("click", () => void this.status());
     this.closeButton.addEventListener("click", () => this.close());
     this.back.addEventListener("click", () => this.backToSelection());
@@ -240,11 +257,13 @@ export class ChangeCommit {
     const { review } = view.prepared;
     const { message } = view.draft;
     view.busy = "commit";
+    view.canceling = false;
     view.problem = undefined;
     view.notRecorded = false;
     view.draft.pending = attempt;
     this.keep(view);
     this.render();
+    if (!this.cancel.hidden) element("commit-status").focus();
     try {
       const answer = await invoke<Answer>("worktree_commit", { worktreeId: view.room.id,
         action: { kind: "commit", review, message, attempt } });
@@ -265,11 +284,29 @@ export class ChangeCommit {
       if (this.identity(view)) {
         view.problem = error;
         view.prepared = undefined;
+        this.refreshed(false);
       }
     } finally {
       view.busy = undefined;
       this.render();
       if (this.identity(view)) (view.resultUnknown ? this.check : view.receipt ? element("commit-receipt") : this.next).focus();
+    }
+  }
+
+  private async cancelCommit() {
+    const view = this.openView;
+    const attempt = view?.draft.pending;
+    if (!view || !attempt || view.busy !== "commit" || view.canceling || this.cancel.hidden) return;
+    view.canceling = true;
+    this.render();
+    try {
+      await invoke("worktree_commit", { worktreeId: view.room.id, action: { kind: "cancel", attempt } });
+    } catch (error) {
+      if (this.identity(view) && view.busy === "commit") {
+        view.canceling = false;
+        view.problem = error;
+        this.render();
+      }
     }
   }
 
@@ -284,6 +321,7 @@ export class ChangeCommit {
     if (answer.kind === "committed" && pending === answer.attempt) {
       view.receipt = answer.commit;
       view.indexWarning = answer.indexWarning;
+      view.effects = answer.effects;
       view.remaining = undefined;
       view.remainingProblem = undefined;
       view.draft.message = this.message.value = "";
@@ -295,6 +333,7 @@ export class ChangeCommit {
     }
     if (pending && (answer.kind !== "committed" || pending !== answer.attempt)) {
       view.notRecorded = true;
+      if (answer.kind === "notCommitted" && pending === answer.attempt) view.problem = answer.problem;
     }
     view.resultUnknown = false;
     view.draft.pending = undefined;
@@ -409,6 +448,8 @@ export class ChangeCommit {
       ["commitLocked", "commitBusy", "commitDetached", "commitSigning", "commitHook", "commitConflict",
         "commitOperation", "commitIdentity", "commitIndex", "worktreeNoCommit", "worktreeUnsaved"].includes(view.problem.code);
     const done = !!view.receipt;
+    const hooks = view.prepared?.review.execution?.hooks ?? [];
+    const signing = view.prepared?.review.execution?.signing;
     this.select.hidden = done || !!view.prepared;
     this.review.hidden = done || !view.prepared;
     this.back.hidden = this.confirm.hidden = !view.prepared;
@@ -422,6 +463,12 @@ export class ChangeCommit {
     this.check.hidden = !view.resultUnknown && !blocked;
     this.check.disabled = busy;
     this.closeButton.disabled = view.busy === "commit";
+    this.cancel.hidden = view.busy !== "commit" || !hooks.length && !signing;
+    this.cancel.disabled = !!view.canceling;
+    element("commit-hooks").hidden = !hooks.length;
+    element("commit-hooks").textContent = hooks.length ? t.commitHooks(hooks.join(", ")) : "";
+    element("commit-signing").hidden = !signing;
+    element("commit-signing").textContent = signing ? t.commitSigningReview(signing) : "";
     this.back.disabled = busy;
     this.next.disabled = busy || !!blocked || !picked;
     const valid = !!view.draft.message.trim() && new TextEncoder().encode(view.draft.message.trim()).length <= maxBytes;
@@ -440,10 +487,50 @@ export class ChangeCommit {
     element("commit-remaining").textContent = view.remaining
       ? (view.remaining.partial ? t.commitRemainingPartial : t.commitRemaining)(view.remaining.files.length)
       : view.remainingProblem ? t.commitRemainingFailed : done ? t.commitReadingRemaining : "";
-    const activity = view.busy === "commit" ? t.commitWriting : view.busy ? t.commitChecking : "";
+    const activity = view.busy === "commit"
+      ? view.canceling ? t.commitCanceling : hooks.length || signing ? t.commitRunningGit : t.commitWriting
+      : view.busy ? t.commitChecking : "";
     element("commit-status").textContent = activity || (!valid && view.draft.message.trim() ? t.faults.commitMessage : "");
     element("commit-problem").textContent = view.problem ? errorText(view.problem) : view.resultUnknown ? t.faults.commitUnknown
       : view.notRecorded ? t.commitNotRecorded : view.indexWarning ? t.commitIndexWarning
       : view.remainingProblem ? errorText(view.remainingProblem) : "";
+    this.renderEffects(view.effects);
+  }
+
+  private renderEffects(effects?: Effects) {
+    const paths = effects?.changedPaths ?? [];
+    const omitted = effects?.omittedPaths ?? [];
+    const working = effects?.workingPaths ?? [];
+    const message = effects?.actualMessage ?? null;
+    const changed = paths.length > 0 || omitted.length > 0 || message !== null || !!effects?.differentParent;
+    element("commit-effects").textContent = [
+      changed && t.commitDifferent,
+      effects?.differentParent && t.commitDifferentParent,
+      effects?.branchUnverified && t.commitUnverifiedBranch,
+      working.length > 0 && t.commitWorkingChanged,
+      effects?.comparisonUnavailable && t.commitComparisonUnavailable,
+      effects?.postCommitProblem && t.commitPostProblem,
+    ].filter(Boolean).join(" ");
+    const details = element<HTMLDetailsElement>("commit-effect-details");
+    details.hidden = !paths.length && !omitted.length && !working.length && message === null;
+    const lists = [["commit-effect-paths", paths], ["commit-effect-omitted", omitted], ["commit-effect-working", working]] as const;
+    for (const [id, files] of lists) {
+      const items = element(id);
+      element(`${id}-label`).hidden = items.hidden = !files.length;
+      items.replaceChildren(...files.map((path) => {
+        const item = document.createElement("li");
+        item.textContent = path;
+        return item;
+      }));
+    }
+    const patch = element("commit-effect-patch");
+    patch.hidden = !effects?.actualPatch;
+    patch.textContent = effects?.actualPatch ?? "";
+    const body = element("commit-effect-message");
+    body.hidden = element("commit-effect-message-label").hidden = message === null;
+    body.textContent = message;
+    const output = element<HTMLDetailsElement>("commit-output");
+    output.hidden = !effects?.output || !effects.postCommitProblem;
+    output.querySelector("pre")!.textContent = effects?.output ?? "";
   }
 }
