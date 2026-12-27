@@ -246,7 +246,7 @@ class Lab:
         page = self.home / "page-ready"
         page.unlink(missing_ok=True)
         with (self.folder / "app.log").open("ab") as log:
-            self.proc = subprocess.Popen([self.app, "-ApplePersistenceIgnoreState", "YES", "-AppleLanguages", "(en)"],
+            self.proc = subprocess.Popen([self.app, "-NSQuitAlwaysKeepsWindows", "NO", "-AppleLanguages", "(en)"],
                                          env=self.env, stdout=log, stderr=log)
         eventually(page.exists)
         eventually(lambda: self.do('Boolean(document.querySelector("#room-select").options[0]?.value)'))
