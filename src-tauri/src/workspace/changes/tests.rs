@@ -74,15 +74,24 @@ fn shows_rename_deletion_conflict_and_omits_protected_content() {
     let write = |name, text: &[u8]| fs::write(tree.path.join(name), text).unwrap();
     write("temporary.txt", b"remove me\n");
     write(".env", b"protected old\n");
+    write("deleted.pem", b"protected historical text\n");
     write("binary", b"\0abc");
     write("big", &vec![b'x'; BLOB + 1]);
+    write("hard-link.txt", b"old\n");
     fixture_git(&tree.path, &["add", "."]);
     fixture_git(&tree.path, &["commit", "-qm", "protected files"]);
     fixture_git(&tree.path, &["mv", "readme.txt", "moved.txt"]);
     fs::remove_file(tree.path.join("temporary.txt")).unwrap();
+    fs::remove_file(tree.path.join("deleted.pem")).unwrap();
     write(".env", b"protected new\n");
     write("binary", b"\0changed");
     write("big", &vec![b'y'; BLOB + 1]);
+    write("hard-link.txt", b"new\n");
+    fs::hard_link(
+        tree.path.join("hard-link.txt"),
+        tree.path.join("other-link.txt"),
+    )
+    .unwrap();
     symlink(".env", tree.path.join("symbolic")).unwrap();
     let view = look(&tree, Scope::Pending, Some(".env")).unwrap();
     assert_eq!(
@@ -95,10 +104,17 @@ fn shows_rename_deletion_conflict_and_omits_protected_content() {
     assert_eq!(row(&view, "binary").notice, Some(Notice::BinaryOrLarge));
     assert_eq!(row(&view, "big").notice, Some(Notice::BinaryOrLarge));
     assert_eq!(row(&view, "symbolic").notice, Some(Notice::Link));
+    assert_eq!(row(&view, "hard-link.txt").notice, Some(Notice::Link));
+    assert_eq!(row(&view, "hard-link.txt").added, None);
     let preview = view.preview.unwrap();
     assert_eq!(preview.notice, Some(Notice::Hidden));
     assert!(preview.patch.is_empty());
     assert!(preview.editor_path.is_none());
+    let removed_secret = look(&tree, Scope::Pending, Some("deleted.pem")).unwrap();
+    assert_eq!(row(&removed_secret, "deleted.pem").status, Status::Deleted);
+    let preview = removed_secret.preview.unwrap();
+    assert_eq!(preview.notice, Some(Notice::Hidden));
+    assert!(preview.patch.is_empty());
 
     fixture_git(&tree.path, &["update-index", "--force-remove", "moved.txt"]);
     let blob = git(&tree.path, &["rev-parse", "HEAD:readme.txt"], TIME).unwrap();
@@ -200,6 +216,7 @@ fn preserves_ignore_rules_and_gitlinks_without_entering_a_submodule() {
     Fixture::commit(&child);
     fixture_git(&tree.path, &["add", "library"]);
     fixture_git(&tree.path, &["commit", "-qm", "library"]);
+    fs::create_dir_all(tree.admin.join("info")).unwrap();
     fs::write(tree.admin.join("info/exclude"), "ignored.txt\n").unwrap();
     fs::write(tree.path.join("ignored.txt"), "ignored\n").unwrap();
     fs::write(tree.path.join("ignored-glob.txt"), "also ignored\n").unwrap();

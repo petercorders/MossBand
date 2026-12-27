@@ -303,7 +303,7 @@ impl<'a> ReadGit<'a> {
     }
 
     fn head(&self) -> Result<Option<String>, Fault> {
-        match self.original(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+        match self.original(&["rev-parse", "--verify", "--quiet", "HEAD"]) {
             Ok(bytes) => Ok(Some(object_line(&bytes)?.into())),
             Err(error) if error == Fault::said(Code::GitFailed, "") => Ok(None),
             Err(error) => Err(error),
@@ -392,7 +392,7 @@ impl<'a> ReadGit<'a> {
         }
         let input = names
             .into_iter()
-            .flat_map(|name| name.bytes().chain([b'\n']))
+            .flat_map(|name| name.bytes().chain(*b"\n"))
             .collect();
         let sizes = self.run_with_input(
             &["cat-file", "--batch-check=%(objectname) %(objectsize)"],

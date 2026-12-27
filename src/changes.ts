@@ -54,6 +54,21 @@ function say(element: HTMLElement, message: string) {
   if (element.textContent !== message) element.textContent = message;
 }
 
+function keepScroll(scroller: HTMLElement, label: (child: Element) => string | null) {
+  const { scrollTop, scrollLeft } = scroller;
+  const top = scroller.getBoundingClientRect().top;
+  const first = scrollTop > 0 && [...scroller.children].find((child) => child.getBoundingClientRect().bottom > top);
+  const name = first ? label(first) : null;
+  const offset = first ? first.getBoundingClientRect().top - top : 0;
+  return () => {
+    scroller.scrollTop = scrollTop;
+    scroller.scrollLeft = scrollLeft;
+    if (name === null) return;
+    const matches = [...scroller.children].filter((child) => label(child) === name);
+    if (matches.length === 1) scroller.scrollTop += matches[0].getBoundingClientRect().top - top - offset;
+  };
+}
+
 export class WorktreeChanges {
   private readonly dialog = byId<HTMLDialogElement>("changes-dialog");
   private readonly closeButton = byId<HTMLButtonElement>("changes-close");
@@ -95,7 +110,7 @@ export class WorktreeChanges {
     this.shown = { room, current, scope: "pending" };
     this.revision++;
     this.list.scrollTop = this.patch.scrollTop = this.patch.scrollLeft = 0;
-    say(byId("changes-room"), room.branch ? `${room.name} · ${room.branch}` : room.name);
+    say(byId("changes-room"), room.name);
     this.render();
     openModal(this.dialog);
     this.request();
@@ -121,6 +136,7 @@ export class WorktreeChanges {
     this.queued = false;
     window.clearTimeout(this.timer);
     this.dialog.close();
+    say(byId("changes-room"), "");
     this.render();
     this.restoreFocus();
   }
@@ -209,7 +225,7 @@ export class WorktreeChanges {
     if (this.rows !== key) {
       this.rows = key;
       const focused = this.list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.path : undefined;
-      const scroll = this.list.scrollTop;
+      const restore = keepScroll(this.list, (item) => item.firstElementChild?.getAttribute("data-path") ?? null);
       const labels = statuses();
       this.list.replaceChildren(...files.map(({ path, previous, status, added, removed, notice }) => {
         const item = document.createElement("li");
@@ -242,7 +258,7 @@ export class WorktreeChanges {
         item.append(button);
         return item;
       }));
-      this.list.scrollTop = scroll;
+      restore();
       if (focused) (this.fileButtons().find((button) => button.dataset.path === focused) ?? this.refresh).focus({ preventScroll: true });
     }
     const buttons = this.fileButtons();
@@ -271,12 +287,12 @@ export class WorktreeChanges {
     this.renderFiles(files, shown?.path);
     const file = files.find(({ path }) => path === shown?.path);
     const preview = view?.preview?.path === shown?.path ? view?.preview : undefined;
-    say(byId("changes-path"), file?.path ?? shown?.path ?? t.changesPreview);
+    say(byId("changes-path"), shown ? file?.path ?? shown.path ?? t.changesPreview : "");
     const editFocused = document.activeElement === this.edit;
     this.edit.hidden = switching || !preview?.editorPath;
     if (editFocused && this.edit.hidden) (this.patch.hidden ? this.closeButton : this.patch).focus({ preventScroll: true });
     const notice = preview?.notice ?? file?.notice;
-    say(byId("changes-preview-note"), notice ? notices()[notice] : preview?.partial ? t.changesPartialPatch
+    say(byId("changes-preview-note"), !shown ? "" : notice ? notices()[notice] : preview?.partial ? t.changesPartialPatch
       : preview?.patch ? "" : preview ? t.changesNoLines : file ? t.changesReading
         : shown?.path && view ? t.changesGone : t.changesChoose);
     this.renderPatch(preview?.patch ?? "");
@@ -291,7 +307,7 @@ export class WorktreeChanges {
     this.patch.hidden = !patch;
     if (!patch && hadFocus) this.closeButton.focus({ preventScroll: true });
     if (this.patch.textContent === patch) return;
-    const { scrollTop, scrollLeft } = this.patch;
+    const restore = keepScroll(this.patch, (child) => child.textContent);
     this.patch.replaceChildren(...(patch.match(/[^\n]*\n|[^\n]+$/g) ?? []).map((line) => {
       const part = document.createElement("span");
       if (line.startsWith("+")) part.className = "changes-plus";
@@ -300,8 +316,7 @@ export class WorktreeChanges {
       part.textContent = line;
       return part;
     }));
-    this.patch.scrollTop = scrollTop;
-    this.patch.scrollLeft = scrollLeft;
+    restore();
   }
 
   private async editFile() {

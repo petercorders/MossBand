@@ -76,6 +76,15 @@ export async function changesRefreshAndLateAnswer() {
   await p.ok("automatic refresh", () => page.locator(preview).textContent(), content.replace("line 1\n", "new line\n"));
   assert.deepEqual(await scroll(), before);
   assert.equal(await page.locator(`${list}[aria-current]`).getAttribute("data-path"), path);
+  const visibleLine = () => page.locator(preview).evaluate((element) => [...element.children]
+    .find((line) => line.getBoundingClientRect().bottom > element.getBoundingClientRect().top)?.textContent);
+  const anchor = await visibleLine();
+  const longer = content.replace("+line 0\n", "+inserted line\n+line 0\n");
+  await page.evaluate((changed) => { fake.changes.w0.pending.patches["readme.txt"].patch = changed; }, longer);
+  await page.click("#changes-refresh");
+  await p.ok("lines inserted above", () => page.locator(preview).textContent(), longer);
+  assert.equal(await visibleLine(), anchor);
+  assert((await scroll())[1] > before[1]);
 
   await page.evaluate(() => { gate("changes:w0"); });
   const count = () => page.evaluate(() => fake.changeReads.length);
