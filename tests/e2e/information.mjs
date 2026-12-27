@@ -121,7 +121,7 @@ export async function diagnosticsLanguageAndSizes() {
       assert(await page.locator("#information").evaluate(controlFits, 24), [locale, width, height, "information"].join(" "));
       await page.click("#information");
       const stored = await page.locator("#information-about").textContent();
-      for (const file of ["editor-drafts", "editor-draft-discard.pending", "projects-damaged-", "conversations-damaged-", "notifications-damaged-", "projects-saved-1.json", "projects-backup-1.json", "conversations-in-progress", "notifications.json"]) {
+      for (const file of ["editor-drafts", "editor-draft-discard.pending", "projects-damaged-", "conversations-damaged-", "notifications-damaged-", "projects-saved-1.json", "projects-backup-1.json", "conversations-in-progress", "notifications.json", "commit-attempts", "push-attempts", "pull-attempts"]) {
         assert(stored.includes(file), `${locale} should list ${file}`);
       }
       await frame(width, height, "about");
@@ -140,8 +140,10 @@ export async function diagnosticsLanguageAndSizes() {
       assert.match(await page.locator("#notice-contents").textContent(), /THE SOFTWARE IS PROVIDED "AS IS"/);
       await frame(width, height, "notices");
       await choose("image · src-tauri/icons/icon.icns ·");
-      assert.match(await page.locator("#notice-license").textContent(), locale === "ko-KR" ? /확인하지 못했습니다/ : /could not be verified/);
-      assert.equal(await page.locator("#notice-contents").isVisible(), false);
+      assert.equal(await page.locator("#notice-license").textContent(), "MIT");
+      assert.match(await page.locator("#notice-contents").textContent(), /Mossband contributors/);
+      assert(stored.includes("io.github.petercorders.mossband"));
+      assert(stored.includes(locale === "ko-KR" ? "받아오기는 원격 커밋을 내려받고" : "Pulling downloads remote commits"));
       await page.click("#information-close");
     }
   }
@@ -165,5 +167,31 @@ export async function daylightSettingInInformation() {
     assert(storage.includes(locale === "ko-KR" ? "숲의 소리와 크기" : "Forest sounds and volume"), `${locale} lists audio preferences`);
     const notifications = await page.locator("#information-about [data-t=informationNudges]").textContent();
     assert(notifications.includes("notifications.json"), `${locale} lists the local notification settings`);
+  }
+}
+
+export async function releaseNoticesShowLicenseChoiceAndStandardMit() {
+  for (const locale of ["ko-KR", "en-US"]) {
+    const p = await start(locale);
+    const { page } = p;
+    await page.click("#information");
+    await page.click("#information-notices");
+    const select = page.locator("#notice-entry");
+    await p.ok("component choices loaded", () => select.isEnabled());
+    const choose = async (name) => {
+      const option = page.locator("#notice-available option").filter({ hasText: name });
+      await select.selectOption(await option.getAttribute("value"));
+    };
+    await choose("cargo · dispatch2 ·");
+    const chosen = await page.locator("#notice-license").textContent();
+    assert.match(chosen, locale === "ko-KR" ? /사용 라이선스 Apache-2.0/ : /License used: Apache-2.0/);
+    assert.match(chosen, /Zlib OR Apache-2.0 OR MIT/);
+    assert.equal(await page.locator("#notice-missing").textContent(), "");
+    await choose("cargo · objc2 ·");
+    assert.equal(await page.locator("#notice-license").textContent(), "MIT");
+    assert.match(await page.locator("#notice-missing").textContent(), /SPDX/);
+    const texts = await page.locator("#notice-contents").textContent();
+    assert.match(texts, /Copyright \(c\) <year> <copyright holders>/);
+    assert.match(texts, /## Apple SDKs/);
   }
 }

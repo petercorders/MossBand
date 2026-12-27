@@ -9,14 +9,24 @@
 </p>
 
 <p align="center">
-  <a href="#build-from-source">Build from source</a> · <a href="docs/guide.md">User guide (Korean)</a> · <a href="docs/readme/README.ko.md">한국어</a>
+  <a href="#download-and-install">Download and install</a> · <a href="docs/guide.md">User guide (Korean)</a> · <a href="docs/readme/README.ko.md">한국어</a>
 </p>
 
 <p align="center">
   <img src="docs/assets/readme/en/hero.webp" alt="Codex residents at several worksites by a creek in daylight. One raises a hand beneath a Needs approval nameplate. Your own resident, in a straw hat, rests on a log bench." width="960" />
 </p>
 
-Mossband is in early development for Apple Silicon Macs. There’s no app download yet. You can build it from source and use it in English or Korean. These screenshots show Mossband running with sample projects.
+Mossband is free and open source. You can build it from source today and use it in English or Korean. These screenshots show Mossband running with sample projects.
+
+## Download and install
+
+The first downloadable build is pending. When it ships, look for the macOS ZIP and its SHA-256 checksum on [GitHub Releases](https://github.com/petercorders/MossBand/releases). Unzip it, move **Mossband.app** into **Applications**, then open it. Run `shasum -a 256 -c <checksum-file>` alongside the ZIP to verify the download.
+
+The release targets macOS 14 or newer on Apple Silicon. Intel build and runtime verification are pending. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install the [Codex CLI](https://developers.openai.com/codex/cli) and sign in through Codex.
+
+If you used the earlier development app, quit it before opening the release. Mossband copies supported records and WebKit storage when the corresponding new store has no data. Keep the old data folder while you still use any worktree it contains. macOS manages notification permission separately for the release.
+
+To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove settings and local records, check `~/Library/Application Support/io.github.petercorders.mossband` and `~/Library/WebKit/io.github.petercorders.mossband`. Move or finish any Git worktrees and save drafts before removing the data folder. Earlier copies may live under `local.agentoffice.desktop`. Codex history is managed separately by Codex.
 
 ## Life in the forest
 
@@ -121,9 +131,15 @@ Open **About** (ⓘ) to see what Mossband stores on your Mac and to read its ope
   <img src="docs/assets/readme/en/diagnostics.webp" alt="The diagnostics preview shows versions and timing data above a button for choosing where to save the JSON" width="640" />
 </p>
 
+## Privacy
+
+Mossband keeps project names and paths, repository and conversation identifiers, editing drafts and recovery copies, forest news, and preferences on your Mac. Records for recovering commits, pulls, and pushes can include commit messages, patches, hook output, destinations, and commit IDs. Pull recovery can leave copies of files and the index inside the repository’s Git administration directory. WebKit stores your appearance and sound preferences, change notes that can include selected code, commit message drafts, and Git operation status. **About** lists the records. Mossband has no automatic usage reporting or diagnostics upload.
+
+Codex handles its own requests and conversation history. Depending on your Codex setup, prompts and code may be sent to its model provider. Trusted Codex hooks pass activity information and conversation identifiers to Mossband through a local socket. Checking, pulling, or pushing contacts the configured Git remote. Pulling downloads remote commits and pushing sends the selected commits. Git can use configured credentials and hooks. Opening the pull request page hands the URL to your browser. Optional notifications go to macOS and show the number of waiting residents.
+
 ## Build from source
 
-You’ll need an Apple Silicon Mac, Apple’s Command Line Tools (`xcode-select --install`), [Node.js](https://nodejs.org/) 22.12 or later, and [Rust](https://www.rust-lang.org/tools/install). To run sessions, install the [Codex CLI](https://developers.openai.com/codex/cli) with `npm install -g @openai/codex` and sign in.
+You’ll need macOS 14 or newer, Apple’s Command Line Tools (`xcode-select --install`), [Node.js](https://nodejs.org/) 22.12 or later, and [Rust](https://www.rust-lang.org/tools/install).
 
 ```sh
 git clone https://github.com/petercorders/MossBand.git
@@ -164,4 +180,4 @@ Mossband is built with [Tauri](https://tauri.app/), [Three.js](https://threejs.o
 
 ## License
 
-No license has been chosen yet.
+Mossband is licensed under the [MIT License](LICENSE). Read third-party notices in **About → Open-source notices**.

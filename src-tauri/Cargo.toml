@@ -3,6 +3,7 @@ name = "agent-office"
 version = "0.1.0"
 edition = "2021"
 description = "A local 3D workspace for Codex sessions"
+license = "MIT"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

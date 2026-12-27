@@ -10,6 +10,8 @@ mod fault;
 mod forest_news;
 mod menu;
 #[cfg(target_os = "macos")]
+mod migration;
+#[cfg(target_os = "macos")]
 mod nudge;
 mod output;
 #[cfg(target_os = "macos")]
@@ -734,52 +736,53 @@ async fn worktree_push(
         } else {
             None
         };
-        let result = office
-            .pushes
-            .dispatch_with(&workspace, &worktree_id, action, |tree, reserve| {
-                let (resident, reservation) = {
-                    let mut terminals = office.terminal()?;
-                    let resident = terminals.keeps(tree).is_some();
-                    let reservation = if reserve && !resident {
-                        Some(terminals.begin_removal(tree)?)
-                    } else {
-                        None
+        let result =
+            office
+                .pushes
+                .dispatch_with(&workspace, &worktree_id, action, |tree, reserve| {
+                    let (resident, reservation) = {
+                        let mut terminals = office.terminal()?;
+                        let resident = terminals.keeps(tree).is_some();
+                        let reservation = if reserve && !resident {
+                            Some(terminals.begin_removal(tree)?)
+                        } else {
+                            None
+                        };
+                        (resident, reservation)
                     };
-                    (resident, reservation)
-                };
-                let buffers = {
-                    let unsaved = office.unsaved.lock().map_err(|_| Code::PullEditorUnknown)?;
-                    let files = office
-                        .unsaved_files
-                        .lock()
-                        .map_err(|_| Code::PullEditorUnknown)?;
-                    if unsaved.as_deref() == Some(tree.project_id()) {
-                        let files = files
-                            .as_ref()
-                            .filter(|files| files.project_id == tree.project_id())
-                            .ok_or(Code::PullEditorUnknown)?;
-                        match &files.worktree_id {
-                            Some(id) if id != &tree.id => Vec::new(),
-                            Some(_) if !files.files.is_empty() => files.files.clone(),
-                            _ => return Err(Code::PullEditorUnknown.into()),
+                    let buffers = {
+                        let unsaved = office.unsaved.lock().map_err(|_| Code::PullEditorUnknown)?;
+                        let files = office
+                            .unsaved_files
+                            .lock()
+                            .map_err(|_| Code::PullEditorUnknown)?;
+                        if unsaved.as_deref() == Some(tree.project_id()) {
+                            let files = files
+                                .as_ref()
+                                .filter(|files| files.project_id == tree.project_id())
+                                .ok_or(Code::PullEditorUnknown)?;
+                            match &files.worktree_id {
+                                Some(id) if id != &tree.id => Vec::new(),
+                                Some(_) if !files.files.is_empty() => files.files.clone(),
+                                _ => return Err(Code::PullEditorUnknown.into()),
+                            }
+                        } else {
+                            Vec::new()
                         }
-                    } else {
-                        Vec::new()
-                    }
-                };
-                let drafts = office
-                    .drafts
-                    .of_checkout(workspace.data(), &tree.checkout()?)
-                    .map_err(|_| Code::PullEditorUnknown)?;
-                Ok((
-                    workspace::push::pull::Local {
-                        buffers,
-                        drafts,
-                        resident,
-                    },
-                    reservation,
-                ))
-            });
+                    };
+                    let drafts = office
+                        .drafts
+                        .of_checkout(workspace.data(), &tree.checkout()?)
+                        .map_err(|_| Code::PullEditorUnknown)?;
+                    Ok((
+                        workspace::push::pull::Local {
+                            buffers,
+                            drafts,
+                            resident,
+                        },
+                        reservation,
+                    ))
+                });
         if matches!(result, Ok(Answer::Pushed { .. })) {
             if let Some(resident) = resident {
                 resident.note(forest_news::Kind::Pushed);
@@ -1275,7 +1278,7 @@ fn show_window(window: &tauri::WebviewWindow) {
 }
 
 /// Whether this is the only app on its data folder. Otherwise the other one has come forward.
-fn is_first(app: &tauri::AppHandle) -> bool {
+fn is_first(app: &tauri::AppHandle, import_needs_lock: bool) -> bool {
     let started = app
         .path()
         .app_data_dir()
@@ -1329,10 +1332,16 @@ fn is_first(app: &tauri::AppHandle) -> bool {
             }
             false
         }
-        // A disk without locks must not keep the only app from starting.
         Err(error) => {
             eprintln!("Mossband cannot tell whether it is already running: {error}");
-            true
+            if import_needs_lock {
+                stuck::show(&stuck::Notice {
+                    title: "Mossband could not open its data folder".into(),
+                    text: "Check that the folder is accessible, then open Mossband again.".into(),
+                    button: "OK".into(),
+                });
+            }
+            !import_needs_lock
         }
     }
 }
@@ -1499,9 +1508,37 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("initialize Mossband");
-    // Before the app runs, so that a later start shows no window and no Dock icon.
-    if !is_first(app.handle()) {
+    #[cfg(target_os = "macos")]
+    let import_legacy = !cfg!(debug_assertions) && app.config().identifier == migration::RELEASE_ID;
+    #[cfg(not(target_os = "macos"))]
+    let import_legacy = false;
+    // Tauri runs setup from the event loop. Take the lock and import before it
+    // creates the window or WebKit opens its store.
+    if !is_first(app.handle(), import_legacy) {
         return;
+    }
+    #[cfg(target_os = "macos")]
+    if import_legacy {
+        let imported = app
+            .path()
+            .app_data_dir()
+            .and_then(|data| Ok((data, app.path().home_dir()?)))
+            .map_err(std::io::Error::other)
+            .and_then(|(data, home)| migration::migrate(&data, &home));
+        if let Err(error) = imported {
+            let text = match error.kind() {
+                std::io::ErrorKind::WouldBlock => "Quit the previous Mossband app and let any Git operation finish, then open this copy again.",
+                std::io::ErrorKind::InvalidData => "The old app's Git records changed after the import was interrupted. Both copies are safe. See the migration instructions in the Mossband release plan before retrying.",
+                _ => "Mossband could not copy its previous data. The originals are still in place. Check that the disk has space and the app data folders are accessible, then open Mossband again.",
+            };
+            eprintln!("Mossband data migration: {error}");
+            stuck::show(&stuck::Notice {
+                title: "Mossband data import".into(),
+                text: text.into(),
+                button: "OK".into(),
+            });
+            return;
+        }
     }
     if let Ok(data) = app.path().app_data_dir() {
         let window = app.handle().clone();

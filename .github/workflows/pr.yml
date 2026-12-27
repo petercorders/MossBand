@@ -1,0 +1,137 @@
+name: Pull request
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  linked-issue:
+    name: Linked issue
+    permissions:
+      issues: read
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - name: Check the PR description
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.error, urllib.request
+
+          with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+              pr = json.load(event)["pull_request"]
+          if pr["author_association"] in {"OWNER", "MEMBER", "COLLABORATOR"}:
+              print("The issue requirement applies to outside contributors.")
+              sys.exit(0)
+
+          # Ignore instructions in the template and examples in fenced blocks.
+          body = re.sub(r"<!--.*?-->|^\s*(?:```|~~~).*?^\s*(?:```|~~~)[^\n]*", "",
+                        pr.get("body") or "", flags=re.MULTILINE | re.DOTALL)
+          numbers = re.findall(r"(?im)^\s*Fixes[ \t]+#([1-9][0-9]*)\b", body)
+          for number in dict.fromkeys(numbers):
+              url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/issues/{number}"
+              request = urllib.request.Request(url, headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+              })
+              try:
+                  with urllib.request.urlopen(request, timeout=15) as result:
+                      issue = json.load(result)
+              except urllib.error.HTTPError as error:
+                  if error.code in {404, 410}:
+                      continue
+                  if error.code == 429 or (error.code == 403 and (
+                      error.headers.get("X-RateLimit-Remaining") == "0" or error.headers.get("Retry-After")
+                  )):
+                      sys.exit("GitHub API rate limit reached. Retry the linked issue check later.")
+                  if error.code == 403:
+                      sys.exit("GitHub API refused the linked issue check (HTTP 403). Check token access or retry later if rate limited.")
+                  if 500 <= error.code < 600:
+                      sys.exit(f"GitHub API is temporarily unavailable (HTTP {error.code}). Retry the linked issue check later.")
+                  sys.exit(f"GitHub API could not verify the linked issue (HTTP {error.code}).")
+              except (urllib.error.URLError, TimeoutError, ValueError):
+                  sys.exit("GitHub API could not return the linked issue. Retry the check later.")
+              if not isinstance(issue, dict) or str(issue.get("number")) != number:
+                  sys.exit("GitHub API returned an unexpected linked issue response. Retry the check later.")
+              if "pull_request" not in issue:
+                  print(f"Linked issue #{number}.")
+                  sys.exit(0)
+          sys.exit("Add Fixes #123 on its own line, using an issue in this repository.")
+          PY
+
+  frontend:
+    name: ${{ matrix.check }}
+    runs-on: macos-15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [Type check, Build, Node tests, Screen tests]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - if: matrix.check == 'Type check'
+        run: npm run typecheck
+      - if: matrix.check == 'Node tests'
+        run: node --test tests/*.test.mjs
+      - if: matrix.check == 'Build' || matrix.check == 'Screen tests'
+        run: npm run build
+      - if: matrix.check == 'Screen tests'
+        name: Run Chromium scenarios
+        env:
+          MOSSBAND_E2E_JOBS: 2
+          MOSSBAND_E2E_SOFTWARE_GPU: 1
+        run: |
+          export MOSSBAND_PLAYWRIGHT="$RUNNER_TEMP/mossband-playwright"
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/mossband-browsers"
+          export MOSSBAND_SHOTS="$RUNNER_TEMP/mossband-screens"
+          npm install --prefix "$MOSSBAND_PLAYWRIGHT" --no-save --no-package-lock playwright-core@1.66.1
+          node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install chromium
+          node tests/e2e/run.mjs
+
+  rust:
+    name: Rust tests
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+  result:
+    name: PR checks passed
+    if: ${{ always() }}
+    needs: [linked-issue, frontend, rust]
+    runs-on: macos-15
+    timeout-minutes: 5
+    env:
+      ISSUE_RESULT: ${{ needs.linked-issue.result }}
+      FRONTEND_RESULT: ${{ needs.frontend.result }}
+      RUST_RESULT: ${{ needs.rust.result }}
+    steps:
+      - name: Require every check to succeed
+        run: |
+          for result in "$ISSUE_RESULT" "$FRONTEND_RESULT" "$RUST_RESULT"; do
+            test "$result" = success || exit 1
+          done

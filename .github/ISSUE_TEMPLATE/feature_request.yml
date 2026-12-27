@@ -1,0 +1,19 @@
+name: Feature proposal
+description: Propose one improvement to Mossband.
+body:
+  - type: markdown
+    attributes:
+      value: "한국어 요약 · 하려던 일, 불편한 점, 바라는 동작을 적어 주세요."
+  - type: textarea
+    id: problem
+    attributes:
+      label: What were you trying to do?
+      description: Describe where you got stuck and any workaround.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should change?
+    validations:
+      required: true

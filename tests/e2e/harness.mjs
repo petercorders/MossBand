@@ -23,7 +23,10 @@ const server = http.createServer((request, response) => {
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const url = `http://127.0.0.1:${server.address().port}/`;
 const browser = await chromium.launch({
-  executablePath: process.env.MOSSBAND_CHROMIUM, args: ["--use-angle=metal", "--enable-gpu"],
+  executablePath: process.env.MOSSBAND_CHROMIUM,
+  args: process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1"
+    ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+    : ["--use-angle=metal", "--enable-gpu"],
 });
 const korean = ["이끼", "물레", "여울", "고사리", "바위", "개울", "솔잎", "버섯", "안개", "도토리", "나루", "이슬"];
 
