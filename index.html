@@ -265,10 +265,10 @@
         </div>
       </footer>
     </dialog>
-    <dialog id="changes-push-dialog" class="changes-note-dialog" aria-labelledby="push-title">
+    <dialog id="changes-push-dialog" class="changes-note-dialog" aria-labelledby="push-title" aria-modal="true">
       <header class="commit-heading">
         <h2 id="push-title" data-t="pushTitle"></h2>
-        <button id="push-close" type="button" data-t-label="closePanel" autofocus>×</button>
+        <button id="push-close" type="button" data-t-label="pushClose" autofocus>×</button>
       </header>
       <div class="push-body" tabindex="0" aria-labelledby="push-title">
         <p id="push-status" role="status" tabindex="-1"></p>
@@ -291,7 +291,10 @@
           <summary id="pull-file-count"></summary>
           <ul id="pull-file-list"></ul>
         </details>
-        <ul id="pull-blocks" aria-live="polite" data-t-label="pullBlocked" hidden></ul>
+        <section id="pull-blocked" aria-labelledby="pull-blocked-title" hidden>
+          <h3 id="pull-blocked-title" data-t="pullBlocked"></h3>
+          <ul id="pull-blocks"></ul>
+        </section>
         <p id="pull-method" data-t="pullMethod" hidden></p>
         <p id="push-hook" data-t="pushHook" hidden></p>
         <progress id="push-progress" data-t-label="pushProgress" hidden></progress>

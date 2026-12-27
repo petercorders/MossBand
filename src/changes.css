@@ -310,6 +310,7 @@
 :is(#push-commit-list, #pull-commit-list, #pull-file-list, #pull-blocks, #changes-remote-list) li { padding: 4px 0; }
 :is(#push-commit-list, #pull-commit-list, #changes-remote-list) code { color: var(--changes-muted); }
 #push-hook, #pull-method { color: var(--changes-muted); font-size: .875rem; }
+#pull-blocked-title { font-size: .875rem; margin: 0; }
 #pull-blocks { color: var(--changes-removed); }
 #push-progress { width: 100%; accent-color: var(--changes-focus); }
 #push-problem { color: var(--changes-removed); white-space: pre-wrap; unicode-bidi: plaintext; overflow-wrap: anywhere; }

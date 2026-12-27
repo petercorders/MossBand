@@ -736,7 +736,9 @@ impl Lab {
 
     fn pull(&self, view: &View) -> Result<Answer, Fault> {
         self.action(Action::Pull {
-            review: view.incoming.as_ref().unwrap().review.unwrap(),
+            review: view.incoming.as_ref().unwrap().review.unwrap_or_else(|| {
+                panic!("pull blocked: {:?}", view.incoming.as_ref().unwrap().blocks)
+            }),
         })
     }
 
@@ -792,8 +794,8 @@ fn fast_forward_matches_git_pull_in_a_linked_checkout() {
     let previous = head(&Job::default(), &writer).unwrap().unwrap();
     assert_ne!(old, previous);
     lab.update_remote(|path| {
-        fs::rename(path.join("Case.txt"), path.join("middle")).unwrap();
-        fs::rename(path.join("middle"), path.join("case.txt")).unwrap();
+        fixture_git(path, &["mv", "Case.txt", "middle"]);
+        fixture_git(path, &["mv", "middle", "case.txt"]);
         fs::write(path.join("script"), "new content").unwrap();
         fs::set_permissions(path.join("script"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_file(path.join("shape")).unwrap();
@@ -863,9 +865,11 @@ fn fast_forward_matches_git_pull_in_a_linked_checkout() {
             & 0o111,
         0o111
     );
-    assert!(fs::read_dir(&lab.tree.path)
-        .unwrap()
-        .any(|entry| entry.unwrap().file_name() == "case.txt"));
+    for checkout in [&lab.tree.path, &peer] {
+        assert!(fs::read_dir(checkout)
+            .unwrap()
+            .any(|entry| entry.unwrap().file_name() == "case.txt"));
+    }
     assert_eq!(
         head(&job, &lab.fixture.repo).unwrap().as_deref(),
         Some(old.as_str())
@@ -944,7 +948,10 @@ fn pull_rechecks_the_remote_and_never_moves_a_branch_in_two_worktrees() {
 fn diverged_titles_and_repository_code_never_authorize_a_fast_forward() {
     let lab = Lab::new(true);
     lab.update_remote(|cwd| fs::write(cwd.join("a"), "remote").unwrap());
-    lab.set_hook("post-merge", "exit 4");
+    let path = lab.fixture.repo.join(".git/hooks/post-merge");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "#!/bin/sh\nexit 4\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     let view = lab.check();
     assert!(view
         .incoming
@@ -958,4 +965,83 @@ fn diverged_titles_and_repository_code_never_authorize_a_fast_forward() {
     let incoming = view.incoming.unwrap();
     assert_eq!(incoming.commits[0].title, "Remote change");
     assert!(incoming.review.is_none());
+}
+
+#[test]
+fn a_published_pull_keeps_open_original_inodes_past_worktree_removal() {
+    let lab = Lab::new(true);
+    lab.update_remote(|cwd| fs::write(cwd.join("readme.txt"), "remote replacement").unwrap());
+    let mut external = fs::OpenOptions::new()
+        .append(true)
+        .open(lab.tree.path.join("readme.txt"))
+        .unwrap();
+    let view = lab.check();
+    let lease = pull::share(&lab.tree, lab.workspace.data()).unwrap();
+    assert_eq!(lab.pull(&view).err().unwrap().code, Code::PushBusy);
+    drop(lease);
+    assert!(matches!(
+        lab.pull(&lab.check()).unwrap(),
+        Answer::Pulled { .. }
+    ));
+
+    let common = lab.fixture.repo.join(".git");
+    let saved = fs::read_dir(&common)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("mossband-pull-")
+        })
+        .unwrap()
+        .path();
+    fixture_git(
+        &lab.fixture.repo,
+        &["worktree", "remove", lab.tree.path.to_str().unwrap()],
+    );
+    external.write_all(b"late editor text").unwrap();
+    assert!(fs::read(saved.join("old/0"))
+        .unwrap()
+        .ends_with(b"late editor text"));
+    assert!(fs::read_to_string(saved.join("original-paths.json"))
+        .unwrap()
+        .contains("readme.txt"));
+}
+
+#[test]
+fn a_directory_replacement_rolls_back_when_an_untracked_empty_directory_is_inside_it() {
+    let lab = Lab::new(true);
+    lab.update_remote(|cwd| {
+        fs::create_dir(cwd.join("shape")).unwrap();
+        fs::write(cwd.join("shape/leaf"), "initial").unwrap();
+    });
+    assert!(matches!(
+        lab.pull(&lab.check()).unwrap(),
+        Answer::Pulled { .. }
+    ));
+    let old = head(&Job::default(), &lab.tree.path).unwrap();
+    let before = fs::read(lab.tree.admin.join("index")).unwrap();
+    lab.update_remote(|cwd| {
+        fs::remove_dir_all(cwd.join("shape")).unwrap();
+        fs::write(cwd.join("shape"), "new").unwrap();
+        fs::write(cwd.join("readme.txt"), "new readme").unwrap();
+    });
+    fs::create_dir(lab.tree.path.join("shape/keep-empty")).unwrap();
+    let view = lab.check();
+    assert_eq!(
+        lab.pull(&view).err().unwrap(),
+        Fault::with(Code::PullUntracked, "shape/keep-empty")
+    );
+    assert_eq!(head(&Job::default(), &lab.tree.path).unwrap(), old);
+    assert_eq!(fs::read(lab.tree.admin.join("index")).unwrap(), before);
+    assert!(lab.tree.path.join("shape/keep-empty").is_dir());
+    assert_eq!(
+        fs::read(lab.tree.path.join("shape/leaf")).unwrap(),
+        b"initial"
+    );
+    assert_ne!(
+        fs::read(lab.tree.path.join("readme.txt")).unwrap(),
+        b"new readme"
+    );
 }

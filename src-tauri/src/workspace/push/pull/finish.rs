@@ -1,13 +1,12 @@
 use super::install::Install;
 use super::*;
 use crate::{record_file, workspace::GIT};
+#[cfg(not(test))]
+use std::os::{fd::AsRawFd, unix::process::CommandExt};
 use std::{
     fs::OpenOptions,
     io::{BufRead, BufReader, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{fs::OpenOptionsExt, process::CommandExt},
-    },
+    os::unix::fs::OpenOptionsExt,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
@@ -258,6 +257,7 @@ struct Reply {
     value: Option<String>,
 }
 
+#[cfg(not(test))]
 const REPLY_CODES: &[Code] = &[
     Code::PullChanged,
     Code::PullCheckout,
@@ -289,6 +289,7 @@ impl Reply {
         }
     }
 
+    #[cfg(not(test))]
     fn result(self) -> Result<(), Fault> {
         let Some(error) = self.error else {
             return Ok(());
@@ -359,6 +360,7 @@ fn execute(path: &Path, request: &Request<'_>) -> Result<(), Fault> {
     let blocked = conflicts(
         &job,
         request.cwd,
+        request.admin,
         &request.plan.paths,
         request.plan.guards.folded,
         &request.plan.local,
@@ -438,7 +440,13 @@ fn execute(path: &Path, request: &Request<'_>) -> Result<(), Fault> {
     };
     record_file::store(path, &receipt).map_err(|_| Code::PullUnknown)?;
     // Once the work files can change, the helper finishes or restores the old inodes.
-    if let Err(problem) = checkout.publish(request.plan) {
+    if let Err(problem) = checkout.publish(request.plan).and_then(|()| {
+        if checked_here(&job, request.cwd, request.branch)? {
+            Ok(())
+        } else {
+            Err(Code::PullCheckout.into())
+        }
+    }) {
         checkout.rollback()?;
         receipt.outcome = Outcome::Stopped;
         record_file::store(path, &receipt).map_err(|_| Code::PullUnknown)?;
@@ -470,7 +478,12 @@ fn execute(path: &Path, request: &Request<'_>) -> Result<(), Fault> {
 
 fn check(job: &Job, request: &Request<'_>) -> Result<(), Fault> {
     let cwd = request.cwd;
-    if branch(job, cwd)?.as_deref() != Some(request.branch)
+    let admin = local(job, cwd, &["rev-parse", "--absolute-git-dir"])?;
+    let admin = Path::new(path_text(
+        admin.strip_suffix(b"\n").ok_or(Code::GitUnreadable)?,
+    )?);
+    if fs::canonicalize(admin)? != request.admin
+        || branch(job, cwd)?.as_deref() != Some(request.branch)
         || head(job, cwd)?.as_deref() != Some(request.old)
         || Config::read(job, cwd)?.stamp() != request.config
         || guard(job, cwd, request.admin, &request.plan.paths)? != request.plan.guards

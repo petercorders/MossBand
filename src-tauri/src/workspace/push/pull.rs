@@ -3,7 +3,7 @@
 mod finish;
 mod install;
 
-use super::{branch, commits, head, is_ancestor, local, local_optional, string, tips, unchanged};
+use super::{branch, commits, head, is_ancestor, local, local_optional, tips, unchanged};
 use super::{Commit, Config, Job, Snapshot, State, Target, Tips, View, Worktree};
 use crate::fault::{Code, Fault};
 use serde::{Deserialize, Serialize};
@@ -125,7 +125,14 @@ pub(super) fn inspect(
                     .iter()
                     .all(|problem| problem.code == Code::PullEditorUnknown)
             {
-                blocked.extend(conflicts(job, cwd, &paths, guards.folded, &local_state)?);
+                blocked.extend(conflicts(
+                    job,
+                    cwd,
+                    &tree.admin,
+                    &paths,
+                    guards.folded,
+                    &local_state,
+                )?);
             }
             blocked.is_empty().then_some(Plan {
                 paths,
@@ -490,6 +497,7 @@ fn local_conflicts(paths: &[String], folded: bool, local: &Local) -> Vec<Fault> 
 fn conflicts(
     job: &Job,
     cwd: &Path,
+    admin: &Path,
     paths: &[String],
     folded: bool,
     state: &Local,
@@ -529,7 +537,7 @@ fn conflicts(
     scope.extend(paths.iter().map(|path| format!(":(literal){path}")));
     for (reason, mut args) in [
         (Code::PullStaged, vec!["diff-index", "--cached", "HEAD"]),
-        (Code::PullEdited, vec!["diff-files"]),
+        (Code::PullEdited, vec!["diff"]),
     ] {
         args.extend([
             "--name-only",
@@ -540,7 +548,11 @@ fn conflicts(
             "--",
         ]);
         args.extend(scope.iter().map(String::as_str));
-        let out = local(job, cwd, &args)?;
+        let out = if reason == Code::PullEdited {
+            install::working_diff(job, cwd, admin, &args)?
+        } else {
+            local(job, cwd, &args)?
+        };
         for path in out
             .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())

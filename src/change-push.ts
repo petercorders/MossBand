@@ -79,6 +79,7 @@ function visibleAddress(address: string) {
 
 export class ChangePush {
   private readonly dialog = id<HTMLDialogElement>("changes-push-dialog");
+  private readonly changes = id<HTMLDialogElement>("changes-dialog");
   private readonly opener = id<HTMLButtonElement>("changes-push");
   private readonly close = id<HTMLButtonElement>("push-close");
   private readonly check = id<HTMLButtonElement>("push-check");
@@ -125,6 +126,7 @@ export class ChangePush {
     if (this.review?.phase) void this.stop();
     this.review = undefined;
     this.checkout = undefined;
+    this.changes.inert = false;
     this.dialog.close();
     this.render();
   }
@@ -141,12 +143,14 @@ export class ChangePush {
     if (!checkout?.current() || this.review) return;
     this.review = { checkout };
     openModal(this.dialog);
+    this.changes.inert = true;
     void this.checkRemote();
   }
 
   private dismiss() {
     if (!this.review || this.review.phase) return;
     this.review = undefined;
+    this.changes.inert = false;
     this.dialog.close();
     this.opener.focus({ preventScroll: true });
   }
@@ -384,7 +388,7 @@ export class ChangePush {
       }));
     }
     id("pull-files").hidden = !incoming?.files.length;
-    id("pull-blocks").hidden = !incoming?.blocks.length;
+    id("pull-blocked").hidden = !incoming?.blocks.length;
   }
 
   private render() {
@@ -409,10 +413,12 @@ export class ChangePush {
     const pending = checkout.status.pending;
     const target = view?.remote;
     const canPush = view?.review != null && pending?.target !== target?.key;
+    const diverged = view?.state === "diverged";
     const incoming = view?.incoming;
     const activity = phase === "cancel" ? t.pushCanceling : phase === "push" ? t.pushSending
       : phase === "pull" ? t.pullApplying : phase === "check" ? t.pushReading : "";
-    this.status.textContent = activity || (view && (this.result(checkout.status) || this.description(view))) || "";
+    const summary = view && (this.result(checkout.status) || this.description(view));
+    this.status.textContent = activity || [summary, incoming?.blocks.length && t.pullBlockStatus].filter(Boolean).join(" ");
     id("push-time").textContent = this.time(view);
     id("push-destination").hidden = !target;
     id("push-remote-name").textContent = target?.name ?? "";
@@ -421,14 +427,14 @@ export class ChangePush {
     id("push-head").textContent = view?.head ? `${view.localBranch} · ${view.head.slice(0, 12)}` : "";
     id("push-head").title = view?.head ?? "";
     id("push-commits").hidden = !view?.commits.length;
-    id("push-count").textContent = view?.state === "diverged" ? t.pullLocalCount(view.commits.length) : t.pushCommits(view?.commits.length ?? 0);
+    id("push-count").textContent = diverged ? t.pullLocalCount(view.commits.length) : t.pushCommits(view?.commits.length ?? 0);
     if (view !== this.commitRows) {
       this.commitRows = view;
       this.renderCommits(id("push-commit-list"), view?.commits);
     }
     this.renderIncoming(incoming);
     this.pull.hidden = busy || incoming?.review == null;
-    this.request.hidden = busy || view?.state !== "diverged" || !incoming;
+    this.request.hidden = busy || !diverged || !incoming;
     id("pull-method").hidden = this.pull.hidden;
     id("push-hook").hidden = !canPush;
     id("push-progress").hidden = !busy;

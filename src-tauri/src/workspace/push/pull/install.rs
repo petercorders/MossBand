@@ -13,7 +13,8 @@ pub(super) struct Install<'a> {
     roots: Vec<Unit>,
     index: PathBuf,
     lock: PathBuf,
-    index_installed: bool,
+    candidate: (u64, u64),
+    prior: Option<(u64, u64)>,
     exposed_new_files: bool,
     stage: Option<tempfile::TempDir>,
     cwd: &'a Path,
@@ -78,7 +79,8 @@ impl<'a> Install<'a> {
             index,
             lock,
             stage: None,
-            index_installed: false,
+            candidate: identity(lock_file.metadata()?),
+            prior: None,
             exposed_new_files: false,
             cwd,
         };
@@ -197,19 +199,25 @@ impl<'a> Install<'a> {
                 self.exposed_new_files = true;
             }
         }
-        if index_version(&self.index)? != plan.guards.index {
+        if index_version(&self.index)? != plan.guards.index || !self.owns_lock(self.candidate) {
             return Err(Code::PullChanged.into());
         }
+        let prior = identity(fs::symlink_metadata(&self.index)?);
         swap(&self.index, &self.lock)?;
-        self.index_installed = true;
+        self.prior = Some(prior);
         Ok(())
     }
 
     pub(super) fn rollback(&mut self) -> Result<(), Fault> {
         let stage = self.stage.as_ref().ok_or(Code::PullUnknown)?.path();
-        if self.index_installed {
+        if let Some(prior) = self.prior {
+            if !self.owns_lock(prior)
+                || identity(fs::symlink_metadata(&self.index)?) != self.candidate
+            {
+                return Err(Code::PullUnknown.into());
+            }
             swap(&self.index, &self.lock)?;
-            self.index_installed = false;
+            self.prior = None;
         }
         for (number, unit) in self.roots.iter_mut().enumerate().rev() {
             if let Some(after) = unit.after.as_ref().filter(|_| unit.published) {
@@ -251,19 +259,33 @@ impl<'a> Install<'a> {
                 let _ = fs::remove_file(stage.join("index"));
             }
         }
-        self.index_installed = false;
+        self.remove_lock();
+        self.prior = None;
+        self.exposed_new_files = false;
         self.roots.clear();
+    }
+
+    fn owns_lock(&self, expected: (u64, u64)) -> bool {
+        fs::symlink_metadata(&self.lock).is_ok_and(|meta| identity(meta) == expected)
+    }
+
+    fn remove_lock(&self) {
+        if self.owns_lock(self.prior.unwrap_or(self.candidate)) {
+            let _ = fs::remove_file(&self.lock);
+        }
     }
 }
 
 impl Drop for Install<'_> {
     fn drop(&mut self) {
-        if self.index_installed || self.roots.iter().any(|unit| unit.saved || unit.published) {
+        if self.prior.is_some() || self.roots.iter().any(|unit| unit.saved || unit.published) {
             // Someone changed a path during rollback or Git could not answer. Preserve original
             // inodes for inspection. Release the index lock only after saving its exact contents.
             if let Some(stage) = self.stage.take() {
                 let kept = stage.keep();
-                let _ = fs::rename(&self.lock, kept.join("prior-index"));
+                if self.owns_lock(self.prior.unwrap_or(self.candidate)) {
+                    let _ = move_exclusive(&self.lock, &kept.join("prior-index"));
+                }
             }
         } else {
             if self.exposed_new_files {
@@ -273,7 +295,7 @@ impl Drop for Install<'_> {
                     let _ = fs::remove_file(stage.join("index"));
                 }
             }
-            let _ = fs::remove_file(&self.lock);
+            self.remove_lock();
         }
     }
 }
@@ -284,6 +306,10 @@ fn add_suffix(path: &Path, suffix: &Path) -> PathBuf {
     } else {
         path.join(suffix)
     }
+}
+
+fn identity(item: fs::Metadata) -> (u64, u64) {
+    (item.dev(), item.ino())
 }
 
 fn entries(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>, Fault> {
@@ -422,8 +448,22 @@ fn shadow_git(cwd: &Path, stage: &Path, old: &str) -> Result<Shadow, Fault> {
             raw.strip_suffix(b"\n").ok_or(Code::GitUnreadable)?,
         )?))
     };
-    match fs::copy(git_path("info/attributes")?, dir.join("info/attributes")) {
-        Ok(_) => (),
+    match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(git_path("info/attributes")?)
+    {
+        Ok(attributes) if attributes.metadata()?.is_file() => {
+            let mut contents = Vec::new();
+            attributes
+                .take(1024 * 1024 + 1)
+                .read_to_end(&mut contents)?;
+            if contents.len() > 1024 * 1024 {
+                return Err(Code::PullUnsupported.into());
+            }
+            fs::write(dir.join("info/attributes"), contents)?;
+        }
+        Ok(_) => return Err(Code::PullUnsupported.into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.into()),
     }
@@ -453,6 +493,29 @@ fn shadow_git(cwd: &Path, stage: &Path, old: &str) -> Result<Shadow, Fault> {
         objects: git_path("objects")?,
         settings,
     })
+}
+
+pub(super) fn working_diff(
+    job: &Job,
+    cwd: &Path,
+    admin: &Path,
+    args: &[&str],
+) -> Result<Vec<u8>, Fault> {
+    let before = head(job, cwd)?.ok_or(Code::PullChanged)?;
+    let scratch = tempfile::Builder::new()
+        .prefix("mossband-pull-check-")
+        .tempdir()?;
+    let shadow = shadow_git(cwd, scratch.path(), &before)?;
+    // Porcelain diff refreshes Git's cached stat data before comparing bytes. Keep that
+    // refresh in the copy and keep repository filter commands out of the comparison.
+    fs::copy(admin.join("index"), shadow.dir.join("index"))?;
+    let mut command = shadow.command(cwd);
+    command.args(args);
+    let output = job.read_prepared(command, super::super::LOCAL)?;
+    if !output.status.success() {
+        return Err(Code::PullUnsupported.into());
+    }
+    Ok(output.readable()?)
 }
 
 #[cfg(target_os = "macos")]
