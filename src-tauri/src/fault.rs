@@ -120,6 +120,7 @@ pub enum Code {
     ConversationInUse,
     TaskTooLarge,
     TaskInvalid,
+    TaskShellEscape,
     TaskStorage,
     TaskUnavailable,
     TaskUncertain,

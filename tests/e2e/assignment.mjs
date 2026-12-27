@@ -99,6 +99,9 @@ export async function assignLongAndComposing() {
   await create(p, "composition", "🍃".repeat(8193));
   assert.equal(await page.locator("#create-submit").isDisabled(), true);
   assert.match(await page.locator("#create-error").textContent(), /32KiB/);
+  await page.fill("#create-instruction", "!shell command");
+  assert.equal(await page.locator("#create-submit").isDisabled(), true);
+  assert.match(await page.locator("#create-error").textContent(), /셸 명령/);
   await page.fill("#create-instruction", task);
   await page.evaluate(() => {
     const input = document.querySelector("#create-instruction");

@@ -35,6 +35,7 @@ export function writingTask(input: HTMLTextAreaElement, changed: () => void) {
 export function taskIssue(text: string) {
   if (!text.trim()) return "";
   if (text.length > 32 * 1024 || new TextEncoder().encode(text).length > 32 * 1024) return t.faults.taskTooLarge;
+  if (text.startsWith("!")) return t.faults.taskShellEscape;
   if (/[\x00\r]/u.test(text)) return t.faults.taskInvalid;
   return "";
 }

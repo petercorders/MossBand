@@ -193,6 +193,10 @@ pub fn validate(text: &str) -> Result<(), Fault> {
     if text.len() > MAX_BYTES {
         return Err(Code::TaskTooLarge.into());
     }
+    // The TUI interprets a leading bang as a shell command, even in a positional prompt.
+    if text.starts_with('!') {
+        return Err(Code::TaskShellEscape.into());
+    }
     // Codex's TUI normalizes CR to LF, and exec cannot accept NUL.
     if text.trim().is_empty() || text.contains(['\0', '\r']) {
         return Err(Code::TaskInvalid.into());
@@ -476,6 +480,11 @@ mod tests {
             validate("before\0after").unwrap_err().code,
             Code::TaskInvalid
         );
+        assert_eq!(
+            validate("!shell command").unwrap_err().code,
+            Code::TaskShellEscape
+        );
+        assert!(validate("- keep ! and shell characters literally").is_ok());
         assert!(validate(TASK).is_ok());
     }
 
