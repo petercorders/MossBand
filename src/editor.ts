@@ -1,9 +1,10 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { javascript } from "@codemirror/lang-javascript";
-import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { Compartment, EditorState, Text } from "@codemirror/state";
+import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
+import { Compartment, EditorState, Text, Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
 import { invoke } from "@tauri-apps/api/core";
+import { loadEditorLanguage } from "./editor-language";
 import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
 import { errorText, isFault, type Fault, type Recovery, type RecoveryHistory, type Room, type Said } from "./model";
@@ -113,6 +114,20 @@ const codeWords = () => [
   EditorState.phrases.of({ "Control character": t.codeControl, "Selection deleted": t.codeDeleted }),
 ];
 
+const codeColors = syntaxHighlighting(HighlightStyle.define([
+  { tag: [tags.keyword, tags.modifier, tags.operatorKeyword], color: "var(--code-keyword)" },
+  { tag: [tags.literal, tags.atom, tags.bool, tags.number], color: "var(--code-literal)" },
+  { tag: [tags.string, tags.regexp, tags.escape, tags.url], color: "var(--code-string)" },
+  { tag: [tags.comment, tags.meta], color: "var(--code-comment)" },
+  { tag: [tags.name, tags.namespace, tags.typeName, tags.tagName, tags.attributeName], color: "var(--code-name)" },
+  { tag: [tags.operator, tags.punctuation], color: "var(--code-symbol)" },
+  { tag: [tags.heading, tags.strong], fontWeight: "bold", color: "var(--code-keyword)" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.strikethrough, textDecoration: "line-through" },
+  { tag: tags.link, textDecoration: "underline" },
+  { tag: tags.invalid, textDecoration: "underline wavy", color: "var(--code-string)" },
+]));
+
 export class WorktreeEditor {
   private readonly dialog = dialog("editor", "editor-title", editorMarkup);
   private readonly confirm = dialog("editor-prompt", "editor-prompt-title", `
@@ -176,6 +191,7 @@ export class WorktreeEditor {
   private readonly copy = this.get<HTMLButtonElement>("editor-copy");
   private readonly readOnly = new Compartment();
   private readonly wording = new Compartment();
+  private readonly language = new Compartment();
   private room?: Room;
   private buffer?: Buffer;
   private folder = "";
@@ -656,9 +672,6 @@ export class WorktreeEditor {
     const separator = draftText === null ? disk.lineSeparator
       : draftText.match(/\r\n?|\n/)?.[0] ?? disk.lineSeparator;
     const editable = disk.lineSeparator !== null;
-    const isTypeScript = /\.[cm]?tsx?$/i.test(path);
-    const language = isTypeScript || /\.[cm]?jsx?$/i.test(path)
-      ? javascript({ typescript: isTypeScript, jsx: /x$/i.test(path) }) : [];
     const view = new EditorView({
       parent: this.content,
       state: EditorState.create({ doc: draftText ?? disk.text, extensions: [
@@ -668,8 +681,8 @@ export class WorktreeEditor {
           EditorView.clipboardInputFilter.of((text) => text.replace(/\r\n?|\n/g, separator)),
         ],
         this.readOnly.of(EditorState.readOnly.of(!editable || !!offer)),
-        lineNumbers(), highlightActiveLine(), highlightSpecialChars(), drawSelection(), bracketMatching(),
-        history(), keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(defaultHighlightStyle), language,
+        lineNumbers(), highlightActiveLine(), highlightSpecialChars(), drawSelection(), bracketMatching(), indentOnInput(),
+        history(), keymap.of([...defaultKeymap, ...historyKeymap]), codeColors, this.language.of([]),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off" }), this.wording.of(codeWords()),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) return;
@@ -689,6 +702,28 @@ export class WorktreeEditor {
     this.conflict = undefined;
     this.renderList();
     view.focus();
+    void this.applyLanguage(this.buffer);
+  }
+
+  private async applyLanguage(buffer: Buffer) {
+    const language = await loadEditorLanguage(buffer.path)?.catch(() => undefined);
+    if (!language) return;
+    const apply = () => {
+      const view = this.buffer?.view;
+      if (this.buffer !== buffer || !this.room || !view) return;
+      if (view.compositionStarted) {
+        // Give CodeMirror and the browser a turn to commit the final IME input.
+        view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(apply), { once: true });
+        return;
+      }
+      // Recheck the bracket at the existing cursor against the new syntax tree.
+      view.dispatch({
+        effects: this.language.reconfigure(language),
+        selection: view.state.selection,
+        annotations: Transaction.addToHistory.of(false),
+      });
+    };
+    apply();
   }
 
   private clearDraftTimer() {

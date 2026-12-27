@@ -67,6 +67,12 @@ sessions	src/terminal.ts	previous?.id === opened.id ? previous : this.newSession
 sessions	src/main.ts	selectDesk(room.id);\n    void update();	selectDesk(worktree.id);\n    void update();	새 자리가 아니라 원래 자리를 고름
 editor	src/main.ts	if (isCurrent()) {	{	늦게 온 편집기가 옮긴 뒤에 열림
 editor	src/main.ts	editor.open(room);	editor.open(snapshot!.rooms[0]);	다른 워크트리의 편집기를 염
+editor-languages	src/editor.ts	if (this.buffer !== buffer || !this.room || !view) return;	if (!this.room || !view) return;	늦게 온 문법을 다른 파일에 적용
+editor-languages	src/editor.ts	if (view.compositionStarted) {	if (false) {	한글 조합 중에도 문법을 적용
+editor-languages	src/editor.ts	effects: this.language.reconfigure(language),		불러온 문법을 적용하지 않음
+editor-languages	src/editor.ts	selection: view.state.selection,		커서를 움직이기 전까지 옛 괄호 짝을 표시
+editor-languages	src/editor-legacy-indent.ts	if (first >= 0 && literal.test(tree.resolveInner(pos + first, 1).name)) return null;		문자열 본문에서 내어쓰기
+editor-languages	src/editor.ts	loadEditorLanguage(buffer.path)?.catch(() => undefined)	loadEditorLanguage(buffer.path)	문법 불러오기 실패를 처리하지 않음
 editor	src/editor.ts	return choice === "discard" ? "discard" : "cancel";	return "discard";	취소가 버리기가 됨
 editor	src/editor.ts	if (choice === "save") return await this.save() ? "go" : "cancel";	if (choice === "save") return "go";	저장하고 계속이 저장하지 않음
 editor	src/editor.ts	const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveClose(path)) : "go";	const choice: string = "go";	묻지 않고 닫음
