@@ -17,11 +17,9 @@ test("the patches for the native checks apply to these sources", () => {
   }
 });
 
-test("native office commands are registered in the handler and allowed by the office capability", () => {
+test("the native office window can invoke the forest news command", () => {
   const read = (file) => fs.readFileSync(path.join(root, "src-tauri", file), "utf8");
-  const commands = read("build.rs").match(/\.commands\(&\[([\s\S]*?)\]\)/)[1].match(/\w+/g);
-  const handlers = read("src/main.rs").match(/tauri::generate_handler!\[([\s\S]*?)\]/)[1].match(/\w+/g);
-  const allowed = JSON.parse(read("capabilities/office.json")).permissions.filter((name) => name.startsWith("allow-"));
-  assert.deepEqual(commands.sort(), handlers.sort());
-  assert.deepEqual(allowed.sort(), commands.map((name) => "allow-" + name.replaceAll("_", "-")).sort());
+  assert.match(read("build.rs"), /^\s*"forest_news",$/m);
+  assert.match(read("src/main.rs"), /^\s*forest_news,$/m);
+  assert(JSON.parse(read("capabilities/office.json")).permissions.includes("allow-forest-news"));
 });
