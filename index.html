@@ -105,7 +105,7 @@
       <footer class="floor-footer">
         <div id="legend" class="legend" role="group" data-t-label="sessionStates"></div>
         <nav class="map-controls" data-t-label="mapControls">
-          <button id="forest-news" type="button" data-t="forestNews" aria-haspopup="dialog" aria-controls="forest-news-dialog" aria-keyshortcuts="Meta+3"></button>
+          <button id="forest-news" type="button" data-t-label="forestNews" data-t-title="forestNews" aria-haspopup="dialog" aria-controls="forest-news-dialog" aria-keyshortcuts="Meta+3"><span data-t="forestNews"></span></button>
           <button id="forest-settings" type="button" data-t="forestSettings" aria-haspopup="dialog" aria-controls="forest-settings-dialog"></button>
           <button id="still" class="icon-button" type="button" data-t-label="still" data-t-title="still" aria-pressed="false">❚❚</button>
           <button id="previous" class="icon-button" type="button" data-t-label="previous">‹</button>
@@ -400,13 +400,10 @@
             <li data-t="informationRecovery"></li>
             <li data-t="informationDrafts"></li>
             <li data-t="informationNudges"></li>
-            <li>
-              <span data-t="informationForestNews"></span>
-              <button id="forest-news-clear" type="button" aria-haspopup="dialog" data-t="forestNewsClear"></button>
-              <span id="forest-news-clear-status" role="status"></span>
-            </li>
+            <li data-t="informationForestNews"></li>
             <li data-t="informationInstance"></li>
           </ul>
+          <p id="forest-news-clear-status" role="status"></p>
           <p data-t="informationWebkit"></p>
           <p data-t="informationEditor"></p>
           <p data-t="informationHooks"></p>
@@ -429,6 +426,7 @@
       </div>
       <p id="information-status" role="status"></p>
       <div class="information-actions information-footer">
+        <button id="forest-news-clear" type="button" aria-haspopup="dialog" aria-controls="forest-news-confirm" data-t="forestNewsClear"></button>
         <button id="information-diagnostics" type="button" data-t="diagnostics"></button>
         <button id="information-notices" type="button" data-t="openSourceNotices"></button>
         <button id="information-back" type="button" data-t="informationBack" hidden></button>

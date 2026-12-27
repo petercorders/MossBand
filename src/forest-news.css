@@ -56,6 +56,7 @@
 .forest-news-dialog footer { border-top: 1px solid var(--rule); color: var(--muted-news); }
 .forest-news-dialog footer:has(> p:empty) { padding-block: 0; border: 0; }
 .forest-news-dialog footer > p { margin: 0; font-size: 0.875rem; }
+#forest-news-clear-status:empty { margin: 0; }
 #forest-news-body { overflow: auto; padding: 1rem 1.25rem; min-height: 5.5rem; }
 #forest-news-body ul, #forest-news-body ol { padding: 0; margin: 0; list-style: none; display: grid; gap: 0.46rem; }
 #forest-news-waiting { margin-bottom: 1.15rem; }
@@ -91,6 +92,26 @@
 #forest-news-confirm { max-width: 27rem; }
 #forest-news-confirm p { padding: 0 1.25rem; }
 #forest-news-confirm footer { display: flex; gap: 0.55rem; flex-wrap: wrap; justify-content: end; }
+
+@media (max-width: 840px) {
+  body:has(#terminal-panel:not([hidden])) .map-controls { gap: 6px; }
+  body:has(#terminal-panel:not([hidden])) #forest-news {
+    width: 34px;
+    padding: 0;
+  }
+  body:has(#terminal-panel:not([hidden])) #forest-news span { display: none; }
+  body:has(#terminal-panel:not([hidden])) #forest-news::before { margin: 0; }
+  body:has(#terminal-panel:not([hidden])) #forest-news:not(.has-paper)::before {
+    content: "";
+    display: inline-block;
+    width: 1em;
+    height: 0.72em;
+    border: 1px solid currentColor;
+    border-bottom-width: 3px;
+    border-radius: 2px;
+    vertical-align: -0.08em;
+  }
+}
 
 @media (max-width: 450px) {
   .forest-news-dialog header, .forest-news-dialog footer, #forest-news-body { padding-inline: 0.8rem; }
