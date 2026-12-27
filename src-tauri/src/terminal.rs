@@ -1730,7 +1730,7 @@ mod tests {
         assert_eq!(workspace.snapshot(false).unwrap().project_count, 0);
 
         // A start that found its worktree before that. The empty size starts nothing by itself.
-        let late = office.start_terminal(&workspace, tree, None, false, 0, 0);
+        let late = office.start_terminal(&workspace, tree, None, false, (0, 0), None);
         assert_eq!(late.err().unwrap().code, Code::ProjectUnregistered);
     }
 
