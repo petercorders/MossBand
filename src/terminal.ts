@@ -90,7 +90,10 @@ export class WorktreeTerminal {
   private readonly taskInput = byId<HTMLTextAreaElement>("terminal-instruction");
   private readonly taskError = byId("terminal-task-error");
   private readonly taskRecover = byId<HTMLButtonElement>("terminal-task-recover");
-  private readonly composingTask = writingTask(this.taskInput, () => this.render());
+  private readonly composingTask = writingTask(this.taskInput, () => {
+    if (this.selection && !this.taskInput.value.trim()) this.selection.recoveredTask = undefined;
+    this.render();
+  });
   private readonly sessions = new Map<string, Session>();
   private readonly starts = new Map<string, Promise<void>>();
   // A room from an uninterrupted run of snapshots in which the worktree is present.

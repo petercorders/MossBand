@@ -87,6 +87,27 @@ export async function assignUnverifiedCheckoutStaysInInformation() {
   assert.equal(await page.evaluate(() => fake.assignments.length), 0);
 }
 
+export async function assignAfterBlankStartPreservesSavedText() {
+  const p = await open({ names: ["이끼"] });
+  const { page } = p;
+  await page.evaluate(() => { fake.taskLaunchError = { code: "codexMissing" }; fake.attach = null; });
+  await create(p, "saved-for-later", task);
+  await page.click("#create-submit");
+  await page.locator("#waiting-list [data-desk=w1]").press("Enter");
+  await page.click("#robot-open");
+  await page.click("#terminal-task-recover");
+  assert.equal(await page.locator("#terminal-instruction").inputValue(), task);
+  await page.fill("#terminal-instruction", "");
+  await page.click("#terminal-start");
+  await p.has("SESSION w1");
+  await page.evaluate(() => { fake.sessions.w1.state = "exited"; });
+  await p.ok("the blank session has ended", () => page.locator("#terminal-start").isVisible());
+  await page.fill("#terminal-instruction", "새 일");
+  await page.click("#terminal-start");
+  await p.ok("the new task leaves the saved original", () => page.evaluate(() => fake.taskDrafts.map(({ text }) => text)), [task, "새 일"]);
+  assert.equal(await page.evaluate(() => fake.assignments.at(-1).instruction.replaces), undefined);
+}
+
 export async function assignedResumeChoice() {
   const p = await forest();
   const { page } = p;
