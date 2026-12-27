@@ -97,6 +97,8 @@ If Mossband can identify the previous conversation for that worktree, choose **R
 
 Press <kbd>⌘F</kbd> or click the magnifying glass to search by name, branch, or project. The results include worktrees where Codex hasn’t started. To create one, choose **Add a spot** in the forest or **New worktree** in a session. Enter a branch name and confirm its starting branch and commit.
 
+When you add a spot, you can give its resident a first task at the same time.
+
 In a crowded or narrow window, selected, focused, and waiting residents get priority for nameplates. Hover or use the keyboard to read a shortened name in full. The number beside the magnifying glass shows how many nameplates are hidden. Search still finds them by their full names.
 
 <p align="center">
@@ -134,6 +136,8 @@ Open **About** (ⓘ) to see what Mossband stores on your Mac and to read its ope
 ## Privacy
 
 Mossband keeps project names and paths, repository and conversation identifiers, editing drafts and recovery copies, forest news, and preferences on your Mac. Records for recovering commits, pulls, and pushes can include commit messages, patches, hook output, destinations, and commit IDs. Pull recovery can leave copies of files and the index inside the repository’s Git administration directory. WebKit stores your appearance and sound preferences, change notes that can include selected code, commit message drafts, and Git operation status. **About** lists the records. Mossband has no automatic usage reporting or diagnostics upload.
+
+Mossband keeps confirmed task text in its app data on this Mac (`assignments`) and deletes its copy once it confirms that Codex received the task. The text may appear in the Mac’s process list while Codex runs.
 
 Codex handles its own requests and conversation history. Depending on your Codex setup, prompts and code may be sent to its model provider. Trusted Codex hooks pass activity information and conversation identifiers to Mossband through a local socket. Checking, pulling, or pushing contacts the configured Git remote. Pulling downloads remote commits and pushing sends the selected commits. Git can use configured credentials and hooks. Opening the pull request page hands the URL to your browser. Optional notifications go to macOS and show the number of waiting residents.
 

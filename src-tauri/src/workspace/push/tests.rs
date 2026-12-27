@@ -2,8 +2,8 @@ use super::*;
 use crate::workspace::tests::{fixture_git, Fixture};
 use std::{
     fs,
-    io::{Read, Write},
-    net::TcpListener,
+    io::{BufRead, BufReader, Write},
+    net::{Shutdown, TcpListener},
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Command,
@@ -664,10 +664,18 @@ fn credentials_are_hidden_and_http_authentication_returns_without_prompting() {
             while !done.load(Ordering::Relaxed) {
                 if let Ok((mut stream, _)) = server.accept() {
                     stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-                    let mut request = [0; 8192];
-                    let _ = stream.read(&mut request);
+                    let mut request = BufReader::new(&stream);
+                    let mut line = Vec::new();
+                    loop {
+                        line.clear();
+                        assert_ne!(request.read_until(b'\n', &mut line).unwrap(), 0);
+                        if line == b"\r\n" {
+                            break;
+                        }
+                    }
                     opened.store(true, Ordering::Relaxed);
-                    let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    stream.shutdown(Shutdown::Write).unwrap();
                 } else {
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -676,7 +684,7 @@ fn credentials_are_hidden_and_http_authentication_returns_without_prompting() {
         let result = lab.action(Action::Check { pending: None });
         done.store(true, Ordering::Relaxed);
         let fault = result.err().unwrap();
-        assert_eq!(fault.code, Code::PushAuthentication);
+        assert_eq!(fault.code, Code::PushAuthentication, "{fault:?}");
         let shown = serde_json::to_string(&fault).unwrap();
         for secret in ["sensitive", "secret-query", "safe-test-user"] {
             assert!(!shown.contains(secret));
