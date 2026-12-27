@@ -271,6 +271,18 @@
           <label for="southern-seasons" data-t="southernSeasons"></label>
           <p id="southern-seasons-help" data-t="southernSeasonsHelp"></p>
         </div>
+        <div class="forest-setting">
+          <input id="forest-sound" type="checkbox" aria-describedby="forest-sound-help" />
+          <label for="forest-sound" data-t="forestSound"></label>
+          <p id="forest-sound-help" data-t="forestSoundHelp"></p>
+          <div class="forest-volume">
+            <label for="forest-volume" data-t="forestVolume"></label>
+            <output id="forest-volume-value" for="forest-volume" aria-hidden="true"></output>
+            <input id="forest-volume" type="range" min="0" max="100" value="35" />
+          </div>
+          <p id="forest-sound-status" role="status"></p>
+          <button id="forest-sound-retry" type="button" data-t="forestSoundRetry" hidden></button>
+        </div>
       </div>
       <form method="dialog"><button data-t="close"></button></form>
     </dialog>

@@ -37,6 +37,9 @@ export async function forestSettingsFromOlderVersion() {
   await dialog.waitFor({ state: "hidden" });
   await ok("focus returns to the settings button", () => settings.evaluate((button) => button === document.activeElement));
   await ok("the new selection is applied", async () => await page.locator("#floor").getAttribute("data-season") === "winter");
+  await settings.click();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
 }
 
 export async function seasonClockAndHemisphere() {

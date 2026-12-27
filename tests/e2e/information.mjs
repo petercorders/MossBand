@@ -162,6 +162,7 @@ export async function daylightSettingInInformation() {
     const storage = await page.locator("#information-about [data-t=informationWebkit]").textContent();
     assert(storage.includes(name), `${locale} lists the setting in WebKit storage`);
     assert(storage.includes(hemisphere), `${locale} lists the hemisphere setting in WebKit storage`);
+    assert(storage.includes(locale === "ko-KR" ? "숲의 소리와 크기" : "Forest sounds and volume"), `${locale} lists audio preferences`);
     const notifications = await page.locator("#information-about [data-t=informationNudges]").textContent();
     assert(notifications.includes("notifications.json"), `${locale} lists the local notification settings`);
   }

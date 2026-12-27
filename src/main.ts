@@ -647,6 +647,7 @@ try {
       lastStop = text();
       announcer.say(text, "stop");
     });
+  forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);
   setFallback(true);

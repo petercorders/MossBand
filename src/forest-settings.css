@@ -36,6 +36,19 @@
 .forest-setting input { margin: 0.22rem 0; accent-color: var(--green); }
 .forest-setting label { font-weight: 650; cursor: pointer; }
 .forest-setting p { grid-column: 2; margin: 0.22rem 0 0; color: var(--muted); font-size: 0.875rem; line-height: 1.45; }
+.forest-volume {
+  grid-column: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.25rem;
+  margin-top: 0.65rem;
+  font-size: 0.875rem;
+}
+.forest-volume output { font-variant-numeric: tabular-nums; }
+.forest-volume input { grid-column: 1 / -1; width: 100%; min-height: 24px; }
+#forest-sound-status:empty { margin: 0; }
+#forest-sound-retry { grid-column: 2; justify-self: start; margin-top: 0.5rem; }
 #forest-settings-dialog form { display: flex; justify-content: end; }
 
 @media (prefers-color-scheme: dark) {
