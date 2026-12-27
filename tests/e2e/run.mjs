@@ -1,6 +1,7 @@
 // Runs every scenario, or the ones named as arguments.
 import * as access from "./access.mjs";
 import * as attention from "./attention.mjs";
+import * as changes from "./changes.mjs";
 import * as create from "./create.mjs";
 import * as daylight from "./daylight.mjs";
 import * as display from "./display.mjs";
@@ -32,7 +33,7 @@ import * as walking from "./walking.mjs";
 import * as wildlife from "./wildlife.mjs";
 import * as workRoles from "./work-roles.mjs";
 
-const all = { ...access, ...attention, ...create, ...daylight, ...display, ...editor, ...editorLanguages, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles };
+const all = { ...access, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorLanguages, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles };
 const names = process.argv.slice(2);
 for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 let failed = 0;

@@ -8,6 +8,7 @@ import {
   type Standing,
 } from "./activity";
 import { Announcer } from "./announce";
+import { WorktreeChanges } from "./changes";
 import { AttentionList } from "./attention";
 import { watchDisplay } from "./display";
 import { onLanguage } from "./language";
@@ -227,6 +228,7 @@ function restoreDeskFocus(desk?: Desk, anchor?: HTMLButtonElement) {
 async function getEditor() {
   const { WorktreeEditor } = await import("./editor");
   return editor ??= new WorktreeEditor((closedRoom) => {
+    if (changes.returnFromEditor(closedRoom)) return;
     if (terminal.hasRoom(closedRoom)) terminal.focusFiles();
     else restoreDeskFocus();
   }, () => void update(), () => snapshot?.rooms ?? []);
@@ -252,6 +254,17 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
 }, openCreate, (room) => removal.open(room), (recheck = false) => {
   fresh ||= recheck;
   void update();
+}, (room, current) => changes.open(room, current));
+const changes = new WorktreeChanges(async (room, path, current) => {
+  const editor = await getEditor();
+  if (current()) {
+    editor.showRecoveries(recovery.entries, recovery.fault);
+    editor.open(room, path);
+  }
+}, () => {
+  const button = element<HTMLButtonElement>("terminal-changes");
+  if (usable(button)) button.focus({ preventScroll: true });
+  else restoreDeskFocus();
 });
 watchDisplay(element<HTMLButtonElement>("large-text"), () => terminal.displayChanged());
 
@@ -961,6 +974,7 @@ async function refreshWorkspace() {
         restore.show();
         terminal.verify(data.rooms, new Set(data.projects.map(({ id }) => id)),
           data.retainedMissingSessions && new Set(data.retainedMissingSessions));
+        changes.verify();
         editor?.verify(new Set(data.rooms.map((room) => room.id)));
         workspaceState = data.warnings.length ? "partly" : "ready";
         renderConnection();

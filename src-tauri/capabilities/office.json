@@ -17,6 +17,7 @@
     "allow-readiness",
     "allow-worktree-create",
     "allow-worktree-removal",
+    "allow-worktree-changes",
     "allow-worktree-remove",
     "allow-worktree-start",
     "allow-editor-list",

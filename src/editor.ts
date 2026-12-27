@@ -443,7 +443,7 @@ export class WorktreeEditor {
     });
   }
 
-  open(room: Room) {
+  open(room: Room, path?: string) {
     if (this.room) return;
     this.room = room;
     this.info = undefined;
@@ -451,7 +451,8 @@ export class WorktreeEditor {
     openModal(this.dialog);
     this.render();
     this.renderRecoveries();
-    void this.browse("");
+    void this.browse(containingFolder(path ?? null));
+    if (path) void this.selectFile(path);
     this.checkTimer = window.setInterval(() => {
       if (!document.hidden && document.hasFocus()) void this.inspectDisk();
     }, 6000);

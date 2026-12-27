@@ -125,6 +125,7 @@
         </div>
         <div class="terminal-actions">
           <button id="terminal-create" type="button" data-t="newWorktree" hidden></button>
+          <button id="terminal-changes" type="button" data-t="changes" hidden></button>
           <button id="terminal-files" type="button" data-t="editFiles" hidden></button>
           <button id="terminal-remove" type="button" data-t="removeShort" data-t-label="removeOpen" data-t-title="removeOpen" hidden></button>
         </div>
@@ -138,6 +139,43 @@
       </div>
       <div id="terminal-output" role="group" data-t-label="worktreeTerminal"></div>
     </aside>
+    <dialog id="changes-dialog" aria-labelledby="changes-title">
+      <header class="changes-heading">
+        <div>
+          <h2 id="changes-title" data-t="changes"></h2>
+          <p id="changes-room"></p>
+        </div>
+        <button id="changes-close" class="icon-button" type="button" data-t-label="closePanel" autofocus>×</button>
+      </header>
+      <div class="changes-toolbar">
+        <fieldset>
+          <legend class="changes-reader" data-t="changesScope"></legend>
+          <label><input type="radio" name="changes-scope" id="changes-pending" checked><span data-t="changesPending"></span></label>
+          <label><input type="radio" name="changes-scope" id="changes-all"><span data-t="changesAll"></span></label>
+        </fieldset>
+        <button id="changes-refresh" type="button" data-t="refresh"></button>
+        <p id="changes-base"></p>
+      </div>
+      <div class="changes-body">
+        <section class="changes-files" aria-labelledby="changes-file-title">
+          <header>
+            <h3 id="changes-file-title" data-t="changesFiles"></h3>
+            <span id="changes-count"></span>
+          </header>
+          <p id="changes-list-note" role="status"></p>
+          <ul id="changes-list"></ul>
+        </section>
+        <section class="changes-detail" aria-labelledby="changes-path">
+          <header>
+            <h3 id="changes-path"></h3>
+            <button id="changes-edit" type="button" data-t="changesEdit" hidden></button>
+          </header>
+          <p id="changes-preview-note" role="status"></p>
+          <pre id="changes-patch" tabindex="0" aria-labelledby="changes-path" hidden></pre>
+        </section>
+      </div>
+      <p id="changes-notice" role="status" hidden></p>
+    </dialog>
     <dialog id="information-dialog" aria-labelledby="information-title">
       <h2 id="information-title" tabindex="-1"></h2>
       <div class="information-body" tabindex="0" aria-labelledby="information-title">

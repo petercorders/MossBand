@@ -621,7 +621,7 @@ kbd {
 .terminal-shortcut { flex: none; color: #ced8ca; font-size: 0.6875rem; }
 .terminal-shortcut kbd { margin-left: 0; color: #253a30; }
 .terminal-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; align-items: center; }
-#terminal-files, #terminal-create, #terminal-remove {
+:is(#terminal-files, #terminal-create, #terminal-remove, #terminal-changes) {
   min-height: 34px;
   padding: 0 12px;
   border: 1px solid #90a390;
@@ -630,7 +630,7 @@ kbd {
   color: #f4ecdd;
   font-size: 0.75rem;
 }
-#terminal-files:hover:not(:disabled), #terminal-create:hover:not(:disabled), #terminal-remove:hover { background: #3a5748; }
+:is(#terminal-files, #terminal-create, #terminal-remove, #terminal-changes):hover:not(:disabled) { background: #3a5748; }
 .terminal-toolbar { padding: 7px 16px; min-height: 43px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .terminal-toolbar p { min-width: 0; color: #c3cec0; font-size: 0.75rem; margin: 0; overflow-wrap: anywhere; }
 .terminal-toolbar button {

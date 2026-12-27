@@ -1,3 +1,4 @@
+pub mod changes;
 mod removal;
 
 use crate::{
@@ -1143,6 +1144,18 @@ fn git_output(
     input: Option<Vec<u8>>,
     strict: bool,
 ) -> Result<Vec<u8>, Fault> {
+    run_git(cwd, args, timeout, input, strict, false, |_| {})
+}
+
+fn run_git(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    input: Option<Vec<u8>>,
+    strict: bool,
+    accepts_difference: bool,
+    configure: impl FnOnce(&mut Command),
+) -> Result<Vec<u8>, Fault> {
     let mut command = Command::new(GIT);
     command
         .current_dir(cwd)
@@ -1162,6 +1175,7 @@ fn git_output(
     }) {
         command.env_remove(key);
     }
+    configure(&mut command);
     #[cfg(test)]
     tests::git_ran(args);
     let mut child = command
@@ -1200,23 +1214,24 @@ fn git_output(
             .and_then(Result::ok)
             .ok_or(Code::GitUnreadable)
     };
-    let bytes = if strict || !status.success() {
+    let output = receive(output)?;
+    if output.len() as u64 > MAX_OUTPUT {
+        return Err(Code::GitListTooLarge.into());
+    }
+    let success = status.success() || (accepts_difference && status.code() == Some(1));
+    let bytes = if strict || !success {
         receive(error)?
     } else {
         Vec::new()
     };
-    if !status.success() || !bytes.is_empty() {
+    if !success || !bytes.is_empty() {
         let said = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
         return Err(Fault::said(Code::GitFailed, said.trim()));
     }
     if sent.is_some_and(|sent| !matches!(sent.join(), Ok(Ok(())))) {
         return Err(Code::GitUnreadable.into());
     }
-    let bytes = receive(output)?;
-    if bytes.len() as u64 > MAX_OUTPUT {
-        return Err(Code::GitListTooLarge.into());
-    }
-    Ok(bytes)
+    Ok(output)
 }
 
 #[cfg(test)]
