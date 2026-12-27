@@ -106,6 +106,10 @@ fn commits_only_reviewed_work_in_a_linked_tree_and_rejects_replay() {
     );
     assert_eq!(repo.git(&["show", ":keep.txt"]), [255, 1, 2, 13, 10]);
     assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]),
+        b"keep.txt\n"
+    );
+    assert_eq!(
         fs::read(repo.tree.path.join("keep.txt")).unwrap(),
         b"other bytes on disk\n"
     );
@@ -227,6 +231,45 @@ fn reopening_after_index_exchange_preserves_later_staging() {
 }
 
 #[test]
+fn reopening_can_confirm_the_attempt_after_the_branch_advances() {
+    let repo = Repo::new(false);
+    repo.write("readme.txt", "shown\n");
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    let index = repo.index();
+    transaction::AFTER_PUBLISH.with(|callback| {
+        callback.replace(Some(Box::new(|| {
+            panic!("interrupt before recording the ref write")
+        })));
+    });
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| repo.commit(&review))).is_err()
+    );
+    let published = repo.git(&["rev-parse", "HEAD"]);
+    let published = object_line(&published).unwrap();
+    let advanced = repo.git(&[
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        published,
+        "-m",
+        "Another Git operation",
+    ]);
+    repo.perform(&[
+        "update-ref",
+        "-m",
+        "later ref update",
+        "HEAD",
+        object_line(&advanced).unwrap(),
+        published,
+    ]);
+    assert!(
+        matches!(repo.action(Action::Status).unwrap(), Answer::Committed { commit, index_warning: true, .. } if commit == published)
+    );
+    assert_eq!(repo.index(), index);
+    assert!(!repo.tree.admin.join("index.lock").exists());
+}
+
+#[test]
 fn supports_staged_renames_and_leaves_a_fully_staged_index_byte_for_byte() {
     let repo = Repo::new(false);
     repo.perform(&["mv", "readme.txt", "renamed.txt"]);
@@ -333,6 +376,22 @@ fn tells_why_partly_staged_protected_filtered_binary_and_special_files_are_block
 }
 
 #[test]
+fn permits_text_attributes_when_they_leave_the_reviewed_bytes_alone() {
+    let repo = Repo::new(false);
+    repo.write(".gitattributes", "*.txt text=auto\n");
+    repo.write("readme.txt", "raw line\n");
+    assert!(matches!(
+        repo.prepare("readme.txt").unwrap(),
+        Answer::Prepared { .. }
+    ));
+    repo.write("readme.txt", "different line\r\n");
+    assert_eq!(
+        repo.prepare("readme.txt").unwrap_err().code,
+        Code::CommitFilter
+    );
+}
+
+#[test]
 fn tells_why_repository_states_hooks_signing_and_identity_block_commits() {
     let repo = Repo::new(false);
     let verify = |code| assert_eq!(repo.action(Action::Status).unwrap_err().code, code);
@@ -354,6 +413,9 @@ fn tells_why_repository_states_hooks_signing_and_identity_block_commits() {
     repo.perform(&["config", "commit.gpgsign", "true"]);
     verify(Code::CommitSigning);
     repo.perform(&["config", "commit.gpgsign", "false"]);
+    repo.perform(&["config", "core.fsmonitor", "./external-fsmonitor"]);
+    verify(Code::CommitHook);
+    repo.perform(&["config", "--unset", "core.fsmonitor"]);
     let hooks = repo.tree.admin.join("test-hooks");
     fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("pre-commit");

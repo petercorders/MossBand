@@ -189,7 +189,10 @@ export async function commitSelectionAndDoubleClick() {
   assert.match(await dialog.locator("#commit-risk").textContent(), /주민이 작업하는 동안/);
   assert.equal(await dialog.getByRole("checkbox", { name: "b.txt" }).isChecked(), false);
   await dialog.getByRole("textbox", { name: "커밋 메시지" }).fill("검토한 파일 저장");
+  await page.evaluate(() => { gate("commit:prepare"); });
   await page.click("#commit-next");
+  await p.ok("message stays fixed until preparation completes", () => dialog.locator(commitMessage).evaluate((field) => field.readOnly));
+  await page.evaluate(() => fake.release["commit:prepare"]());
   await p.ok("branch on confirmation", () => dialog.locator("#commit-branch").textContent(), "topic 브랜치 · 현재 HEAD 123456789abc");
   assert.deepEqual(await dialog.locator("summary").allTextContents(), ["a.txt 수정"]);
   assert.equal(await dialog.locator("pre").textContent(), changedLines);
@@ -241,12 +244,20 @@ export async function commitChangedAndReopeningUncertainResult() {
   const receipt = await page.evaluate(() => fake.commitResults.w0);
   await page.reload();
   await install(page, { w0: { pending: view([file("b.txt")]) } });
-  await page.evaluate((receipt) => { fake.commitResults.w0 = receipt; }, receipt);
+  await page.evaluate((receipt) => {
+    fake.commitResults.w0 = receipt;
+    fake.commitFaults.status = { code: "commitSigning" };
+  }, receipt);
   await show(page);
   await page.click("#terminal-changes");
   await page.click("#changes-commit");
   await p.ok("reopened confirmed result", () => dialog.locator("#commit-receipt").textContent(), "커밋 bbbbbbbbbbbb을 만들었습니다.");
   assert.equal(await dialog.locator(commitMessage).inputValue(), "");
+  assert.match(await dialog.locator("#commit-problem").textContent(), /서명하도록 설정/);
+  await page.evaluate(() => { delete fake.commitFaults.status; });
+  await dialog.locator("#commit-check").focus();
+  await page.keyboard.press("Enter");
+  await p.ok("focus after checking a recovered result", p.focus, "commit-close");
   assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 0);
 }
 

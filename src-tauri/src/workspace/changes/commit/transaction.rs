@@ -305,7 +305,7 @@ impl<'a> Journal<'a> {
         if index_version(&index_bytes(&self.tree.admin.join("index"))?) != attempt.index_before {
             return Err(Code::CommitIndex.into());
         }
-        let mut refs = RefUpdate::open(self.tree, self.lock.as_raw_fd())?;
+        let mut refs = RefUpdate::open(self.tree, self.lock.as_raw_fd(), &attempt.id)?;
         refs.exchange(
             &format!(
                 "start\nupdate HEAD {} {}\nprepare\n",
@@ -335,19 +335,30 @@ impl<'a> Journal<'a> {
     }
 }
 
+fn reflog_message(attempt: &str) -> String {
+    format!("commit: Mossband ({attempt})")
+}
+
 fn in_reflog(git: &ReadGit<'_>, attempt: &Attempt) -> Result<bool, Fault> {
     let output = unavailable(git.original(&[
         "reflog",
         "show",
         "-n64",
         "--no-show-signature",
-        "--format=%H",
+        "--format=%H%x00%gs",
         "-z",
         &attempt.reference,
     ]))?;
-    Ok(output
-        .as_deref()
-        .is_some_and(|output| paths(output).any(|name| name == attempt.new_head.as_bytes())))
+    let message = reflog_message(&attempt.id);
+    Ok(output.as_deref().is_some_and(|output| {
+        let mut fields = output.split(|byte| *byte == 0);
+        while let (Some(object), Some(action)) = (fields.next(), fields.next()) {
+            if object == attempt.new_head.as_bytes() && action == message.as_bytes() {
+                return true;
+            }
+        }
+        false
+    }))
 }
 
 fn uncertain(fault: Fault) -> Fault {
@@ -508,7 +519,7 @@ struct RefUpdate {
 }
 
 impl RefUpdate {
-    fn open(tree: &Worktree, journal: RawFd) -> Result<Self, Fault> {
+    fn open(tree: &Worktree, journal: RawFd, attempt: &str) -> Result<Self, Fault> {
         // Updating via the real HEAD reserves both the symbolic HEAD and its branch at prepare,
         // and makes Git write the checkout and branch reflogs together.
         let mut command = Command::new(GIT);
@@ -524,7 +535,7 @@ impl RefUpdate {
                 "core.logAllRefUpdates=true",
                 "update-ref",
                 "-m",
-                "commit: Mossband",
+                &reflog_message(attempt),
                 "--stdin",
             ])
             .env("LC_ALL", "C")

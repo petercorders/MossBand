@@ -444,13 +444,15 @@ impl<'a> ReadGit<'a> {
             "--no-textconv",
             "--text",
             "--unified=3",
+        ];
+        if !exact {
+            args.push("--ignore-cr-at-eol");
+        }
+        args.extend([
             "--",
             before.to_str().ok_or(Code::FileBlocked)?,
             after.to_str().ok_or(Code::FileBlocked)?,
-        ];
-        if !exact {
-            args.insert(6, "--ignore-cr-at-eol");
-        }
+        ]);
         let output = self.run(&args, true, true)?;
         let mut text = String::new();
         let mut lines = std::str::from_utf8(&output)

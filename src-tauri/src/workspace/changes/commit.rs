@@ -174,10 +174,29 @@ fn repository_state(git: &ReadGit<'_>, locked_by_us: bool) -> Result<(String, St
         &["config", "--path", "--get", "core.hooksPath"],
         TIME,
     ))?;
-    let directory = match configured.as_deref() {
-        Some(path) => git.tree.path.join(text_line(path)?),
+    let directory = match configured.as_deref().map(text_line).transpose()? {
+        Some("") => return Err(Fault::with(Code::CommitHook, "core.hooksPath")),
+        Some(path) => git.tree.path.join(path),
         None => git.tree.project.git_dir.join("hooks"),
     };
+    let fsmonitor = unavailable(super::git(
+        &git.tree.path,
+        &["config", "--get", "core.fsmonitor"],
+        TIME,
+    ))?;
+    if fsmonitor
+        .as_deref()
+        .map(text_line)
+        .transpose()?
+        .is_some_and(|value| {
+            !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "" | "true" | "yes" | "on" | "1" | "false" | "no" | "off" | "0"
+            )
+        })
+    {
+        return Err(Fault::with(Code::CommitHook, "core.fsmonitor"));
+    }
     for name in [
         "pre-commit",
         "prepare-commit-msg",
@@ -299,20 +318,20 @@ fn attributes(git: &ReadGit<'_>, names: &[&str]) -> Result<BTreeMap<String, Conv
         .concat(),
     )?;
     let records: Vec<_> = paths(&output).collect();
-    let mut fields = records.chunks_exact(3);
+    let (fields, remainder) = records.as_chunks::<3>();
     let mut attributes: BTreeMap<_, Conversion> = BTreeMap::new();
-    for triple in &mut fields {
-        let active = !matches!(triple[2], b"unset" | b"unspecified");
-        let path = std::str::from_utf8(triple[0]).map_err(|_| Code::GitUnreadable)?;
+    for &[path, name, value] in fields {
+        let active = !matches!(value, b"unset" | b"unspecified");
+        let path = std::str::from_utf8(path).map_err(|_| Code::GitUnreadable)?;
         let conversion = attributes.entry(path.to_owned()).or_default();
-        match triple[1] {
+        match name {
             b"eol" => conversion.eol = active,
-            b"text" if triple[2] != b"unspecified" => conversion.text = Some(active),
+            b"text" if value != b"unspecified" => conversion.text = Some(active),
             b"filter" | b"working-tree-encoding" | b"ident" => conversion.filter |= active,
             _ => {}
         }
     }
-    if !fields.remainder().is_empty() {
+    if !remainder.is_empty() {
         return Err(Code::GitUnreadable.into());
     }
     Ok(attributes)
@@ -380,11 +399,15 @@ struct Contents<'a> {
     executable: bool,
 }
 
+struct PathContent<'a> {
+    old: Option<&'a Entry>,
+    staged: Option<&'a Entry>,
+    new: Option<Entry>,
+    text: String,
+}
+
 impl Contents<'_> {
-    fn at(
-        &self,
-        path: &str,
-    ) -> Result<(Option<&Entry>, Option<&Entry>, Option<Entry>, String), Fault> {
+    fn at(&self, path: &str) -> Result<PathContent<'_>, Fault> {
         let old = self.head.get(path).map(|(_, entry)| entry);
         let staged = self.staged.get(path);
         if staged.is_some_and(|(flag, _)| *flag != "H") {
@@ -430,14 +453,29 @@ impl Contents<'_> {
                 return Err(Fault::with(Code::CommitProtected, path));
             }
         }
-        Ok((old, staged, new, text))
+        Ok(PathContent {
+            old,
+            staged,
+            new,
+            text,
+        })
     }
 
     fn candidate(&self, selection: Selection) -> Result<Candidate, Fault> {
-        let (old, staged, new, text) = self.at(&selection.path)?;
+        let PathContent {
+            old,
+            staged,
+            new,
+            text,
+        } = self.at(&selection.path)?;
         let (previous, from_stage) = match &selection.previous {
             Some(path) => {
-                let (previous, from_stage, on_disk, _) = self.at(path)?;
+                let PathContent {
+                    old: previous,
+                    staged: from_stage,
+                    new: on_disk,
+                    ..
+                } = self.at(path)?;
                 if previous.is_none() || on_disk.is_some() || old.is_some() || new.is_none() {
                     return Err(Fault::with(Code::CommitChanged, &selection.path));
                 }

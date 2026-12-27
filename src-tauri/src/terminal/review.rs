@@ -11,7 +11,10 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Write},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant, SystemTime},
@@ -351,7 +354,7 @@ fn queue_reply(reply: io::Result<RpcReply>) -> ReviewReply {
         }
         // A request the protocol rejected cannot reach the queue. A server-side failure can
         // follow a queue write, so keep those outcomes uncertain.
-        Ok(RpcReply::Error(-32600 | -32601 | -32602)) => ReviewReply::Rejected,
+        Ok(RpcReply::Error(-32602..=-32600)) => ReviewReply::Rejected,
         _ => ReviewReply::Uncertain,
     }
 }
@@ -400,7 +403,27 @@ impl Rpc {
             if left.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            self.stream.get_mut().set_read_timeout(Some(left))?;
+            if self.stream.buffer().is_empty() {
+                let mut fd = libc::pollfd {
+                    fd: self.stream.get_ref().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let millis = left.as_millis().clamp(1, i32::MAX as u128) as i32;
+                // SAFETY: the stream owns this descriptor and the initialized pollfd lives
+                // through the call. Poll also lets us drain a reply whose sender just closed.
+                match unsafe { libc::poll(&mut fd, 1, millis) } {
+                    0 => return Err(io::ErrorKind::TimedOut.into()),
+                    -1 => {
+                        let error = io::Error::last_os_error();
+                        if error.kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                    _ => {}
+                }
+            }
             let bytes = self.stream.fill_buf()?;
             let newline = bytes.iter().position(|&byte| byte == b'\n');
             let count = newline.map_or(bytes.len(), |offset| offset + 1);
@@ -483,7 +506,7 @@ mod tests {
             };
             server.write_all(wire.as_bytes()).unwrap();
             drop(server);
-            assert_eq!(queue_reply(rpc.receive_reply(3)), expected);
+            assert_eq!(queue_reply(rpc.receive_reply(3)), expected, "{wire:?}");
         }
     }
 

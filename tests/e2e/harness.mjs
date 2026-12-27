@@ -168,9 +168,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           fake.commits.push(structuredClone(args));
           await fake.held[`commit:${action.kind}`];
           const fault = fake.commitFaults[action.kind];
+          const receipt = fake.commitResults[worktreeId];
+          if (fault && receipt && action.kind === "status") return { kind: "blocked", problem: fault, receipt };
           if (fault) throw fault;
           const pending = fake.changes[worktreeId]?.pending;
-          if (action.kind === "status") return fake.commitResults[worktreeId] ?? { kind: "ready" };
+          if (action.kind === "status") return receipt ?? { kind: "ready" };
           if (action.kind === "prepare") return {
             kind: "prepared", review: { branch: `refs/heads/${pending.base.branch}`, branchLabel: pending.base.branch, head: pending.base.commit,
               files: action.files.map((selection) => ({ selection, version: selection.path })) },
