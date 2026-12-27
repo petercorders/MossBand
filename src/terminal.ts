@@ -468,17 +468,19 @@ export class WorktreeTerminal {
     }
   }
 
-  private async loadTask(selection: Selection) {
-    const drafts = await taskDrafts().catch(() => []);
-    if (this.selection !== selection) return;
-    const room = selection.room;
-    selection.savedTask = drafts.filter((draft) => {
-      if (draft.stage === "creationUnknown") {
-        return draft.plannedPath === room.path && draft.name === room.branch;
+  private async loadTask(selection: Selection, attempted?: string) {
+    const drafts = await taskDrafts().catch(() => undefined);
+    if (this.selection !== selection || !drafts) return;
+    const tasks = drafts.filter((draft) => !!draft.checkout && draft.checkout === selection.room.checkoutKey &&
+      (draft.stage === "ready" || draft.stage === "failed" || draft.stage === "uncertain"));
+    if (attempted) {
+      const source = selection.recoveredTask;
+      selection.recoveredTask = tasks.find(({ id }) => id === attempted) ?? tasks.find(({ id }) => id === source?.id);
+      if (source && (!selection.recoveredTask || selection.recoveredTask.stage === "uncertain")) {
+        selection.taskUncertain = true;
       }
-      return (draft.worktree === room.id || !!draft.checkout && draft.checkout === room.checkoutKey) &&
-        (draft.stage === "ready" || draft.stage === "failed" || draft.stage === "uncertain");
-    }).at(-1);
+    }
+    selection.savedTask = (attempted ? selection.recoveredTask : undefined) ?? tasks.at(-1);
     this.render();
   }
 
@@ -490,7 +492,7 @@ export class WorktreeTerminal {
     if (!room) return;
     this.closeButton.focus({ preventScroll: true });
     const text = this.taskInput.value;
-    const source = selection.recoveredTask?.text === text ? selection.recoveredTask.id : undefined;
+    const source = selection.recoveredTask?.id;
     const task = this.launch(selection, room, resume, text.trim() ? instruction(text, source) : undefined);
     this.starts.set(selection.room.id, task);
     this.render();
@@ -509,7 +511,10 @@ export class WorktreeTerminal {
       if (this.worktrees.get(worktreeId) !== room) return;
       const session = this.accept(room, opened);
       if (this.selection === selection && selection.verified) {
-        if (task) this.taskInput.value = "";
+        if (task) {
+          this.taskInput.value = "";
+          selection.recoveredTask = selection.savedTask = undefined;
+        }
         this.show(session);
       }
     } catch (error) {
@@ -518,7 +523,7 @@ export class WorktreeTerminal {
         current.taskUncertain = !!task && outcomeUnknown(error);
         current.error = current.taskUncertain ? () => t.taskUnknown
           : isFault(error) && error.code === "conversationChecking" ? undefined : () => errorText(error);
-        if (task) void this.loadTask(current);
+        if (task) await this.loadTask(current, task.id);
         await this.ask(current);
       }
     } finally {

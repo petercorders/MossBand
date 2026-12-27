@@ -9,9 +9,7 @@ export interface AssignmentDraft {
   id: string;
   text: string;
   name: string;
-  worktree: string | null;
   checkout: string | null;
-  plannedPath?: string | null;
   stage: DraftStage;
 }
 

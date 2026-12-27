@@ -53,11 +53,38 @@ export async function assignAfterFailedLaunch() {
   await page.click("#terminal-task-recover");
   assert.equal(await page.locator("#terminal-instruction").inputValue(), task);
   assert.equal(await page.locator("#terminal-start").textContent(), "새 대화에 일 맡기기");
+  const revised = `${task}살펴볼 나무를 한 그루 더 남겨 주세요.`;
+  await page.fill("#terminal-instruction", revised);
+  await page.evaluate(() => { fake.taskRetryError = { code: "codexMissing" }; });
+  await page.click("#terminal-start");
+  await p.ok("the edited replacement was saved", () => page.evaluate(() => fake.taskDrafts.map(({ text }) => text)), [revised]);
+  assert.equal(await page.evaluate(() => fake.starts.length), 0);
+  await p.ok("retry is ready in the same panel", () => page.locator("#terminal-start").isVisible());
+  await page.evaluate(() => { fake.taskRetryError = null; });
   await page.click("#terminal-start");
   await p.ok("one start", () => page.evaluate(() => fake.starts.length), 1);
   const assigned = await page.evaluate(() => fake.assignments.map(({ instruction }) => instruction));
-  assert.deepEqual(assigned.map((item) => item.text), [task, task]);
-  assert.equal(assigned[1].replaces, assigned[0].id, "the retry supersedes only the saved text it used");
+  assert.deepEqual(assigned.map((item) => item.text), [task, revised, revised]);
+  assert.equal(assigned[1].replaces, assigned[0].id);
+  assert.equal(assigned[2].replaces, assigned[1].id, "the retry uses the latest saved task");
+  assert.deepEqual(await page.evaluate(() => fake.taskDrafts.map(({ id }) => id)), [assigned[2].id]);
+}
+
+export async function assignUnverifiedCheckoutStaysInInformation() {
+  const p = await forest();
+  const { page } = p;
+  await page.evaluate(({ text }) => {
+    fake.taskDrafts = [{ id: "interrupted", worktree: "w0", name: "b0", plannedPath: "/x/0", text, stage: "creationUnknown" }];
+  }, { text: task });
+  await p.show(0);
+  await p.ok("start is ready without binding the interrupted task", () => page.locator("#terminal-start").isVisible());
+  assert.equal(await page.locator("#terminal-task-recover").isVisible(), false);
+  assert.equal(await page.locator("#terminal-instruction").inputValue(), "");
+  await page.click("#terminal-close");
+  await page.click("#information");
+  await page.click("#information-task-details summary");
+  assert.equal(await page.getByRole("textbox", { name: "b0" }).inputValue(), task);
+  assert.equal(await page.evaluate(() => fake.assignments.length), 0);
 }
 
 export async function assignedResumeChoice() {

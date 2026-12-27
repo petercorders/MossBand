@@ -548,10 +548,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (fake.createErrors.length) throw fake.createErrors.shift();
           const id = "w" + (names.length + fake.added.length);
           const added = { id, projectId: "p0", name: args.name, project, branch: args.name, path: "/x/" + args.name, state: "idle" };
+          if (instruction) added.checkoutKey = "added-" + id;
           fake.added.push(added);
           if (!instruction) return added;
           const err = fake.taskLaunchError;
-          fake.taskDrafts.push({ ...instruction, name: added.name, worktree: id, stage: err ? "failed" : "uncertain" });
+          fake.taskDrafts.push({ ...instruction, name: added.name, checkout: added.checkoutKey, stage: err ? "failed" : "uncertain" });
           if (err) return { room: added, launch: { Err: err } };
           const active = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: ["SESSION " + id], input: "" };
           fake.assignedWork[id] = instruction.text.trim().split("\n")[0];
@@ -629,6 +630,17 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (!session || (session.id === args.previousId && session.state === "exited" && drained)) {
             const offer = fake.offers[id];
             if (args.resume && offer !== "ready" && !offer?.interrupted) throw { code: "conversationUnsure" };
+            if (args.assignment) {
+              const instruction = structuredClone(args.assignment);
+              const checkout = fake.added.find((room) => room.id === id)?.checkoutKey ?? fake.checkoutKeys?.[Number(id.slice(1))];
+              const replaced = fake.taskDrafts.find((draft) => draft.id === instruction.replaces);
+              if (instruction.replaces && (!replaced || checkout !== replaced.checkout)) throw { code: "taskUnavailable" };
+              fake.assignments.push({ worktreeId: id, resume: args.resume, instruction });
+              fake.taskDrafts = fake.taskDrafts.filter((draft) => draft.id !== instruction.replaces);
+              const stage = fake.taskRetryError && replaced?.stage !== "uncertain" ? "failed" : "uncertain";
+              fake.taskDrafts.push({ ...instruction, name: names[Number(id.slice(1))] ?? id, checkout, stage });
+              if (fake.taskRetryError) throw fake.taskRetryError;
+            }
             one = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
             // It is started before it fails.
             if (args.resume && fake.failsToResume) {
@@ -637,11 +649,6 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
               setTimeout(() => Object.assign(started, { state: "exited", failed: true }), 100);
             }
             fake.starts.push({ worktreeId: id, previousId: args.previousId, id: one.id, resume: args.resume });
-            if (args.assignment) {
-              const instruction = structuredClone(args.assignment);
-              fake.assignments.push({ worktreeId: id, resume: args.resume, instruction });
-              fake.taskDrafts.push({ ...instruction, name: names[Number(id.slice(1))] ?? id, worktree: id, stage: "uncertain" });
-            }
           }
           const answer = opened(one);
           await fake.held["start " + id];

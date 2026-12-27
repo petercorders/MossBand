@@ -480,9 +480,12 @@ def failed(lab):
     lab.wait_button("#terminal-task-recover")
     lab.click("#terminal-task-recover")
     assert lab.js('document.querySelector("#terminal-instruction").value') == TEXT
+    revised = TEXT + "다른 나무까지 확인해 주세요."
+    lab.fill("#terminal-instruction", revised)
     lab.click("#terminal-start")
     lab.clear_prompts()
-    lab.exact_request(TEXT)
+    lab.exact_request(revised)
+    assert all(draft["text"] != TEXT for draft in lab.drafts())
 
 
 def interrupted(lab, phase):
@@ -507,9 +510,9 @@ def interrupted(lab, phase):
     assert len(lab.turns()) == (1 if phase == "after-spawn" else 0)
     if phase == "after-git":
         lab.panel(f"stopped-{phase}")
-        lab.wait_button("#terminal-task-recover")
-        lab.click("#terminal-task-recover")
-        assert lab.js('document.querySelector("#terminal-instruction").value') == TEXT
+        lab.wait_button("#terminal-start")
+        assert lab.js('document.querySelector("#terminal-task-recover").hidden')
+        assert lab.js('document.querySelector("#terminal-instruction").value') == ""
         assert not lab.turns()
         lab.click("#terminal-close")
     lab.click("#information")
