@@ -90,6 +90,7 @@ pub enum Code {
     PushBusy,
     PushChanged,
     PushRemoteChanged,
+    PushNewBranchListChanged,
     PushUnavailable,
     PushAuthentication,
     PushCheckFailed,

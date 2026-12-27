@@ -2,7 +2,10 @@ use super::super::GIT;
 use crate::fault::Code;
 use std::{
     io::{Read, Write},
-    os::unix::{net::UnixDatagram, process::CommandExt},
+    os::{
+        fd::AsRawFd,
+        unix::{net::UnixDatagram, process::CommandExt},
+    },
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{mpsc, Mutex},
@@ -40,6 +43,20 @@ impl HookTrace {
     fn bind() -> std::io::Result<Self> {
         let location = tempfile::Builder::new().prefix("mg-").tempdir()?;
         let events = UnixDatagram::bind(location.path().join("trace"))?;
+        let capacity: libc::c_int = 1024 * 1024;
+        // SAFETY: setsockopt copies a correctly sized integer from this stack slot.
+        if unsafe {
+            libc::setsockopt(
+                events.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&capacity as *const libc::c_int).cast(),
+                std::mem::size_of_val(&capacity) as libc::socklen_t,
+            )
+        } == -1
+        {
+            return Err(std::io::Error::last_os_error());
+        }
         events.set_nonblocking(true)?;
         Ok(Self {
             location,
@@ -57,9 +74,9 @@ impl HookTrace {
         )
     }
 
-    fn receive(&mut self) {
+    fn receive(&mut self, limit: usize) {
         let mut bytes = [0; 16 * 1024];
-        for _ in 0..256 {
+        for _ in 0..limit {
             let Ok(length) = self.events.recv(&mut bytes) else {
                 break;
             };
@@ -235,12 +252,15 @@ impl Job {
                 status = child.try_wait().map_err(|_| Code::GitUnreadable)?;
             }
             if let Some(trace) = &mut trace {
-                trace.receive();
+                trace.receive(1024);
             }
             receive(&stdout, &mut out)?;
             receive(&stderr, &mut err)?;
             if let (Some(status), Some(stdout), Some(stderr)) = (status, out.as_mut(), err.as_mut())
             {
+                if let Some(trace) = &mut trace {
+                    trace.receive(16_384);
+                }
                 return Ok(Output {
                     status,
                     stdout: std::mem::take(stdout),

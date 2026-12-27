@@ -265,6 +265,34 @@ fn remote_advance_after_review_blocks_the_push() {
 }
 
 #[test]
+fn new_branch_review_identifies_changes_to_other_advertised_branches() {
+    let lab = Lab::new(true);
+    lab.commit("new topic");
+    let review = lab.check();
+    assert!(review.state == State::NewBranch);
+    lab.git(&["push", "origin", "HEAD:refs/heads/other"]);
+    assert_eq!(
+        lab.publish(&review).err().unwrap().code,
+        Code::PushNewBranchListChanged
+    );
+    assert!(lab.tip().is_none());
+}
+
+#[test]
+fn recursive_push_configuration_is_shown_and_explicit_no_takes_precedence() {
+    let lab = Lab::new(true);
+    lab.git(&["config", "submodule.recurse", ""]);
+    assert!(lab.check().review.is_some());
+    lab.git(&["config", "submodule.recurse", "true"]);
+    let view = lab.check();
+    assert!(view.state == State::Recursive && view.review.is_none());
+    lab.git(&["config", "push.recurseSubmodules", "no"]);
+    assert!(lab.check().review.is_some());
+    lab.git(&["config", "push.recurseSubmodules", "on-demand"]);
+    assert!(lab.check().state == State::Recursive);
+}
+
+#[test]
 fn the_git_command_keeps_the_reviewed_endpoint_even_if_config_is_replaced() {
     let lab = Lab::new(true);
     lab.seed_topic();
@@ -376,6 +404,49 @@ fn hook_runs_with_reviewed_oid_and_failure_output_is_safe() {
     assert!(output.contains(&format!("fetch: {}", lab.bare.display())));
     assert!(lab.tip().is_none());
     assert!(lab.publish(&review).is_err());
+}
+
+#[test]
+fn hook_failure_is_seen_after_large_output_and_the_lfs_alias_resolves() {
+    let lab = Lab::new(true);
+    lab.commit("large hook output");
+    lab.git(&[
+        "config",
+        "url.https://fixture.invalid/.pushInsteadOf",
+        "mossband-pin::",
+    ]);
+    let review = lab.check();
+    lab.set_hook(
+        "pre-push",
+        r#"
+        set -eu
+        cat >/dev/null
+        [ "$1" = origin ]
+        raw=$(git config --get "remote.$1.pushurl")
+        case "$raw" in mossband-pin::*) ;; *) exit 11 ;; esac
+        # Git LFS checks pushInsteadOf first and uses the longest matching prefix.
+        rule=$(git config --get-regexp '^url[.].*[.]pushinsteadof$' | awk -v alias="$raw" '
+            index(alias, $NF) == 1 && length($NF) > longest {
+                longest=length($NF); prefix=$NF; url=$0
+                sub(/^url[.]/,"",url); sub(/[.]pushinsteadof .*$/,"",url)
+            }
+            END { print url substr(alias,length(prefix)+1) }')
+        [ "$rule" = "$2" ]
+        printf 'effective alias matches argument\n' >&2
+        head -c 5500000 /dev/zero | tr '\000' 'x' >&2
+        i=0
+        while [ "$i" -lt 100 ]; do git rev-parse HEAD >/dev/null; i=$((i+1)); done
+        exit 29
+    "#,
+    );
+    let fault = lab.publish(&review).err().unwrap();
+    assert_eq!(fault.code, Code::PushRejected);
+    let fault = serde_json::to_value(fault).unwrap();
+    assert!(fault["detail"]
+        .as_str()
+        .unwrap()
+        .contains("effective alias matches argument"));
+    assert!(lab.tip().is_none());
 }
 
 #[test]
