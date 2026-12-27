@@ -16,6 +16,7 @@ fn main() {
             "worktree_create",
             "worktree_removal",
             "worktree_changes",
+            "worktree_commit",
             "worktree_remove",
             "worktree_start",
             "editor_list",

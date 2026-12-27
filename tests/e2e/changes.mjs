@@ -156,6 +156,145 @@ const reviewStatus = "#change-review-status";
 const send = "#change-review-send";
 const reviewText = "#change-review-text";
 
+export async function changeNotesKnownQueueRejection() {
+  const p = await notesFixture();
+  const { page } = p;
+  await writeNote(page, "복사할 메모", true);
+  await page.evaluate(() => { fake.reviewReject = true; });
+  await page.click("#changes-note-review");
+  await p.ok("review ready", () => page.locator(send).isEnabled());
+  await page.click(send);
+  await expectReview(p, "요청을 거절해 메모를 보내지 않았습니다");
+  assert.equal(await page.locator("#change-review-copy").isEnabled(), true);
+  assert.match(await page.locator(reviewText).inputValue(), /복사할 메모/);
+  assert.equal(await page.evaluate(() => fake.reviewSent.length), 0);
+}
+
+const commitDialog = "#changes-commit-dialog";
+const commitMessage = "#commit-message";
+
+async function committing(p, path = "a.txt") {
+  const { page } = p;
+  await page.click("#changes-commit");
+  const dialog = page.locator(commitDialog);
+  await dialog.locator(`input[data-commit-path="${path}"]`).check();
+  return dialog;
+}
+
+export async function commitSelectionAndDoubleClick() {
+  const p = await notesFixture();
+  const { page } = p;
+  await writeNote(page, "커밋 후에도 보관", true);
+  const dialog = await committing(p);
+  assert.match(await dialog.locator("#commit-risk").textContent(), /주민이 작업하는 동안/);
+  assert.equal(await dialog.getByRole("checkbox", { name: "b.txt" }).isChecked(), false);
+  await dialog.getByRole("textbox", { name: "커밋 메시지" }).fill("검토한 파일 저장");
+  await page.evaluate(() => { gate("commit:prepare"); });
+  await page.click("#commit-next");
+  await p.ok("message stays fixed until preparation completes", () => dialog.locator(commitMessage).evaluate((field) => field.readOnly));
+  await page.evaluate(() => fake.release["commit:prepare"]());
+  await p.ok("branch on confirmation", () => dialog.locator("#commit-branch").textContent(), "topic 브랜치 · 현재 HEAD 123456789abc");
+  assert.deepEqual(await dialog.locator("summary").allTextContents(), ["a.txt 수정"]);
+  assert.equal(await dialog.locator("pre").textContent(), changedLines);
+  const button = dialog.getByRole("button", { name: "선택한 파일 커밋" });
+  await button.focus();
+  assert.equal(await button.evaluate((element) => {
+    const key = new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
+    return element.dispatchEvent(key);
+  }), false);
+  assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 0);
+  await page.evaluate(() => { gate("commit:commit"); });
+  await button.evaluate((element) => { element.click(); element.click(); });
+  await p.ok("one commit request for two clicks", () => page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await dialog.isVisible(), true);
+  await page.evaluate(() => fake.release["commit:commit"]());
+  await p.ok("commit receipt", () => dialog.locator("#commit-receipt").textContent(), "커밋 bbbbbbbbbbbb을 만들었습니다.");
+  assert.equal(await dialog.locator(commitMessage).inputValue(), "");
+  await page.keyboard.press("Escape");
+  await p.ok("focus returns to changes", p.focus, "changes-commit");
+  await p.ok("list refreshed", () => page.locator(list).count(), 1);
+  await page.click("#changes-note-review");
+  assert.match(await page.locator("#change-review-notes").textContent(), /커밋 후에도 보관/);
+}
+
+export async function commitChangedAndReopeningUncertainResult() {
+  const p = await notesFixture({ viewport: { width: 480, height: 690 }, colorScheme: "dark" });
+  const { page } = p;
+  const dialog = await committing(p);
+  await dialog.locator(commitMessage).fill("실패해도 보관할 메시지");
+  await page.click("#commit-next");
+  await dialog.locator("#commit-confirm").waitFor();
+  await dialog.screenshot({ path: path.join(shots, "commit-dark-narrow.png") });
+  assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+  await page.evaluate(() => { fake.commitFaults.commit = { code: "commitChanged", value: "a.txt" }; });
+  await page.click("#commit-confirm");
+  await p.ok("changed file named", () => dialog.locator("#commit-problem").textContent(),
+    "확인한 뒤 달라진 파일이 있습니다. 변경을 다시 확인하세요.\na.txt");
+  await page.keyboard.press("Escape");
+  await committing(p);
+  assert.equal(await dialog.locator(commitMessage).inputValue(), "실패해도 보관할 메시지");
+  await page.evaluate(() => {
+    delete fake.commitFaults.commit;
+    fake.commitReplyLost = true;
+  });
+  await page.click("#commit-next");
+  await page.click("#commit-confirm");
+  await p.ok("result needs checking", () => dialog.locator("#commit-check").isVisible());
+  const receipt = await page.evaluate(() => fake.commitResults.w0);
+  await page.reload();
+  await install(page, { w0: { pending: view([file("b.txt")]) } });
+  await page.evaluate((receipt) => {
+    fake.commitResults.w0 = receipt;
+    fake.commitFaults.status = { code: "commitSigning" };
+  }, receipt);
+  await show(page);
+  await page.click("#terminal-changes");
+  await page.click("#changes-commit");
+  await p.ok("reopened confirmed result", () => dialog.locator("#commit-receipt").textContent(), "커밋 bbbbbbbbbbbb을 만들었습니다.");
+  assert.equal(await dialog.locator(commitMessage).inputValue(), "");
+  assert.match(await dialog.locator("#commit-problem").textContent(), /서명하도록 설정/);
+  await page.evaluate(() => { delete fake.commitFaults.status; });
+  await dialog.locator("#commit-check").focus();
+  await page.keyboard.press("Enter");
+  await p.ok("focus after checking a recovered result", p.focus, "commit-close");
+  assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 0);
+}
+
+export async function commitBlockedAndKeyboardReview() {
+  const p = await open({ locale: "en-US", colorScheme: "light", viewport: { width: 820, height: 720 } });
+  const { page } = p;
+  const blocked = file(".env", "modified", { notice: "hidden" });
+  const a = file(longName, "renamed", { previous: "src/before.ts" });
+  await install(page, { w0: { pending: view([a, blocked], { [longName]: patch(longName, firstPatch) }, { partial: true }) } });
+  await show(page);
+  await page.click("#terminal-changes");
+  await page.evaluate(() => { fake.commitFaults.status = { code: "commitLocked" }; });
+  await page.locator("#changes-commit").focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.locator(commitDialog);
+  await p.ok("Git lock explained", () => dialog.locator("#commit-problem").textContent(),
+    "Git has locked the index or HEAD. Check for a Git operation in the terminal.");
+  assert.equal(await dialog.getByRole("checkbox", { name: ".env" }).isDisabled(), true);
+  await page.evaluate(() => { delete fake.commitFaults.status; });
+  await dialog.getByRole("button", { name: "Check Git again" }).click();
+  const selectable = dialog.getByRole("checkbox", { name: /src\/before.ts/ });
+  await selectable.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await selectable.isChecked(), true);
+  await dialog.getByRole("textbox", { name: "Commit message" }).fill("Review rename");
+  await dialog.getByRole("button", { name: "Review selected changes" }).focus();
+  await page.keyboard.press("Enter");
+  await p.ok("branch focused following keyboard confirmation", p.focus, "commit-branch");
+  assert.match(await dialog.locator("#commit-branch").textContent(), /Branch topic/);
+  assert.match(await dialog.locator("#commit-files summary").textContent(), /src\/before.ts/);
+  await dialog.screenshot({ path: path.join(shots, "commit-light.png") });
+  await dialog.getByRole("button", { name: "Choose files" }).click();
+  await page.keyboard.press("Escape");
+  assert.equal(await p.focus(), "changes-commit");
+  assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 0);
+}
+
 async function notesFixture(options) {
   const session = (id) => ({ id, state: "running", queue: [readyComposer], input: "" });
   const p = await open({ ...options, sessions: { w0: session(11), w1: session(22) } });

@@ -67,7 +67,7 @@ function button(label: string, click: (event: MouseEvent) => void) {
 const statusText = (status: ReviewStatus) => ({
   ready: t.noteReady, ended: t.noteEnded, waiting: t.noteWaiting, working: t.noteWorking,
   occupied: t.noteOccupied, unavailable: t.noteUnavailable, checking: t.noteChecking,
-  unverified: t.noteUnverified, invalidText: t.noteInvalid, sent: t.noteDelivered, uncertain: t.noteUncertain,
+  unverified: t.noteUnverified, invalidText: t.noteInvalid, sent: t.noteDelivered, rejected: t.noteRejected, uncertain: t.noteUncertain,
 })[status];
 
 function drafts(book: Book) {
@@ -396,7 +396,7 @@ export class ChangeNotesPanel {
     set(element("change-review-warning"), review.book.unsaved ? t.noteStorage : outdated ? t.noteOutdated : "");
     const feedback = review.copied === undefined ? "" : review.copied ? t.noteCopied : t.noteCopySelected;
     const status = review.busy ? t.noteSending : review.result ? statusText(review.result)
-      : !notes.length ? t.noteNone : !valid ? t.noteInvalid : statusText(review.status);
-    set(element("change-review-status"), [review.failure && t.noteRefused, status, feedback].filter(Boolean).join(" "));
+      : review.failure === "rejected" ? t.noteRejected : !notes.length ? t.noteNone : !valid ? t.noteInvalid : statusText(review.status);
+    set(element("change-review-status"), [review.failure && review.failure !== "rejected" && t.noteRefused, status, feedback].filter(Boolean).join(" "));
   }
 }

@@ -11,7 +11,10 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Write},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant, SystemTime},
@@ -46,6 +49,7 @@ pub enum ReviewReply {
     InvalidText,
     Ready,
     Sent,
+    Rejected,
     Uncertain,
 }
 
@@ -167,7 +171,10 @@ impl Terminals {
             session.id == request.session && session.review.in_flight == Some(request.attempt)
         }) {
             session.review.in_flight = None;
-            if matches!(outcome, ReviewReply::Sent | ReviewReply::Uncertain) {
+            if matches!(
+                outcome,
+                ReviewReply::Sent | ReviewReply::Rejected | ReviewReply::Uncertain
+            ) {
                 session.review.attempts.insert(request.attempt, outcome);
             }
         }
@@ -203,18 +210,7 @@ impl ReviewRequest {
             return refused;
         }
         // Once the write is attempted, a missing acknowledgement is never retried here.
-        match rpc.receive(3) {
-            Ok(reply)
-                if reply
-                    .get("queuedSubmission")
-                    .and_then(|turn| turn.get("id"))
-                    .and_then(Value::as_str)
-                    .is_some() =>
-            {
-                Sent
-            }
-            _ => Uncertain,
-        }
+        queue_reply(rpc.receive_reply(3))
     }
 }
 
@@ -346,6 +342,23 @@ struct Rpc {
     stream: BufReader<UnixStream>,
 }
 
+enum RpcReply {
+    Result(Value),
+    Error(i64),
+}
+
+fn queue_reply(reply: io::Result<RpcReply>) -> ReviewReply {
+    match reply {
+        Ok(RpcReply::Result(result)) if result["queuedSubmission"]["id"].is_string() => {
+            ReviewReply::Sent
+        }
+        // A request the protocol rejected cannot reach the queue. A server-side failure can
+        // follow a queue write, so keep those outcomes uncertain.
+        Ok(RpcReply::Error(-32602..=-32600)) => ReviewReply::Rejected,
+        _ => ReviewReply::Uncertain,
+    }
+}
+
 impl Rpc {
     fn initialize(stream: UnixStream) -> io::Result<Self> {
         stream.set_write_timeout(Some(Duration::from_millis(150)))?;
@@ -376,6 +389,13 @@ impl Rpc {
     }
 
     fn receive(&mut self, id: u32) -> io::Result<Value> {
+        match self.receive_reply(id)? {
+            RpcReply::Result(value) => Ok(value),
+            RpcReply::Error(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
+    fn receive_reply(&mut self, id: u32) -> io::Result<RpcReply> {
         let deadline = Instant::now() + RPC_TIMEOUT;
         let mut line = Vec::new();
         loop {
@@ -383,7 +403,27 @@ impl Rpc {
             if left.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            self.stream.get_mut().set_read_timeout(Some(left))?;
+            if self.stream.buffer().is_empty() {
+                let mut fd = libc::pollfd {
+                    fd: self.stream.get_ref().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let millis = left.as_millis().clamp(1, i32::MAX as u128) as i32;
+                // SAFETY: the stream owns this descriptor and the initialized pollfd lives
+                // through the call. Poll also lets us drain a reply whose sender just closed.
+                match unsafe { libc::poll(&mut fd, 1, millis) } {
+                    0 => return Err(io::ErrorKind::TimedOut.into()),
+                    -1 => {
+                        let error = io::Error::last_os_error();
+                        if error.kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                    _ => {}
+                }
+            }
             let bytes = self.stream.fill_buf()?;
             let newline = bytes.iter().position(|&byte| byte == b'\n');
             let count = newline.map_or(bytes.len(), |offset| offset + 1);
@@ -397,10 +437,14 @@ impl Rpc {
             }
             let reply: Value = serde_json::from_slice(&line)?;
             if reply["id"].as_u64() == Some(u64::from(id)) {
-                return reply
-                    .get("result")
-                    .cloned()
-                    .ok_or_else(|| io::ErrorKind::InvalidData.into());
+                return match (reply.get("result"), reply.get("error")) {
+                    (Some(result), None) => Ok(RpcReply::Result(result.clone())),
+                    (None, Some(error)) if error["message"].is_string() => error["code"]
+                        .as_i64()
+                        .map(RpcReply::Error)
+                        .ok_or_else(|| io::ErrorKind::InvalidData.into()),
+                    _ => Err(io::ErrorKind::InvalidData.into()),
+                };
             }
             line.clear();
         }
@@ -436,6 +480,34 @@ mod tests {
             .write_all(b"{\"method\":\"event\"}\n{\"id\":7,\"result\":{\"ok\":true}}\n")
             .unwrap();
         assert_eq!(rpc.receive(7).unwrap(), json!({ "ok": true }));
+    }
+
+    #[test]
+    fn queue_error_means_nothing_was_sent_and_a_missing_reply_is_uncertain() {
+        for (wire, expected) in [
+            (
+                "{\"id\":3,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\n",
+                ReviewReply::Rejected,
+            ),
+            (
+                "{\"id\":3,\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}\n",
+                ReviewReply::Uncertain,
+            ),
+            (
+                "{\"id\":3,\"result\":{\"queuedSubmission\":{\"id\":\"queued\"}}}\n",
+                ReviewReply::Sent,
+            ),
+            ("{\"id\":3,\"result\":{}}\n", ReviewReply::Uncertain),
+            ("", ReviewReply::Uncertain),
+        ] {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            let mut rpc = Rpc {
+                stream: BufReader::new(client),
+            };
+            server.write_all(wire.as_bytes()).unwrap();
+            drop(server);
+            assert_eq!(queue_reply(rpc.receive_reply(3)), expected, "{wire:?}");
+        }
     }
 
     #[test]

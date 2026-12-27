@@ -18,6 +18,7 @@
     "allow-worktree-create",
     "allow-worktree-removal",
     "allow-worktree-changes",
+    "allow-worktree-commit",
     "allow-worktree-remove",
     "allow-worktree-start",
     "allow-editor-list",
