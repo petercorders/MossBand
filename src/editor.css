@@ -131,9 +131,10 @@
   scrollbar-width: thin;
 }
 .editor-tab {
-  display: flex;
-  align-items: stretch;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 26px;
   flex: 0 0 auto;
+  width: max-content;
   max-width: min(240px, 95%);
   border-inline-end: 1px solid var(--editor-divider, #d5dbcc);
   border-bottom: 2px solid transparent;
@@ -152,7 +153,6 @@
 .editor-tab button[role="tab"] {
   display: block;
   min-width: 0;
-  width: max-content;
   padding-inline: 8px 4px;
   white-space: nowrap;
   overflow: hidden;
@@ -174,7 +174,7 @@
   background: var(--code-focus);
 }
 .editor-tab[data-conflict] .editor-tab-state { border-radius: 1px; background: var(--code-literal); }
-.editor button.editor-tab-close { flex: 0 0 26px; padding: 0; font-size: 1rem; }
+.editor button.editor-tab-close { padding: 0; font-size: 1rem; }
 #editor-line { flex: none; min-height: 28px; }
 #editor-line-number {
   display: block;
