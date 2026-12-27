@@ -285,6 +285,23 @@ fn limits_are_reported_without_returning_incomplete_names_or_extra_rows() {
 }
 
 #[test]
+fn small_inventory_keeps_tracked_names_before_untracked_names() {
+    let (_temp, root) = repo();
+    fs::write(root.join("z-tracked.txt"), "tracked").unwrap();
+    git(&root, &["add", "z-tracked.txt"]);
+    fs::write(root.join("a-new.txt"), "untracked").unwrap();
+    let (list, limited) = inventory::paths(
+        &root,
+        b"z-tracked.txt\0a-new".len(),
+        Instant::now() + SEARCH_TIME,
+        &|| true,
+    )
+    .unwrap();
+    assert!(limited);
+    assert_eq!(list, b"z-tracked.txt\0");
+}
+
+#[test]
 fn cancelling_a_job_stops_its_scan_and_discards_its_completion() {
     let (_temp, root) = repo();
     let searches = Searches::default();
