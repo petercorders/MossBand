@@ -7,8 +7,10 @@ interface Streak {
 }
 
 export type Precipitation = "rain" | "snow";
-const rasterScale = 0.75;
-const interval = 125;
+const rasterScale = 0.60;
+const flakeInterval = 165;
+const rainInterval = 125;
+const particleArea = 6600 * rasterScale ** 2;
 
 // Precipitation is painted behind the nameplates without redrawing the forest.
 export class ForestRain {
@@ -72,14 +74,15 @@ export class ForestRain {
     const { width, height } = sheet;
     const seconds = performance.now() / 1000;
     ink.clearRect(0, 0, width, height);
-    const count = Math.min(this.drops.length, Math.ceil(width * height / 3700));
+    const count = Math.min(this.drops.length, Math.ceil(width * height / particleArea));
     if (this.kind === "snow") {
       ink.fillStyle = `rgba(248, 251, 255, ${0.79 * this.amount})`;
       ink.beginPath();
       for (let i = 0; i < count; i++) {
         const { x, y, drift, speed } = this.drops[i];
-        const across = (x * width + seconds * drift * 0.26) % (width + 16) - 8 + Math.sin(seconds * 0.82 + i) * 3;
-        const down = (y * height + seconds * speed * 0.09) % (height + 16) - 8;
+        const across = (x * width + seconds * drift * 0.35 * rasterScale) % (width + 16) - 8
+          + Math.sin(seconds * 0.82 + i) * 4 * rasterScale;
+        const down = (y * height + seconds * speed * 0.12 * rasterScale) % (height + 16) - 8;
         const radius = (0.83 + i % 5 * 0.28) * rasterScale;
         ink.moveTo(across + radius, down);
         ink.arc(across, down, radius, 0, 2 * Math.PI);
@@ -100,6 +103,6 @@ export class ForestRain {
       ink.stroke();
     }
     sheet.hidden = false;
-    this.timer = window.setTimeout(this.paint, interval);
+    this.timer = window.setTimeout(this.paint, this.kind === "snow" ? flakeInterval : rainInterval);
   };
 }
