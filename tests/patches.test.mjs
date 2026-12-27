@@ -16,3 +16,12 @@ test("the patches for the native checks apply to these sources", () => {
     assert.equal(status, 0, `${name} no longer applies. Make it again from the current sources.\n${stderr}`);
   }
 });
+
+test("native office commands are registered in the handler and allowed by the office capability", () => {
+  const read = (file) => fs.readFileSync(path.join(root, "src-tauri", file), "utf8");
+  const commands = read("build.rs").match(/\.commands\(&\[([\s\S]*?)\]\)/)[1].match(/\w+/g);
+  const handlers = read("src/main.rs").match(/tauri::generate_handler!\[([\s\S]*?)\]/)[1].match(/\w+/g);
+  const allowed = JSON.parse(read("capabilities/office.json")).permissions.filter((name) => name.startsWith("allow-"));
+  assert.deepEqual(commands.sort(), handlers.sort());
+  assert.deepEqual(allowed.sort(), commands.map((name) => "allow-" + name.replaceAll("_", "-")).sort());
+});
