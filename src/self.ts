@@ -4,7 +4,7 @@ import { siteLength } from "./commons";
 import { box, cylinder, forestFloor, oval, waysideFlowerHeight } from "./forest";
 import { fishingPose, hips, leisurePose, shoulders } from "./motion";
 import {
-  aim, buildContact, buildLegs, fabric, fishingTackle, hair, joint, linen, part, pourPose, skinColors, wateringCan, wateringDrops,
+  aim, buildContact, buildLegs, fabric, fishingTackle, hair, joint, linen, part, pourPose, skinColors, understudy, wateringCan, wateringDrops,
 } from "./resident";
 import type { Pastime, WandererPosition } from "./wanderer";
 
@@ -105,6 +105,7 @@ export function buildSelf() {
     });
     const whole = new T.Mesh(mergeGeometries(pieces)!, fabric);
     whole.receiveShadow = true;
+    whole.layers.set(understudy);
     for (const piece of pieces) piece.dispose();
     root.add(whole);
     return whole;

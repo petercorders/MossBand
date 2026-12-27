@@ -1,6 +1,6 @@
 import { bridgeLift, bridgeX } from "./commons.ts";
 import { Ground, type Nook, type Spot } from "./ground.ts";
-import { nextPastimePicture, seatHeight } from "./motion.ts";
+import { calmPicture, nextPastimePicture, seatHeight } from "./motion.ts";
 
 // Someone near the user's own resident: where they are, and where they will be if they are on their way.
 export interface Neighbor extends Spot { ahead: Spot[] }
@@ -197,7 +197,7 @@ export class Wanderer {
   }
 
   // Down or up, or still there. Answers whether the picture changed.
-  private stay(seconds: number, crowd: Neighbor[]) {
+  private stay(seconds: number, crowd: Neighbor[], shared: boolean) {
     const on = this.on!;
     const from = this.down;
     // Somebody is there already, for example when the app has just shown them.
@@ -208,7 +208,7 @@ export class Wanderer {
     if (this.down === from) {
       if (on.kind === "log") return gaze;
       this.clock += seconds;
-      if (!gaze && this.idle) return false;
+      if (!gaze && this.idle! > (shared ? calmPicture : 0)) return false;
       this.drawn = this.clock;
       return true;
     }
@@ -228,11 +228,11 @@ export class Wanderer {
     return !!turn;
   }
 
-  // Answers whether the picture changed.
-  advance(seconds: number, crowd: Neighbor[]) {
+  // Answers whether the picture changed. `shared` is that it is drawn for others anyway.
+  advance(seconds: number, crowd: Neighbor[], shared = false) {
     if (!seconds) return this.moving;
     if (this.nook && claimed(this.nook, crowd)) this.stop();
-    if (this.on) return this.stay(seconds, crowd);
+    if (this.on) return this.stay(seconds, crowd, shared);
     const from = { x: this.x, z: this.z };
     const face = this.face;
     this.makeRoom(crowd);

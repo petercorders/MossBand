@@ -138,6 +138,105 @@ export async function restingDrawsOnlyWhatMoves() {
   }
 }
 
+const countDraws = (page) => page.evaluate(() => {
+  window.draws = 0;
+  const real = WebGL2RenderingContext.prototype.clear;
+  WebGL2RenderingContext.prototype.clear = function (...args) { window.draws++; return real.apply(this, args); };
+});
+const quietNoon = { forestTime: new Date("2026-12-26T12:00:00Z"), timezoneId: "UTC", reducedMotion: "no-preference" };
+
+// Somebody at work is drawn while they move, and not at all where the view does not reach.
+export async function workDrawsOnlyWhatMoves() {
+  for (const [kind, wait, least, most] of [["gather", false, 6, 20], ["cook", false, 9, 20], ["chop", true, 10, 26]]) {
+    const p = await open({
+      ...quietNoon, names: ["이끼", "물레"], states: ["running", "unknown"],
+      seats: [{ id: "w0", project: "숲", kind, site: 0, seat: 1 }, { id: "w1", project: "숲", kind: "haul", site: 5, seat: 0 }],
+    });
+    const { page } = p;
+    if (wait) {
+      await p.wait(0, "permission");
+      await p.ok("raises a hand", async () => !!(await p.see(0)).mark);
+    }
+    await countDraws(page);
+    // Before the first butterfly comes.
+    const rate = await page.evaluate(async () => {
+      const [from, began] = [window.draws, performance.now()];
+      await new Promise((ok) => setTimeout(ok, 3600));
+      return (window.draws - from) / (performance.now() - began) * 1000;
+    });
+    assert(rate > least && rate < most, `${kind}${wait ? " waits" : ""}: ${rate} pictures a second`);
+    if (wait || kind !== "cook") continue;
+    // A little further than anybody could be seen, where their model is kept.
+    await page.evaluate(() => {
+      const unit = parseFloat(document.querySelector(".worksite").style.getPropertyValue("--worksite-label-width")) / 3.85;
+      const { left, width } = document.querySelector(".resident").getBoundingClientRect();
+      document.querySelector("#map").scrollLeft += left + width / 2 + 2.4 * unit;
+    });
+    await p.ok("out of view", async () => (await p.see(0)).hidden);
+    let last;
+    let quiet = 0;
+    for (const end = Date.now() + 12_000; quiet < 8;) {
+      assert(Date.now() < end, "drawn although nobody is seen");
+      await page.waitForTimeout(150);
+      const now = await page.evaluate(() => window.draws);
+      quiet = now === last ? quiet + 1 : 0;
+      last = now;
+    }
+    // Back in view the work goes on.
+    await page.evaluate(() => { document.querySelector("#map").scrollLeft = 0; });
+    await p.ok("drawn again", () => page.evaluate((last) => window.draws > last + 10, last));
+  }
+}
+
+// The float lies still for seconds, and the picture with it. Whatever happens then starts at that moment
+// and from the place where everybody is, not from when the picture came to rest.
+export async function restEndsAtOnce() {
+  const p = await open({ ...quietNoon, names: ["이끼"], seats: [{ id: "w0", project: "숲", kind: "fish", site: 1, seat: 0 }] });
+  const { page } = p;
+  await countDraws(page);
+  await page.evaluate(() => {
+    const place = (node) => { const { e, f } = new DOMMatrix(getComputedStyle(node).transform); return [e + document.querySelector("#map").scrollLeft, f]; };
+    window.steps = [];
+    // What everybody has gone from one picture to the next.
+    const watch = (node, name) => {
+      let last = place(node);
+      new MutationObserver(() => {
+        const now = place(node);
+        const step = Math.hypot(now[0] - last[0], now[1] - last[1]);
+        if (step > 0.4) steps.push([name, step, performance.now()]);
+        last = now;
+      }).observe(node, { attributeFilter: ["style"] });
+    };
+    watch(document.querySelector("#self-sign"), "self");
+    watch(document.querySelector(".resident"), "resident");
+  });
+  const rests = (ms) => p.ok("rests", () => page.evaluate(async (ms) => {
+    const before = window.draws;
+    await new Promise((ok) => setTimeout(ok, ms));
+    return window.draws === before;
+  }, ms), true, 14_000);
+  await page.focus("#map");
+  await rests(500);
+  const took = await page.evaluate(async () => {
+    steps.length = 0;
+    const [from, began] = [window.draws, performance.now()];
+    document.querySelector("#map").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", code: "ArrowRight", bubbles: true, cancelable: true }));
+    while (window.draws === from && performance.now() - began < 2000) await new Promise((ok) => setTimeout(ok, 2));
+    return performance.now() - began;
+  });
+  assert(took < 120, `${took} ms until the first picture`);
+  await p.ok("walks", () => page.evaluate(() => steps.filter(([name]) => name === "self").length > 6));
+  await page.evaluate(() => document.querySelector("#map").dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", code: "ArrowRight", bubbles: true })));
+  const walked = await page.evaluate(() => steps.filter(([name]) => name === "self").map(([, step]) => step));
+  assert(Math.max(...walked) < 22, `steps of ${walked.map(Math.round)}`);
+  // A finished answer sends the resident off the same way.
+  await rests(500);
+  await page.evaluate(() => { steps.length = 0; fake.reports[0] = "done"; });
+  await p.ok("sets off", () => page.evaluate(() => steps.filter(([name]) => name === "resident").length > 12));
+  const left = await page.evaluate(() => steps.filter(([name]) => name === "resident").map(([, step]) => step));
+  assert(Math.max(...left) < 12, `steps of ${left.map(Math.round)}`);
+}
+
 export async function fishingKeepsOldAndNewSeatsAfterRestart() {
   const key = "agent-office.resident-seats";
   const old = ["chop", "haul", "water"].map((kind, i) => ({ id: `w${i}`, project: "숲", kind, site: 2 * i, seat: 0 }));

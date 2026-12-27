@@ -66,7 +66,8 @@ function upstreamDocuments(pkg, checked) {
 }
 
 function npmPackages() {
-  // npm marks packages reachable only from development inputs as dev in the installed lock graph.
+  // Follow the runtime lock graph so the notices include packages used only by
+  // lazy chunks, such as the editor grammars and their parser dependencies.
   return Object.entries(json("package-lock.json").packages)
     .filter(([location, pkg]) => location && !pkg.dev)
     .map(([location, { version }]) => {

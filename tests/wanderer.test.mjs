@@ -421,6 +421,15 @@ test("fishing and watering are drawn only while something moves", () => {
     assert(drawn > 20 && drawn < most, `${kind}: ${drawn} pictures`);
     assert(Math.abs(lull - longest) < 0.15, `${kind}: still for ${lull}`);
   }
+  // Pictures that are drawn for others show them too, but not more of them than that.
+  const [alone, among] = [false, true].map((shared) => {
+    const me = new Wanderer({ x: 0, z: 1 }, new Ground(forest("chop")));
+    me.settleAtOnce(nookOf(me.ground, "water"));
+    let drawn = 0;
+    for (let time = 0; time < 9.2; time += frame) drawn += me.advance(frame, [], shared);
+    return drawn;
+  });
+  assert(among > alone && among < alone * 2.2, `${alone} ${among}`);
   const me = new Wanderer({ x: 0, z: 1 }, new Ground(forest("chop")));
   assert.equal(me.idle, undefined);
   me.settleAtOnce(me.ground.seats[1]);

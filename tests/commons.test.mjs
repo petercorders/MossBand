@@ -352,6 +352,100 @@ test("working neighbors take turns crossing the bridge to the shelter and only t
   assert.equal(visitors.size, 4);
 });
 
+test("whoever visits the shelter stands still there for a while, and the forest says until when", () => {
+  const world = forest(Array(4).fill("running"));
+  let stops = 0, until, there;
+  world.run(120, (positions, time) => {
+    positions.forEach((position, index) => {
+      const pause = world.grove.pausesUntil(`r${index}`, time);
+      if (pause === undefined) {
+        if (until && there.index === index) {
+          assert(time >= until, `left ${until - time} s early`);
+          until = undefined;
+        }
+        return;
+      }
+      assert(world.grove.moving(`r${index}`, time) && position.action === "stand");
+      if (!until) {
+        stops++;
+        assert(pause - time > 3.4 && pause - time <= 3.5, String(pause - time));
+        [until, there] = [pause, { index, position }];
+      }
+      assert.equal(pause, until);
+      assert.deepEqual(position, there.position);
+    });
+  });
+  assert(stops > 2, String(stops));
+});
+
+// The picture of a forest in which nobody walks rests. What happens there must not depend on it.
+test("a forest that is asked only when it wants to be decides the same as one that is asked for every picture", () => {
+  for (const [seed, ...states] of [
+    [2, "running", "answered", "running", "answered", "answered", "answered", "answered", "exited", "running", "answered", "waiting", "answered"],
+    [7, "running", "answered", "answered"], [11, "running", "exited", "waiting", "answered"], [5, "running", "running"],
+  ]) {
+    const inView = (id) => id !== "r6";
+    const [often, rarely] = [0, 1].map(() => forest(states, { seed, step: 1 / 30, inView }));
+    const ids = often.residents.map(({ id }) => id);
+    let asked = 0, turns = 0, outings = 0, bows = 0;
+    let next = 0;
+    for (let turn = 1; turn < 30 * 200; turn++) {
+      const time = turn / 30;
+      often.grove.advance(time, inView);
+      const walks = ids.some((id) => rarely.grove.moving(id, time) && rarely.grove.pausesUntil(id, time) === undefined);
+      if (walks || time >= next) {
+        rarely.grove.advance(time, inView);
+        asked++;
+      }
+      next = rarely.grove.nextDecision(time, inView);
+      for (const id of ids) {
+        const position = often.grove.position(id, time);
+        assert.deepEqual(rarely.grove.position(id, time), position, `${id} at ${time}, seed ${seed}`);
+        outings += id === "r0" && position.action === "walk";
+        bows += !!position.nod;
+      }
+      turns++;
+    }
+    assert(outings > 100, String(outings));
+    assert(bows > 10 || states.length < 3, String(bows));
+    assert(asked < turns * (states.length < 5 ? 0.97 : 1), `${asked} of ${turns}`);
+  }
+});
+
+test("whoever is called from the shelter while the way is taken sets off as soon as it is free, asked rarely or not", () => {
+  let held = 0;
+  for (let seed = 1; seed <= 70; seed++) {
+    const states = Array.from({ length: 4 + seed % 9 }, (_, index) =>
+      (index < 4 ? index % 2 || seed % 3 : index % 3 === 0) ? "running" : "answered");
+    const left = [false, true].map((rarely) => {
+      const world = forest(states, { seed });
+      const { grove, residents } = world;
+      let next = 0, called, from;
+      for (let turn = 1; turn < 30 * 60; turn++) {
+        const time = world.time = turn / 30;
+        if (called === undefined) {
+          const paused = residents.findIndex(({ id }) => grove.pausesUntil(id, time) !== undefined);
+          if (paused >= 0) {
+            called = paused;
+            from = { ...world.at(called), time };
+            world.set(called, turn % 2 ? "answered" : "waiting");
+          }
+        }
+        const walks = residents.some(({ id }) => grove.moving(id, time) && grove.pausesUntil(id, time) === undefined);
+        // Until the call both are asked for every picture, so that both are called at the same moment.
+        if (!rarely || walks || from?.time === time || called === undefined || time >= next) grove.advance(time, everywhere);
+        next = grove.nextDecision(time, everywhere);
+        if (!from) continue;
+        if (apart(world.at(called), from) > 0.01) return time - from.time;
+        assert.equal(grove.pausesUntil(`r${called}`, time), undefined, "the pause ends with the call");
+      }
+    });
+    assert.equal(left[1], left[0], `seed ${seed}`);
+    if (left[0] > 1) held++;
+  }
+  assert(held > 5, String(held));
+});
+
 test("resting residents keep leaving their log for different places without meeting anyone or getting stuck", () => {
   for (const seed of [1, 2, 3]) {
     // Three full sites with every mix, down to a site where all four sessions ended.

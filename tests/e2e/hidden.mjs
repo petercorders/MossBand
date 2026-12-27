@@ -160,6 +160,9 @@ export async function hiddenFlaps() {
 export async function evenFrames() {
   const p = await start();
   const { page } = p;
+  // Somebody who walks is drawn all the time.
+  await page.focus("#map");
+  await page.keyboard.down("ArrowRight");
   const share = await page.evaluate(async () => {
     const real = requestAnimationFrame;
     let now = performance.now() + 1000;

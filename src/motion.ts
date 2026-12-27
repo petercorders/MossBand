@@ -4,6 +4,7 @@ import {
   type Place, type Step, type WorkSlot,
 } from "./commons.ts";
 import type { SessionState } from "./model";
+import type { WorkKind } from "./seats";
 
 export type ResidentPosition = {
   x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" | "stand" | "wave";
@@ -24,13 +25,19 @@ export interface Resident {
   waiting?: boolean;
 }
 
-// How far the raised arm swings, from -1 to 1. Residents who wait together have their own pace
-// and take their pauses at different moments.
+// Residents who wait together wave at their own pace and take their pauses at different moments.
+const waveCycle = (index: number) => 2.6 + (index % 5) * 0.23;
+const wavePhase = (time: number, index: number) => (time / waveCycle(index) + index * 0.618) % 1;
+
+// How far the raised arm swings, from -1 to 1.
 export function waveSwing(time: number, index: number) {
-  const phase = (time / (2.6 + (index % 5) * 0.23) + index * 0.618) % 1;
+  const phase = wavePhase(time, index);
   return phase < 0.6 ? Math.sin(phase / 0.6 * Math.PI * 6) : 0;
 }
 
+const chopCycle = 1.78;
+const chopPhase = (elapsed: number, index: number) => (elapsed / chopCycle + index * 0.27) % 1;
+const haulCycle = 6;
 const fishingCycle = 12;
 const wateringCycle = 2.8;
 const smooth = (value: number) => {
@@ -38,9 +45,18 @@ const smooth = (value: number) => {
   return t * t * (3 - 2 * t);
 };
 
+// Raise the axe, look, strike, and leave it on the block for a while.
+export function chopLift(elapsed: number, index: number) {
+  const phase = chopPhase(elapsed, index);
+  if (phase < 0.38) return smooth(phase / 0.38);
+  return phase < 0.54 ? 1 : 1 - smooth((phase - 0.54) / 0.15);
+}
+
+const wateringPhase = (elapsed: number, index: number) => (Math.max(0, elapsed) / wateringCycle + index * 0.27) % 1;
+
 export function wateringPose(elapsed: number, index: number, steady: boolean) {
   if (steady) return { pour: 0, flow: 0, sway: 0 };
-  const phase = (Math.max(0, elapsed) / wateringCycle + index * 0.27) % 1;
+  const phase = wateringPhase(elapsed, index);
   return {
     pour: smooth((phase - 0.08) / 0.22) * (1 - smooth((phase - 0.57) / 0.21)),
     flow: smooth((phase - 0.27) / 0.07) * (1 - smooth((phase - 0.55) / 0.15)),
@@ -49,10 +65,12 @@ export function wateringPose(elapsed: number, index: number, steady: boolean) {
   };
 }
 
+const fishingTime = (elapsed: number, index: number) => (Math.max(0, elapsed) + index * 2.13) % fishingCycle;
+
 // Raise the tip, follow the cast and let the float settle. After a long wait, lift the
 // catch to hand height and lower the rod again before the next cast.
 export function fishingPose(elapsed: number, index: number, steady: boolean) {
-  const time = steady ? 5 : (Math.max(0, elapsed) + index * 2.13) % fishingCycle;
+  const time = steady ? 5 : fishingTime(elapsed, index);
   const windup = smooth(time / 0.76) * (1 - smooth((time - 0.76) / 0.52));
   const cast = smooth((time - 0.76) / 0.5) * (1 - smooth((time - 1.26) / 0.7));
   const lift = smooth((time - 8.8) / 1.32) * (1 - smooth((time - 10.55) / 1.45));
@@ -72,19 +90,6 @@ const pourAndRest = wateringCycle + 1.8;
 
 export function leisurePose(clock: number, steady: boolean) {
   return wateringPose(Math.min(clock % pourAndRest, wateringCycle - 0.01), 0, steady);
-}
-
-// Nothing moves while the float lies in the water and while the can is level.
-const lulls = { fish: { from: 1.96, until: 8.8, cycle: fishingCycle }, water: { from: 2.41, until: pourAndRest, cycle: pourAndRest } };
-// Only the cast is fast enough to need every picture. A little less than a fifteenth of a second.
-const calmPicture = 0.058;
-
-// When the user's own resident, last drawn at `drawn`, looks different again.
-export function nextPastimePicture(kind: keyof typeof lulls, drawn: number) {
-  const { from, until, cycle } = lulls[kind];
-  const at = drawn % cycle;
-  if (at >= from && at < until) return drawn + until - at;
-  return kind === "fish" && at < from ? drawn : drawn + calmPicture;
 }
 
 // How the body is built: the hips and shoulders of someone who stands, and how long the limbs are.
@@ -121,10 +126,10 @@ function along(keys: readonly Key[], time: number) {
 
 // Everybody begins with the first step of their work. Neighbors who arrive together start one after
 // another and take slightly different times, so they do not work in step.
-function inCycle(elapsed: number, index: number, cycle: number) {
-  const own = Math.max(0, elapsed - index % 4 * 1.3) / (1 + index % 4 * 0.05);
-  return own % cycle;
-}
+const ownStart = (index: number) => index % 4 * 1.3;
+const ownPace = (index: number) => 1 + index % 4 * 0.05;
+const inCycle = (elapsed: number, index: number, cycle: number) =>
+  Math.max(0, elapsed - ownStart(index)) / ownPace(index) % cycle;
 
 // Berries: reach out, pull, lay them in the basket. Once from high up, once down on bent knees, once more
 // from the top, and then a rest. The hand is given from the feet: to the side that faces the user, up and forward.
@@ -179,6 +184,71 @@ export function stirringPose(elapsed: number, clock: number, index: number, face
     lean: lean + depth * 0.09, roll: side * -0.09, lift,
     look: 0.22 + lift * 0.10,
   };
+}
+
+// How long a picture of somebody lasts, stretch by stretch of what they do over and over. A strike, a cast
+// and a step need every picture. Fifteen a second are enough for what is slower, and a little less than their
+// time so that no screen refresh is missed. Where nothing moves the picture stays.
+const every = 0, calm = 0.058, still = Infinity;
+export { calm as calmPicture };
+type Stretch = readonly [until: number, lasts: number];
+const stretches = {
+  chop: [[0.38 * chopCycle, every], [0.54 * chopCycle, still], [0.69 * chopCycle, every], [chopCycle, still]],
+  haul: [[5.45, every], [haulCycle, still]],
+  water: [[0.224, still], [2.41, calm], [wateringCycle, still]],
+  fish: [[1.96, every], [8.8, still], [fishingCycle, calm]],
+  gather: [
+    // The berries drop into the basket while the hand rests on it.
+    ...pickTimes.flatMap((at): Stretch[] =>
+      [[at, calm], [at + 0.3, still], [at + 1.55, calm], [at + 1.72, still], [at + 1.74, calm], [at + 1.9, still]]),
+    [9.7, calm], [10.4, still], [10.8, calm], [gatheringCycle, still],
+  ],
+  // The steam rises and the flames lick also while the ladle rests.
+  cook: [[stirringCycle, calm]],
+  // The user's own resident rests longer between two pours.
+  leisure: [[0.224, still], [2.41, calm], [pourAndRest, still]],
+} satisfies Record<WorkKind | "leisure", Stretch[]>;
+
+// The seconds from `at` until the picture has to change: when it has lasted long enough, or earlier
+// when something quicker begins.
+function lasts(stretches: readonly Stretch[], at: number) {
+  let index = stretches.findIndex(([until]) => at < until);
+  const [, own] = stretches[index];
+  let [ahead] = stretches[index];
+  ahead -= at;
+  while (ahead < own) {
+    index = (index + 1) % stretches.length;
+    const [until, next] = stretches[index];
+    if (next < own) return ahead;
+    ahead += until - (stretches[index - 1]?.[0] ?? 0);
+  }
+  return own;
+}
+
+// When a resident at work, last drawn at `drawn`, looks different again. They came to work at `started`.
+export function nextWorkPicture(kind: WorkKind, index: number, started: number, drawn: number) {
+  if (drawn < started) return started;
+  const elapsed = drawn - started;
+  const own = stretches[kind];
+  if (kind === "chop") return drawn + lasts(own, chopPhase(elapsed, index) * chopCycle);
+  if (kind === "water") return drawn + lasts(own, wateringPhase(elapsed, index) * wateringCycle);
+  if (kind === "fish") return drawn + lasts(own, fishingTime(elapsed, index));
+  if (kind === "haul") return Math.max(drawn + lasts(own, drawn % haulCycle), firstHaul(started));
+  if (kind === "cook") return drawn + calm;
+  // Their own pace makes the rests longer, not the pictures.
+  const left = lasts(own, inCycle(elapsed, index, gatheringCycle));
+  return Math.max(started + ownStart(index), drawn + (left > calm ? left * ownPace(index) : left));
+}
+
+// The same for the raised hand of somebody who waits.
+export function nextWavePicture(index: number, drawn: number) {
+  const cycle = waveCycle(index);
+  return drawn + lasts([[0.6 * cycle, every], [cycle, still]], wavePhase(drawn, index) * cycle);
+}
+
+// The same for the user's own resident, who fishes or waters for as long as `drawn`.
+export function nextPastimePicture(kind: "fish" | "water", drawn: number) {
+  return drawn + (kind === "fish" ? lasts(stretches.fish, fishingTime(drawn, 0)) : lasts(stretches.leisure, drawn % pourAndRest));
 }
 
 // How far the head goes to either side while the body stays with its work.
@@ -249,7 +319,6 @@ const gridStep = 0.6;
 const wanderReach = siteLength * 2 + 1;
 // Shared stops branch off the trail, so include their approach and the width of the destination site.
 export const residentReach = wanderReach + siteLength;
-const haulCycle = 6;
 const outingSpeed = 1.4;
 const outingPause = 3.5;
 const returnSpeeds = [2.2, 1.7, 1.25, 0.9];
@@ -442,6 +511,9 @@ function reachOf(frames: Frame[], from: number) {
   return [low, high];
 }
 
+// After a walk, wait for the next pickup instead of joining in the middle of a haul.
+const firstHaul = (started: number) => Math.ceil(started / haulCycle) * haulCycle;
+
 function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: number, steady: boolean): ResidentPosition {
   const { worker, target, origin } = slot;
   const { x, z } = frames.at(-1)!;
@@ -449,8 +521,7 @@ function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: n
   // Whoever needs the user turns to the front.
   if (calling) return { x, z, face: 0, y: 0, action: "wave" };
   const phase = time % haulCycle;
-  // After a walk, wait for the next pickup instead of joining in the middle of a haul.
-  const waiting = time < Math.ceil(arrival(frames) / haulCycle) * haulCycle;
+  const waiting = time < firstHaul(arrival(frames));
   if (slot.kind !== "haul" || steady || state !== "running" || waiting) {
     return { x, z, face, y: 0, action: "work" };
   }
@@ -602,6 +673,21 @@ export class Grove {
     }
   }
 
+  // When advance() has something to decide again, as long as nobody moves. Asking it earlier changes nothing.
+  nextDecision(time: number, inView: (id: string) => boolean) {
+    let next = Infinity;
+    let idle = 0;
+    for (const walker of this.walkers.values()) {
+      const { resting, slot, state, waiting } = walker;
+      const due = Math.max(walker.next, arrival(walker.frames));
+      // Whoever is due already was told to stay, because nobody sees them.
+      if (resting && due > time) next = Math.min(next, due);
+      else if (!resting && slot.site === 0 && state === "running" && !waiting && inView(walker.id)) next = Math.min(next, this.nextOuting);
+      if (resting && !waiting && inView(walker.id) && ++idle > 1) next = Math.min(next, this.nextEncounter);
+    }
+    return next;
+  }
+
   // Both turn back from where they are when one of them has to go.
   private partWays(walker: Walker, time: number) {
     const peer = walker.encounter && this.walkers.get(walker.encounter.peer);
@@ -622,6 +708,14 @@ export class Grove {
     return fidgets(stay, time) || (!!look && within(from, turnBackSeconds)) ||
       (look === "flowers" && (within(from, crouchSeconds) || within(until, crouchSeconds))) ||
       (kind === "tree" && (within(from + 1.2, dozeSeconds) || within(until, dozeSeconds)));
+  }
+
+  // On an outing they stand at the shelter for a while with nothing to decide. Answers until when.
+  // Whoever is called from there looks for a way all the time.
+  pausesUntil(id: string, time: number) {
+    const { frames, goal } = this.walkers.get(id)!;
+    const leg = legAt(frames, time);
+    return !goal && frames[leg].place && frames[leg + 1] && time >= frames[leg].at ? frames[leg + 1].at : undefined;
   }
 
   // Who is near the user's own resident and where they are about to be. Nothing here knows of that

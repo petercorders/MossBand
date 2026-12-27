@@ -1,6 +1,6 @@
 import * as T from "three";
 import { states, type SeatedSection, type Section } from "./model";
-import { buildResident, colorResidentLight } from "./resident";
+import { buildCast, buildResident, colorResidentLight } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWaysideFlowers,
   buildWorkArea, colorCreek, decorateCreek, forestFloor, lightLantern, signPosition, trailPebbles, waysideStem,
@@ -8,7 +8,7 @@ import {
 import { ForestLight } from "./forest-light";
 import { departmentColors, logBench, siteLength, walkZ, waysideFlowers } from "./commons";
 import { Ground, type Landmark, type Nook, type Spot } from "./ground";
-import { Glance, Grove, residentReach, type ResidentPosition } from "./motion";
+import { Glance, Grove, nextWavePicture, nextWorkPicture, residentReach, type ResidentPosition } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
@@ -35,6 +35,10 @@ const stopTime = 450;
 // Nobody walks faster than this many steps of the forest in the time that is looked ahead.
 const crowdReach = 7;
 const lookAhead = 2.5;
+// How far what a resident works with sticks out beyond their place and what they work at.
+const workReach = 1;
+// In seconds, for as long as somebody works, rests or fishes in view.
+const longestNap = 1;
 // The shortest time between two steps without movement while a key is held.
 const hopTime = 150;
 // How close to a log bench Enter sits down on it, and how much further from the float or the flower than
@@ -50,7 +54,7 @@ interface Parcel {
   residentButton: HTMLButtonElement;
   residentLabel: HTMLElement;
   worksite?: SignBox;
-  resident?: { x: number; bottom: number };
+  resident?: { x: number; bottom: number; width: number; height: number };
   residentInView?: boolean;
   lift: number;
   model?: ReturnType<typeof buildResident>;
@@ -61,7 +65,8 @@ interface Parcel {
 interface Square {
   key: string;
   group: T.Group;
-  paths: T.BufferGeometry[];
+  // Made for this site alone.
+  shapes: T.BufferGeometry[];
   sway: (slot: number, angle: number) => void;
   fishing: boolean;
   flowers: boolean;
@@ -85,7 +90,7 @@ interface ViewSize {
 
 function dispose(square: Square) {
   square.group.removeFromParent();
-  for (const path of square.paths) path.dispose();
+  for (const shape of square.shapes) shape.dispose();
   square.group.traverse((object) => {
     if (object instanceof T.InstancedMesh) object.dispose();
   });
@@ -107,6 +112,7 @@ export class OfficeScene {
   private readonly parcels = new Map<string, Parcel>();
   private readonly grove = new Grove();
   private readonly residents = new T.Group();
+  private readonly cast = buildCast();
   private readonly lanterns = buildForestLanterns();
   private readonly wildlife = buildWildlife(this.lanterns.firefly);
   private readonly self = new Wanderer(home);
@@ -115,9 +121,10 @@ export class OfficeScene {
   private selfAnchor?: { x: number; bottom: number };
   // The flower that the user's own resident bends.
   private bent?: { site: number; stem: number };
-  // How long nothing changes about them while they fish or water.
+  // How long nobody in view looks different, and the forest's time that they were last posed for.
   private napTimer = 0;
   private nap = 0;
+  private posed = 0;
   // The view goes with the user's resident until the user moves the map themselves.
   private following = false;
   private sink = 0;
@@ -213,7 +220,9 @@ export class OfficeScene {
     this.sun.shadow.normalBias = 0.025;
     this.sun.shadow.bias = -0.0003;
     this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents, this.wildlife.group, this.lanterns.group,
-      this.selfModel.group);
+      this.selfModel.group, this.cast.group);
+    // Everybody stands where they are drawn by then.
+    this.scene.onBeforeRender = () => this.cast.gather([this.residents, this.selfModel.group]);
     this.preview.id = "sign-preview";
     this.preview.hidden = true;
     this.preview.ariaHidden = "true";
@@ -280,6 +289,7 @@ export class OfficeScene {
   }
 
   show(sections: SeatedSection[]) {
+    this.wake();
     const previous = this.layoutParcels;
     const focused = document.activeElement;
     const names = sections.map(({ room }) => room.name);
@@ -383,6 +393,7 @@ export class OfficeScene {
 
   // The user stops all movement here, whatever the system asks for.
   setStill(still: boolean) {
+    this.wake();
     this.still = still;
     this.checkMotion();
   }
@@ -417,6 +428,7 @@ export class OfficeScene {
 
   // Where the arrow keys that are down point: x to the right and z towards the user.
   steer(direction: Spot | undefined, key: KeyChange) {
+    this.wake();
     if (!direction) {
       const { led } = this.self;
       this.self.steer(undefined);
@@ -439,6 +451,7 @@ export class OfficeScene {
   // The place on the ground that is seen at this point of the picture.
   walkTo(clientX: number, clientY: number) {
     if (!this.size || this.lost) return;
+    this.wake();
     const box = this.canvas.getBoundingClientRect();
     const eye = new T.Vector3((clientX - box.left) / box.width * 2 - 1, 1 - (clientY - box.top) / box.height * 2, -1).unproject(this.camera);
     const look = this.camera.getWorldDirection(this.point);
@@ -477,6 +490,7 @@ export class OfficeScene {
   }
 
   settleHere() {
+    this.wake();
     const offer = this.offered();
     if (!offer || !("needs" in offer)) return false;
     this.settleAt(offer);
@@ -502,6 +516,7 @@ export class OfficeScene {
 
   // The talk is over.
   part() {
+    this.wake();
     this.self.lookAhead(this.reduced);
     if (this.reduced) this.endGlances();
     if (this.self.settled || this.reduced) this.invalidate();
@@ -954,7 +969,7 @@ export class OfficeScene {
     group.position.copy(this.right).multiplyScalar(distance);
     group.rotation.y = this.heading;
     this.scene.add(group);
-    return { key, group, paths, sway: batch.sway, fishing, flowers: parcels.length > 0 };
+    return { key, group, shapes: [...paths, ...batch.shapes], sway: batch.sway, fishing, flowers: parcels.length > 0 };
   }
 
   private placeWorksite(parcel: Parcel, point: T.Vector3, size: { width: number; height: number }) {
@@ -1139,6 +1154,7 @@ export class OfficeScene {
   // Only residents near the view have a model. Walkers come and go without a new layout.
   private positionResidents({ width, height, halfWidth, minTarget }: ViewSize) {
     const steady = this.reduced;
+    this.posed = this.time;
     for (const parcel of this.motionParcels) {
       const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting }, slot } } = parcel;
       const position = this.grove.position(id, this.time, steady);
@@ -1174,7 +1190,7 @@ export class OfficeScene {
       }
       button.toggleAttribute("data-log-seat", seated);
       // The worksite already represents an on-duty resident in the tab order.
-      button.tabIndex = outing ? 0 : -1;
+      if (button.tabIndex !== (outing ? 0 : -1)) button.tabIndex = outing ? 0 : -1;
       const crown = model.crown.getWorldPosition(this.point).project(this.camera);
       const x = (crown.x + 1) * width / 2;
       const y = (1 - crown.y) * height / 2;
@@ -1193,17 +1209,21 @@ export class OfficeScene {
         this.nearby.add(parcel);
         button.hidden = false;
       }
-      const top = Math.min(y, height - targetHeight);
-      button.style.transform = `translate3d(${x}px, ${top}px, 0) translateX(-50%)`;
-      button.style.width = `${targetWidth}px`;
-      button.style.height = `${targetHeight}px`;
-      button.style.zIndex = String(Math.round(1000 * (1 - feet.z)));
       // An oversize invisible hit box has no bearing on the stationary worksite sign.
-      const foot = top + targetHeight;
-      if (Math.abs(x - (parcel.resident?.x ?? -1)) >= 0.5 || Math.abs(foot - (parcel.resident?.bottom ?? -1)) >= 0.5) {
-        parcel.resident = { x, bottom: foot };
-        if (showOuting || mark || button === this.hovered || button === this.signFocus) this.signsDirty = true;
+      const foot = Math.min(y, height - targetHeight) + targetHeight;
+      const old = parcel.resident;
+      // Nobody sees the hit box, so it does not follow every nod. That would lay out the page for each picture.
+      const fits = old && Math.abs(targetWidth - old.width) < 2 && Math.abs(targetHeight - old.height) < 2;
+      if (fits && Math.abs(x - old.x) < 0.5 && Math.abs(foot - old.bottom) < 0.5) continue;
+      const box = fits ? old : { width: targetWidth, height: targetHeight };
+      parcel.resident = { x, bottom: foot, width: box.width, height: box.height };
+      if (!fits) {
+        button.style.width = `${targetWidth}px`;
+        button.style.height = `${targetHeight}px`;
       }
+      button.style.transform = `translate3d(${x}px, ${foot - box.height}px, 0) translateX(-50%)`;
+      button.style.zIndex = String(Math.round(1000 * (1 - feet.z)));
+      if (showOuting || mark || button === this.hovered || button === this.signFocus) this.signsDirty = true;
     }
     this.moved();
   }
@@ -1232,6 +1252,7 @@ export class OfficeScene {
   }
 
   private render = (now: number) => {
+    const began = performance.now();
     this.frame = 0;
     if (!this.size || !this.inView || document.hidden || this.lost || this.held) return;
     this.checkMotion();
@@ -1244,42 +1265,73 @@ export class OfficeScene {
     const focused = document.hasFocus();
     const near = this.reduced || !focused ? []
       : this.motionParcels.filter((parcel) => this.isNear(parcel, reach));
-    const active = ({ section: { room: { id }, desk: { state, resting } }, glance }: Parcel) =>
-      (state === "running" && !resting) || !!glance || this.grove.moving(id, this.time);
-    const animateResidents = near.some((parcel) => parcel.section.desk.resting || active(parcel));
+    const moves = (parcel: Parcel) => !!parcel.glance || (this.walks(parcel) && this.isSeen(parcel));
+    const animateResidents = near.some((parcel) => parcel.section.desk.resting || parcel.section.desk.state === "running" ||
+      !!parcel.glance || this.walks(parcel));
+    // Whoever is on the way decides at every step, and others make room for them.
+    const travels = () => this.motionParcels.some((parcel) => this.walks(parcel));
+    const ids = new Set(near.map(({ section }) => section.room.id));
     const strolls = () => focused && !this.reduced && (this.self.moving || (this.following && this.panning));
     const enjoys = () => focused && !this.reduced && this.selfModel.group.visible && this.self.idle !== undefined;
     const animate = animateResidents || strolls() || enjoys() || this.wildlife.active || this.wildlifeDue;
     if (this.dirty || animate || this.lightPending) {
       const lightChanged = this.updateLight(now);
       if (animateResidents) {
-        this.time += Math.min(elapsed, 100) / 1000;
-        const ids = new Set(near.map(({ section }) => section.room.id));
+        this.time += Math.min(elapsed, 100 + this.nap) / 1000;
         this.grove.advance(this.time, (id) => ids.has(id));
       }
-      // While everyone in view sits or stands still, the last picture stays on screen.
+      // While nobody in view looks different, the last picture stays on screen.
       const wasBusy = this.busy;
-      this.busy = near.some(active);
-      if (animateResidents && (this.busy || wasBusy || this.dirty)) this.followResident(this.size);
+      this.busy = near.some(moves);
+      const due = this.dirty || this.busy || wasBusy || near.some((parcel) => this.nextPicture(parcel) <= this.time);
+      if (animateResidents && due) this.followResident(this.size);
       // Also while nobody asks for anything: whoever comes by needs room.
-      if ((animateResidents || strolls() || enjoys()) && this.stroll(Math.min(elapsed, 100 + this.nap) / 1000)) this.busy = true;
+      if ((animateResidents || strolls() || enjoys()) && this.stroll(Math.min(elapsed, 100 + this.nap) / 1000, due)) this.busy = true;
       const caller = near.some(({ section: { desk }, residentInView, button }) =>
         desk.waiting && !desk.lowered && (residentInView || !button.hidden));
       const wildlifeChanged = this.updateWildlife(now, this.size.halfWidth, focused && !this.reduced && !caller);
       this.lastDraw = now;
-      if (this.dirty || this.busy || wasBusy || lightChanged || wildlifeChanged) {
+      if (due || this.busy || lightChanged || wildlifeChanged) {
         if (import.meta.env.VITE_MOSSBAND_PERF) recordInterval(elapsed);
         this.draw(this.size);
       }
       this.dirty = false;
     }
     this.stopNap();
-    if (animateResidents || strolls() || this.wildlife.active || this.wildlifeDue) this.requestFrame();
-    else if (enjoys()) this.takeNap(this.self.idle! * 1000);
-    else this.lastDraw = undefined;
+    // Every display has more pictures than these. Whoever asks for each of them is woken for nothing.
+    if (strolls() || this.wildlife.active || this.wildlifeDue || (animateResidents && travels())) {
+      this.takeNap(frameInterval / 2 + early - (performance.now() - began));
+    } else if (animateResidents || enjoys()) {
+      const next = animateResidents ? Math.min(...near.map((parcel) => this.nextPicture(parcel)),
+        this.grove.nextDecision(this.time, (id) => ids.has(id))) - this.time : Infinity;
+      // The time that went into this picture is part of the rest.
+      this.takeNap(Math.min(next, enjoys() ? this.self.idle! : Infinity, longestNap) * 1000 - (performance.now() - began));
+    } else this.lastDraw = undefined;
   };
 
-  // Whoever fishes alone in the forest mostly waits, and so does the picture.
+  private walks({ section: { room: { id } } }: Parcel) {
+    return this.grove.moving(id, this.time) && this.grove.pausesUntil(id, this.time) === undefined;
+  }
+
+  // Next to the view there are models already, but nobody sees them or what they work at.
+  private isSeen({ section: { room: { id }, slot: { origin, worker, target } } }: Parcel) {
+    const ends = this.grove.moving(id, this.time) ? [this.grove.position(id, this.time).x] : [origin + worker.x, origin + target.x];
+    const reach = this.size!.halfWidth + workReach;
+    return Math.min(...ends) < this.offset + reach && Math.max(...ends) > this.offset - reach;
+  }
+
+  // The forest's time at which this resident looks different from the last picture.
+  private nextPicture(parcel: Parcel) {
+    const { section: { room: { id }, slot, desk: { state, resting, waiting, lowered } }, glance } = parcel;
+    if (glance) return this.time;
+    if (!this.isSeen(parcel)) return Infinity;
+    if (this.grove.moving(id, this.time)) return this.grove.pausesUntil(id, this.time) ?? this.time;
+    if (resting || state !== "running" || (waiting && lowered)) return Infinity;
+    return waiting ? nextWavePicture(slot.index, this.posed)
+      : nextWorkPicture(slot.kind, slot.index, this.grove.workStarted(id), this.posed);
+  }
+
+  // Who works in the forest often does not move for a while, and then the picture rests as well.
   private takeNap(length: number) {
     // Not worth a timer for the next picture.
     if (length < 2 * early) {
@@ -1290,14 +1342,28 @@ export class OfficeScene {
     this.napTimer = window.setTimeout(() => this.requestFrame(), length);
   }
 
+  // Whatever the user asks for during a rest happens now, not when it began. The time of one picture is
+  // left, so that the next one comes at once.
+  private wake() {
+    if (!this.nap || this.lastDraw === undefined) return;
+    const rested = performance.now() - frameInterval - this.lastDraw;
+    if (rested <= 0) return;
+    const seconds = Math.min(rested, 100 + this.nap) / 1000;
+    this.time += seconds;
+    this.lastDraw += rested;
+    if (this.stroll(seconds)) this.busy = true;
+    this.stopNap();
+    this.requestFrame();
+  }
+
   private stopNap() {
     window.clearTimeout(this.napTimer);
     this.nap = 0;
   }
 
-  private stroll(seconds: number) {
+  private stroll(seconds: number, shared = false) {
     const { led, settled } = this.self;
-    const walked = this.self.advance(seconds, this.crowd());
+    const walked = this.self.advance(seconds, this.crowd(), shared);
     this.announceChange(led, settled);
     const share = 1 - Math.exp(-seconds * 5);
     // Both, so no shortcut.
