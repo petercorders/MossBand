@@ -95,16 +95,16 @@
  }
 
  #[tauri::command]
--fn terminal_activity(office: State<Office>) -> Result<HashMap<String, Condition>, Fault> {
+-fn terminal_activity(
 +fn terminal_activity() -> Result<serde_json::Value, Fault> {
 +    made_up("activity.json")
 +}
 +
 +#[allow(dead_code)]
-+fn real_activity(office: State<Office>) -> Result<HashMap<String, Condition>, Fault> {
-     Ok(office.terminal()?.activity())
- }
-
++fn real_activity(
+     app: tauri::AppHandle,
+     office: State<Office>,
+ ) -> Result<HashMap<String, Condition>, Fault> {
 @@ -597,6 +658,9 @@
      cols: u16,
      rows: u16,
