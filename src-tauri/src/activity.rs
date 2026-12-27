@@ -306,6 +306,10 @@ impl Tracker {
             self.prompt = talk.map(|talk| (talk, now, start_ms));
             return Receipt::Current;
         }
+        // A late tool, prompt or interrupt from the completed turn cannot put it back to work.
+        if !new_turn && self.state == Report::Done && !matches!(signal, Signal::Stop { .. }) {
+            return Receipt::Ignored;
+        }
         match signal {
             Signal::Prompt { .. } => {
                 self.state = Report::Request;
@@ -346,6 +350,20 @@ impl Tracker {
         }
     }
 
+    fn news(&self, receipt: Receipt, last: &mut Option<Turn>) -> Option<crate::forest_news::Kind> {
+        use crate::forest_news::Kind;
+        if receipt != Receipt::Current || self.turn == *last {
+            return None;
+        }
+        let kind = match self.state {
+            Report::Done => Kind::Finished,
+            Report::Interrupted => Kind::Interrupted,
+            _ => return None,
+        };
+        *last = self.turn;
+        Some(kind)
+    }
+
     fn report(&self, now: Instant) -> Report {
         if !matches!(self.state, Report::Request | Report::Working) {
             return self.state;
@@ -383,7 +401,16 @@ struct Finished {
 
 impl Activity {
     /// `heard` is told which conversation is current, or that its order cannot be determined.
+    #[cfg(test)]
     pub fn listen(
+        heard: impl Fn(Option<Talk>, Option<u64>) + Send + 'static,
+        worked: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::listen_with_news(None, heard, worked)
+    }
+
+    pub fn listen_with_news(
+        news: Option<crate::forest_news::Reporter>,
         heard: impl Fn(Option<Talk>, Option<u64>) + Send + 'static,
         worked: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
@@ -403,6 +430,7 @@ impl Activity {
                 let mut buffer = [0; MAX_SIGNAL];
                 let mut finished: Option<Finished> = None;
                 let mut draining = None;
+                let mut last_news = None;
                 while shared.strong_count() > 0 {
                     if finished.is_none() {
                         finished = finishing.try_recv().ok();
@@ -455,10 +483,15 @@ impl Activity {
                     };
                     let talk = message.talk;
                     let start_ms = message.start_ms;
-                    match tracker
-                        .lock()
-                        .map(|mut tracker| tracker.apply(message, Instant::now()))
-                    {
+                    match tracker.lock().map(|mut tracker| {
+                        let receipt = tracker.apply(message, Instant::now());
+                        if let Some(news) = &news {
+                            if let Some(kind) = tracker.news(receipt, &mut last_news) {
+                                news.note(kind);
+                            }
+                        }
+                        receipt
+                    }) {
                         Ok(Receipt::Current) if talk.is_some() => heard(talk, start_ms),
                         Ok(Receipt::Uncertain) => heard(None, None),
                         _ => {}
@@ -731,6 +764,65 @@ pub mod tests {
         follow(t, now, event("UserPromptSubmit", "3", "", ""));
         follow(t, now, helper);
         assert_eq!(t.report(now), Report::Request);
+    }
+
+    #[test]
+    fn news_uses_each_accepted_turn_once_and_drops_reordered_signals() {
+        use crate::forest_news::Kind;
+        let now = Instant::now();
+        let mut tracker = Tracker::new(now);
+        let mut last = None;
+        let mut apply = |signal, start_ms| {
+            let receipt = tracker.apply(
+                Message {
+                    signal,
+                    start_ms: Some(start_ms),
+                    talk: None,
+                },
+                now,
+            );
+            let kind = tracker.news(receipt, &mut last);
+            (kind, tracker.report(now))
+        };
+        assert!(matches!(
+            apply(Signal::Prompt { turn: 1 }, 100),
+            (None, Report::Request)
+        ));
+        assert!(matches!(
+            apply(Signal::Stop { turn: 1 }, 100),
+            (Some(Kind::Finished), Report::Done)
+        ));
+        assert!(matches!(
+            apply(Signal::Stop { turn: 1 }, 100),
+            (None, Report::Done)
+        ));
+        assert!(matches!(
+            apply(
+                Signal::Tool {
+                    turn: 1,
+                    id: 4,
+                    step: Step::Read
+                },
+                100
+            ),
+            (None, Report::Done)
+        ));
+        assert!(matches!(
+            apply(Signal::Prompt { turn: 2 }, 200),
+            (None, Report::Request)
+        ));
+        assert!(matches!(
+            apply(Signal::Stop { turn: 1 }, 100),
+            (None, Report::Request)
+        ));
+        assert!(matches!(
+            apply(Signal::Interrupt { turn: 2 }, 200),
+            (Some(Kind::Interrupted), Report::Interrupted)
+        ));
+        assert!(matches!(
+            apply(Signal::Stop { turn: 2 }, 200),
+            (None, Report::Interrupted)
+        ));
     }
 
     #[test]

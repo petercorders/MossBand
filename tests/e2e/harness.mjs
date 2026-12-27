@@ -134,6 +134,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     const callbacks = [];
     const closing = [];
     const choosing = [];
+    const forestNews = [];
+    window.newsChanged = () => { for (const id of forestNews) callbacks[id]({ event: "forest-news-changed", id, payload: null }); };
     const expiring = [];
     const display = [];
     const nudges = [];
@@ -195,7 +197,21 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (action.kind === "push") return { kind: "pushed", view: structuredClone(fake.pushedView), trackingWarning: false };
           return { kind: "done" };
         }
+        if (cmd === "forest_news") {
+          const { action } = args;
+          fake.newsActions ??= [];
+          fake.newsActions.push(action);
+          const key = "fixture.forest-news";
+          const view = JSON.parse(localStorage.getItem(key) ?? '{"seen":0,"entries":[],"storage":"ready"}');
+          if (view.storage === "ready") {
+            if (action.kind === "seen") view.seen = Math.max(view.seen, action.through);
+            if (action.kind === "clear") view.entries = [];
+            if (action.kind === "seen" || action.kind === "clear") localStorage.setItem(key, JSON.stringify(view));
+          }
+          return view;
+        }
         if (cmd === "plugin:event|listen") {
+          if (args.event === "forest-news-changed") forestNews.push(args.handler);
           if (args.event === "tauri://close-requested") closing.push(args.handler);
           if (args.event === "quit-expired") expiring.push(args.handler);
           if (args.event === "language") choosing.push(args.handler);
@@ -327,7 +343,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
           return { text, version: version(id, path), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
         };
-        const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i,
+        const room = (name, i) => ({ id: "w" + i, checkoutKey: fake.checkoutKeys?.[i], projectId: "p0", name, project, branch: "b" + i,
           path: fake.roomPaths?.[`w${i}`] ?? `/x/${i}`, main: i === 0, state: fake.states[i] });
         const offer = ({ id, revision, original, expired, written }) => ({ id, revision, original, expired, written });
         const activeTabs = () => Object.values(fake.draftActive);

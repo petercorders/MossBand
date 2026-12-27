@@ -1,0 +1,514 @@
+use crate::{record_file, workspace::Worktree};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, SyncSender},
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tempfile::NamedTempFile;
+
+const LIMIT: usize = 100;
+const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+const FORMAT: u32 = 1;
+const LABEL_LIMIT: usize = 160;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Finished,
+    Permission,
+    Question,
+    Interrupted,
+    Ended,
+    Error,
+    Committed,
+    Pushed,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    Chop,
+    Haul,
+    Water,
+    Gather,
+    Cook,
+    Fish,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Resident {
+    id: String,
+    checkout: String,
+    name: String,
+    project: String,
+}
+
+impl Resident {
+    fn from_tree(tree: &Worktree) -> Option<Self> {
+        let room = tree.room();
+        Some(Self {
+            id: room.id,
+            checkout: room.checkout_key?,
+            name: room.name.chars().take(LABEL_LIMIT).collect(),
+            project: room.project.chars().take(LABEL_LIMIT).collect(),
+        })
+    }
+
+    fn valid(&self) -> bool {
+        [&self.id, &self.checkout, &self.name, &self.project]
+            .iter()
+            .all(|text| {
+                !text.is_empty() && text.chars().take(LABEL_LIMIT + 1).count() <= LABEL_LIMIT
+            })
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Entry {
+    number: u64,
+    at: u64,
+    resident: Resident,
+    place: Option<Place>,
+    kind: Kind,
+    // An opaque object ID of a commit, used only to recognize a receipt already written.
+    commit: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    format: u32,
+    sequence: u64,
+    seen: u64,
+    entries: Vec<Entry>,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            format: FORMAT,
+            sequence: 0,
+            seen: 0,
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl Record {
+    fn valid(&self) -> bool {
+        let mut numbers = HashSet::new();
+        self.format == FORMAT
+            && self.seen <= self.sequence
+            && self.sequence < (1 << 53) - 1
+            && self.entries.iter().all(|entry| {
+                entry.number > 0
+                    && entry.number <= self.sequence
+                    && numbers.insert(entry.number)
+                    && entry.at <= 8_640_000_000_000_000
+                    && entry.resident.valid()
+                    && entry
+                        .commit
+                        .as_deref()
+                        .map_or(!matches!(entry.kind, Kind::Committed), |commit| {
+                            matches!(entry.kind, Kind::Committed) && valid_commit(commit)
+                        })
+            })
+    }
+
+    fn trim(&mut self, at: u64) -> bool {
+        let count = self.entries.len();
+        self.entries
+            .retain(|entry| entry.at > at.saturating_sub(RETENTION_MS));
+        self.entries
+            .sort_by_key(|entry| std::cmp::Reverse((entry.at, entry.number)));
+        self.entries.truncate(LIMIT);
+        count != self.entries.len()
+    }
+}
+
+fn valid_commit(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn load(path: &Path) -> io::Result<Record> {
+    let saved = record_file::read::<Record>(path)?;
+    if saved.newer() || !saved.content.valid() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(saved.content)
+}
+
+fn save(path: &Path, record: &Record) -> io::Result<()> {
+    // Preserve unreadable and unfamiliar files at their original path, including one that was
+    // replaced after startup. Unlike the project registry, this history has no backup copies.
+    load(path)?;
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let mut file = NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(file.as_file_mut(), record)?;
+    file.flush()?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    File::open(parent)?.sync_all()
+}
+
+struct Store {
+    path: PathBuf,
+    record: Record,
+    storage: Storage,
+    dirty: bool,
+    places: HashMap<String, Place>,
+    commits: HashSet<(String, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Storage {
+    Ready,
+    Protected,
+    Unavailable,
+}
+
+#[derive(Serialize)]
+pub struct View {
+    seen: u64,
+    entries: Vec<Entry>,
+    storage: Storage,
+}
+
+impl View {
+    pub fn unavailable() -> Self {
+        Self {
+            seen: 0,
+            entries: Vec::new(),
+            storage: Storage::Unavailable,
+        }
+    }
+}
+
+impl Store {
+    fn open(path: PathBuf, at: u64) -> Self {
+        let (mut record, storage) = match load(&path) {
+            Ok(record) => (record, Storage::Ready),
+            Err(_) => (Record::default(), Storage::Protected),
+        };
+        let dirty = record.trim(at);
+        let commits = record
+            .entries
+            .iter()
+            .filter_map(|entry| Some((entry.resident.checkout.clone(), entry.commit.clone()?)))
+            .collect();
+        Self {
+            path,
+            record,
+            storage,
+            dirty,
+            places: HashMap::new(),
+            commits,
+        }
+    }
+
+    fn note(&mut self, mut entry: Entry) -> bool {
+        if self.storage == Storage::Protected || entry.at <= now().saturating_sub(RETENTION_MS) {
+            return false;
+        }
+        if let Some(commit) = &entry.commit {
+            let key = (entry.resident.checkout.clone(), commit.clone());
+            if !valid_commit(commit) || !self.commits.insert(key) {
+                return false;
+            }
+            // The commit command also consults an on-disk journal. This in-process guard remembers
+            // retried responses even if their news rows have been cleared or rolled off the board.
+            if self.commits.len() > 2 * LIMIT {
+                self.commits.retain(|(checkout, hash)| {
+                    *checkout == entry.resident.checkout && hash == commit
+                        || self.record.entries.iter().any(|row| {
+                            &row.resident.checkout == checkout && row.commit.as_ref() == Some(hash)
+                        })
+                });
+            }
+        }
+        self.record.sequence += 1;
+        entry.number = self.record.sequence;
+        entry.place = self.places.get(&entry.resident.id).copied();
+        self.record.entries.push(entry);
+        self.dirty = true;
+        self.flush();
+        true
+    }
+
+    fn flush(&mut self) {
+        self.dirty |= self.record.trim(now());
+        if !self.dirty || self.storage == Storage::Protected {
+            return;
+        }
+        match save(&self.path, &self.record) {
+            Ok(()) => {
+                self.storage = Storage::Ready;
+                self.dirty = false;
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::InvalidData || record_file::is_newer(&error) =>
+            {
+                self.storage = Storage::Protected;
+                self.record = Record::default();
+            }
+            Err(_) => self.storage = Storage::Unavailable,
+        }
+    }
+
+    fn view(&mut self, action: Action) -> View {
+        if self.storage != Storage::Protected {
+            match action {
+                Action::Read => {}
+                Action::Places { places } => self.places = places,
+                Action::Seen { through }
+                    if through <= self.record.sequence && through > self.record.seen =>
+                {
+                    self.record.seen = through;
+                    self.dirty = true;
+                }
+                Action::Seen { .. } => {}
+                Action::Clear => {
+                    self.record.entries.clear();
+                    self.record.seen = self.record.sequence;
+                    self.dirty = true;
+                }
+            }
+        }
+        self.flush();
+        View {
+            seen: self.record.seen,
+            entries: self.record.entries.clone(),
+            storage: self.storage,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Action {
+    Read,
+    Places { places: HashMap<String, Place> },
+    Seen { through: u64 },
+    Clear,
+}
+
+enum Message {
+    Note(Entry),
+    View(Action, mpsc::Sender<View>),
+}
+
+#[derive(Clone)]
+pub struct News(SyncSender<Message>);
+
+impl News {
+    pub fn open(folder: &Path, changed: impl Fn() + Send + 'static) -> io::Result<Self> {
+        let path = folder.join("forest-news.json");
+        let (send, receive) = mpsc::sync_channel(256);
+        thread::Builder::new()
+            .name("forest-news".into())
+            .spawn(move || {
+                let mut store = Store::open(path, now());
+                store.flush();
+                while let Ok(message) = receive.recv() {
+                    match message {
+                        Message::Note(entry) => {
+                            if store.note(entry) {
+                                changed();
+                            }
+                        }
+                        Message::View(action, answer) => {
+                            let _ = answer.send(store.view(action));
+                        }
+                    }
+                }
+            })?;
+        Ok(Self(send))
+    }
+
+    pub fn view(&self, action: Action) -> View {
+        let (answer, receive) = mpsc::channel();
+        if self.0.send(Message::View(action, answer)).is_err() {
+            return View::unavailable();
+        }
+        receive.recv().unwrap_or_else(|_| View::unavailable())
+    }
+
+    pub fn resident(&self, tree: &Worktree) -> Option<Reporter> {
+        Some(Reporter {
+            news: self.clone(),
+            resident: Resident::from_tree(tree)?,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Reporter {
+    news: News,
+    resident: Resident,
+}
+
+impl Reporter {
+    pub fn note(&self, kind: Kind) {
+        self.send(kind, None);
+    }
+
+    pub fn committed(&self, hash: &str) {
+        self.send(Kind::Committed, Some(hash.to_owned()));
+    }
+
+    fn send(&self, kind: Kind, commit: Option<String>) {
+        let _ = self.news.0.try_send(Message::Note(Entry {
+            number: 0,
+            at: now(),
+            resident: self.resident.clone(),
+            place: None,
+            kind,
+            commit,
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resident() -> Resident {
+        Resident {
+            id: "worktree".into(),
+            checkout: "checkout".into(),
+            name: "Alder".into(),
+            project: "Grove".into(),
+        }
+    }
+
+    fn row(number: u64, at: u64, kind: Kind) -> Entry {
+        Entry {
+            number,
+            at,
+            kind,
+            resident: resident(),
+            place: None,
+            commit: None,
+        }
+    }
+
+    #[test]
+    fn a_receipt_is_stored_once_and_newest_observation_comes_first_after_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let mut store = Store::open(path.clone(), at);
+        let mut receipt = row(0, at - 400, Kind::Committed);
+        receipt.commit = Some("a".repeat(40));
+        assert!(store.note(receipt.clone()));
+        assert!(store.note(row(0, at - 200, Kind::Question)));
+        assert!(store.note(row(0, at - 300, Kind::Finished)));
+        assert!(!store.note(receipt.clone()));
+        assert_eq!(store.view(Action::Seen { through: 2 }).seen, 2);
+        drop(store);
+
+        let mut next = Store::open(path.clone(), at);
+        let view = next.view(Action::Read);
+        assert_eq!(view.seen, 2);
+        assert_eq!(
+            view.entries
+                .iter()
+                .map(|row| row.number)
+                .collect::<Vec<_>>(),
+            [2, 3, 1]
+        );
+        assert!(!next.note(receipt));
+        next.view(Action::Clear);
+        assert!(load(&path).unwrap().entries.is_empty());
+        assert_eq!(load(&path).unwrap().seen, 3);
+        assert!(next.note(row(0, at, Kind::Permission)));
+        assert_eq!(next.view(Action::Read).entries[0].number, 4);
+    }
+
+    #[test]
+    fn both_age_and_count_are_capped_on_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let mut entries = (1..=125)
+            .map(|number| row(number, at - number * 1000, Kind::Finished))
+            .collect::<Vec<_>>();
+        entries.push(row(126, at - RETENTION_MS, Kind::Ended));
+        save(
+            &path,
+            &Record {
+                sequence: 126,
+                entries,
+                ..Record::default()
+            },
+        )
+        .unwrap();
+        let mut store = Store::open(path.clone(), at);
+        let view = store.view(Action::Read);
+        assert_eq!(view.entries.len(), LIMIT);
+        assert_eq!(view.entries.last().unwrap().number, 100);
+        assert_eq!(load(&path).unwrap().entries.len(), LIMIT);
+
+        save(
+            &path,
+            &Record {
+                sequence: 2,
+                entries: vec![
+                    row(1, at - RETENTION_MS, Kind::Ended),
+                    row(2, at - 1000, Kind::Finished),
+                ],
+                ..Record::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            Store::open(path.clone(), at).view(Action::Read).entries[0].number,
+            2
+        );
+        assert_eq!(load(&path).unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn damaged_and_newer_storage_starts_empty_and_preserves_original_bytes() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        for bytes in [
+            "{truncated",
+            r#"{"format":2,"sequence":0,"seen":0,"entries":[]}"#,
+            r#"{"format":1,"sequence":0,"seen":99,"entries":[]}"#,
+        ] {
+            fs::write(&path, bytes).unwrap();
+            let mut store = Store::open(path.clone(), at);
+            assert!(store.view(Action::Read).storage == Storage::Protected);
+            assert!(!store.note(row(0, at, Kind::Question)));
+            assert!(store.view(Action::Clear).entries.is_empty());
+            assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+        }
+
+        fs::remove_file(&path).unwrap();
+        let mut store = Store::open(path.clone(), at);
+        assert!(store.note(row(0, at, Kind::Finished)));
+        fs::write(&path, "{external change").unwrap();
+        assert!(store.note(row(0, at, Kind::Question)));
+        let view = store.view(Action::Read);
+        assert!(view.storage == Storage::Protected && view.entries.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{external change");
+    }
+}

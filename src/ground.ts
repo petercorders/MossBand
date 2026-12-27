@@ -1,5 +1,5 @@
 import {
-  benchSpot, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, shoreRoom, shoreSpots, siteLength, skyMat, treeBench,
+  benchSpot, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, newsBoard, shoreRoom, shoreSpots, siteLength, skyMat, treeBench,
   waysideFlowers, waysideWatering, winterFire, type WorkSlot,
 } from "./commons.ts";
 import type { WorkKind } from "./seats";
@@ -123,7 +123,9 @@ export class Ground {
   private readonly obstacles = new Map<number, Box[]>();
 
   constructor(slots: readonly WorkSlot[] = [], winter = false) {
-    this.leisureFurniture = [creekSeat, winter ? fireRing : picnicMat];
+    const { x, z, width, depth } = newsBoard;
+    this.leisureFurniture = [creekSeat, winter ? fireRing : picnicMat,
+      solid(x, width / 2, z + depth / 2, z - depth / 2)];
     for (const { site, kind, origin, worker } of slots) {
       if (!this.sites.has(site)) this.sites.set(site, { kind, workers: [] });
       this.sites.get(site)!.workers.push({ x: origin + worker.x, z: worker.z });

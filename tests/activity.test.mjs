@@ -143,6 +143,9 @@ test("a replacement's answer can reach the page before its snapshot", async () =
     assert.equal(watch.activity("a"), "checking");
     assert.equal(watch.answered("a"), false);
     assert.equal(watch.waiting("a"), undefined);
+    await answer({ a: asks("permission", 18, "done") });
+    assert.equal(watch.activity("a"), "checking");
+    assert.equal(watch.waiting("a"), undefined);
   } finally {
     watch.watch([]);
   }
@@ -277,17 +280,20 @@ test("a change is told once, and going on with the work is no news", () => {
   assert.equal(describeChange("exited", "working", false), "");
 });
 
-test("news of a wait that is over is dropped, and the same wait may come back", async () => {
+test("an old wait cannot replace a newer wait or return after a confirmed clear", async () => {
   const { watch, answer } = backend();
   watch.watch(rooms("a"));
   await answer({ a: asks("permission", 5, "command", 4) });
   await answer({ a: asks("question", 0, "command", 7) });
-  await answer({ a: asks("permission", 9, "command", 4) });
-  assert.equal(watch.waiting("a"), undefined);
-  // Not followed for a while, as after sleep.
-  await answer({ a: "command" });
-  await answer({ a: asks("question", 20, "command", 7) });
+  await answer({ a: asks("permission", 9, "done", 4) });
   assert.equal(watch.waiting("a").number, 7);
+  assert.equal(watch.activity("a"), "command");
+  await answer({ a: { report: "command", waiting: null, endedWait: 7 } });
+  await answer({ a: asks("question", 20, "done", 7) });
+  assert.equal(watch.waiting("a"), undefined);
+  assert.equal(watch.activity("a"), "command");
+  await answer({ a: asks("permission", 1, "command", 8) });
+  assert.equal(watch.waiting("a").number, 8);
   watch.watch(rooms());
 });
 

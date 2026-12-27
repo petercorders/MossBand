@@ -5,12 +5,13 @@ import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWaysideFlowers,
   buildWorkArea, colorCreek, colorScenery, decorateCreek, forestFloor, lightLantern, rainOnCreek, signByFeet, signPosition, trailPebbles, waysideStem,
 } from "./forest";
+import { buildNewsBoard } from "./forest-news-model";
 import { ForestLight } from "./forest-light";
 import { ForestRain } from "./forest-rain";
 import { sameSeason, seasonAt, seasonWeight, type SeasonSample } from "./forest-season";
 import { forestSoundClock, type ForestSoundScene, type SoundWorker } from "./forest-audio";
 import { ForestWeather } from "./forest-weather";
-import { departmentColors, logBench, siteLength, walkZ, waysideFlowers } from "./commons";
+import { departmentColors, logBench, newsBoard, siteLength, walkZ, waysideFlowers } from "./commons";
 import { Ground, type Landmark, type Nook, type Spot } from "./ground";
 import { Glance, Grove, nextWavePicture, nextWorkPicture, residentReach, type ResidentPosition } from "./motion";
 import { describeWait } from "./activity";
@@ -113,6 +114,9 @@ function dispose(square: Square) {
 
 export class OfficeScene {
   private readonly scene = new T.Scene();
+  private readonly board = buildNewsBoard();
+  private readonly boardRay = new T.Raycaster();
+  private nearBoard = false;
   private readonly renderer: T.WebGLRenderer;
   private readonly camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
   private readonly right = new T.Vector3();
@@ -226,6 +230,7 @@ export class OfficeScene {
     // Whether the arrow keys and Enter reach the user's resident now, and where they came to a stop.
     private readonly listening: () => boolean,
     private readonly stopped: (stop: Stop) => void,
+    private readonly openNews: () => boolean,
   ) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
     this.renderer.shadowMap.enabled = true;
@@ -258,7 +263,8 @@ export class OfficeScene {
     this.sun.shadow.normalBias = 0.025;
     this.sun.shadow.bias = -0.0003;
     this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents, this.wildlife.group, this.lanterns.group,
-      this.selfModel.group, this.cast.group);
+      this.selfModel.group, this.cast.group, this.board.group);
+    this.board.group.rotation.y = this.heading;
     // Everybody stands where they are drawn by then.
     this.scene.onBeforeRender = () => this.cast.gather([this.residents, this.selfModel.group]);
     this.preview.id = "sign-preview";
@@ -528,6 +534,11 @@ export class OfficeScene {
     const box = this.canvas.getBoundingClientRect();
     const eye = new T.Vector3((clientX - box.left) / box.width * 2 - 1, 1 - (clientY - box.top) / box.height * 2, -1).unproject(this.camera);
     const look = this.camera.getWorldDirection(this.point);
+    this.boardRay.set(eye, look);
+    if (this.boardRay.intersectObject(this.board.wood, true).length && this.openNews()) {
+      this.self.stop();
+      return;
+    }
     const seat = this.benchAt(eye, look);
     eye.addScaledVector(look, (forestFloor - eye.y) / look.y);
     const { x, z } = this.selfModel.group.worldToLocal(eye);
@@ -551,6 +562,21 @@ export class OfficeScene {
     }
     this.self.jump({ x, z }, this.crowd());
     this.arriveAtOnce();
+  }
+
+  showNewsPaper(unread: boolean) {
+    if (this.board.paper.visible === unread) return;
+    this.board.paper.visible = unread;
+    this.invalidate();
+  }
+
+  private checkNewsApproach() {
+    const gap = Math.hypot(this.self.x - newsBoard.x, this.self.z - newsBoard.z);
+    if (gap > newsBoard.reach + 0.25) this.nearBoard = false;
+    if (gap < newsBoard.reach && this.self.z > newsBoard.z && !this.nearBoard && this.openNews()) {
+      this.nearBoard = true;
+      this.self.stop();
+    }
   }
 
   // What Enter does here: talk to the resident beside the user's own, sit down, fish or water the flowers.
@@ -705,6 +731,7 @@ export class OfficeScene {
     this.invalidate();
     this.sinkTo(1);
     this.invalidate();
+    this.checkNewsApproach();
     this.announceStop(left, true);
   }
 
@@ -1524,6 +1551,7 @@ export class OfficeScene {
   private stroll(seconds: number, shared = false) {
     const { led, settled } = this.self;
     const walked = this.self.advance(seconds, this.crowd(), shared);
+    if (walked && led) this.checkNewsApproach();
     this.announceChange(led, settled);
     const share = 1 - Math.exp(-seconds * 5);
     // Both, so no shortcut.
