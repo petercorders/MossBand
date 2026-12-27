@@ -6,6 +6,7 @@ import {
   armLength, chopLift, crouched, fishingPose, gatheringPose, hips, ladle, shoulders, stirringPose, thighLength, wateringPose, waveSwing,
   type Glance, type Reach, type ResidentPosition,
 } from "./motion";
+import { fallingHerbs, hasToolLoop, toolPose, workRole, type ToolLoopRole } from "./work-roles";
 
 export const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 fabric.emissive.setHex(0xffffff);
@@ -97,6 +98,80 @@ function ease(t: number) {
 
 type XYZ = [number, number, number];
 export type Piece = [T.BufferGeometry, number, XYZ, XYZ, number?];
+type Tool = { pieces: Piece[]; hands: [XYZ, XYZ] };
+const woodHandle = 0xa16e46;
+const paleWood = 0xd1a572;
+const logPieces: Piece[] = [
+  [heldLog, 0x835937, [0.70, 0.115, 0.115], [0, 0, 0]],
+  ...[-1, 1].map((side): Piece => [heldLog, paleWood, [0.014, 0.104, 0.104], [side * 0.35, 0, 0]]),
+];
+const wrap = new T.TorusGeometry(0.137, 0.025, 5, 10).rotateY(Math.PI / 2);
+const campCup = new T.TorusGeometry(0.118, 0.022, 5, 10).rotateX(Math.PI / 2);
+
+const choreTools: Record<ToolLoopRole, Tool> = {
+  saw: {
+    hands: [[-0.14, 0, 0.04], [0.065, 0, 0.02]],
+    pieces: [
+      [heldLog, woodHandle, [0.33, 0.058, 0.057], [-0.034, 0, 0.04]],
+      [box, steel, [0.042, 0.16, 0.58], [0.04, -0.12, 0.35]],
+      ...Array.from({ length: 8 }, (_, index): Piece => [box, steel, [0.046, 0.044, 0.033], [0.04, -0.21, 0.105 + index * 0.07], 0.6]),
+    ],
+  },
+  strip: {
+    hands: [[-0.24, 0, 0], [0.24, 0, 0]],
+    pieces: [
+      [heldLog, paleWood, [0.15, 0.06, 0.06], [-0.24, 0, 0]],
+      [heldLog, paleWood, [0.15, 0.06, 0.06], [0.24, 0, 0]],
+      [box, steel, [0.45, 0.042, 0.16], [0, -0.034, 0.043], -0.18],
+    ],
+  },
+  sweep: {
+    hands: [[0, 0, 0], [0, -0.19, 0]],
+    pieces: [
+      [cylinder, woodHandle, [0.042, 1.23, 0.042], [0, -0.21, 0]],
+      [box, 0x5b4337, [0.55, 0.053, 0.071], [0, -0.83, 0]],
+      ...[-0.22, -0.11, 0, 0.11, 0.22].map((x): Piece => [box, paleWood, [0.038, 0.058, 0.155], [x, -0.86, 0.057], 0.18]),
+    ],
+  },
+  stack: { hands: [[-0.23, -0.035, -0.085], [0.23, -0.035, -0.085]], pieces: logPieces },
+  bundle: {
+    hands: [[-0.24, 0.04, -0.09], [0.24, 0.04, -0.09]],
+    pieces: [
+      ...[-0.08, 0, 0.08].flatMap((z, index): Piece[] => [
+        [heldLog, 0x9d6739, [0.74 - index * 0.06, 0.05, 0.05], [0, -0.045, z]],
+        [heldLog, paleWood, [0.62 + index * 0.05, 0.045, 0.045], [0.015, 0.045, z]],
+      ]),
+      [wrap, linen, [1, 0.84, 1], [-0.24, 0, 0]], [wrap, linen, [1, 0.84, 1], [0.24, 0, 0]],
+    ],
+  },
+  sort: { hands: [[-0.03, -0.092, -0.09], [0.18, -0.015, -0.10]], pieces: logPieces },
+  season: {
+    hands: [[-0.13, 0.012, -0.014], [0.13, 0.012, -0.014]],
+    pieces: [
+      [oval, 0xa8623b, [0.149, 0.106, 0.137], [0, 0.01, 0]],
+      [cylinder, paleWood, [0.158, 0.045, 0.148], [0, 0.071, 0]],
+      [oval, 0x83a34e, [0.127, 0.048, 0.113], [0, 0.077, 0]],
+      [oval, 0xc8b75b, [0.07, 0.036, 0.044], [-0.036, 0.11, 0.03]],
+    ],
+  },
+  tend: {
+    hands: [[0, 0, -0.12], [0, 0, 0.04]],
+    pieces: [
+      [cylinder, woodHandle, [0.036, 0.32, 0.036], [0, 0, -0.025], Math.PI / 2],
+      [cylinder, 0x6d776b, [0.025, 0.59, 0.025], [0, 0, 0.412], Math.PI / 2],
+      [box, steel, [0.124, 0.036, 0.045], [0.039, 0, 0.70]],
+    ],
+  },
+  taste: {
+    hands: [[-0.114, 0, 0], [0.150, 0.027, 0]],
+    pieces: [
+      [cylinder, 0x559797, [0.11, 0.151, 0.11], [0, 0.034, 0]],
+      [campCup, 0xb6d2c0, [1, 1, 1], [0, 0.103, 0]],
+      [cylinder, 0xe7b557, [0.095, 0.012, 0.095], [0, 0.091, 0]],
+      [campCup, 0x559797, [0.75, 0.85, 0.65], [0.115, 0.027, 0], Math.PI / 2],
+    ],
+  },
+};
 const meshes = new Map<string, T.BufferGeometry>();
 const rodSpine = [
   [-0.16, 0, 0.037], [0.22, 0, 0.035], [0.77, 0.027, 0.025],
@@ -311,6 +386,8 @@ export function buildLegs(root: T.Group) {
 
 export function buildResident(slot: WorkSlot) {
   const { shade } = slot;
+  const role = workRole(slot.kind, slot.seat);
+  const chore = hasToolLoop(role) ? role : undefined;
   const coat = departmentColors[shade];
   const skin = skinColors[shade];
   const group = new T.Group();
@@ -353,12 +430,14 @@ export function buildResident(slot: WorkSlot) {
   const legs = buildLegs(root);
   let ripples: T.Mesh | undefined;
   // What stays level or rests in the pot does not lean with the body.
-  const tool = joint(slot.kind === "gather" || slot.kind === "cook" ? root : upper, 0, 0, 0);
-  if (slot.kind === "chop") axe(tool);
-  else if (slot.kind === "haul") armful(tool);
+  const tool = joint(slot.kind === "gather" || slot.kind === "cook" || chore ? root : upper, 0, 0, 0);
+  tool.name = role ?? slot.kind;
+  if (role === "split") axe(tool);
+  else if (role === "carry") armful(tool);
   else if (slot.kind === "water") wateringCan(tool);
   else if (slot.kind === "gather") berryBasket(tool);
-  else if (slot.kind === "cook") soupLadle(tool);
+  else if (role === "stir") soupLadle(tool);
+  else if (chore) part(tool, chore === "sort" ? "stack" : chore, choreTools[chore].pieces);
   const handful = slot.kind === "gather" ? part(root, "handful", [
     [oval, berry, [0.055, 0.052, 0.055], [-0.035, 0, 0]],
     [oval, 0xd9605a, [0.052, 0.05, 0.052], [0.04, 0.012, 0.012]],
@@ -366,7 +445,13 @@ export function buildResident(slot: WorkSlot) {
     [oval, 0x5f7f4a, [0.055, 0.016, 0.03], [0.01, 0.082, 0]],
   ]) : undefined;
   if (handful) handful.visible = false;
-  const steam = slot.kind === "cook" ? new T.InstancedMesh(oval, steamCloud, 3) : undefined;
+  const herbs = role === "season" ? part(root, "falling herbs", [
+    [oval, 0x89a24c, [0.035, 0.026, 0.059], [-0.045, 0.032, 0]],
+    [oval, 0xabbd65, [0.038, 0.02, 0.06], [0.008, -0.026, 0.06]],
+    [oval, 0xb2a855, [0.03, 0.026, 0.05], [0.056, 0.005, 0.015]],
+  ]) : undefined;
+  if (herbs) herbs.visible = false;
+  const steam = role === "stir" ? new T.InstancedMesh(oval, steamCloud, 3) : undefined;
   const potDistance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
   const tackle = slot.kind === "fish" ? fishingTackle(root, upper, tool, slot.seat === 3 ? 0.035 : -0.22) : undefined;
   const castDistance = Math.hypot(slot.target.x - slot.worker.x, slot.target.z - slot.worker.z);
@@ -407,7 +492,8 @@ export function buildResident(slot: WorkSlot) {
       // Whoever swings an axe or pours water stops for as long as they look away.
       const busy = 1 - (glance?.share ?? 0);
       const gathering = handful && working && !waving ? gatheringPose(time - started, slot.index, steady) : undefined;
-      const crouch = gathering?.crouch ?? position.crouch ?? 0;
+      const doing = chore && working && !waving ? toolPose(chore, time - started, steady) : undefined;
+      const crouch = doing?.[4] ?? gathering?.crouch ?? position.crouch ?? 0;
       const underTree = seat === "tree";
       const dipping = seat === "creek";
       const knees = recline ? ease(recline * 2) : 0;
@@ -466,14 +552,34 @@ export function buildResident(slot: WorkSlot) {
         out.rotation.x = -(1.30 + gaze * 0.2) * crouch;
         out.scale.y = 1 + 0.30 * crouch;
       }
-      tool.visible = working && !waving && (slot.kind !== "haul" || !!carrying);
+      tool.visible = working && !waving && (role !== "carry" || !!carrying);
       if (tool.visible) tackle?.pose(fishingPose(time - started, slot.index, steady), castDistance, time - started);
       else tackle?.hide();
       drops?.hide();
       if (steam) steam.visible = false;
       if (handful) handful.visible = !!gathering?.berries;
+      if (herbs) herbs.visible = false;
       if (tool.visible) {
-        if (slot.kind === "chop") {
+        if (chore && doing) {
+          const [x, y, forward, lean, , pitch, roll] = doing;
+          const { hands } = choreTools[chore];
+          upper.rotation.set(lean, 0, roll * 0.1);
+          const sip = chore === "taste" ? (y - 0.96) * 0.68 : 0;
+          head.rotation.set(lean * 0.5 + crouch * 0.18 - sip, 0, 0);
+          tool.position.set(x, y + drop, forward + back);
+          tool.rotation.set(pitch, 0, roll);
+          reach(left, hold.set(...hands[0]).applyQuaternion(tool.quaternion).add(tool.position));
+          reach(right, hold.set(...hands[1]).applyQuaternion(tool.quaternion).add(tool.position));
+          if (chore === "tend") sway = steady ? 0 : 0.7 * (forward - 0.34);
+          if (herbs && !steady) {
+            const fall = fallingHerbs(time - started);
+            if (fall !== undefined) {
+              herbs.visible = true;
+              herbs.position.set(x, 1.09 - fall ** 1.5 * 0.32, 0.76 + fall * 0.23);
+              herbs.rotation.z = fall * 2.8;
+            }
+          }
+        } else if (role === "split") {
           const lift = (steady ? 0.18 : chopLift(time - started, slot.index)) * busy;
           upper.rotation.x = 0.20 - 0.29 * lift;
           head.rotation.x = 0.16 - 0.17 * lift;
@@ -481,7 +587,7 @@ export function buildResident(slot: WorkSlot) {
           tool.rotation.x = 1.44 - 2.07 * lift;
           aim(left, tool.position.x - 0.049, tool.position.y, tool.position.z + 0.024);
           aim(right, tool.position.x + 0.056, tool.position.y + 0.066 * lift, tool.position.z);
-        } else if (slot.kind === "haul") {
+        } else if (role === "carry") {
           tool.position.set(0, 0.03 + lift * 0.19, 0.35 - lift * 0.04);
           tool.rotation.set(0.12 * (1 - lift), 0, stride * 0.06);
           aim(left, -0.24, tool.position.y - 0.075, tool.position.z + 0.03);

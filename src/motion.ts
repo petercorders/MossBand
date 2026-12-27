@@ -4,7 +4,8 @@ import {
   type Place, type Step, type WorkSlot,
 } from "./commons.ts";
 import type { SessionState } from "./model";
-import type { WorkKind } from "./seats";
+import { seatsPerSite, type WorkKind } from "./seats.ts";
+import { hasToolLoop, nextToolChange, workRole } from "./work-roles.ts";
 
 export type ResidentPosition = {
   x: number; z: number; y: number; face: number; action: "work" | "walk" | "rest" | "stand" | "wave";
@@ -230,6 +231,8 @@ function lasts(stretches: readonly Stretch[], at: number) {
 export function nextWorkPicture(kind: WorkKind, index: number, started: number, drawn: number) {
   if (drawn < started) return started;
   const elapsed = drawn - started;
+  const role = workRole(kind, index % seatsPerSite);
+  if (hasToolLoop(role)) return drawn + nextToolChange(role, elapsed, calm);
   const own = stretches[kind];
   if (kind === "chop") return drawn + lasts(own, chopPhase(elapsed, index) * chopCycle);
   if (kind === "water") return drawn + lasts(own, wateringPhase(elapsed, index) * wateringCycle);
@@ -532,7 +535,9 @@ function atWork({ slot, state, frames, work, waiting: calling }: Walker, time: n
   if (calling) return { x, z, face: 0, y: 0, action: "wave" };
   const phase = time % haulCycle;
   const waiting = time < firstHaul(arrival(frames));
-  if (slot.kind !== "haul" || steady || state !== "running" || waiting) {
+  const carrier = slot.kind === "haul" && workRole(slot.kind, slot.seat) === "carry";
+  if (steady && carrier && state === "running") return { x, z, face, y: 0, action: "work", carrying: true, lift: 1 };
+  if (!carrier || state !== "running" || waiting) {
     return { x, z, face, y: 0, action: "work" };
   }
   const outward = Math.min(1, Math.max(0, (phase - 0.55) / 2.15));

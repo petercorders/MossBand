@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { Color, Group, Matrix4, Vector3 } from "three";
+import { Box3, Color, Group, Matrix4, Vector3 } from "three";
 
 // The model is built without a window: Vite finds "./forest" by itself, and a canvas only paints a texture.
 registerHooks({ resolve: (name, context, next) => next(/^\.\/[\w-]+$/.test(name) ? `${name}.ts` : name, context) });
 const brush = new Proxy({}, { get: (_, name) => name === "createRadialGradient" ? () => ({ addColorStop() {} }) : () => {} });
 globalThis.document = { createElement: () => ({ getContext: () => brush }) };
-const { batchStatic, buildCommons, buildWaysideFlowers, buildWorkArea } = await import("../src/forest.ts");
+const { batchStatic, buildCommons, buildWaysideFlowers, buildWorkArea, forestFloor } = await import("../src/forest.ts");
 const { buildCast, buildResident } = await import("../src/resident.ts");
 const { potRing, workPlace, workSlot } = await import("../src/commons.ts");
 const { armLength, fishingPose, gatheringCycle, Glance, Grove, ladle, leisurePose, nextPastimePicture, nextWavePicture, nextWorkPicture, shoulders, stirringCycle } = await import("../src/motion.ts");
@@ -19,7 +19,8 @@ function at(kind, seat) {
   const slot = workSlot({ kind, site: 0, seat });
   const model = buildResident(slot);
   const [, root] = model.group.children;
-  const [upper, , , tool] = root.children.filter(({ type }) => type === "Group");
+  const [upper] = root.children.filter(({ type }) => type === "Group");
+  const [tool] = [...root.children, ...upper.children].filter(({ type, name }) => type === "Group" && name);
   const arms = upper.children.filter(({ position }) => Math.abs(position.x) === shoulders.x);
   const handful = root.children.find(({ type }) => type === "Mesh");
   assert.equal(arms.length, 2);
@@ -58,24 +59,22 @@ test("one hand of a berry picker holds the basket while the other brings the ber
 });
 
 test("both hands of a cook stay on the ladle while its end goes round in the pot", () => {
-  for (let seat = 0; seat < 4; seat++) {
-    const { slot, tool, pose, place } = at("cook", seat);
-    const ends = [];
-    const held = (time, steady) => {
-      for (const hand of pose(time, steady).map((hand) => tool.worldToLocal(hand))) {
-        assert(Math.hypot(hand.x, hand.z) < 0.06 && hand.y > ladle.length * 0.55 && hand.y < ladle.length + 0.06, `${hand.toArray()} at ${time}`);
-      }
-      const end = place(tool);
-      assert(Math.hypot(end.x - slot.target.x, end.z - slot.target.z) < potRing.rim, `outside the pot at ${time}`);
-      ends.push(end);
-    };
-    for (let time = 0; time < stirringCycle * 2; time += 0.05) held(time, false);
-    const wide = (key) => Math.max(...ends.map((end) => end[key])) - Math.min(...ends.map((end) => end[key]));
-    assert(wide("x") > 0.25 && wide("z") > 0.25 && wide("y") > 0.25, `${wide("x")} ${wide("y")} ${wide("z")}`);
-    held(3, true);
-    pose(3, false, true);
-    assert.equal(tool.visible, false);
-  }
+  const { slot, tool, pose, place } = at("cook", 0);
+  const ends = [];
+  const held = (time, steady) => {
+    for (const hand of pose(time, steady).map((hand) => tool.worldToLocal(hand))) {
+      assert(Math.hypot(hand.x, hand.z) < 0.06 && hand.y > ladle.length * 0.55 && hand.y < ladle.length + 0.06, `${hand.toArray()} at ${time}`);
+    }
+    const end = place(tool);
+    assert(Math.hypot(end.x - slot.target.x, end.z - slot.target.z) < potRing.rim, `outside the pot at ${time}`);
+    ends.push(end);
+  };
+  for (let time = 0; time < stirringCycle * 2; time += 0.05) held(time, false);
+  const wide = (key) => Math.max(...ends.map((end) => end[key])) - Math.min(...ends.map((end) => end[key]));
+  assert(wide("x") > 0.25 && wide("z") > 0.25 && wide("y") > 0.25, `${wide("x")} ${wide("y")} ${wide("z")}`);
+  held(3, true);
+  pose(3, false, true);
+  assert.equal(tool.visible, false);
 });
 
 // Everything a resident at work is made of, as it is drawn.
@@ -86,9 +85,9 @@ function drawn(kind, seat, time, { met, waving = false, steady = false, toward =
   model.pose({ ...slot.worker, y: 0, face, action: waving ? "wave" : "work", carrying: kind === "haul", lift: 1 }, time, 0, steady, waving, met);
   model.group.updateMatrixWorld(true);
   const [, root] = model.group.children;
-  const [upper, , , tool] = root.children.filter(({ type }) => type === "Group");
+  const [upper] = root.children.filter(({ type }) => type === "Group");
   const head = upper.children.find(({ position }) => position.y === 0.59);
-  const loose = kind === "gather" || kind === "cook" ? tool : upper.children.filter(({ type }) => type === "Group").at(-1);
+  const [loose] = [...root.children, ...upper.children].filter(({ type, name }) => type === "Group" && name);
   const looks = new Vector3(0, 0, 1).transformDirection(head.matrixWorld);
   const arms = upper.children.filter(({ position }) => Math.abs(position.x) === shoulders.x);
   return {
@@ -117,7 +116,7 @@ test("a resident who is talked to looks up and nods while the work stays where i
           const [before, now] = [undefined, met].map((met) => drawn(kind, seat, time, { met, toward }));
           assert(now.off < 0.05 && Math.abs(now.looks.y) < 0.05, `${kind}: looks ${now.off} past them`);
           assert.deepEqual(now.root, before.root, `${kind}: the feet stay`);
-          if (kind === "chop") {
+          if (now.tool.name === "split") {
             // The axe rests on the block. Raised, it would be over the turned head.
             const lowest = Math.min(...Array.from({ length: 20 }, (_, i) => drawn(kind, seat, i * 0.09).tool.getWorldPosition(new Vector3()).y));
             assert(now.tool.getWorldPosition(new Vector3()).y < lowest + 0.01, `raised by ${now.tool.getWorldPosition(new Vector3()).y - lowest}`);
@@ -197,6 +196,164 @@ function shift(before, after) {
   }
   return most;
 }
+
+test("bringing a crew to a worksite and taking it away leave the first worker in the same pose", () => {
+  for (const kind of ["chop", "haul", "water", "fish", "gather", "cook"]) {
+    const crew = Array.from({ length: 4 }, (_, seat) => ({
+      id: `r${seat}`, slot: workSlot({ kind, site: 2, seat }), state: "running", resting: false,
+    }));
+    for (const one of crew) {
+      const grove = new Grove(() => 0.5);
+      const model = buildResident(one.slot);
+      const picture = (time) => {
+        model.pose(grove.position(one.id, time), time, grove.workStarted(one.id), false);
+        return partsOf(model);
+      };
+      grove.update([one], 0, false);
+      const alone = picture(7.23);
+      grove.update(crew, 7.23, false);
+      assert.equal(shift(alone, picture(7.23)), 0, `${kind} ${one.id} when the crew joins`);
+      const together = picture(9.06);
+      grove.update([one], 9.06, false);
+      assert.equal(shift(together, picture(9.06)), 0, `${kind} ${one.id} when the crew leaves`);
+    }
+  }
+});
+
+const workRoles = {
+  chop: ["split", "saw", "strip", "sweep"],
+  haul: ["carry", "stack", "bundle", "sort"],
+  cook: ["stir", "season", "tend", "taste"],
+};
+
+const gripPoints = {
+  saw: [[-0.14, 0, 0.04], [0.065, 0, 0.02]],
+  strip: [[-0.24, 0, 0], [0.24, 0, 0]],
+  sweep: [[0, 0, 0], [0, -0.19, 0]],
+  stack: [[-0.23, -0.035, -0.085], [0.23, -0.035, -0.085]],
+  bundle: [[-0.24, 0.04, -0.09], [0.24, 0.04, -0.09]],
+  sort: [[-0.03, -0.092, -0.09], [0.18, -0.015, -0.10]],
+  season: [[-0.13, 0.012, -0.014], [0.13, 0.012, -0.014]],
+  tend: [[0, 0, -0.12], [0, 0, 0.04]],
+  taste: [[-0.114, 0, 0], [0.150, 0.027, 0]],
+};
+
+function workCrew(kind, roles) {
+  const grove = new Grove(() => 0.5);
+  const crew = roles.map((role, seat) => ({ id: role, slot: workSlot({ kind, site: 2, seat }), state: "running", resting: false }));
+  grove.update(crew, 0, false);
+  return { grove, crew, models: crew.map(({ id, slot }) => {
+    const model = buildResident(slot);
+    const tool = model.group.getObjectByName(id);
+    assert(tool?.children.some(({ isMesh }) => isMesh), `${kind} seat ${slot.seat} must have ${id}'s tool`);
+    const upper = model.group.children[1].children[0];
+    const arms = upper.children.filter(({ position }) => Math.abs(position.x) === shoulders.x);
+    const torso = upper.children[0];
+    const head = upper.children.find(({ position }) => position.y === 0.59);
+    return { id, slot, model, tool, arms, torso, head };
+  }) };
+}
+
+test("each work role holds its tool and has room beside the other three", () => {
+  for (const [kind, roles] of Object.entries(workRoles)) {
+    const { grove, models } = workCrew(kind, roles);
+    const area = new Group();
+    area.position.x = models[0].slot.origin;
+    buildWorkArea(area, models.map(({ slot }) => slot));
+    area.updateMatrixWorld(true);
+    const supplies = [];
+    area.traverse((part) => {
+      if (part.isMesh && part.getWorldPosition(new Vector3()).y > forestFloor + 0.06) {
+        supplies.push(new Box3().setFromObject(part, true));
+      }
+    });
+    for (const steady of [true, false]) for (let time = 0; time < (steady ? 0.1 : 18); time += 0.055) {
+      const drawn = models.map(({ id, model, tool, arms, torso, head }) => {
+        model.pose(grove.position(id, time, steady), time, grove.workStarted(id), steady);
+        model.group.updateMatrixWorld(true);
+        const grips = gripPoints[id];
+        if (grips) {
+          assert(tool.visible, id);
+          for (const [index, arm] of arms.entries()) {
+            const hand = arm.localToWorld(new Vector3(0, -armLength, 0));
+            const distance = tool.worldToLocal(hand).distanceTo(new Vector3(...grips[index]));
+            assert(distance < 0.07, `${id}'s hand is ${distance} from its grip at ${time}`);
+          }
+        }
+        const body = [new Box3().setFromObject(torso, true), new Box3().setFromObject(head, true)];
+        for (const box of body) {
+          // The head and coat are rounded. Ignore empty corners of their enclosing boxes.
+          const core = box.clone().expandByScalar(-0.045);
+          assert(!supplies.some((prop) => prop.intersectsBox(core)), `${id} leans into the supplies at ${time}`);
+        }
+        return { id, body,
+          held: tool.visible ? new Box3().setFromObject(tool, true) : undefined };
+      });
+      for (const [index, one] of drawn.entries()) for (const two of drawn.slice(index + 1)) {
+        const oneParts = one.held ? [...one.body, one.held] : one.body;
+        const twoParts = two.held ? [...two.body, two.held] : two.body;
+        assert(!oneParts.some((part) => twoParts.some((other) => part.intersectsBox(other))), `${one.id} meets ${two.id} at ${time}`);
+      }
+    }
+  }
+});
+
+test("the stacker's log settles on top of the pile", () => {
+  const { grove, models } = workCrew("haul", workRoles.haul);
+  const { id, slot, model, tool } = models[1];
+  const area = new Group();
+  area.position.x = slot.origin;
+  buildWorkArea(area, [slot]);
+  area.updateMatrixWorld(true);
+  const pile = area.getObjectByName("stack supplies");
+  const top = new Box3().setFromObject(pile.children.at(-1), true);
+  const time = 3.35;
+  model.pose(grove.position(id, time), time, grove.workStarted(id), false);
+  model.group.updateMatrixWorld(true);
+  const bottom = tool.localToWorld(new Vector3(0, -0.115, 0));
+  const gap = bottom.y - top.max.y;
+  assert(gap >= -0.01 && gap <= 0.025, `the placed log is ${gap} above the pile`);
+  assert(top.containsPoint(new Vector3(bottom.x, top.max.y, bottom.z)), "the log is centered over the pile");
+});
+
+test("a wait interrupts each job and returning to work restores the same tool", () => {
+  for (const [kind, roles] of Object.entries(workRoles)) {
+    for (const id of roles) {
+      const { grove, crew, models } = workCrew(kind, roles);
+      const { model, tool, arms } = models.find((person) => person.id === id);
+      const one = crew.find((person) => person.id === id);
+      const start = 1.5;
+      model.pose(grove.position(id, start), start, grove.workStarted(id), false);
+      assert(tool.visible, id);
+      grove.update([{ ...one, waiting: true }], start, false);
+      const waiting = grove.position(id, start);
+      assert.equal(waiting.action, id === "carry" ? "walk" : "wave", id);
+      model.pose(waiting, start, grove.workStarted(id), false, true);
+      assert(!tool.visible, `${id} puts the tool away`);
+      assert(arms[1].rotation.z > 2, `${id} waves`);
+      grove.update([one], start + 0.15, false);
+      for (let time = start + 0.15; time <= 10; time += 0.035) grove.advance(time, () => true);
+      const back = grove.position(id, 10, true);
+      assert.equal(back.action, "work", id);
+      model.pose(back, 10, grove.workStarted(id), true);
+      assert(tool.visible, `${id} works again`);
+      grove.update([{ ...one, resting: true }], 11, true);
+      const rest = grove.position(id, 11, true);
+      assert.equal(rest.action, "rest", id);
+      model.pose(rest, 11, grove.workStarted(id), true);
+      assert(!tool.visible, `${id} rests without the tool`);
+    }
+  }
+});
+
+test("a role stops asking for pictures while its tool and hands are still", () => {
+  for (const [kind, seat, moving, holding] of [["chop", 2, 0.5, 4.4], ["haul", 3, 0.5, 5.5], ["cook", 1, 1.6, 4.3]]) {
+    const { index } = workSlot({ kind, site: 2, seat });
+    const started = 12;
+    assert(nextWorkPicture(kind, index, started, started + moving) - started - moving < 0.06);
+    assert(nextWorkPicture(kind, index, started, started + holding) - started - holding > 0.8);
+  }
+});
 
 // At the usual size of the window a resident is about 90 pixels tall, so 0.01 is half a pixel.
 test("the picture of somebody at work rests only while they do not move, and quick movements have every picture", () => {
@@ -278,7 +435,8 @@ test("the parts of all residents of one shape are drawn at once, each where its 
   cast.gather([troupe]);
   assert(all.length > 12 * 9);
   assert.deepEqual(drawnAt(), all);
-  assert(cast.group.children.length < 20, `${cast.group.children.length} calls`);
+  assert.equal(cast.group.children.length, new Set(all.map((part) => part.split(" ", 1)[0])).size);
+  assert(cast.group.children.length <= 20, `${cast.group.children.length} calls`);
   // Some go away, and who waves has nothing in the hands.
   for (const { group } of models.slice(0, 5)) group.removeFromParent();
   models[6].pose({ x: 1, z: 1, y: 0, face: 0, action: "wave" }, 9, 0, false, true);
@@ -316,6 +474,20 @@ function paintOf(scenery) {
   });
   return paint;
 }
+
+test("one resident opens the same clearing as a full crew", () => {
+  for (const kind of Object.keys(workRoles)) {
+    const slots = Array.from({ length: 4 }, (_, seat) => workSlot({ kind, site: 2, seat }));
+    const full = new Group();
+    buildWorkArea(full, slots);
+    const expected = paintOf(full);
+    for (const slot of slots) {
+      const single = new Group();
+      buildWorkArea(single, [slot]);
+      assert.deepEqual(paintOf(single), expected, `${kind} seat ${slot.seat}`);
+    }
+  }
+});
 
 test("scenery is drawn in a few calls with every piece in its place and color, and only the flowers bend", () => {
   const slots = [0, 1, 2, 3].map((seat) => workSlot({ kind: "water", site: 0, seat }));

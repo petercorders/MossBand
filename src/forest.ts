@@ -5,6 +5,7 @@ import {
   logBench, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, skyMat, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, workSlot, type WorkSlot,
 } from "./commons";
 import { seatsPerSite } from "./seats";
+import { workRole } from "./work-roles";
 
 export const box = new T.BoxGeometry();
 export const oval = new T.SphereGeometry(1, 8, 5);
@@ -346,7 +347,7 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
     return plants;
   }
   if (kind === "gather") berryGarden(parent, x, z, slots, plants);
-  else if (kind === "cook") hearth(parent, x, z, slots, plants);
+  else if (kind === "cook") hearth(parent, x, z, site, plants);
   else piece(parent, clearingShape, workGround, [3.62, 1, 2.02], [x, y + 0.012, z], false);
   if (kind === "chop") woodStore(parent, x, z, 3);
   else if (kind === "haul") {
@@ -357,15 +358,14 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[]) {
       }
     }
   } else if (kind === "water") flowerBed(parent, x, z);
-  for (const slot of slots) {
-    const { worker, target, index } = slot;
-    if (kind === "chop") choppingBlock(parent, target.x, target.z, index);
-    else if (kind === "haul") {
-      const side = Math.sign(worker.x);
-      firewood(parent, worker.x + side * 0.26, y + 0.13, worker.z - 0.55, 0.91, 0.13, side * 1.17);
-      firewood(parent, worker.x + side * 0.16, y + 0.31, worker.z - 0.61, 0.79, 0.12, side * 1.48);
-    } else if (kind === "water") {
+  // Supplies belong to the clearing, even when only one of these places is occupied.
+  if (kind === "chop" || kind === "haul") {
+    for (let seat = 0; seat < seatsPerSite; seat++) prepareWood(parent, workSlot({ kind, site, seat }));
+  }
+  if (kind === "water") {
+    for (const slot of slots) {
       const { x, z, stem } = wateringFlower(slot);
+      const { index } = slot;
       const plant = flowerPatch(parent, x, z, index, stem)!;
       plants.set(plant, index);
     }
@@ -448,8 +448,8 @@ function barrow(parent: T.Group, x: number, z: number) {
   }
 }
 
-// One pot for all, hung over a fire. Every cook adds a flame to it.
-function hearth(parent: T.Group, x: number, z: number, slots: WorkSlot[], plants: Map<T.Group, number>) {
+// One pot for all, hung over a fire whose shape stays put as the seats fill up.
+function hearth(parent: T.Group, x: number, z: number, site: number, plants: Map<T.Group, number>) {
   const y = forestFloor;
   const { rim, height } = potRing;
   piece(parent, clearingShape, workGround, [2.15, 1, 1.72], [x, y + 0.012, z], false);
@@ -467,10 +467,12 @@ function hearth(parent: T.Group, x: number, z: number, slots: WorkSlot[], plants
     const angle = index * Math.PI / 3 + 0.3;
     fireTongue(parent, x + Math.sin(angle) * 0.53, z + Math.cos(angle) * 0.50, 0.31 + random(index) * 0.10, index);
   }
-  for (const { worker, index, seat } of slots) {
+  for (let seat = 0; seat < seatsPerSite; seat++) {
+    const { worker, index } = workSlot({ kind: "cook", site, seat });
     const angle = Math.atan2(worker.x, worker.z - z) * 0.62;
     const tongue = fireTongue(parent, x + Math.sin(angle) * 0.40, z + Math.cos(angle) * 0.56, 0.43, seat);
-    plants.set(tongue, index);
+    const role = workRole("cook", seat);
+    if (role === "stir" || role === "tend") plants.set(tongue, index);
   }
   piece(parent, oval, iron, [rim * 0.97, 0.25, rim * 0.97], [x, y + height - 0.27, z]);
   piece(parent, cylinder, iron, [rim * 0.97, 0.27, rim * 0.97], [x, y + height - 0.15, z]);
@@ -517,6 +519,68 @@ function fireTongue(parent: T.Group, x: number, z: number, height: number, seed:
     blade.userData.tint = flameTints[layer ? 2 : seed % 2];
   }
   return tongue;
+}
+
+function prepareWood(parent: T.Group, slot: WorkSlot) {
+  const { kind, seat, worker, target, index } = slot;
+  const role = workRole(kind, seat);
+  if (role === "split") {
+    choppingBlock(parent, target.x, target.z, index);
+    return;
+  }
+  if (role === "carry") {
+    const side = Math.sign(worker.x);
+    firewood(parent, worker.x + side * 0.26, forestFloor + 0.13, worker.z - 0.55, 0.91, 0.13, side * 1.17);
+    firewood(parent, worker.x + side * 0.16, forestFloor + 0.31, worker.z - 0.61, 0.79, 0.12, side * 1.48);
+    return;
+  }
+  // Coordinates from the person facing the wood, the same as for their tools.
+  const supplies = new T.Group();
+  supplies.name = `${role} supplies`;
+  supplies.position.set(worker.x, forestFloor, worker.z);
+  supplies.rotation.y = Math.atan2(target.x - worker.x, target.z - worker.z);
+  parent.add(supplies);
+  switch (role) {
+    case "saw":
+      for (const x of [-0.27, 0.30]) {
+        firewood(supplies, x, 0.14, 0.90, 0.69, 0.135, 0.05);
+        firewood(supplies, x, 0.28, 0.90, 0.32, 0.095, 0);
+      }
+      firewood(supplies, 0.03, 0.415, 0.92, 0.89, 0.124, Math.PI / 2);
+      break;
+    case "strip":
+      firewood(supplies, 0, 0.14, 0.71, 0.72, 0.11, Math.PI / 2);
+      firewood(supplies, 0, 0.26, 0.82, 0.72, 0.11, Math.PI / 2);
+      firewood(supplies, 0, 0.43, 0.94, 0.63, 0.128, 0);
+      break;
+    case "sweep":
+      for (let chip = 0; chip < 11; chip++) {
+        const x = random(index + chip * 2) * 0.74 - 0.37;
+        const z = 0.46 + random(index + chip * 7) * 0.51;
+        piece(supplies, box, chip % 2 ? wood : endgrain, [0.08, 0.024, 0.038], [x, 0.029, z], false).rotation.y = chip;
+      }
+      break;
+    case "stack":
+      for (const [x, y, z] of [[-0.24, 0.13, 0.68], [-0.29, 0.25, 0.74], [0.15, 0.13, 0.70], [0.12, 0.33, 0.70], [0.07, 0.53, 0.70]]) {
+        firewood(supplies, x, y, z, 0.68, 0.102, Math.PI / 2);
+      }
+      break;
+    case "bundle":
+      for (let stick = 0; stick < 6; stick++) {
+        firewood(supplies, -0.02, 0.089 + Math.floor(stick / 3) * 0.095,
+          0.79 + stick % 3 * 0.105, 0.65 + stick % 2 * 0.12, 0.05, Math.PI / 2);
+      }
+      break;
+    case "sort":
+      for (const [index, length] of [0.49, 0.70, 0.96].entries()) {
+        const x = -0.27 + index * 0.245;
+        const shape = piece(supplies, cylinder, bark, [0.104, length, 0.104], [x, length / 2, 0.99]);
+        shape.rotation.z = 0.10 - index * 0.09;
+        piece(supplies, cylinder, wood, [0.098, 0.017, 0.098],
+          [x - Math.sin(shape.rotation.z) * length / 2, length, 0.99]).rotation.z = shape.rotation.z;
+      }
+      break;
+  }
 }
 
 function choppingBlock(parent: T.Group, x: number, z: number, seed: number) {

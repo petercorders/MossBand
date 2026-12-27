@@ -18,6 +18,7 @@ import { buildForestLanterns } from "./forest-lanterns";
 import { buildSelf } from "./self";
 import type { KeyChange } from "./walk-keys";
 import { aheadStep, claimed, talkReach, Wanderer } from "./wanderer";
+import { hasToolLoop, workRole } from "./work-roles";
 
 // The bridge, shelter and tree line of the first site reach past its own chunk.
 const halfSiteBounds = siteLength / 2 + 8;
@@ -1107,11 +1108,23 @@ export class OfficeScene {
       const reach = half * this.pixelsPerUnit;
       return { left: middle - reach, right: middle + reach, top: (1 - head) * size.height / 2, bottom: (1 - feet) * size.height / 2 + below };
     };
+    let resident: SignBox | undefined;
+    if (id !== undefined) {
+      const position = this.grove.position(id, this.time, this.reduced);
+      const { kind, seat } = this.parcels.get(id)!.section.slot;
+      resident = box(position, 1.98, 0.62);
+      if (position.action === "work" && hasToolLoop(workRole(kind, seat))) {
+        // Leave room on the side they bend into throughout the work, without following each bend.
+        const lean = Math.sin(position.face) * 0.82 * this.pixelsPerUnit;
+        resident.left += Math.min(0, lean);
+        resident.right += Math.max(0, lean);
+      }
+    }
     return {
       origin: -this.offset * this.pixelsPerUnit,
       scale: `${size.height} ${this.pixelsPerUnit}`,
       self: selfAnchor && box(self.position(), 2.15, 0.62, 6),
-      resident: id === undefined ? undefined : box(this.grove.position(id, this.time, this.reduced), 1.98, 0.62),
+      resident,
     };
   }
 

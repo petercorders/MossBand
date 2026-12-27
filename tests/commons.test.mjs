@@ -318,19 +318,25 @@ test("every way between two resting places or a worksite keeps out of the water 
   for (const [index, a] of ends.entries()) for (const b of ends.slice(index + 1)) assert(apart(a, b) > clearance);
 });
 
-test("wood carriers in both columns walk to the shared stack and back along their own row", () => {
+test("the carrier walks to the shared stack and the rest of the crew use their own places", () => {
   const world = forest(Array(8).fill("running"), { kind: () => "haul" });
   const seen = [];
   world.run(6.02, (positions, time) => seen.push([time, positions.slice(4)]));
   const at = (time) => seen.find(([moment]) => moment >= time - 1e-6)[1];
-  for (let seat = 0; seat < seatsPerSite; seat++) {
-    const reach = (time) => Math.abs(at(time)[seat].x - siteLength);
-    assert(reach(1.5) < reach(0) && reach(1.5) > reach(3));
-    assert(reach(4.5) < reach(0) && reach(4.5) > reach(3));
-    assert(reach(3) > 1.4);
-    assert.equal(at(1.5)[seat].carrying, true);
-    assert.equal(at(4.5)[seat].carrying, false);
-    assert.equal(at(3)[seat].z, slotAt(4 + seat, "haul").worker.z);
+  const reach = (time) => Math.abs(at(time)[0].x - siteLength);
+  assert(reach(1.5) < reach(0) && reach(1.5) > reach(3));
+  assert(reach(4.5) < reach(0) && reach(4.5) > reach(3));
+  assert(reach(3) > 1.4);
+  assert.equal(at(1.5)[0].carrying, true);
+  assert.equal(at(4.5)[0].carrying, false);
+  assert.equal(at(3)[0].z, slotAt(4, "haul").worker.z);
+  for (const [, positions] of seen) {
+    for (const [index, stationary] of positions.slice(1).entries()) {
+      const { worker } = slotAt(5 + index, "haul");
+      assert.equal(stationary.x, siteLength + worker.x);
+      assert.equal(stationary.z, worker.z);
+      assert(!stationary.carrying);
+    }
   }
 });
 
@@ -543,21 +549,21 @@ test("a request right after an answer never makes a resident jump or leaves them
     const world = forest(Array(8).fill("running"), { kind: () => "haul", seed: 3 });
     // In the middle of a haul, with the load in their arms.
     world.run(2);
-    let last = world.at(6);
+    let last = world.at(4);
     const steady = (positions) => {
       assertApart(positions);
-      assert(apart(positions[6], last) < 0.2, `jumped ${pause}`);
-      last = positions[6];
+      assert(apart(positions[4], last) < 0.2, `jumped ${pause}`);
+      last = positions[4];
     };
     for (let turn = 0; turn < 4; turn++) {
-      world.set(6, "answered");
+      world.set(4, "answered");
       world.run(pause, steady);
-      world.set(6, "running");
+      world.set(4, "running");
       world.run(pause, steady);
     }
     world.run(20, steady);
-    assert.equal(world.at(6).action, "work");
-    assert(!world.grove.moving("r6", world.time));
+    assert.equal(world.at(4).action, "work");
+    assert(!world.grove.moving("r4", world.time));
   }
 });
 
@@ -1190,22 +1196,22 @@ test("a wait in the middle of a haul or a shelter visit starts and ends without 
   for (const pause of [0, 0.05, 0.7, 4]) {
     const world = forest(Array(8).fill("running"), { kind: () => "haul", seed: 3 });
     world.run(2);
-    let last = world.at(6);
+    let last = world.at(4);
     const steady = (positions) => {
       assertApart(positions);
-      assert(apart(positions[6], last) < 0.2, `jumped ${pause}`);
-      last = positions[6];
+      assert(apart(positions[4], last) < 0.2, `jumped ${pause}`);
+      last = positions[4];
     };
     for (let turn = 0; turn < 4; turn++) {
-      world.set(6, "waiting");
+      world.set(4, "waiting");
       world.run(pause, steady);
-      assert.notEqual(world.at(6).action, "work");
-      assert(!world.at(6).carrying);
-      world.set(6, "running");
+      assert.notEqual(world.at(4).action, "work");
+      assert(!world.at(4).carrying);
+      world.set(4, "running");
       world.run(pause + 1.3, steady);
     }
     world.run(20, steady);
-    assert.equal(world.at(6).action, "work");
+    assert.equal(world.at(4).action, "work");
   }
   const world = forest(Array(4).fill("running"));
   let visitor = -1;
