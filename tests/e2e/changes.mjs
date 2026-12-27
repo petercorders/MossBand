@@ -473,6 +473,9 @@ export async function commitHooksAndSigningAreReviewedAndCancelable() {
   assert.match(await dialog.locator("#commit-signing").textContent(), /ssh|SSH/);
   assert.equal(await page.evaluate(() => fake.commits.filter(({ action }) => action.kind === "commit").length), 0);
   await dialog.screenshot({ path: path.join(shots, "commit-hook-review-dark-narrow.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await dialog.screenshot({ path: path.join(shots, "commit-hook-review-light-narrow.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.evaluate(() => { gate("commit:commit"); });
   await dialog.getByRole("button", { name: "Commit selected files" }).click();
   const cancel = dialog.getByRole("button", { name: "Cancel commit" });

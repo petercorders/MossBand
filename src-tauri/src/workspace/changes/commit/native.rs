@@ -313,7 +313,23 @@ fn comparison(git: &ReadGit<'_>, commit: &str, attempt: &Attempt) -> Result<Effe
         .take(81)
         .map(display)
         .collect();
-    let actual_patch = if changed.is_empty() {
+    let names: Vec<_> = changed
+        .iter()
+        .copied()
+        .take(81)
+        .filter_map(|path| {
+            let name = allowed(path)?;
+            // A literal pathspec can also match descendants of a path that used
+            // to be a file. Keep normal preview protections for the whole patch.
+            let protected_descendant = diff.keys().any(|child| {
+                child
+                    .strip_prefix(path)
+                    .is_some_and(|suffix| suffix.starts_with(b"/") && allowed(child).is_none())
+            });
+            (!protected_descendant).then_some(name)
+        })
+        .collect();
+    let actual_patch = if names.is_empty() {
         None
     } else {
         let mut args = vec![
@@ -329,19 +345,10 @@ fn comparison(git: &ReadGit<'_>, commit: &str, attempt: &Attempt) -> Result<Effe
             commit,
             "--",
         ];
-        let names = changed
-            .iter()
-            .take(81)
-            .map(|path| std::str::from_utf8(path));
-        match names.collect::<Result<Vec<_>, _>>() {
-            Ok(names) => {
-                args.extend(names);
-                git.original(&args)
-                    .ok()
-                    .map(|patch| process::safe_output(&patch))
-            }
-            Err(_) => None,
-        }
+        args.extend(names);
+        git.original(&args)
+            .ok()
+            .map(|patch| process::safe_output(&patch))
     };
     let message = &message[2..];
     let working_paths = attempt

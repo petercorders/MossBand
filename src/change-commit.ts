@@ -77,6 +77,13 @@ function element<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T;
 }
 
+function commitProblem(error: unknown) {
+  if (!isFault(error) || error.code !== "commitHookFailed") return errorText(error);
+  const message = errorText({ code: error.code, value: error.value });
+  const output = error.cause?.detail ?? error.detail;
+  return output ? `${message}\n${output}` : message;
+}
+
 const maxFiles = 40;
 const maxBytes = 16 * 1024;
 const signingNames: Record<string, string> = { openpgp: "OpenPGP", ssh: "SSH", x509: "X.509" };
@@ -497,7 +504,7 @@ export class ChangeCommit {
       ? view.canceling ? t.commitCanceling : hooks.length || signing ? t.commitRunningGit : t.commitWriting
       : view.busy ? t.commitChecking : "";
     element("commit-status").textContent = activity || (!valid && view.draft.message.trim() ? t.faults.commitMessage : "");
-    element("commit-problem").textContent = view.problem ? errorText(view.problem) : view.resultUnknown ? t.faults.commitUnknown
+    element("commit-problem").textContent = view.problem ? commitProblem(view.problem) : view.resultUnknown ? t.faults.commitUnknown
       : view.notRecorded ? t.commitNotRecorded : view.indexWarning ? t.commitIndexWarning
       : view.remainingProblem ? errorText(view.remainingProblem) : "";
     this.renderEffects(view.effects);

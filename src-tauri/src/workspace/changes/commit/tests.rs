@@ -407,6 +407,7 @@ fn parity_repo(linked: bool) -> Repo {
     repo.write("keep.txt", "worktree, unselected\n");
     repo.write("readme.txt", "reviewed\n");
     repo.write("extra.txt", "added by hook\n");
+    repo.write(".env", "FIXTURE_PRIVATE_TEXT\n");
     let log = r#"
 index=$(basename "$GIT_INDEX_FILE" | sed -E 's/next-index-[0-9]+[.]lock/next-index.lock/')
 {
@@ -429,6 +430,7 @@ printf 'pre-commit\n' >> hook-log
 {log}
 printf 'fixed by hook\n' > readme.txt
 git add readme.txt extra.txt
+git add -f .env
 "#
         ),
     );
@@ -504,8 +506,11 @@ fn native_partial_commit_matches_terminal_hooks_and_reports_tree_and_message_cha
         let effects = serde_json::to_value(effects).unwrap();
         assert_eq!(
             effects["changedPaths"],
-            serde_json::json!(["extra.txt", "readme.txt"])
+            serde_json::json!([".env", "extra.txt", "readme.txt"])
         );
+        let actual = effects["actualPatch"].as_str().unwrap();
+        assert!(actual.contains("fixed by hook"));
+        assert!(!actual.contains("FIXTURE_PRIVATE_TEXT"));
         assert_eq!(effects["postCommitProblem"], true);
         assert!(effects["actualMessage"]
             .as_str()
