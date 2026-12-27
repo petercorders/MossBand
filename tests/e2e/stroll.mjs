@@ -133,7 +133,7 @@ export async function strollClick() {
     const now = await p.at();
     path.push(now);
     said.push(await p.news());
-    return Math.abs(now.x - goal) < 3 && path.length > 3 && now.y > path[0].y + 100;
+    return Math.abs(now.x - goal) < 3 && path.length > 3 && now.y > path[0].y + 100 || [path[0], now];
   }, true, 12000);
   assert(path.some((spot) => spot.x > path[0].x + 50 && spot.x < goal - 20), "walks there instead of jumping");
   assert.equal(new Set(said).size, 1, "nothing is said on the way");

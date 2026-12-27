@@ -90,6 +90,12 @@ export const falloff = (() => {
 const glow = new T.MeshBasicMaterial({
   map: falloff, blending: T.AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false, visible: false,
 });
+// Everything that keeps its paint is drawn with these and takes its color with it, so that it needs one draw
+// call however many colors it has. The light of the day changes the others.
+const painted = matte(0xffffff);
+const pigmented = matte(0xffffff);
+pigmented.vertexColors = true;
+const repainted = new Set<T.Material>([creek, creekEdge, ripple, lanternGlass]);
 const clearingShape = new T.CircleGeometry(1, 56).rotateX(-Math.PI / 2);
 const edgePoints = clearingShape.getAttribute("position");
 for (let index = 1; index < edgePoints.count; index++) {
@@ -793,21 +799,50 @@ function swayStems(stems: ReadonlyMap<number, Stem>) {
   };
 }
 
+// What never moves becomes one shape, or two where some of it casts no shadow.
+function join(objects: T.Mesh[]) {
+  const parts = objects.map(({ geometry, matrixWorld, userData }) => {
+    const part = new T.BufferGeometry();
+    for (const name of ["position", "normal"]) part.setAttribute(name, geometry.getAttribute(name).clone());
+    const { count } = part.getAttribute("position");
+    part.setIndex(geometry.index ?? [...Array(count).keys()]);
+    const colors = new Float32Array(count * 3);
+    for (let index = 0; index < colors.length; index += 3) userData.tint.toArray(colors, index);
+    return part.setAttribute("color", new T.BufferAttribute(colors, 3)).applyMatrix4(matrixWorld);
+  });
+  const mesh = new T.Mesh(mergeGeometries(parts)!, pigmented);
+  mesh.castShadow = objects[0].castShadow;
+  mesh.receiveShadow = objects[0].receiveShadow;
+  return mesh;
+}
+
 // Each parcel chunk shares draw calls across repeated scenery.
 export function batchStatic(source: T.Group, plants?: ReadonlyMap<T.Group, number>) {
   const batches = new Map<string, T.Mesh[]>();
   source.updateMatrixWorld(true);
   source.traverse((object) => {
     if (!(object instanceof T.Mesh)) return;
-    const key = [object.geometry.id, object.material.id, object.castShadow, object.receiveShadow].join("/");
+    if (object.material instanceof T.MeshStandardMaterial && !repainted.has(object.material)) {
+      object.userData.tint = object.material.color;
+      object.material = plants?.has(object.parent as T.Group) ? painted : pigmented;
+    }
+    const shape = object.material === pigmented ? "" : object.geometry.id;
+    const key = [shape, object.material.id, object.castShadow, object.receiveShadow].join("/");
     const batch = batches.get(key);
     if (batch) batch.push(object);
     else batches.set(key, [object]);
   });
   const result = new T.Group();
+  const shapes: T.BufferGeometry[] = [];
   const stems = new Map<number, Stem>();
   for (const batch of batches.values()) {
     const first = batch[0];
+    if (first.material === pigmented) {
+      const joined = join(batch);
+      shapes.push(joined.geometry);
+      result.add(joined);
+      continue;
+    }
     const copies = new T.InstancedMesh(first.geometry, first.material, batch.length);
     copies.castShadow = first.castShadow;
     copies.receiveShadow = first.receiveShadow;
@@ -828,5 +863,5 @@ export function batchStatic(source: T.Group, plants?: ReadonlyMap<T.Group, numbe
     });
     result.add(copies);
   }
-  return { group: result, sway: swayStems(stems) };
+  return { group: result, shapes, sway: swayStems(stems) };
 }

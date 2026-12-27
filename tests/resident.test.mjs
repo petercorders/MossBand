@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { Vector3 } from "three";
+import { Color, Group, Matrix4, Vector3 } from "three";
 
 // The model is built without a window: Vite finds "./forest" by itself, and a canvas only paints a texture.
 registerHooks({ resolve: (name, context, next) => next(/^\.\/[\w-]+$/.test(name) ? `${name}.ts` : name, context) });
 const brush = new Proxy({}, { get: (_, name) => name === "createRadialGradient" ? () => ({ addColorStop() {} }) : () => {} });
 globalThis.document = { createElement: () => ({ getContext: () => brush }) };
-const { buildResident } = await import("../src/resident.ts");
+const { batchStatic, buildCommons, buildWaysideFlowers, buildWorkArea } = await import("../src/forest.ts");
+const { buildCast, buildResident } = await import("../src/resident.ts");
 const { potRing, workPlace, workSlot } = await import("../src/commons.ts");
-const { armLength, fishingPose, gatheringCycle, Glance, ladle, leisurePose, nextPastimePicture, shoulders, stirringCycle } = await import("../src/motion.ts");
+const { armLength, fishingPose, gatheringCycle, Glance, Grove, ladle, leisurePose, nextPastimePicture, nextWavePicture, nextWorkPicture, shoulders, stirringCycle } = await import("../src/motion.ts");
 const { buildSelf } = await import("../src/self.ts");
 const { Ground } = await import("../src/ground.ts");
 
@@ -172,6 +173,175 @@ test("whoever waits for the user keeps waving, whoever talks to them", () => {
     assert.deepEqual([spoken.all, spoken.head], [plain.all, plain.head]);
     assert(Math.max(...spoken.hands.map(({ y }) => y)) > spoken.crown.y - 0.6, `the hand is up: ${spoken.hands.map(({ y }) => y)} ${spoken.crown.y}`);
   }
+});
+
+// Where everything is that a resident shows, part by part.
+function partsOf(model) {
+  const parts = new Map();
+  model.group.updateMatrixWorld(true);
+  model.group.traverseVisible((thing) => {
+    if (!thing.isMesh || thing.isInstancedMesh) return;
+    thing.geometry.boundingBox ?? thing.geometry.computeBoundingBox();
+    const { min, max } = thing.geometry.boundingBox;
+    parts.set(thing, [min, max].flatMap((a) => [min, max].flatMap((b) => [min, max].map((c) => new Vector3(a.x, b.y, c.z).applyMatrix4(thing.matrixWorld)))));
+  });
+  return parts;
+}
+// How far the part goes that goes furthest, or no end where one comes or goes.
+function shift(before, after) {
+  if (before.size !== after.size) return Infinity;
+  let most = 0;
+  for (const [thing, points] of before) {
+    if (!after.has(thing)) return Infinity;
+    points.forEach((point, index) => { most = Math.max(most, point.distanceTo(after.get(thing)[index])); });
+  }
+  return most;
+}
+
+// At the usual size of the window a resident is about 90 pixels tall, so 0.01 is half a pixel.
+test("the picture of somebody at work rests only while they do not move, and quick movements have every picture", () => {
+  for (const [kind, seconds, most] of [["chop", 7.2, 18], ["haul", 12, 28.5], ["water", 5.6, 13], ["fish", 24, 11], ["gather", 24, 14], ["cook", 12, 16]]) {
+    for (let seat = 0; seat < 4; seat++) {
+      const slot = workSlot({ kind, site: 0, seat });
+      const grove = new Grove(() => 0.5);
+      grove.update([{ id: "a", slot, state: "running", resting: false }], 0, false);
+      const model = buildResident(slot);
+      const at = (time) => {
+        model.pose(grove.position("a", time), time, grove.workStarted("a"), false);
+        return partsOf(model);
+      };
+      let pictures = 0;
+      for (let drawn = 10; drawn < 10 + seconds; pictures++) {
+        const next = nextWorkPicture(kind, slot.index, 0, drawn);
+        const before = at(drawn);
+        // The next refresh of a screen with sixty of them, but never more than thirty pictures.
+        const shown = Math.max(drawn + 1 / 30, drawn + Math.ceil((next - drawn) * 60 - 1e-6) / 60);
+        for (let time = drawn + 1 / 30; time < next - 0.02; time += 1 / 30) {
+          const moved = shift(before, at(time));
+          assert(moved < 0.01 || next - drawn < 0.06, `${kind} ${seat}: ${moved} without a picture at ${time}, drawn at ${drawn}`);
+        }
+        const step = shift(before, at(shown));
+        // Whatever moves faster is drawn as often as before. A fish or a berry comes at once in any case.
+        assert(shown - drawn < 0.034 || step < 0.17 || step === Infinity, `${kind} ${seat}: ${step} from ${drawn} to ${shown}`);
+        drawn = shown;
+      }
+      assert(pictures / seconds < most && pictures / seconds > 4, `${kind} ${seat}: ${pictures / seconds} pictures a second`);
+    }
+  }
+});
+
+test("a raised hand is drawn while it swings and rests in between", () => {
+  const slot = workSlot({ kind: "chop", site: 0, seat: 1 });
+  const model = buildResident(slot);
+  const at = (time) => {
+    model.pose({ ...slot.worker, y: 0, face: 0, action: "wave" }, time, 0, false, true);
+    return partsOf(model);
+  };
+  let longest = 0, pictures = 0;
+  for (let drawn = 0; drawn < 12; pictures++) {
+    const next = Math.max(nextWavePicture(slot.index, drawn), drawn + 1 / 30);
+    const before = at(drawn);
+    for (let time = drawn + 1 / 30; time < next - 1e-6; time += 1 / 30) {
+      assert(shift(before, at(time)) < 0.01, `${shift(before, at(time))} at ${time}, drawn at ${drawn}`);
+    }
+    longest = Math.max(longest, next - drawn);
+    drawn = next;
+  }
+  assert(longest > 0.8 && pictures > 180 && pictures < 270, `${longest} ${pictures}`);
+});
+
+test("the parts of all residents of one shape are drawn at once, each where its resident has it", () => {
+  const cast = buildCast();
+  const troupe = new Group();
+  const models = Array.from({ length: 12 }, (_, index) => {
+    const slot = workSlot({ kind: index < 8 ? "chop" : "gather", site: index >> 2, seat: index % 4 });
+    const model = buildResident(slot);
+    model.pose({ x: index * 2, z: index % 3, y: 0, face: index, action: "work" }, 3 + index, 0, false);
+    troupe.add(model.group);
+    return model;
+  });
+  const drawnAt = () => cast.group.children.filter(({ visible }) => visible).flatMap((role) => Array.from({ length: role.count }, (_, index) => {
+    assert(role.layers.isEnabled(0) && role.frustumCulled === false);
+    return `${role.geometry.id} ${[...role.instanceMatrix.array.slice(index * 16, index * 16 + 16)].map((value) => value.toFixed(3))}`;
+  })).sort();
+  const posedAt = () => {
+    const parts = [];
+    troupe.updateMatrixWorld(true);
+    troupe.traverseVisible((thing) => {
+      if (!thing.isMesh || thing.isInstancedMesh) return;
+      assert(!thing.layers.isEnabled(0), "drawn twice");
+      parts.push(`${thing.geometry.id} ${[...new Float32Array(thing.matrixWorld.elements)].map((value) => value.toFixed(3))}`);
+    });
+    return parts.sort();
+  };
+  const all = posedAt();
+  cast.gather([troupe]);
+  assert(all.length > 12 * 9);
+  assert.deepEqual(drawnAt(), all);
+  assert(cast.group.children.length < 20, `${cast.group.children.length} calls`);
+  // Some go away, and who waves has nothing in the hands.
+  for (const { group } of models.slice(0, 5)) group.removeFromParent();
+  models[6].pose({ x: 1, z: 1, y: 0, face: 0, action: "wave" }, 9, 0, false, true);
+  const fewer = posedAt();
+  cast.gather([troupe]);
+  assert(fewer.length < all.length - 40);
+  assert.deepEqual(drawnAt(), fewer);
+});
+
+// How many triangles there are of each color, with and without a shadow, and where they are on the whole.
+function paintOf(scenery) {
+  const paint = new Map();
+  scenery.updateMatrixWorld(true);
+  scenery.traverse((mesh) => {
+    if (!mesh.isMesh) return;
+    const { geometry, material, count: copies = 1 } = mesh;
+    const [at, tints] = ["position", "color"].map((name) => geometry.getAttribute(name));
+    const [place, color] = [new Matrix4(), new Color()];
+    for (let copy = 0; copy < copies; copy++) {
+      if (mesh.isInstancedMesh) mesh.getMatrixAt(copy, place);
+      else place.identity();
+      place.premultiply(mesh.matrixWorld);
+      for (let corner = 0; corner < (geometry.index ?? at).count; corner++) {
+        const vertex = geometry.index?.getX(corner) ?? corner;
+        color.copy(material.color);
+        if (tints && material.vertexColors) color.multiply(new Color().fromBufferAttribute(tints, vertex));
+        if (mesh.instanceColor) color.multiply(new Color().fromBufferAttribute(mesh.instanceColor, copy));
+        const spot = new Vector3().fromBufferAttribute(at, vertex).applyMatrix4(place);
+        const key = `${color.getHexString()} ${mesh.castShadow} ${mesh.receiveShadow}`;
+        const sums = paint.get(key) ?? [0, 0, 0, 0, 0];
+        [1, spot.x, spot.y, spot.z, spot.lengthSq()].forEach((value, index) => { sums[index] += value; });
+        paint.set(key, sums);
+      }
+    }
+  });
+  return paint;
+}
+
+test("scenery is drawn in a few calls with every piece in its place and color, and only the flowers bend", () => {
+  const slots = [0, 1, 2, 3].map((seat) => workSlot({ kind: "water", site: 0, seat }));
+  const scenery = new Group();
+  buildCommons(scenery);
+  const plants = buildWorkArea(scenery, slots);
+  buildWaysideFlowers(scenery, 0, plants);
+  const same = (now, before, what) => {
+    assert.deepEqual([...now.keys()].sort(), [...before.keys()].sort());
+    for (const [key, sums] of before) {
+      sums.forEach((sum, index) => assert(Math.abs(now.get(key)[index] - sum) < 0.001 * sums[0], `${what} ${key}: ${now.get(key)} instead of ${sums}`));
+    }
+  };
+  const before = paintOf(scenery);
+  assert(before.size > 15);
+  const { group, sway, shapes } = batchStatic(scenery, plants);
+  same(paintOf(group), before, "batched");
+  assert(group.children.length < 16, `${group.children.length} calls`);
+  assert.deepEqual(shapes, group.children.filter(({ isInstancedMesh }) => !isInstancedMesh).map(({ geometry }) => geometry));
+  const matrices = () => group.children.flatMap(({ isInstancedMesh, instanceMatrix }) => isInstancedMesh ? [...instanceMatrix.array] : []);
+  const straight = matrices();
+  sway(slots[1].index, 0.3);
+  const bent = matrices().filter((value, index) => Math.abs(value - straight[index]) > 0.001).length;
+  assert(bent > 8 && bent < straight.length / 4, `${bent} of ${straight.length}`);
+  sway(slots[1].index, 0);
+  matrices().forEach((value, index) => assert(Math.abs(value - straight[index]) < 1e-5));
 });
 
 // The user's own resident at the creek or the flowers.

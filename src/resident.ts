@@ -1,9 +1,9 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight, piece } from "./forest";
+import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight } from "./forest";
 import { departmentColors, potRing, wateringFlower, type WorkSlot } from "./commons";
 import {
-  armLength, crouched, fishingPose, gatheringPose, hips, ladle, shoulders, stirringPose, thighLength, wateringPose, waveSwing,
+  armLength, chopLift, crouched, fishingPose, gatheringPose, hips, ladle, shoulders, stirringPose, thighLength, wateringPose, waveSwing,
   type Glance, type Reach, type ResidentPosition,
 } from "./motion";
 
@@ -26,13 +26,13 @@ export const hair = 0x4d342b;
 export const linen = 0xf3dca5;
 const shadow = new T.MeshBasicMaterial({ color: 0x233a36, transparent: true, opacity: 0.21, depthWrite: false });
 const shadowShape = new T.CircleGeometry(1, 14).rotateX(-Math.PI / 2);
-const handleWood = matte(0xb27449);
-const axeIron = matte(0x607478);
-const axeEdge = matte(0xc2d4cc);
+const steel = 0xc2d4cc;
+const gear = matte(0xffffff);
+gear.vertexColors = true;
 const heldLog = cylinder.clone().rotateZ(Math.PI / 2);
-const canPaint = matte(0x40899b);
+const canPaint = 0x40899b;
 const water = matte(0x9ed9df);
-const canHandle = new T.TorusGeometry(0.135, 0.028, 5, 9, Math.PI);
+const canHandle = new T.TorusGeometry(0.135, 0.028, 5, 9, Math.PI).rotateY(Math.PI / 2);
 const down = new T.Vector3(0, -1, 0);
 const up = new T.Vector3(0, 1, 0);
 const basketHandle = new T.TorusGeometry(0.135, 0.017, 5, 10, Math.PI);
@@ -40,9 +40,11 @@ const steamCloud = new T.MeshStandardMaterial({ color: 0xfffaf0, roughness: 1, t
 const fishingLine = new T.LineBasicMaterial({ color: 0xe1d6ba, transparent: true, opacity: 0.78, depthWrite: false });
 
 function axe(group: T.Group) {
-  piece(group, cylinder, handleWood, [0.035, 0.89, 0.033], [0, 0.24, 0]);
-  piece(group, box, axeIron, [0.122, 0.17, 0.31], [0, 0.60, 0.07]);
-  piece(group, box, axeEdge, [0.088, 0.205, 0.065], [0, 0.60, 0.236]);
+  part(group, "axe", [
+    [cylinder, 0xb27449, [0.035, 0.89, 0.033], [0, 0.24, 0]],
+    [box, 0x607478, [0.122, 0.17, 0.31], [0, 0.60, 0.07]],
+    [box, steel, [0.088, 0.205, 0.065], [0, 0.60, 0.236]],
+  ], gear).castShadow = true;
 }
 
 function armful(group: T.Group) {
@@ -57,10 +59,12 @@ function armful(group: T.Group) {
 }
 
 export function wateringCan(group: T.Group) {
-  piece(group, cylinder, canPaint, [0.164, 0.25, 0.14], [0, -0.20, 0.075]);
-  piece(group, canHandle, canPaint, [0.9, 0.77, 1], [0, -0.108, 0.075]).rotation.y = Math.PI / 2;
-  piece(group, cylinder, canPaint, [0.045, 0.33, 0.048], [0, -0.13, 0.27]).rotation.x = 1.14;
-  piece(group, cylinder, axeEdge, [0.076, 0.045, 0.068], [0, -0.062, 0.43]).rotation.x = 1.14;
+  part(group, "wateringCan", [
+    [cylinder, canPaint, [0.164, 0.25, 0.14], [0, -0.20, 0.075]],
+    [canHandle, canPaint, [1, 0.77, 0.9], [0, -0.108, 0.075]],
+    [cylinder, canPaint, [0.045, 0.33, 0.048], [0, -0.13, 0.27], 1.14],
+    [cylinder, steel, [0.076, 0.045, 0.068], [0, -0.062, 0.43], 1.14],
+  ], gear).castShadow = true;
 }
 
 const berry = 0xc23f45;
@@ -91,12 +95,6 @@ function ease(t: number) {
   return T.MathUtils.smoothstep(t, 0, 1);
 }
 
-function chopLift(phase: number) {
-  if (phase < 0.38) return ease(phase / 0.38);
-  if (phase < 0.54) return 1;
-  return 1 - ease((phase - 0.54) / 0.15);
-}
-
 type XYZ = [number, number, number];
 export type Piece = [T.BufferGeometry, number, XYZ, XYZ, number?];
 const meshes = new Map<string, T.BufferGeometry>();
@@ -112,7 +110,7 @@ const rodSegments: Piece[] = rodSpine.slice(1).map(([y, z, radius], index) => {
     [1, length, 1], [0, (startY + y) / 2, (startZ + z) / 2], Math.atan2(z - startZ, y - startY)];
 });
 
-export function part(parent: T.Object3D, key: string, pieces: Piece[]) {
+export function part(parent: T.Object3D, key: string, pieces: Piece[], material = fabric) {
   let geometry = meshes.get(key);
   if (!geometry) {
     const parts = pieces.map(([shape, color, [sx, sy, sz], [x, y, z], tilt = 0]) => {
@@ -128,10 +126,51 @@ export function part(parent: T.Object3D, key: string, pieces: Piece[]) {
     for (const part of parts) part.dispose();
     meshes.set(key, geometry);
   }
-  const mesh = new T.Mesh(geometry, fabric);
+  const mesh = new T.Mesh(geometry, material);
   mesh.receiveShadow = true;
+  mesh.layers.set(understudy);
   parent.add(mesh);
   return mesh;
+}
+
+// The camera does not see the parts themselves. All of one shape are drawn in one call, whoever they belong to.
+export const understudy = 1;
+
+export function buildCast() {
+  const group = new T.Group();
+  const roles = new Map<T.BufferGeometry, T.InstancedMesh>();
+  const take = (object: T.Object3D) => {
+    if (!(object instanceof T.Mesh) || !object.layers.isEnabled(understudy)) return;
+    let role = roles.get(object.geometry);
+    if (!role || role.count === role.instanceMatrix.count) {
+      const larger = new T.InstancedMesh(object.geometry, object.material, role ? role.count * 2 : 8);
+      larger.instanceMatrix.setUsage(T.DynamicDrawUsage);
+      if (role) larger.instanceMatrix.array.set(role.instanceMatrix.array);
+      larger.count = role?.count ?? 0;
+      larger.castShadow = object.castShadow;
+      larger.receiveShadow = object.receiveShadow;
+      // Whoever has a model is in or next to the view.
+      larger.frustumCulled = false;
+      // The shadows under the feet lie below every other thing that light passes through.
+      larger.renderOrder = object.renderOrder;
+      role?.removeFromParent().dispose();
+      group.add(larger);
+      roles.set(object.geometry, role = larger);
+    }
+    role.setMatrixAt(role.count++, object.matrixWorld);
+  };
+  return {
+    group,
+    // Between the poses and the picture.
+    gather(troupes: T.Object3D[]) {
+      for (const role of roles.values()) role.count = 0;
+      for (const troupe of troupes) troupe.traverseVisible(take);
+      for (const role of roles.values()) {
+        role.visible = role.count > 0;
+        role.instanceMatrix.needsUpdate = role.visible;
+      }
+    },
+  };
 }
 
 export function joint(parent: T.Group, x: number, y: number, z: number) {
@@ -249,6 +288,8 @@ export function buildContact(group: T.Group) {
   const contact = new T.Mesh(shadowShape, shadow);
   contact.scale.set(0.53, 1, 0.35);
   contact.position.y = forestFloor + 0.042;
+  contact.renderOrder = -1;
+  contact.layers.set(understudy);
   group.add(contact);
   return contact;
 }
@@ -369,7 +410,6 @@ export function buildResident(slot: WorkSlot) {
       // Weight goes forward over the feet halfway down to a seat.
       const tip = Math.sin(sit * Math.PI) * 0.42;
       const { bent, folded, back, drop } = crouched(crouch);
-      const phase = ((time - started) / 1.78 + slot.index * 0.27) % 1;
       let sway = 0;
 
       contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
@@ -402,7 +442,7 @@ export function buildResident(slot: WorkSlot) {
       if (handful) handful.visible = !!gathering?.berries;
       if (tool.visible) {
         if (slot.kind === "chop") {
-          const lift = (steady ? 0.18 : chopLift(phase)) * busy;
+          const lift = (steady ? 0.18 : chopLift(time - started, slot.index)) * busy;
           upper.rotation.x = 0.20 - 0.29 * lift;
           head.rotation.x = 0.16 - 0.17 * lift;
           tool.position.set(0.01, 0.16 + 0.59 * lift, 0.42 - 0.36 * lift);
