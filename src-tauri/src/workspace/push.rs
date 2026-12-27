@@ -409,7 +409,7 @@ fn head(job: &Job, cwd: &Path) -> Result<Option<String>, Fault> {
 }
 
 fn network_fault(output: Output, target: &Target, checking: bool) -> Fault {
-    let mut message = String::from_utf8_lossy(&output.stderr).into_owned();
+    let mut message = super::hook_output::strip(&output.stderr);
     let lower = message.to_ascii_lowercase();
     let auth = [
         "authentication failed",
@@ -445,7 +445,10 @@ fn network_fault(output: Output, target: &Target, checking: bool) -> Fault {
         Code::PushUnknown
     };
     if !checking {
-        message.push_str(&stdout);
+        if !message.ends_with('\n') && !message.is_empty() && !stdout.is_empty() {
+            message.push('\n');
+        }
+        message.push_str(&super::hook_output::strip(&output.stdout));
     }
     let details = target
         .redact

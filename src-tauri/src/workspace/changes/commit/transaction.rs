@@ -82,7 +82,7 @@ pub(super) fn regular(path: &Path) -> Result<File, Fault> {
     Ok(file)
 }
 
-fn index_bytes(path: &Path) -> Result<Vec<u8>, Fault> {
+pub(super) fn index_bytes(path: &Path) -> Result<Vec<u8>, Fault> {
     let mut bytes = Vec::new();
     regular(path)?
         .take(INDEX_BYTES + 1)
@@ -100,7 +100,7 @@ pub(super) fn index_version(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn same_file(path: &Path, identity: &Identity) -> Result<bool, Fault> {
+pub(super) fn same_file(path: &Path, identity: &Identity) -> Result<bool, Fault> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(metadata.is_file() && Identity::of(&metadata) == *identity),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -242,6 +242,7 @@ impl<'a> Journal<'a> {
             Outcome::NotCommitted => Answer::NotCommitted {
                 attempt: attempt.id,
                 problem: None,
+                retained_staging: Vec::new(),
             },
             Outcome::Preparing | Outcome::Pending | Outcome::Published => {
                 unreachable!("attempt reconciled above")

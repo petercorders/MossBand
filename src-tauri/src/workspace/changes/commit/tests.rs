@@ -406,6 +406,7 @@ fn parity_repo(linked: bool) -> Repo {
     repo.perform(&["add", "keep.txt"]);
     repo.write("keep.txt", "worktree, unselected\n");
     repo.write("readme.txt", "reviewed\n");
+    repo.write("new.txt", "reviewed new file\n");
     repo.write("extra.txt", "added by hook\n");
     repo.write(".env", "FIXTURE_PRIVATE_TEXT\n");
     let log = r#"
@@ -475,6 +476,7 @@ fn native_partial_commit_matches_terminal_hooks_and_reports_tree_and_message_cha
     for linked in [false, true] {
         let terminal = parity_repo(linked);
         let app = parity_repo(linked);
+        terminal.perform(&["add", "--", "new.txt"]);
         let committed = Command::new(GIT)
             .current_dir(&terminal.tree.path)
             .env_clear()
@@ -488,12 +490,20 @@ fn native_partial_commit_matches_terminal_hooks_and_reports_tree_and_message_cha
                 "Review from Mossband",
                 "--",
                 "readme.txt",
+                "new.txt",
             ])
             .output()
             .unwrap();
         assert!(committed.status.success(), "{committed:?}");
-        let (review, _) = reviewed(app.prepare("readme.txt").unwrap());
+        let before_review = app.index();
+        let (review, _) = reviewed(
+            app.action(Action::Prepare {
+                files: vec![pick("readme.txt"), pick("new.txt")],
+            })
+            .unwrap(),
+        );
         assert_eq!(review.execution.hooks, COMMIT_HOOKS);
+        assert_eq!(app.index(), before_review);
         assert!(!app.tree.path.join("hook-log").exists());
         let Answer::Committed {
             effects: Some(effects),
@@ -525,7 +535,7 @@ fn native_partial_commit_matches_terminal_hooks_and_reports_tree_and_message_cha
         ] {
             assert_eq!(terminal.git(args), app.git(args), "different for {args:?}");
         }
-        for name in ["keep.txt", "readme.txt", "extra.txt"] {
+        for name in ["keep.txt", "readme.txt", "extra.txt", "new.txt"] {
             assert_eq!(
                 fs::read(terminal.tree.path.join(name)).unwrap(),
                 fs::read(app.tree.path.join(name)).unwrap()
@@ -576,7 +586,7 @@ fn prepublication_hook_failures_keep_worktree_edits_and_never_retry_the_attempt(
             r#"
 echo once >> hook-log
 printf 'worktree edit\n' > readme.txt
-printf '\033[31mrejected\n' >&2
+printf '\23331mrejected\033[0m\nsecond line\007\n' >&2
 head -c 20000 /dev/zero | tr '\000' 'x' >&2
 exit 11
 "#,
@@ -590,7 +600,7 @@ exit 11
         let safe = serde_json::to_value(error).unwrap();
         let output = safe["cause"]["detail"].as_str().unwrap();
         assert!(!output.contains('\u{1b}'));
-        assert!(output.contains(r"\u{1b}[31mrejected"));
+        assert!(output.starts_with("rejected\nsecond line\\u{7}\n"));
         assert!(output.len() < 12_100);
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
         assert_eq!(repo.index(), before);
@@ -607,6 +617,219 @@ exit 11
             b"once\n"
         );
     }
+}
+
+#[test]
+fn rollback_preserves_the_replaced_index_and_reports_all_retained_staging() {
+    let repo = Repo::new(true);
+    repo.write("new.txt", "reviewed new file\n");
+    repo.write("restaged.txt", "reviewed then replaced\n");
+    repo.write("same.txt", "externally restaged with identical content\n");
+    repo.write("keep.txt", "already staged\n");
+    repo.perform(&["add", "keep.txt"]);
+    repo.write("keep.txt", "unrelated worktree content\n");
+    hook(
+        &repo,
+        "pre-commit",
+        "printf 'hook rewrite\n' > new.txt\nexit 5",
+    );
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let unrelated = repo.git(&["ls-files", "-v", "--stage", "--debug", "--", "keep.txt"]);
+    let (review, _) = reviewed(
+        repo.action(Action::Prepare {
+            files: vec![pick("new.txt"), pick("restaged.txt"), pick("same.txt")],
+        })
+        .unwrap(),
+    );
+    let path = repo.tree.path.clone();
+    native::AFTER_GIT.with(|callback| {
+        callback.replace(Some(Box::new(move || {
+            fs::write(
+                path.join("restaged.txt"),
+                "new content from another writer\n",
+            )
+            .unwrap();
+            fs::write(path.join("outside.txt"), "added concurrently\n").unwrap();
+            fixture_git(
+                &path,
+                &["add", "--", "restaged.txt", "same.txt", "outside.txt"],
+            );
+        })));
+    });
+    let Answer::NotCommitted {
+        problem: Some(problem),
+        retained_staging,
+        ..
+    } = repo.commit(&review).unwrap()
+    else {
+        panic!("expected failure with retained staging");
+    };
+    assert_eq!(problem.code, Code::CommitHookFailed);
+    assert_eq!(retained_staging, ["new.txt", "restaged.txt", "same.txt"]);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["show", ":new.txt"]), b"reviewed new file\n");
+    assert_eq!(
+        repo.git(&["show", ":same.txt"]),
+        b"externally restaged with identical content\n"
+    );
+    assert_eq!(
+        repo.git(&["show", ":restaged.txt"]),
+        b"new content from another writer\n"
+    );
+    assert_eq!(repo.git(&["show", ":outside.txt"]), b"added concurrently\n");
+    assert_eq!(
+        repo.git(&["ls-files", "-v", "--stage", "--debug", "--", "keep.txt"]),
+        unrelated
+    );
+    assert_eq!(
+        fs::read(repo.tree.path.join("new.txt")).unwrap(),
+        b"hook rewrite\n"
+    );
+}
+
+#[test]
+fn rollback_keeps_a_replacement_index_with_identical_bytes() {
+    let repo = Repo::new(false);
+    repo.write("new.txt", "reviewed\n");
+    hook(&repo, "pre-commit", "exit 5");
+    let (review, _) = reviewed(repo.prepare("new.txt").unwrap());
+    let index = repo.tree.admin.join("index");
+    native::AFTER_GIT.with(|callback| {
+        callback.replace(Some(Box::new(move || {
+            let replacement = index.with_extension("writer");
+            fs::copy(&index, &replacement).unwrap();
+            fs::rename(replacement, index).unwrap();
+        })));
+    });
+    let Answer::NotCommitted {
+        retained_staging, ..
+    } = repo.commit(&review).unwrap()
+    else {
+        panic!("expected a failed commit with staging to review");
+    };
+    assert_eq!(retained_staging, ["new.txt"]);
+    assert_eq!(repo.git(&["ls-files", "--", "new.txt"]), b"new.txt\n");
+}
+
+#[test]
+fn a_failed_prepublication_hook_can_roll_back_after_an_external_branch_rename() {
+    let repo = Repo::new(false);
+    repo.write("new.txt", "reviewed\n");
+    hook(&repo, "pre-commit", "exit 5");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let (review, _) = reviewed(repo.prepare("new.txt").unwrap());
+    let path = repo.tree.path.clone();
+    native::AFTER_GIT.with(|callback| {
+        callback.replace(Some(Box::new(move || {
+            fixture_git(&path, &["branch", "-m", "renamed"])
+        })));
+    });
+    assert_eq!(
+        repo.commit(&review).unwrap_err().code,
+        Code::CommitHookFailed
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), b"refs/heads/renamed\n");
+    assert_eq!(repo.git(&["ls-files", "--", "new.txt"]), b"");
+}
+
+#[test]
+fn a_foreign_index_lock_blocks_rollback_and_status_retries_only_the_cleanup() {
+    let repo = Repo::new(true);
+    repo.write("new.txt", "reviewed new file\n");
+    hook(&repo, "commit-msg", "echo once >> ran-hook\nexit 5");
+    let (review, _) = reviewed(repo.prepare("new.txt").unwrap());
+    let foreign = repo.tree.admin.join("index.lock");
+    let lock = foreign.clone();
+    native::AFTER_GIT.with(|callback| {
+        callback.replace(Some(Box::new(move || {
+            fs::write(lock, "another Git writer").unwrap()
+        })));
+    });
+    let Answer::Blocked { problem, receipt } = repo.commit(&review).unwrap() else {
+        panic!("expected blocked cleanup");
+    };
+    assert_eq!(problem.code, Code::CommitStageRollback);
+    assert!(
+        matches!(*receipt, Answer::NotCommitted { problem: Some(problem), .. } if problem.code == Code::CommitHookFailed)
+    );
+    assert_eq!(fs::read(&foreign).unwrap(), b"another Git writer");
+    assert_eq!(repo.git(&["ls-files", "--", "new.txt"]), b"new.txt\n");
+    assert!(matches!(
+        repo.commit(&review).unwrap(),
+        Answer::Blocked { .. }
+    ));
+    fs::remove_file(foreign).unwrap();
+    assert!(matches!(
+        repo.action(Action::Status).unwrap(),
+        Answer::NotCommitted { .. }
+    ));
+    assert_eq!(repo.git(&["ls-files", "--", "new.txt"]), b"");
+    assert_eq!(
+        fs::read(repo.tree.path.join("ran-hook")).unwrap(),
+        b"once\n"
+    );
+}
+
+#[test]
+fn recovery_after_the_staging_rename_requires_proof_of_ownership() {
+    for intervening_writer in [false, true] {
+        let repo = Repo::new(true);
+        repo.write("new.txt", "reviewed new file\n");
+        hook(&repo, "pre-commit", "touch ran-hook");
+        let (review, _) = reviewed(repo.prepare("new.txt").unwrap());
+        native::AFTER_SWAP.with(|callback| {
+            callback.replace(Some(Box::new(|| panic!("interrupted after index rename"))));
+        });
+        let interrupted =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| repo.commit(&review)));
+        assert!(interrupted.is_err());
+        assert!(!repo.tree.path.join("ran-hook").exists());
+        assert_eq!(repo.git(&["ls-files", "--", "new.txt"]), b"new.txt\n");
+        if intervening_writer {
+            repo.write("other.txt", "stage from another writer\n");
+            repo.perform(&["add", "--", "other.txt"]);
+        }
+        let Answer::NotCommitted {
+            retained_staging, ..
+        } = repo.action(Action::Status).unwrap()
+        else {
+            panic!("expected a recovered and unpublished attempt");
+        };
+        if intervening_writer {
+            assert_eq!(retained_staging, ["new.txt"]);
+            assert_eq!(
+                repo.git(&["ls-files", "--", "new.txt", "other.txt"]),
+                b"new.txt\nother.txt\n"
+            );
+        } else {
+            assert!(retained_staging.is_empty());
+            assert_eq!(repo.git(&["ls-files", "--", "new.txt"]), b"");
+        }
+        assert!(!repo.tree.admin.join("index.lock").exists());
+    }
+}
+
+#[test]
+fn timed_out_hook_releases_our_new_staging_without_losing_working_files() {
+    let repo = Repo::new(false);
+    repo.write("new.txt", "reviewed\n");
+    hook(
+        &repo,
+        "pre-commit",
+        "printf 'formatted\n' > new.txt\nsleep 120",
+    );
+    let before = repo.git(&["ls-files", "--stage", "-v", "-z"]);
+    let (review, _) = reviewed(repo.prepare("new.txt").unwrap());
+    let error =
+        native::with_deadline(Duration::from_millis(750), || repo.commit(&review)).unwrap_err();
+    assert_eq!(error.code, Code::CommitRunTimeout);
+    assert_eq!(repo.git(&["ls-files", "--stage", "-v", "-z"]), before);
+    assert_eq!(
+        fs::read(repo.tree.path.join("new.txt")).unwrap(),
+        b"formatted\n"
+    );
+    assert!(!repo.tree.admin.join("index.lock").exists());
 }
 
 #[test]
@@ -627,15 +850,15 @@ fn hook_changes_after_review_require_another_confirmation() {
 #[test]
 fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
     let repo = Repo::new(true);
-    repo.write("readme.txt", "reviewed\n");
+    repo.write("new.txt", "reviewed\n");
     hook(
         &repo,
         "pre-commit",
         "sleep 120 &\nprintf '%s\\n' \"$!\" > child-pid\nwait",
     );
     let head = repo.git(&["rev-parse", "HEAD"]);
-    let index = repo.index();
-    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    let index = repo.git(&["ls-files", "-v", "--stage", "--debug", "-z"]);
+    let (review, _) = reviewed(repo.prepare("new.txt").unwrap());
     std::thread::scope(|scope| {
         let result = scope.spawn(|| repo.commit(&review));
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
@@ -658,6 +881,27 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
         let cleanup = Cleanup(pid);
         assert_eq!(repo.commit(&review).unwrap_err().code, Code::CommitBusy);
         let attempt = "00000000-0000-4000-8000-000000000001".to_owned();
+        loop {
+            let progress = repo
+                .action(Action::Progress {
+                    attempt: attempt.clone(),
+                })
+                .unwrap();
+            if let Answer::Progress {
+                active: true,
+                hook: Some(hook),
+                seconds: 1..,
+            } = progress
+            {
+                assert_eq!(hook, "pre-commit");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no elapsed hook progress: {progress:?}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
         assert!(matches!(
             repo.action(Action::Cancel { attempt }).unwrap(),
             Answer::Done
@@ -674,7 +918,10 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
         std::mem::forget(cleanup);
     });
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
-    assert_eq!(repo.index(), index);
+    assert_eq!(
+        repo.git(&["ls-files", "-v", "--stage", "--debug", "-z"]),
+        index
+    );
     assert!(!repo.tree.admin.join("index.lock").exists());
 }
 
@@ -864,8 +1111,8 @@ fn ssh_signing_uses_an_isolated_unlocked_agent_and_refuses_a_missing_key() {
     repo.perform(&["config", "gpg.format", "ssh"]);
     repo.perform(&["config", "commit.gpgsign", "true"]);
 
-    repo.write("readme.txt", "signed\n");
-    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    repo.write("signed.txt", "signed new file\n");
+    let (review, _) = reviewed(repo.prepare("signed.txt").unwrap());
     assert_eq!(review.execution.signing.as_deref(), Some("ssh"));
     assert!(matches!(
         repo.commit(&review).unwrap(),
@@ -873,6 +1120,7 @@ fn ssh_signing_uses_an_isolated_unlocked_agent_and_refuses_a_missing_key() {
     ));
     let object = repo.git(&["cat-file", "commit", "HEAD"]);
     assert!(String::from_utf8_lossy(&object).contains("gpgsig -----BEGIN SSH SIGNATURE-----"));
+    assert_eq!(repo.git(&["show", "HEAD:signed.txt"]), b"signed new file\n");
     let head = repo.git(&["rev-parse", "HEAD"]);
     assert!(isolated("/usr/bin/ssh-add")
         .arg("-D")
@@ -881,13 +1129,14 @@ fn ssh_signing_uses_an_isolated_unlocked_agent_and_refuses_a_missing_key() {
         .status
         .success());
 
-    repo.write("readme.txt", "should be refused\n");
-    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    repo.write("unsigned.txt", "should be refused\n");
+    let (review, _) = reviewed(repo.prepare("unsigned.txt").unwrap());
     let error = repo
         .send(&review, "00000000-0000-4000-8000-000000000007")
         .unwrap_err();
     assert_eq!(error.code, Code::CommitSigning, "{error:?}");
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["ls-files", "--", "unsigned.txt"]), b"");
 }
 
 #[test]

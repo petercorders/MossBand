@@ -638,7 +638,7 @@ async fn worktree_commit(
     blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
-        if matches!(action, Action::Cancel { .. }) {
+        if matches!(action, Action::Cancel { .. } | Action::Progress { .. }) {
             return commit::dispatch(&tree, workspace.data(), action);
         }
         let unsaved = app.state::<Office>().has_project_edits(tree.project_id())?;
@@ -1228,6 +1228,7 @@ fn main() {
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 window.state::<Office>().pushes.stop();
+                workspace::changes::commit::stop();
             }
             if matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed) {
                 window.state::<Office>().find.stop();
