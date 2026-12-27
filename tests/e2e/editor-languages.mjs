@@ -67,6 +67,8 @@ export async function editorLanguageSyntax() {
     await p.choose(name, source);
     await p.token(sample).waitFor({ timeout: 6000 });
     assert.equal(await p.colored(sample), true, name);
+    await p.page.getByRole("button", { name: `Close ${name} tab`, exact: true }).click();
+    await p.page.getByRole("tab", { name, exact: true }).waitFor({ state: "detached" });
   }
   assert(scripts.length > shellScripts, "language chunks were requested after opening source files");
   await p.choose("tag.tsx", "const Root = <main");
