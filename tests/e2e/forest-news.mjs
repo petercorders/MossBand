@@ -103,6 +103,20 @@ export async function forestNewsNarrowAndDark() {
     scheme: getComputedStyle(body.closest("dialog")).backgroundColor,
   }));
   assert.deepEqual(body, { scrolls: true, fits: true, scheme: "rgb(32, 44, 36)" });
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "forest-news-close");
+  const contrast = await page.evaluate(() => {
+    const light = (color) => color.match(/\d+/g).slice(0, 3).map(Number).reduce((sum, value, index) => {
+      const intensity = value / 255;
+      const linear = intensity <= 0.04045 ? intensity / 12.92 : ((intensity + 0.055) / 1.055) ** 2.4;
+      return sum + [0.2126, 0.7152, 0.0722][index] * linear;
+    }, 0);
+    const button = document.activeElement;
+    const ring = light(getComputedStyle(button).outlineColor);
+    const field = light(getComputedStyle(button.closest("dialog")).backgroundColor);
+    return (Math.max(ring, field) + 0.05) / (Math.min(ring, field) + 0.05);
+  });
+  assert(contrast >= 3, `keyboard focus contrast: ${contrast}`);
   await shot("news-winter-night-many-sheet");
   await page.evaluate(() => chooseLanguage("en"));
   await page.getByRole("dialog", { name: "Forest news" }).getByText("Waiting for you now").waitFor();

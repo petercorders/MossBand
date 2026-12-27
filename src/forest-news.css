@@ -31,6 +31,7 @@
   --sheet: #fff9ea;
   --waiting-paper: #f2e5cc;
   --pin: #577956;
+  --outline-news: #376548;
   width: min(36rem, calc(100vw - 2rem));
   max-width: none;
   max-height: calc(100dvh - 2rem);
@@ -44,6 +45,7 @@
   overflow: hidden;
 }
 
+.forest-news-dialog :focus-visible { outline-color: var(--outline-news); }
 .forest-news-dialog[open] { display: flex; flex-direction: column; }
 .forest-news-dialog::backdrop { background: rgb(24 36 27 / 53%); }
 .forest-news-dialog header,
@@ -106,6 +108,7 @@
     --sheet: #2b382d;
     --waiting-paper: #3d382a;
     --pin: #c1a977;
+    --outline-news: #e0c18d;
   }
   #forest-news, #forest-news-clear { background: #303b2d; border-color: #80765f; color: #f8ecd4; }
 }
