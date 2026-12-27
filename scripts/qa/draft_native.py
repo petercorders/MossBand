@@ -309,9 +309,10 @@ class Lab:
         self.click("#notice-drafts")
         eventually(lambda: self.showing(".editor-draft-list button"))
         self.click(".editor-draft-list button")
-        eventually(lambda: self.showing(".editor-draft-compare"))
-        assert self.do('document.querySelector(".editor-draft-compare textarea").value') == self.file.read_text()
-        draft = self.do('document.querySelectorAll(".editor-draft-compare textarea")[1].value')
+        compare = ".editor-draft-review .editor-draft-compare"
+        eventually(lambda: self.showing(compare))
+        assert self.do(f'document.querySelector("{compare} textarea").value') == self.file.read_text()
+        draft = self.do(f'document.querySelectorAll("{compare} textarea")[1].value')
         self.click("#editor-draft-resume")
         eventually(lambda: self.showing(".cm-content"))
         assert self.do("window.draftQAContents()") == draft
@@ -597,9 +598,11 @@ def recover_tabs(app, out):
         eventually(lambda: lab.do('document.querySelectorAll(".editor-draft-list button").length') == 3)
         for path, text in changes.items():
             selector = f'.editor-draft-list button[aria-label$="{lab.repo / path}"]'
+            assert lab.do(f'Boolean(document.querySelector({json.dumps(selector)}))'), path
             lab.click(selector)
-            eventually(lambda: lab.showing(".editor-draft-compare"))
-            assert text in lab.do('document.querySelectorAll(".editor-draft-compare textarea")[1].value')
+            compare = ".editor-draft-review .editor-draft-compare"
+            eventually(lambda: lab.showing(compare))
+            assert text in lab.do(f'document.querySelectorAll("{compare} textarea")[1].value')
             lab.click('.editor-draft-review button[data-t="editorDraftLater"]')
             eventually(lambda: not lab.showing(".editor-draft-review"))
         assert lab.file.read_text() == lab.initial
