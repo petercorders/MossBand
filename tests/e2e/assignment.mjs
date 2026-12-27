@@ -99,7 +99,7 @@ export async function assignAfterBlankStartPreservesSavedText() {
   assert.equal(await page.locator("#terminal-instruction").inputValue(), task);
   await page.fill("#terminal-instruction", "");
   await page.click("#terminal-start");
-  await p.has("SESSION w1");
+  await p.ok("the blank session started", async () => (await page.locator("#terminal-output").textContent()).includes("SESSION w1"));
   await page.evaluate(() => { fake.sessions.w1.state = "exited"; });
   await p.ok("the blank session has ended", () => page.locator("#terminal-start").isVisible());
   await page.fill("#terminal-instruction", "새 일");
