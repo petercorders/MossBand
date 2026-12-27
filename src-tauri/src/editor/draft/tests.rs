@@ -416,8 +416,8 @@ fn enospc_mid_checkpoint_keeps_the_good_copy_and_a_corrupt_entry_is_isolated() {
     let bytes = serde_json::to_vec(&unknown).unwrap();
     store.publish(&future, &bytes, File::write_all).unwrap();
     assert_eq!(
-        store.read(&future).err().unwrap().code,
-        Code::DraftUnavailable
+        store.read(&future).err().map(Fault::from).unwrap().code,
+        Code::DraftNewer
     );
     drop(store);
     let list = lab.drafts.list(&lab.data, false).unwrap();
@@ -763,4 +763,78 @@ fn review4_unreadable_draft_allows_new_checkpoints() {
         disk::read_to_string(lab.root.join("file.txt")).unwrap(),
         "original"
     );
+}
+
+#[test]
+fn checkpoint_preserves_a_temporarily_unreadable_draft_and_can_retry() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "previous draft").unwrap();
+    let offer = lab.offer();
+    let path = lab.data.join(FOLDER).join(&offer.id);
+    let original = disk::read(&path).unwrap();
+    let inode = disk::metadata(&path).unwrap().ino();
+    disk::set_permissions(&path, disk::Permissions::from_mode(0o000)).unwrap();
+    let denied = disk::read(&path).unwrap_err();
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+    let tried = lab.write(&opened, 2, "latest edits");
+    disk::set_permissions(&path, disk::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(tried.unwrap_err().code, Code::DraftUnavailable);
+    assert_eq!(disk::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(disk::read(&path).unwrap(), original);
+    lab.write(&opened, 3, "latest edits").unwrap();
+    assert_eq!(lab.record(&lab.offer()).text, "latest edits");
+}
+
+#[test]
+fn checkpoint_keeps_future_drafts_in_their_original_slots() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "current draft").unwrap();
+    let path = lab.data.join(FOLDER).join(lab.offer().id);
+    let future = br#"{"schema":4294967296,"record":{"body":"written by a newer version"}}"#;
+    disk::write(&path, future).unwrap();
+    let opened = lab.open();
+    assert!(opened.unavailable);
+    assert_eq!(
+        lab.write(&opened, 1, "latest edits").unwrap_err().code,
+        Code::DraftNewer
+    );
+    assert_eq!(disk::read(&path).unwrap(), future);
+
+    disk::write(lab.root.join("next.txt"), "another file").unwrap();
+    let next = lab
+        .drafts
+        .open(&lab.data, Root::fixture(&lab.root), "next.txt", None)
+        .unwrap();
+    lab.write(&next, 1, "protected edits to the other file")
+        .unwrap();
+    assert_eq!(
+        lab.record(&lab.offer()).text,
+        "protected edits to the other file"
+    );
+    assert_eq!(disk::read(&path).unwrap(), future);
+}
+
+#[test]
+fn checkpoint_preserves_a_future_versions_pending_draft() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "current draft").unwrap();
+    let path = lab.data.join(FOLDER).join(PENDING);
+    let future = br#"{"schema":2,"record":{"body":"not published yet"}}"#;
+    disk::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap()
+        .write_all(future)
+        .unwrap();
+    assert_eq!(
+        lab.write(&opened, 2, "latest edits").unwrap_err().code,
+        Code::DraftNewer
+    );
+    assert_eq!(disk::read(&path).unwrap(), future);
+    assert_eq!(lab.record(&lab.offer()).text, "current draft");
 }

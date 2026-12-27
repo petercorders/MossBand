@@ -100,6 +100,7 @@ pub enum Code {
     RecoveryProtectionFull,
     RecoveryInterruptedUnkept,
     DraftUnavailable,
+    DraftNewer,
     DraftChanged,
     DraftLimit,
     DiskFull,

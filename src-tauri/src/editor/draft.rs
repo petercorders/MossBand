@@ -380,13 +380,14 @@ impl Drafts {
         let store = Store::open(data, true, Some(active.root))?.ok_or(Code::DraftUnavailable)?;
         let prior = match store.read(&id) {
             Ok(prior) => prior,
-            Err(_) => {
+            Err(ReadFailure::Damaged) => {
                 let archive = store.quarantine(&id, &active.target)?;
                 active.claimed = None;
                 archive.sync_all().map_err(disk_fault)?;
                 store.sync()?;
                 None
             }
+            Err(error) => return Err(error.into()),
         };
         if prior.as_ref().map(|record| &record.checksum) != active.claimed.as_ref() {
             return Err(Code::DraftChanged.into());
@@ -842,6 +843,27 @@ struct Store {
     path: PathBuf,
 }
 
+#[derive(Debug)]
+enum ReadFailure {
+    Damaged,
+    Unavailable(Fault),
+}
+
+impl From<Fault> for ReadFailure {
+    fn from(fault: Fault) -> Self {
+        Self::Unavailable(fault)
+    }
+}
+
+impl From<ReadFailure> for Fault {
+    fn from(failure: ReadFailure) -> Self {
+        match failure {
+            ReadFailure::Damaged => Code::DraftUnavailable.into(),
+            ReadFailure::Unavailable(fault) => fault,
+        }
+    }
+}
+
 impl Store {
     fn open(data: &Path, create: bool, root: Option<(u64, u64)>) -> Result<Option<Self>, Fault> {
         let base_path = data.canonicalize().map_err(disk_fault)?;
@@ -894,32 +916,49 @@ impl Store {
         Ok(ids)
     }
 
-    fn read(&self, id: &str) -> Result<Option<Envelope>, Fault> {
+    fn read(&self, id: &str) -> Result<Option<Envelope>, ReadFailure> {
         if !is_id(id) {
-            return Err(Code::DraftChanged.into());
+            return Err(Fault::from(Code::DraftChanged).into());
         }
         let envelope = self.read_entry(id)?;
         if envelope
             .as_ref()
             .is_some_and(|entry| entry.record.target.id() != id)
         {
-            return Err(Code::DraftUnavailable.into());
+            return Err(Fault::from(Code::DraftUnavailable).into());
         }
         Ok(envelope)
     }
 
-    fn read_entry(&self, name: &str) -> Result<Option<Envelope>, Fault> {
+    fn read_entry(&self, name: &str) -> Result<Option<Envelope>, ReadFailure> {
         let Some(bytes) = read_bytes(&self.dir, name)? else {
             return Ok(None);
         };
-        let envelope: Envelope = serde_json::from_slice(&bytes).map_err(unavailable)?;
-        if envelope.schema != SCHEMA
-            || Envelope::checksum(&envelope.record, envelope.previous.as_deref())?
-                != envelope.checksum
+        // Check the version independently of the body, which can change in a later format.
+        #[derive(Deserialize)]
+        struct Header {
+            schema: u64,
+        }
+        let header: Header = serde_json::from_slice(&bytes).map_err(|error| {
+            if error.is_syntax() || error.is_eof() {
+                ReadFailure::Damaged
+            } else {
+                ReadFailure::Unavailable(Code::DraftUnavailable.into())
+            }
+        })?;
+        if header.schema > u64::from(SCHEMA) {
+            return Err(Fault::from(Code::DraftNewer).into());
+        }
+        if header.schema != u64::from(SCHEMA) {
+            return Err(Fault::from(Code::DraftUnavailable).into());
+        }
+        let envelope: Envelope =
+            serde_json::from_slice(&bytes).map_err(|_| ReadFailure::Damaged)?;
+        if Envelope::checksum(&envelope.record, envelope.previous.as_deref())? != envelope.checksum
             || validate_text(&envelope.record.text).is_err()
             || line_separator(&envelope.record.text).is_none()
         {
-            return Err(Code::DraftUnavailable.into());
+            return Err(ReadFailure::Damaged);
         }
         Ok(Some(envelope))
     }
@@ -1034,21 +1073,30 @@ impl Store {
     }
 
     fn recover_pending(&self) {
+        if let Ok(Some(id)) = self.pending_to_restore() {
+            if fs::renameat(&self.dir, PENDING, &self.dir, id).is_ok() {
+                let _ = self.sync();
+            }
+        }
+    }
+
+    fn pending_to_restore(&self) -> Result<Option<String>, Fault> {
         // A process can stop after the last byte reached the kernel but before the rename.
         // Only publish a complete record based on the exact checkpoint still on disk.
-        let Ok(Some(pending)) = self.read_entry(PENDING) else {
-            return;
+        let pending = match self.read_entry(PENDING) {
+            Ok(Some(pending)) => pending,
+            Ok(None) | Err(ReadFailure::Damaged) => return Ok(None),
+            Err(error) => return Err(error.into()),
         };
         let id = pending.record.target.id();
-        let Ok(current) = self.read(&id) else { return };
-        if pending.previous.as_deref() != current.as_ref().map(|entry| entry.checksum.as_str())
-            || current.is_none() && !self.ids().is_ok_and(|ids| ids.len() < COUNT_LIMIT)
-        {
-            return;
+        let current = self.read(&id)?;
+        if pending.previous.as_deref() != current.as_ref().map(|entry| entry.checksum.as_str()) {
+            return Ok(None);
         }
-        if fs::renameat(&self.dir, PENDING, &self.dir, id).is_ok() {
-            let _ = self.sync();
+        if current.is_none() && self.ids()?.len() >= COUNT_LIMIT {
+            return Err(Code::DraftLimit.into());
         }
+        Ok(Some(id))
     }
 
     fn checked(&self, id: &str, revision: &str) -> Result<Envelope, Fault> {
@@ -1065,6 +1113,9 @@ impl Store {
     ) -> Result<(), Fault> {
         // One private scratch name, reused after an interrupted process. The last committed record
         // stays in place through serialization, a partial write, or a failed file sync.
+        if self.pending_to_restore()?.is_some() {
+            return Err(Code::DraftUnavailable.into());
+        }
         self.remove(PENDING)?;
         let file = fs::openat(
             &self.dir,
