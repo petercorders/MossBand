@@ -54,12 +54,15 @@ test("winter offers a fire and removes warm-weather rests; an answer still bring
   const resident = { id: "one", slot, state: "running", resting: true };
   grove.setWinter(true, 0);
   grove.update([resident], 0, false);
+  let warmedUp = false;
   for (let step = 1; step <= 1800; step++) {
     const now = step / 10;
     grove.advance(now, () => true);
     const position = grove.position("one", now);
     assert(!position.recline && position.seat !== "creek" && position.look !== "flowers");
+    warmedUp ||= position.look === "fire";
   }
+  assert(warmedUp);
   grove.update([{ ...resident, resting: false, waiting: true }], 180, false);
   for (let time = 180; time < 210; time += 0.25) grove.advance(time, () => true);
   assert.equal(grove.position("one", 210).action, "wave");
