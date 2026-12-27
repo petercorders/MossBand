@@ -5,6 +5,7 @@ use crate::{
     attention::Waiting,
     conversation::{self, Conversations, Follower, LookupError, Offer, Thread},
     fault::{Code, Fault},
+    forest_news::{self, Reporter},
     output::Output,
     setup,
     workspace::Worktree,
@@ -43,6 +44,8 @@ pub struct Terminals {
 
 struct Session {
     id: u32,
+    news: Option<Reporter>,
+    ended_told: bool,
     tree: Worktree,
     pty: Pty,
     // Absent when its socket could not be opened. The session runs all the same.
@@ -86,6 +89,7 @@ pub struct Condition {
     /// Absent where no signal can arrive.
     report: Option<Report>,
     waiting: Option<Waiting>,
+    ended_wait: Option<u64>,
 }
 
 /// A session that quitting would end. One whose process could not be checked counts too.
@@ -103,6 +107,7 @@ pub enum StartCheck {
 
 pub struct Start {
     id: u32,
+    news: Option<Reporter>,
     tree: Worktree,
     size: PtySize,
     resume: bool,
@@ -117,6 +122,10 @@ pub struct Prepared {
 }
 
 impl Start {
+    pub fn follow_news(&mut self, news: &forest_news::News) {
+        self.news = news.resident(&self.tree);
+    }
+
     pub fn prepare(&self, data: &Path) -> Result<Prepared, Fault> {
         let home = codex_home();
         self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
@@ -177,7 +186,8 @@ impl Start {
         let checkout = tree.clone();
         let working = follower.clone();
         let activity = data.and_then(|_| {
-            Activity::listen(
+            Activity::listen_with_news(
+                self.news.clone(),
                 move |talk, start_ms| {
                     if let Some(follower) = &hearing {
                         if let Some(talk) = talk.filter(|_| checkout.verify().is_ok()) {
@@ -210,6 +220,16 @@ impl Session {
     fn opened(&mut self) -> Opened {
         let (state, failed) = match self.pty.poll_child() {
             Ok(Some(status)) => {
+                if !self.ended_told {
+                    self.ended_told = true;
+                    if let Some(news) = &self.news {
+                        news.note(if status.success() {
+                            forest_news::Kind::Ended
+                        } else {
+                            forest_news::Kind::Error
+                        });
+                    }
+                }
                 self.finish_hooks();
                 (Status::Exited, !status.success())
             }
@@ -542,6 +562,7 @@ impl Terminals {
         self.starting.insert(self.next_id, (tree.clone(), done));
         Ok(StartCheck::New(Box::new(Start {
             id: self.next_id,
+            news: None,
             tree,
             size,
             resume,
@@ -560,13 +581,16 @@ impl Terminals {
         }
         let prepared = prepared.as_mut().map_err(|error| error.clone())?;
         start.tree.verify()?;
-        let pty = Pty::spawn(
+        let pty = Pty::spawn_with_news(
             prepared.command.take().expect("one launch"),
             &start.tree.path,
             start.size,
+            start.news.clone(),
         )?;
         let mut session = Session {
             id: start.id,
+            news: start.news.clone(),
+            ended_told: false,
             pty,
             tree: start.tree.clone(),
             activity: prepared.activity.take(),
@@ -593,10 +617,12 @@ impl Terminals {
                 session.follow(HOOK_TAKES);
                 // Codex cannot take back its last status when it is killed.
                 let running = matches!(session.opened().state, Status::Running);
+                let (waiting, ended_wait) = session.pty.output.wait_status();
                 let condition = Condition {
                     session_id: session.id,
                     report: session.activity.as_ref().and_then(Activity::report),
-                    waiting: session.pty.output.waiting().filter(|_| running),
+                    waiting: waiting.filter(|_| running),
+                    ended_wait,
                 };
                 (id.clone(), condition)
             })
@@ -712,6 +738,7 @@ impl Terminals {
         move || {
             let mut workers: Vec<_> = retired.into_iter().map(|(_, worker)| worker).collect();
             for mut session in sessions.into_values() {
+                session.opened();
                 session.finish_hooks();
                 workers.extend(session.finishing.take());
             }
@@ -823,7 +850,17 @@ struct Pty {
 }
 
 impl Pty {
-    fn spawn(mut command: CommandBuilder, cwd: &Path, size: PtySize) -> Result<Self, Fault> {
+    #[cfg(test)]
+    fn spawn(command: CommandBuilder, cwd: &Path, size: PtySize) -> Result<Self, Fault> {
+        Self::spawn_with_news(command, cwd, size, None)
+    }
+
+    fn spawn_with_news(
+        mut command: CommandBuilder,
+        cwd: &Path,
+        size: PtySize,
+        news: Option<Reporter>,
+    ) -> Result<Self, Fault> {
         let pair = native_pty_system().openpty(size).map_err(terminal_error)?;
         let fd = pair.master.as_raw_fd().ok_or(Code::Terminal)?;
         // SAFETY: the owned master keeps fd open. fcntl only changes its I/O mode.
@@ -861,7 +898,7 @@ impl Pty {
         }
         // Before the program, so that nothing runs that nobody reads. Our own end of the PTY is
         // open until this returns, so the reader does not take the empty PTY for one that ended.
-        let output = Output::follow(fd).map_err(terminal_error)?;
+        let output = Output::follow_with_news(fd, news).map_err(terminal_error)?;
         let child = pair.slave.spawn_command(command).map_err(terminal_error)?;
         Ok(Self {
             output,

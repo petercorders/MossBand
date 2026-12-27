@@ -18,6 +18,7 @@ import {
 } from "./model";
 import { workSlot } from "./commons";
 import { keepFocus, usable } from "./focus";
+import { ForestNews, type NewsResident, type NewsTarget } from "./forest-news";
 import { forestSettings } from "./forest-settings";
 import "./information";
 import { Lowered } from "./lowered";
@@ -28,7 +29,7 @@ import { QuitGuard, type EndingSession } from "./quit";
 import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
-import { describeReservations, parseReservations, reserveSeats } from "./seats";
+import { describeReservations, parseReservations, reserveSeats, type WorkKind } from "./seats";
 import type { SignBox } from "./signs";
 import { edge, placeCard, widthBeside, type CardPlace, type Side } from "./bubble";
 import { WorktreeTerminal } from "./terminal";
@@ -330,6 +331,39 @@ const activity = new ActivityWatch(
   () => document.hidden,
 );
 
+const forestNews = new ForestNews(visitForestNews, (unread) => scene?.showNewsPaper(unread));
+
+function newsResident({ id, checkoutKey, name, project }: Room): NewsResident | undefined {
+  return checkoutKey ? { id, checkout: checkoutKey, name, project } : undefined;
+}
+
+async function visitForestNews(target: NewsTarget, current: () => boolean) {
+  fresh = true;
+  await update();
+  const resolve = () => {
+    const section = findSection(target.id);
+    return section?.room.checkoutKey === target.checkout ? section : undefined;
+  };
+  if (!current() || workspaceState === "failed") return "cannotVisit";
+  if (!resolve()) return "gone";
+  if (target.wait !== undefined) await activity.refresh();
+  let hasChanges = target.kind === "committed" || target.kind === "pushed";
+  try {
+    const view = await invoke<{ files: unknown[] }>("worktree_changes", { worktreeId: target.id, scope: "pending", selected: null });
+    hasChanges ||= !!view?.files.length;
+  } catch (error) {
+    if (isFault(error) && ["worktreeChanged", "worktreeMissing"].includes(error.code)) return "gone";
+  }
+  const section = resolve();
+  if (!section) return "gone";
+  if (target.wait !== undefined && activity.waiting(target.id)?.number !== target.wait) return "noLongerWaiting";
+  return () => {
+    findResident(section.room.id, false);
+    terminal.open(section.room, section.desk);
+    if (hasChanges) changes.open(section.room, () => !!resolve() && terminal.roomId === section.room.id);
+  };
+}
+
 const attentionRoot = element("attention");
 const attentionRows = element("attention-list");
 const attention = new AttentionList(attentionRoot, element<HTMLButtonElement>("attention-toggle"),
@@ -547,13 +581,14 @@ function focusSession() {
 // Captured before the terminal sees them. Tab and Escape stay with Codex.
 window.addEventListener("keydown", (event) => {
   if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-  if (event.code !== "Digit1" && event.code !== "Digit2") return;
+  if (!["Digit1", "Digit2", "Digit3"].includes(event.code)) return;
   if (event.target instanceof Element && event.target.closest("dialog.editor[open]")) return;
   event.preventDefault();
   event.stopPropagation();
   if (document.querySelector("dialog[open]")) return;
   if (event.code === "Digit1") focusForest();
-  else focusSession();
+  else if (event.code === "Digit2") focusSession();
+  else forestNews.open(document.activeElement instanceof HTMLElement ? document.activeElement : map);
 }, true);
 
 robotOpen.addEventListener("click", () => {
@@ -650,7 +685,7 @@ try {
       if (text() === lastStop) return;
       lastStop = text();
       announcer.say(text, "stop");
-    });
+    }, () => forestNews.open(map));
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);
@@ -830,6 +865,11 @@ function renderAttention() {
     const waiting = activity.waiting(id);
     return waiting ? [{ id, name, ...waiting, lowered: lowered.has(id, waiting) }] : [];
   })));
+  forestNews.showWaiting(longestFirst(sections.flatMap(({ room, slot }) => {
+    const resident = newsResident(room);
+    const wait = activity.waiting(room.id);
+    return resident && wait ? [{ resident, waiting: wait, place: slot?.kind, seconds: wait.seconds }] : [];
+  })));
   announceChanges();
   saveWaits();
 }
@@ -926,6 +966,9 @@ function renderSnapshot(data: Snapshot) {
     },
   }));
   sectionsById = new Map(sections.map((section) => [section.room.id, section]));
+  const places: Record<string, WorkKind> = {};
+  for (const { room, slot } of sections) if (slot) places[room.id] = slot.kind;
+  forestNews.showPlaces(places);
   const located = locationId;
   if (!findSection(locationId)) locationId = sections[0]?.room.id;
   const options = sections.map((section) =>
