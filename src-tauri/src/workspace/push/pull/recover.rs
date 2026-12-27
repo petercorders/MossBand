@@ -597,7 +597,7 @@ pub(super) fn release_lock(stage: &Path, path: &Path, expected: Inode) -> Result
     move_exclusive(path, &held)?;
     if lock_inode(&held) != Some(expected) {
         if move_exclusive(&held, path).is_err() {
-            check.keep();
+            let _ = check.keep();
         }
         return Err(Code::PullUnknown.into());
     }
