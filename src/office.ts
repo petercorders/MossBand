@@ -845,7 +845,6 @@ export class OfficeScene {
     // comes back to the window finds the right light in the first picture.
     const focused = document.hasFocus();
     const steady = this.reduced || !focused || this.lightAway;
-    this.lightAway = false;
     if (this.lightCheck) {
       this.lastClockCheck = Date.now();
       this.light.retarget(now, this.alwaysDay);
@@ -1223,7 +1222,7 @@ export class OfficeScene {
     const steady = this.reduced;
     const rain = this.weather.colors.rain;
     const dressTime = rain || this.dressing || this.dressedRain ? performance.now() : 0;
-    const dressSteady = steady || (dressTime > 0 && !document.hasFocus());
+    const dressSteady = steady || this.lightAway || (dressTime > 0 && !document.hasFocus());
     this.dressing = false;
     this.dressedRain = rain;
     this.posed = this.time;
@@ -1383,6 +1382,7 @@ export class OfficeScene {
       if (this.weather.colors.rain && focused && !this.reduced) {
         this.rain.show(this.weather.colors.rain, this.size.width, this.size.height);
       } else if (weatherChanged) this.rain.stop();
+      this.lightAway = false;
       this.dirty = false;
     }
     this.stopNap();

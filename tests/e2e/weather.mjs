@@ -90,17 +90,38 @@ export async function weatherHidesAndWakes() {
     document.dispatchEvent(new Event("visibilitychange"));
   }, hidden);
   await watchInk(page);
+  await page.evaluate(() => {
+    const schedule = window.requestAnimationFrame;
+    let capture = false;
+    window.armWeatherPicture = () => { capture = true; window.weatherPicture = undefined; };
+    window.requestAnimationFrame = (draw) => schedule.call(window, (now) => {
+      const before = weatherInk.forest;
+      draw(now);
+      if (capture && weatherInk.forest > before) {
+        capture = false;
+        window.weatherPicture = document.querySelector("#floor").toDataURL();
+      }
+    });
+  });
   await ok("painted during rain", async () => (await inkCount(page)).rain >= 3);
+  await page.waitForTimeout(650);
   await setHidden(true);
   const hidden = await inkCount(page);
-  await page.waitForTimeout(450);
+  await page.waitForTimeout(275);
   assert.deepEqual(await inkCount(page), hidden);
   const midnight = timeAt(2, 0);
   await clock(page, midnight, false);
+  await page.evaluate(() => armWeatherPicture());
   await setHidden(false);
   await ok("a forest picture returns", async () => (await inkCount(page)).forest > hidden.forest);
+  const first = await page.evaluate(() => weatherPicture);
+  assert(first?.startsWith("data:image/png") && first.length > 30_000);
   await page.waitForTimeout(400);
   assert.equal((await inkCount(page)).rain, hidden.rain, "the first picture has midnight's clear sky");
+  await page.waitForTimeout(600);
+  await page.evaluate(() => { armWeatherPicture(); window.dispatchEvent(new Event("focus")); });
+  await ok("the returned forest is already dry, including the residents' gear", async () =>
+    await page.evaluate(() => weatherPicture) === first);
   await clock(page, rainDay);
   await ok("new clock information brings back the rain", async () => (await inkCount(page)).rain > hidden.rain);
   await page.locator("#map").evaluate((map) => { map.style.visibility = "hidden"; map.style.display = "none"; });
