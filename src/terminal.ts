@@ -6,6 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { recordOutput } from "./perf";
 import { onLanguage } from "./language";
 import { errorText, isFault, type Desk, type Room, type Said, type SessionState } from "./model";
+import { draftStage, instruction, outcomeUnknown, taskDrafts, taskIssue, writingTask, type AssignmentDraft } from "./task";
 import { language, t } from "./text";
 import { reviewConnection } from "./terminal-review";
 
@@ -61,6 +62,8 @@ interface Selection {
   verified: boolean;
   // Absent until the answer is there. No session can be started meanwhile.
   offer?: Offer;
+  savedTask?: AssignmentDraft;
+  taskUncertain?: boolean;
   error?: Said;
 }
 
@@ -82,6 +85,11 @@ export class WorktreeTerminal {
   private readonly startButton = byId<HTMLButtonElement>("terminal-start");
   private readonly resumeButton = byId<HTMLButtonElement>("terminal-resume");
   private readonly checkButton = byId<HTMLButtonElement>("terminal-check");
+  private readonly taskBox = byId("terminal-task");
+  private readonly taskInput = byId<HTMLTextAreaElement>("terminal-instruction");
+  private readonly taskError = byId("terminal-task-error");
+  private readonly taskRecover = byId<HTMLButtonElement>("terminal-task-recover");
+  private readonly composingTask = writingTask(this.taskInput, () => this.render());
   private readonly sessions = new Map<string, Session>();
   private readonly starts = new Map<string, Promise<void>>();
   // A room from an uninterrupted run of snapshots in which the worktree is present.
@@ -102,12 +110,23 @@ export class WorktreeTerminal {
   ) {
     this.closeButton.addEventListener("click", () => this.close());
     this.panel.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || event.defaultPrevented || this.output.contains(event.target as Node)) return;
+      if (event.key !== "Escape" || event.isComposing || this.composingTask()
+          || event.defaultPrevented || this.output.contains(event.target as Node)) return;
       event.preventDefault();
       this.close();
     });
     this.startButton.addEventListener("click", () => this.start(false));
     this.resumeButton.addEventListener("click", () => this.start(true));
+    this.taskRecover.addEventListener("click", () => {
+      const selection = this.selection;
+      const saved = selection?.savedTask;
+      if (!selection || !this.startable(selection) || (!saved && !selection.taskUncertain)) return;
+      if (saved && !this.taskInput.value.trim()) this.taskInput.value = saved.text;
+      selection.savedTask = undefined;
+      selection.taskUncertain = false;
+      this.render();
+      this.taskInput.focus();
+    });
     this.checkButton.addEventListener("click", () => {
       if (!this.selection) return;
       this.closeButton.focus({ preventScroll: true });
@@ -219,6 +238,7 @@ export class WorktreeTerminal {
     if (this.selection?.room.id === room.id) return this.focus();
     const selection = { room, desk, checking: true, openingFiles: false, verified: false };
     this.selection = selection;
+    this.taskInput.value = "";
     this.output.replaceChildren();
     this.title.textContent = this.title.title = room.name;
     this.cwd.textContent = this.cwd.title = room.path;
@@ -299,6 +319,7 @@ export class WorktreeTerminal {
     const selection = this.selection;
     if (!selection) return;
     this.selection = undefined;
+    this.taskInput.value = "";
     this.output.replaceChildren();
     this.panel.hidden = true;
     this.restoreFocus(selection.desk);
@@ -329,8 +350,21 @@ export class WorktreeTerminal {
     const startable = this.startable(selection);
     this.startButton.hidden = !startable;
     const known = !!offer && offer !== "none";
-    this.startButton.textContent = known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
+    const assigning = !!this.taskInput.value.trim();
+    const issue = taskIssue(this.taskInput.value);
+    this.taskBox.hidden = !startable;
+    this.taskInput.readOnly = !!selection.taskUncertain;
+    this.startButton.disabled = this.resumeButton.disabled = !!issue || !!selection.taskUncertain;
+    this.startButton.textContent = assigning ? t.taskStart
+      : known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
     this.resumeButton.hidden = !startable || !resumable(offer);
+    this.resumeButton.textContent = assigning ? t.taskResume : t.resumeCodex;
+    this.taskRecover.hidden = !selection.taskUncertain && (!selection.savedTask || assigning);
+    this.taskRecover.textContent = assigning ? t.taskReviewAgain : t.taskRecover;
+    const taskState = selection.taskUncertain ? t.taskUnknown
+      : selection.savedTask ? draftStage(selection.savedTask.stage) : "";
+    const taskMessage = issue || taskState;
+    if (this.taskError.textContent !== taskMessage) this.taskError.textContent = taskMessage;
     // Why there is one button or two.
     const choice = startable && known ? (offer === "ready" ? t.resumeReady
       : typeof offer === "object" ? this.recoveryMessage(offer)
@@ -343,6 +377,7 @@ export class WorktreeTerminal {
     }[session.state];
     this.status.textContent = confirming ? t.faults.conversationChecking : busy
       ? (selection.checking ? t.worktreeChecking : t.codexStarting)
+      : selection.taskUncertain ? t.taskUnknown
       : selection.error?.() || session?.error?.()
         || state && [state, session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
         || choice || t.codexReady;
@@ -410,7 +445,10 @@ export class WorktreeTerminal {
       if (!current()) return;
       selection.verified = true;
       if (opened) this.show(this.accept(room, opened));
-      if (!opened || opened.state === "exited") await this.ask(selection);
+      if (!opened || opened.state === "exited") {
+        void this.loadTask(selection);
+        await this.ask(selection);
+      }
     } catch (error) {
       if (current()) {
         this.retryAfterSnapshot(room, error);
@@ -426,18 +464,30 @@ export class WorktreeTerminal {
     }
   }
 
+  private async loadTask(selection: Selection) {
+    const drafts = await taskDrafts().catch(() => []);
+    if (this.selection !== selection) return;
+    selection.savedTask = drafts.filter((draft) =>
+      (draft.worktree === selection.room.id || !!draft.checkout && draft.checkout === selection.room.checkoutKey) &&
+      (draft.stage === "ready" || draft.stage === "failed" || draft.stage === "uncertain")
+    ).at(-1);
+    this.render();
+  }
+
   private start(resume: boolean) {
     const selection = this.selection;
-    if (!selection || !this.startable(selection) || (resume && !resumable(selection.offer))) return;
+    if (!selection || !this.startable(selection) || selection.taskUncertain || this.composingTask()
+        || taskIssue(this.taskInput.value) || (resume && !resumable(selection.offer))) return;
     const room = this.worktrees.get(selection.room.id);
     if (!room) return;
     this.closeButton.focus({ preventScroll: true });
-    const task = this.launch(selection, room, resume);
+    const text = this.taskInput.value;
+    const task = this.launch(selection, room, resume, text.trim() ? instruction(text) : undefined);
     this.starts.set(selection.room.id, task);
     this.render();
   }
 
-  private async launch(selection: Selection, room: Room, resume: boolean) {
+  private async launch(selection: Selection, room: Room, resume: boolean, task?: ReturnType<typeof instruction>) {
     const worktreeId = selection.room.id;
     const previous = this.sessions.get(worktreeId);
     selection.error = undefined;
@@ -445,21 +495,30 @@ export class WorktreeTerminal {
       const opened = await invoke<Opened>("terminal_start", {
         worktreeId, previousId: previous?.id ?? null, resume,
         cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
+        ...(task ? { assignment: { kind: "new", ...task } } : {}),
       });
       if (this.worktrees.get(worktreeId) !== room) return;
       const session = this.accept(room, opened);
-      if (this.selection === selection && selection.verified) this.show(session);
+      if (this.selection === selection && selection.verified) {
+        if (task) this.taskInput.value = "";
+        this.show(session);
+      }
     } catch (error) {
       if (this.selection?.room.id === worktreeId && this.worktrees.get(worktreeId) === room) {
-        this.selection.error = isFault(error) && error.code === "conversationChecking"
-          ? undefined : () => errorText(error);
-        await this.ask(this.selection);
+        const current = this.selection;
+        current.taskUncertain = !!task && outcomeUnknown(error);
+        current.error = current.taskUncertain ? () => t.taskUnknown
+          : isFault(error) && error.code === "conversationChecking" ? undefined : () => errorText(error);
+        if (task) void this.loadTask(current);
+        await this.ask(current);
       }
     } finally {
       this.starts.delete(worktreeId);
       if (this.selection === selection) {
         this.render();
         this.focusAction();
+        // A lost reply can leave a live PTY. Reconnect to it without sending any input.
+        if (selection.taskUncertain) void this.attach(selection);
       }
       this.changed();
     }
@@ -587,8 +646,10 @@ export class WorktreeTerminal {
     const session = this.visibleSession();
     if (session?.state === "running" && !session.unavailable && session.host.parentElement === this.output) {
       session.terminal.focus();
-    } else if (!this.startButton.hidden) {
+    } else if (!this.startButton.hidden && !this.startButton.disabled) {
       this.startButton.focus({ preventScroll: true });
+    } else if (!this.taskBox.hidden && !this.taskRecover.hidden) {
+      this.taskRecover.focus({ preventScroll: true });
     } else if (!this.checkButton.hidden) {
       this.checkButton.focus({ preventScroll: true });
     }
@@ -651,7 +712,10 @@ export class WorktreeTerminal {
     session.drained = true;
     session.state = "exited";
     this.allowInput(session);
-    if (this.selection && this.visibleSession() === session) void this.ask(this.selection).then(() => this.focusAction());
+    if (this.selection && this.visibleSession() === session) {
+      void this.loadTask(this.selection);
+      void this.ask(this.selection).then(() => this.focusAction());
+    }
     this.changed();
   }
 

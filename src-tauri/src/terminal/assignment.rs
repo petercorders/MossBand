@@ -1,0 +1,147 @@
+use super::review;
+use crate::{
+    activity::Report,
+    conversation::{self, Talk, Thread},
+    task::{self, Draft},
+};
+use std::{
+    path::Path,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Check {
+    thread: Thread,
+    turn_ms: u64,
+    seen: Instant,
+}
+
+pub(super) struct AssignedWork {
+    id: String,
+    text: Option<String>,
+    summary: String,
+    resumed: Option<Thread>,
+    launched: u64,
+    first: Option<Check>,
+    receipt: Option<mpsc::Receiver<bool>>,
+    visible: bool,
+    ended: bool,
+}
+
+impl AssignedWork {
+    pub(super) fn new(draft: &Draft, resumed: Option<Thread>) -> Self {
+        let summary = draft
+            .text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .chars()
+            .take(120)
+            .collect();
+        Self {
+            id: draft.id.clone(),
+            text: Some(draft.text.clone()),
+            summary,
+            resumed,
+            launched: task::now(),
+            first: None,
+            receipt: None,
+            visible: true,
+            ended: false,
+        }
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        cwd: &Path,
+        target: Option<(Talk, Instant, Option<u64>)>,
+        report: Option<Report>,
+    ) -> Option<String> {
+        if matches!(
+            report,
+            Some(Report::Done | Report::Interrupted | Report::Quiet)
+        ) {
+            self.ended = true;
+        }
+        if let Some((talk, seen, Some(turn_ms))) = target {
+            if self.first.as_ref().is_some_and(|first| first.seen != seen) {
+                self.ended = true;
+            }
+            let folder = cwd.to_str().map(conversation::number);
+            if self.first.is_none()
+                && !talk.side
+                && Some(talk.folder) == folder
+                && talk.born == folder
+                && self.launched != 0
+                && turn_ms > self.launched
+                && self.resumed.map_or_else(
+                    || {
+                        talk.thread
+                            .began()
+                            .is_some_and(|born| born >= self.launched)
+                    },
+                    |resumed| talk.thread == resumed,
+                )
+            {
+                self.first = Some(Check {
+                    thread: talk.thread,
+                    turn_ms,
+                    seen,
+                });
+            }
+        }
+        self.visible = !self.ended && !matches!(report, Some(Report::Using(_)));
+        if let Some(first) = self
+            .first
+            .as_ref()
+            .filter(|first| first.seen.elapsed() >= Duration::from_millis(350))
+        {
+            if let Some(text) = self.text.take() {
+                let (send, receive) = mpsc::channel();
+                let cwd = cwd.to_owned();
+                let (thread_id, turn_ms, launched) = (first.thread, first.turn_ms, self.launched);
+                // The hook can arrive before the user item is durable. Each probe is read-only.
+                let worker = thread::Builder::new()
+                    .name("assignment receipt".into())
+                    .spawn(move || {
+                        for delay in [0, 500, 1500] {
+                            thread::sleep(Duration::from_millis(delay));
+                            if let Some(confirmed) = review::assignment_received(
+                                thread_id, &cwd, launched, turn_ms, &text,
+                            ) {
+                                let _ = send.send(confirmed);
+                                return;
+                            }
+                        }
+                    });
+                if worker.is_ok() {
+                    self.receipt = Some(receive);
+                }
+            }
+        }
+        let confirmed = self.receipt.as_ref()?.try_recv();
+        match confirmed {
+            Ok(true) => {
+                self.receipt = None;
+                Some(self.id.clone())
+            }
+            Ok(false) => {
+                self.ended = true;
+                self.visible = false;
+                self.receipt = None;
+                None
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.receipt = None;
+                None
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
+    }
+
+    pub(super) fn summary(&self) -> Option<&str> {
+        self.visible.then_some(self.summary.as_str())
+    }
+}

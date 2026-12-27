@@ -136,6 +136,14 @@
         </div>
         <button id="terminal-close" class="icon-button" type="button" data-t-label="closePanel">×</button>
       </header>
+      <div id="terminal-task" hidden>
+        <label for="terminal-instruction" data-t="taskOptional"></label>
+        <textarea id="terminal-instruction" class="task-input" rows="2" spellcheck="false" autocomplete="off"
+          aria-describedby="terminal-task-help terminal-task-error"></textarea>
+        <p id="terminal-task-help" class="task-detail" data-t="taskPrivacy"></p>
+        <p id="terminal-task-error" class="task-detail" role="status"></p>
+        <button id="terminal-task-recover" type="button" data-t="taskRecover" hidden></button>
+      </div>
       <div class="terminal-toolbar">
         <p id="terminal-status" role="status"></p>
         <button id="terminal-resume" type="button" data-t="resumeCodex" hidden></button>
@@ -381,6 +389,12 @@
           <p data-t="informationWebkit"></p>
           <p data-t="informationEditor"></p>
           <p data-t="informationHooks"></p>
+          <details id="information-task-details">
+            <summary data-t="taskDrafts"></summary>
+            <p data-t="taskStorageInfo"></p>
+            <p id="information-task-status" role="status" tabindex="-1"></p>
+            <ul id="information-task-drafts" data-t-label="taskDrafts"></ul>
+          </details>
         </section>
         <section id="information-preview" hidden>
           <p data-t="diagnosticsAbout"></p>
@@ -447,6 +461,10 @@
         <label for="create-name" data-t="createName"></label>
         <input id="create-name" type="text" maxlength="64" required
           pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" autocomplete="off" spellcheck="false">
+        <label for="create-instruction" data-t="taskOptional"></label>
+        <textarea id="create-instruction" class="task-input" rows="3" spellcheck="false" autocomplete="off"
+          aria-describedby="create-task-help create-error"></textarea>
+        <p id="create-task-help" class="task-detail" data-t="taskPrivacy"></p>
         <p id="create-error" role="status"></p>
         <div class="create-actions">
           <button id="create-cancel" type="button" data-t="cancel"></button>

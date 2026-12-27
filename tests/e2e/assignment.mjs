@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { forest, open } from "./harness.mjs";
+
+const task = `- 첫 줄 🌿 '작업' "말" $(literal) && |
+  둘째 줄
+a	b
+`;
+
+async function create(p, name, text) {
+  const { page } = p;
+  await page.click("#add-desk");
+  await p.ok("confirmed starting point", () => page.locator("#create-submit").isEnabled());
+  await page.fill("#create-name", name);
+  await page.fill("#create-instruction", text);
+}
+
+export async function assignFromForest() {
+  const p = await open({ names: ["이끼"], viewport: { width: 720, height: 560 } });
+  const { page } = p;
+  await create(p, "fern-task", task);
+  assert.equal(await page.locator("#create-base").getAttribute("title"), "1".repeat(40));
+  assert.equal(await page.locator("#create-dialog").getByLabel("맡길 일 (선택)").inputValue(), task);
+  await p.shot("assignment-create-narrow");
+  await page.evaluate(() => {
+    gate("create");
+    const form = document.querySelector("#create-form");
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+  await page.waitForFunction(() => fake.assignments.length === 1);
+  assert.equal(await page.locator("#create-cancel").isDisabled(), true);
+  assert.deepEqual(await page.evaluate(() => fake.assignments.map(({ name, instruction }) => [name, instruction.text])), [["fern-task", task]]);
+  await page.evaluate(() => fake.release.create());
+  await p.ok("resident arrives", () => page.locator('.resident[data-desk="w1"]').count(), 1);
+  assert.equal(await page.locator("#terminal-panel").isVisible(), false);
+  await p.ok("assigned first line", () => page.locator("#robot-task-text").textContent(), task.split("\n")[0]);
+  assert.equal(await page.locator("#waiting-list [data-desk=w1]").count(), 0);
+  assert.equal(await page.evaluate(() => fake.starts.length), 0, "the window did not also start the launched terminal");
+  assert.equal(await page.evaluate(() => fake.writes.filter(({ bytes }) => bytes[0] === 45).length), 0);
+  await p.shot("assignment-resident-narrow");
+}
+
+export async function assignAfterFailedLaunch() {
+  const p = await open({ names: ["이끼"] });
+  const { page } = p;
+  await page.evaluate(() => { fake.taskLaunchError = { code: "codexMissing" }; fake.attach = null; });
+  await create(p, "path-remains", task);
+  await page.click("#create-submit");
+  await p.ok("retained worktree", () => page.locator("#waiting-list [data-desk=w1]").count(), 1);
+  assert.match(await page.locator("#notice-text").textContent(), /path-remains/);
+  await page.locator("#waiting-list [data-desk=w1]").press("Enter");
+  await page.click("#robot-open");
+  await page.click("#terminal-task-recover");
+  assert.equal(await page.locator("#terminal-instruction").inputValue(), task);
+  assert.equal(await page.locator("#terminal-start").textContent(), "새 대화에 일 맡기기");
+  await page.click("#terminal-start");
+  await p.ok("one start", () => page.evaluate(() => fake.starts.length), 1);
+  assert.deepEqual(await page.evaluate(() => fake.assignments.map(({ instruction }) => instruction.text)), [task, task]);
+}
+
+export async function assignedResumeChoice() {
+  const p = await forest();
+  const { page } = p;
+  await page.evaluate(() => { fake.offers.w0 = "ready"; });
+  await p.show(0);
+  await page.fill("#terminal-instruction", task);
+  assert.equal(await page.locator("#terminal-resume").textContent(), "이어서 일 맡기기");
+  assert.equal(await page.locator("#terminal-start").textContent(), "새 대화에 일 맡기기");
+  assert.equal(await page.evaluate(() => fake.starts.length), 0);
+  await page.click("#terminal-resume");
+  await p.has("RESUMED w0");
+  assert.deepEqual(await page.evaluate(() => fake.assignments.map(({ worktreeId, resume, instruction }) => [worktreeId, resume, instruction.text])),
+    [["w0", true, task]]);
+}
+
+export async function assignWithoutReceipt() {
+  const p = await open({ names: ["이끼"], locale: "en-US", colorScheme: "dark", viewport: { width: 720, height: 560 } });
+  const { page } = p;
+  await page.evaluate(() => { fake.taskResponseLost = true; });
+  await create(p, "check-before-retry", task);
+  await page.click("#create-submit");
+  await p.ok("tells of lost reply", async () => (await page.locator("#create-error").textContent()).includes("before trying again"));
+  assert.equal(await page.locator("#create-instruction").inputValue(), task);
+  assert.equal(await page.locator("#create-submit").isDisabled(), true);
+  assert.equal(await page.evaluate(() => fake.assignments.length), 1);
+  await p.shot("assignment-response-lost-dark");
+  await page.click("#create-cancel");
+  await page.click("#information");
+  await page.click("#information-task-details summary");
+  assert.equal(await page.getByRole("textbox", { name: "check-before-retry" }).inputValue(), task);
+  await page.getByRole("button", { name: "Delete saved text for check-before-retry" }).click();
+  await p.ok("draft removed", () => page.locator("#information-task-drafts li").count(), 0);
+  assert.equal(await page.evaluate(() => fake.assignments.length), 1);
+}
+
+export async function assignLongAndComposing() {
+  const p = await open({ names: ["이끼"] });
+  const { page } = p;
+  await create(p, "composition", "🍃".repeat(8193));
+  assert.equal(await page.locator("#create-submit").isDisabled(), true);
+  assert.match(await page.locator("#create-error").textContent(), /32KiB/);
+  await page.fill("#create-instruction", task);
+  await page.evaluate(() => {
+    const input = document.querySelector("#create-instruction");
+    input.dispatchEvent(new CompositionEvent("compositionstart", { data: "하" }));
+    document.querySelector("#create-form").requestSubmit();
+    input.dispatchEvent(new CompositionEvent("compositionend", { data: "할" }));
+    document.querySelector("#create-form").requestSubmit();
+  });
+  assert.equal(await page.evaluate(() => fake.assignments.length), 0);
+  await page.click("#create-cancel");
+  await create(p, "ordinary", "");
+  await page.click("#create-submit");
+  await p.ok("blank task took the existing route", () => page.locator("#waiting-list [data-desk=w1]").count(), 1);
+  assert.equal(await page.evaluate(() => fake.assignments.length), 0);
+}
+
+export async function assignExistingWithoutReceipt() {
+  const p = await forest();
+  const { page } = p;
+  await page.evaluate(() => { fake.taskResponseLost = true; });
+  await p.show(0);
+  await page.fill("#terminal-instruction", task);
+  await page.click("#terminal-start");
+  await p.has("SESSION w0");
+  await p.ok("uncertain even after the process reconnects", async () =>
+    (await page.locator("#terminal-status").textContent()).includes("도착했는지 확인할 수 없습니다"));
+  assert.equal(await page.evaluate(() => fake.assignments.length), 1);
+  assert.equal(await page.locator("#terminal-start").isVisible(), false);
+  await page.click("#terminal-close");
+  await page.click("#information");
+  await page.click("#information-task-details summary");
+  assert.equal(await page.getByRole("textbox", { name: "이끼" }).inputValue(), task);
+  assert.equal(await page.evaluate(() => fake.assignments.length), 1);
+}

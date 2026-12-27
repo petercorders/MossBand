@@ -1,0 +1,86 @@
+.task-input {
+  display: block;
+  width: 100%;
+  min-height: 4.5rem;
+  resize: vertical;
+  padding: 7px 9px;
+  border: 1px solid var(--line, #a1afa0);
+  border-radius: 6px;
+  background: var(--input-bg, #fffdf6);
+  color: inherit;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+#create-dialog { max-height: calc(100dvh - 32px); }
+#create-form .task-detail, #terminal-task .task-detail {
+  font-size: .75rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+#terminal-task {
+  display: grid;
+  gap: 5px;
+  padding: 9px 16px 0;
+  min-width: 0;
+}
+#terminal-task label { font-size: .8125rem; font-weight: 650; }
+#terminal-task .task-detail { margin: 0; color: #ced8ca; }
+#terminal-task .task-input { max-height: 8rem; background: #1c3026; border-color: #778d7d; }
+#terminal-task-recover {
+  justify-self: start;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid #90a390;
+  border-radius: 5px;
+  background: #2c4638;
+  color: #f4ecdd;
+  font-size: .75rem;
+}
+#terminal-task-error:empty { display: none; }
+#information-task-details summary { cursor: pointer; font-weight: 650; }
+#information-task-details > p { margin-block-start: 6px; }
+#information-task-details #information-task-drafts { list-style: none; padding: 0; }
+.robot-task[data-assigned] #robot-task-text,
+body:has(#terminal-panel:not([hidden])) .robot-task[data-assigned] #robot-task-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#information-task-drafts li { margin-block: 12px; }
+#information-task-drafts button {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #f8f6ed;
+  color: var(--green);
+}
+#information-task-drafts textarea {
+  display: block;
+  width: 100%;
+  padding: 6px;
+  font: inherit;
+  background: var(--input-bg, #fffdf6);
+  color: inherit;
+}
+@media (prefers-color-scheme: dark) {
+  #create-dialog[open] {
+    color: #eee8da;
+    background: #243329;
+    border-color: #617567;
+    color-scheme: dark;
+  }
+  #create-form .task-detail { color: #c3d0c7; }
+  #create-dialog #create-form input, #create-form .task-input {
+    background: #17261e;
+    color: inherit;
+    border-color: #738579;
+  }
+  #create-dialog #create-error { color: #f3b6a5; }
+  #create-dialog[open] button {
+    color: #f3eddf;
+    background: #324b3b;
+    border-color: #738579;
+  }
+  #create-dialog[open] button:hover:not(:disabled) {
+    color: #fff8eb;
+    background: #3c5946;
+  }
+}

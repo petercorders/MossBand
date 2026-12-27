@@ -17,6 +17,7 @@ mod record_file;
 mod setup;
 mod single;
 mod stuck;
+mod task;
 mod terminal;
 mod workspace;
 
@@ -50,6 +51,7 @@ struct Office {
     unsaved: Mutex<Option<String>>,
     unsaved_files: Mutex<Option<UnsavedFiles>>,
     terminal: Mutex<Terminals>,
+    assignments: Mutex<task::Assignments>,
     known: Known,
     /// What the window calls things, once it has said so.
     words: Mutex<Option<menu::Words>>,
@@ -273,8 +275,8 @@ impl Office {
         tree: workspace::Worktree,
         previous_id: Option<u32>,
         resume: bool,
-        cols: u16,
-        rows: u16,
+        (cols, rows): (u16, u16),
+        instruction: Option<&task::Draft>,
     ) -> Result<Opened, Fault> {
         #[cfg(target_os = "macos")]
         let verified = tree.clone();
@@ -283,11 +285,17 @@ impl Office {
             // Unregister checks these same reservations before changing the project list.
             workspace.check_registered(&tree)?;
             match terminals.begin_start(tree, previous_id, resume, cols, rows)? {
-                StartCheck::Existing(opened) => return Ok(opened),
+                StartCheck::Existing(opened) => {
+                    return if instruction.is_none() {
+                        Ok(opened)
+                    } else {
+                        Err(Code::TaskUnavailable.into())
+                    }
+                }
                 StartCheck::New(start) => start,
             }
         };
-        let mut prepared = start.prepare(workspace.data());
+        let mut prepared = start.prepare(workspace.data(), instruction);
         let mut terminals = self.terminal()?;
         let opened = terminals.finish_start(&start, &mut prepared)?;
         #[cfg(target_os = "macos")]
@@ -717,12 +725,25 @@ async fn terminal_start(
     resume: bool,
     cols: u16,
     rows: u16,
+    assignment: Option<task::Assignment>,
 ) -> Result<Opened, Fault> {
     let started = blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
-        app.state::<Office>()
-            .start_terminal(&workspace, tree, previous_id, resume, cols, rows)
+        let office = app.state::<Office>();
+        match assignment {
+            Some(assignment) => office.start_assignment(
+                &workspace,
+                tree,
+                assignment,
+                previous_id,
+                resume,
+                (cols, rows),
+            ),
+            None => {
+                office.start_terminal(&workspace, tree, previous_id, resume, (cols, rows), None)
+            }
+        }
     });
     diagnostics.measure(Action::TerminalStart, started).await
 }
@@ -780,8 +801,26 @@ fn terminal_read(
 }
 
 #[tauri::command]
-fn terminal_activity(office: State<Office>) -> Result<HashMap<String, Condition>, Fault> {
-    Ok(office.terminal()?.activity())
+fn terminal_activity(
+    app: tauri::AppHandle,
+    office: State<Office>,
+) -> Result<HashMap<String, Condition>, Fault> {
+    let (conditions, accepted) = {
+        let mut terminals = office.terminal()?;
+        (terminals.activity(), terminals.take_accepted_tasks())
+    };
+    if !accepted.is_empty() {
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), Fault> {
+            let workspace = workspace(&app)?;
+            let office = app.state::<Office>();
+            let mut assignments = office.assignments()?;
+            for id in accepted {
+                assignments.accepted(workspace.data(), &id)?;
+            }
+            Ok(())
+        });
+    }
+    Ok(conditions)
 }
 
 #[tauri::command]
@@ -1310,6 +1349,9 @@ fn main() {
             projects_restore,
             readiness,
             worktree_create,
+            task::task_create,
+            task::task_drafts,
+            task::task_discard,
             worktree_removal,
             worktree_changes,
             worktree_commit,

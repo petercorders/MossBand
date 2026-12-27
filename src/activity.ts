@@ -36,6 +36,7 @@ export interface Condition {
   sessionId: number;
   report: Report | null;
   waiting: Waiting | null;
+  assignedWork?: string;
 }
 
 export const describeWait = (kind: WaitKind) => t.waits[kind];
@@ -77,6 +78,7 @@ interface Watched {
   activity: Activity;
   answered: boolean;
   waiting?: Waiting;
+  assignedWork?: string;
   // The number of the last wait. One before it is over.
   latest: number;
 }
@@ -128,6 +130,10 @@ export class ActivityWatch {
     return this.watched.get(id)?.answered ?? false;
   }
 
+  assignedWork(id: string) {
+    return this.watched.get(id)?.assignedWork;
+  }
+
   // Claimed only by the last answer itself. After a failed read it may be over.
   waiting(id: string) {
     return this.watched.get(id)?.waiting;
@@ -159,10 +165,11 @@ export class ActivityWatch {
         if (condition && condition.sessionId !== entry.sessionId) {
           // Activities and snapshots are read separately. A newer PTY may be heard first.
           if (condition.sessionId > entry.sessionId) {
-            changed ||= entry.activity !== "checking" || !!entry.waiting;
+            changed ||= entry.activity !== "checking" || !!entry.waiting || !!entry.assignedWork;
             entry.activity = "checking";
             entry.answered = false;
             entry.waiting = undefined;
+            entry.assignedWork = undefined;
           }
           continue;
         }
@@ -171,7 +178,9 @@ export class ActivityWatch {
         const waiting = told && told.number >= entry.latest ? told : undefined;
         entry.latest = waiting?.number ?? entry.latest;
         // The time someone has been waiting goes on without any other change.
-        changed ||= activity !== entry.activity || !!waiting || !!entry.waiting;
+        const assigned = condition?.assignedWork;
+        changed ||= activity !== entry.activity || !!waiting || !!entry.waiting || assigned !== entry.assignedWork;
+        entry.assignedWork = assigned;
         entry.activity = activity;
         entry.waiting = waiting;
         if (conditions) entry.answered = activity === "done";

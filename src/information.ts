@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { onLanguage } from "./language";
 import { openModal } from "./modal";
+import { showTaskDrafts } from "./task";
 import { t } from "./text";
 import "./information.css";
 
@@ -21,6 +22,7 @@ const noticesButton = element<HTMLButtonElement>("information-notices");
 const retry = element<HTMLButtonElement>("diagnostics-retry");
 const save = element<HTMLButtonElement>("diagnostics-save");
 const status = element("information-status");
+const taskDetails = element<HTMLDetailsElement>("information-task-details");
 const contents = element("diagnostics-contents");
 const entries = element<HTMLSelectElement>("notice-entry");
 const available = element<HTMLOptGroupElement>("notice-available");
@@ -52,6 +54,16 @@ function showTitle() {
   title.textContent = titles[view];
 }
 
+function showAssignments() {
+  const opened = generation;
+  const root = element("information-task-drafts");
+  const status = element("information-task-status");
+  root.replaceChildren();
+  status.textContent = "";
+  if (taskDetails.open) void showTaskDrafts(root, status,
+    () => dialog.open && taskDetails.open && view === "about" && generation === opened);
+}
+
 function show(viewToOpen: View) {
   view = viewToOpen;
   generation++;
@@ -67,6 +79,7 @@ function show(viewToOpen: View) {
   showTitle();
   scroller.scrollTop = 0;
   title.focus({ preventScroll: true });
+  if (view === "about") showAssignments();
 }
 
 async function showPreview() {
@@ -133,6 +146,9 @@ async function showNotices() {
   }
 }
 
+taskDetails.addEventListener("toggle", () => {
+  if (dialog.open && view === "about") showAssignments();
+});
 trigger.addEventListener("click", () => {
   openModal(dialog);
   show("about");
@@ -146,6 +162,8 @@ dialog.addEventListener("close", () => {
   generation++;
   preview = undefined;
   contents.textContent = "";
+  taskDetails.open = false;
+  element("information-task-drafts").replaceChildren();
   trigger.focus({ preventScroll: true });
 });
 close.addEventListener("click", () => dialog.close());

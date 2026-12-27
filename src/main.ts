@@ -31,6 +31,7 @@ import { WorktreeSearch } from "./search";
 import { describeReservations, parseReservations, reserveSeats } from "./seats";
 import type { SignBox } from "./signs";
 import { edge, placeCard, widthBeside, type CardPlace, type Side } from "./bubble";
+import { instruction, outcomeUnknown, taskIssue, writingTask } from "./task";
 import { WorktreeTerminal } from "./terminal";
 import { forestListens, watchWalkKeys } from "./walk-keys";
 import { language, t } from "./text";
@@ -76,6 +77,7 @@ const still = element<HTMLButtonElement>("still");
 const createDialog = element<HTMLDialogElement>("create-dialog");
 const createForm = element<HTMLFormElement>("create-form");
 const createName = element<HTMLInputElement>("create-name");
+const createInstruction = element<HTMLTextAreaElement>("create-instruction");
 const createSubmit = element<HTMLButtonElement>("create-submit");
 const createCancel = element<HTMLButtonElement>("create-cancel");
 const createError = element("create-error");
@@ -120,6 +122,7 @@ let queuedRefresh = false;
 // The next list has to come from Git itself.
 let fresh = false;
 let creating = false;
+let createUnknown = false;
 interface WorktreeStart { branch: string | null; commit: string }
 interface CreateBase { room: Room; start?: WorktreeStart }
 let createBase: CreateBase | undefined;
@@ -454,11 +457,13 @@ function placeBubble(): SignBox | undefined {
   setText(robotStatus, `${section.desk.agent} · ${t.states[section.desk.state]}`);
   const started = section.desk.state !== "idle";
   const work = describeActivity(activity.activity(section.room.id), section.desk.state);
+  const assigned = section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
   robotTask.hidden = !started;
   const waiting = activity.waiting(section.room.id);
   robotTask.toggleAttribute("data-waiting", !!waiting);
-  setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds)) : t.doingNow);
-  setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : work.text);
+  robotTask.toggleAttribute("data-assigned", !waiting && !!assigned);
+  setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds)) : assigned ? t.taskAssigned : t.doingNow);
+  setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
   robotTask.title = waiting ? "" : work.hint;
   const again = !!waiting && lowered.returned(section.room.id, waiting);
   // It keeps its place and the focus when pressed, and the bubble takes the focus after it: a second
@@ -876,8 +881,10 @@ function renderCreate() {
       : createMessage ? room.name : t.createBaseChecking(room.name);
     label.title = start?.commit ?? "";
   }
-  createSubmit.disabled = creating || !createBase?.start;
-  setText(createError, createMessage?.() ?? "");
+  const issue = taskIssue(createInstruction.value);
+  createSubmit.textContent = createInstruction.value.trim() ? t.taskCreate : t.create;
+  createSubmit.disabled = creating || createUnknown || !createBase?.start || !!issue;
+  setText(createError, issue || createMessage?.() || "");
 }
 
 // Before the first answer about the workspace, or without one.
@@ -1012,6 +1019,8 @@ function openCreate(room: Room) {
   if (createDialog.open) return;
   const base = createBase = { room };
   createName.value = "";
+  createInstruction.value = "";
+  createUnknown = false;
   createMessage = undefined;
   renderCreate();
   openModal(createDialog);
@@ -1038,28 +1047,40 @@ addDesk.addEventListener("click", () => {
 
 createCancel.addEventListener("click", () => createDialog.close());
 createDialog.addEventListener("cancel", (event) => {
-  if (creating) event.preventDefault();
+  if (creating || composingCreateTask()) event.preventDefault();
 });
 // A browser closes a dialog on a second Escape whatever its cancel listener says, and the reason of a
 // refusal would then be written where nobody sees it.
 createDialog.addEventListener("keydown", (event) => {
   if (creating && event.key === "Escape") event.preventDefault();
 });
-createDialog.addEventListener("close", () => { if (!createDialog.open) createBase = undefined; });
+createDialog.addEventListener("close", () => {
+  if (createDialog.open) return;
+  createBase = undefined;
+  createInstruction.value = "";
+});
+const composingCreateTask = writingTask(createInstruction, renderCreate);
 createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const base = createBase;
-  if (!base?.start || creating) return;
+  const text = createInstruction.value;
+  if (!base?.start || creating || createUnknown || composingCreateTask() || taskIssue(text)) return;
+  const assign = !!text.trim();
   creating = true;
-  createCancel.disabled = createName.disabled = createSubmit.disabled = true;
-  createMessage = () => t.creating;
+  createCancel.disabled = createName.disabled = createInstruction.disabled = createSubmit.disabled = true;
+  createMessage = () => assign ? t.taskCreating : t.creating;
   renderCreate();
   // The disabled controls drop the focus, and Escape would not reach the listener above.
   createDialog.focus();
   try {
-    const room = await invoke<Room>("worktree_create", {
-      worktreeId: base.room.id, name: createName.value.trim(), expected: base.start,
-    });
+    const args = { worktreeId: base.room.id, name: createName.value.trim(), expected: base.start };
+    const result = assign ? await invoke<{
+      room: Room;
+      launch: { Ok: { id: number; state: Room["state"] } } | { Err: unknown };
+    }>("task_create", { ...args, instruction: instruction(text) }) : undefined;
+    const room = result?.room ?? await invoke<Room>("worktree_create", args);
+    const launched = result && "Ok" in result.launch ? result.launch.Ok : undefined;
+    if (launched) Object.assign(room, { state: launched.state, sessionId: launched.id });
     createDialog.close();
     terminal.close();
     clearSelection();
@@ -1073,12 +1094,17 @@ createForm.addEventListener("submit", async (event) => {
       recoveryFault: snapshot?.recoveryFault,
     };
     renderSnapshot(snapshot);
-    eventMessage = () => t.created(room.name);
+    const launchError = result && "Err" in result.launch ? result.launch : undefined;
+    eventMessage = launchError ? () => t.taskStartFailed(room.name, errorText(launchError.Err))
+      : launched?.state === "running" ? () => t.taskCreated(room.name)
+      : launched ? () => t.taskStartFailed(room.name, t.taskUnknown)
+      : () => t.created(room.name);
     goToRoom(sections.findIndex(({ room: current }) => current.id === room.id), true);
     selectDesk(room.id);
     void update();
   } catch (error) {
-    createMessage = () => errorText(error);
+    createUnknown = assign && outcomeUnknown(error);
+    createMessage = createUnknown ? () => t.taskCreateUnknown(errorText(error)) : () => errorText(error);
     if (isFault(error) && error.code === "worktreeBaseChanged") {
       base.start = undefined;
       renderCreate();
@@ -1088,7 +1114,7 @@ createForm.addEventListener("submit", async (event) => {
     void update();
   } finally {
     creating = false;
-    createCancel.disabled = createName.disabled = false;
+    createCancel.disabled = createName.disabled = createInstruction.disabled = false;
     renderCreate();
     if (createDialog.open) createName.focus();
   }

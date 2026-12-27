@@ -22,6 +22,7 @@ use std::{
 };
 use tauri::ipc::Response;
 
+mod assignment;
 mod review;
 pub use review::{ReviewAction, ReviewReply, ReviewStart};
 
@@ -39,6 +40,7 @@ pub struct Terminals {
     starting: HashMap<u32, (Worktree, mpsc::Receiver<()>)>,
     removing: Vec<(Worktree, mpsc::Receiver<()>)>,
     shutting_down: bool,
+    accepted_tasks: Vec<String>,
 }
 
 struct Session {
@@ -53,6 +55,7 @@ struct Session {
     /// Started to go on with an earlier conversation.
     resumed: bool,
     review: review::Review,
+    assignment: Option<assignment::AssignedWork>,
 }
 
 #[derive(Serialize)]
@@ -86,6 +89,8 @@ pub struct Condition {
     /// Absent where no signal can arrive.
     report: Option<Report>,
     waiting: Option<Waiting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assigned_work: Option<String>,
 }
 
 /// A session that quitting would end. One whose process could not be checked counts too.
@@ -111,15 +116,21 @@ pub struct Start {
 }
 
 pub struct Prepared {
+    assignment: Option<assignment::AssignedWork>,
     command: Option<CommandBuilder>,
     activity: Option<Activity>,
     follower: Option<Follower>,
+    thread: Option<Thread>,
 }
 
 impl Start {
-    pub fn prepare(&self, data: &Path) -> Result<Prepared, Fault> {
+    pub fn prepare(
+        &self,
+        data: &Path,
+        instruction: Option<&crate::task::Draft>,
+    ) -> Result<Prepared, Fault> {
         let home = codex_home();
-        self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
+        let mut prepared = self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
             if thread.is_some_and(|thread| {
                 home.as_deref()
                     .is_some_and(|home| conversation::in_use(home, thread))
@@ -127,7 +138,15 @@ impl Start {
                 return Err(Code::ConversationInUse.into());
             }
             command_from_paths(cwd, &codex_paths(), thread)
-        })
+        })?;
+        if let Some(draft) = instruction {
+            let text = &draft.text;
+            crate::task::validate(text)?;
+            let command = prepared.command.as_mut().expect("prepared launcher");
+            initial_prompt(command, text);
+            prepared.assignment = Some(assignment::AssignedWork::new(draft, prepared.thread));
+        }
+        Ok(prepared)
     }
 
     fn prepare_with(
@@ -199,9 +218,11 @@ impl Start {
             activity.attach(&mut command, &program);
         }
         Ok(Prepared {
+            assignment: None,
             command: Some(command),
             activity,
             follower,
+            thread,
         })
     }
 }
@@ -560,10 +581,12 @@ impl Terminals {
         }
         let prepared = prepared.as_mut().map_err(|error| error.clone())?;
         start.tree.verify()?;
-        let pty = Pty::spawn(
+        let assigned = prepared.assignment.is_some();
+        let pty = Pty::spawn_private(
             prepared.command.take().expect("one launch"),
             &start.tree.path,
             start.size,
+            assigned,
         )?;
         let mut session = Session {
             id: start.id,
@@ -575,10 +598,15 @@ impl Terminals {
             missing_since: None,
             resumed: start.resume,
             review: review::Review::default(),
+            assignment: prepared.assignment.take(),
         };
         if let Err(error) = session.tree.verify() {
             self.retire(session);
-            return Err(error);
+            return Err(if assigned {
+                Code::TaskUncertain.into()
+            } else {
+                error
+            });
         }
         let opened = session.opened();
         self.remove(&session.tree.id);
@@ -591,16 +619,31 @@ impl Terminals {
             .iter_mut()
             .map(|(id, session)| {
                 session.follow(HOOK_TAKES);
+                let assigned_work = session.assignment.as_mut().and_then(|assignment| {
+                    let activity = session.activity.as_ref();
+                    let report = activity.and_then(Activity::report);
+                    let target = activity.and_then(Activity::review_target);
+                    if let Some(accepted) = assignment.observe(&session.tree.path, target, report) {
+                        self.accepted_tasks.push(accepted);
+                    }
+                    assignment.summary().map(str::to_owned)
+                });
                 // Codex cannot take back its last status when it is killed.
                 let running = matches!(session.opened().state, Status::Running);
+                let report = session.activity.as_ref().and_then(Activity::report);
                 let condition = Condition {
                     session_id: session.id,
-                    report: session.activity.as_ref().and_then(Activity::report),
+                    report,
+                    assigned_work: assigned_work.filter(|_| running),
                     waiting: session.pty.output.waiting().filter(|_| running),
                 };
                 (id.clone(), condition)
             })
             .collect()
+    }
+
+    pub fn take_accepted_tasks(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.accepted_tasks)
     }
 
     pub fn ending(&mut self) -> Vec<Ending> {
@@ -788,6 +831,13 @@ fn command_from_paths(
     Ok(command)
 }
 
+// This is the TUI's positional prompt, after all flags including activity hooks.
+// The PTY backend launches the executable directly with these separate arguments.
+fn initial_prompt(command: &mut CommandBuilder, text: &str) {
+    command.arg("--");
+    command.arg(text);
+}
+
 fn find_codex(paths: &[PathBuf]) -> Option<PathBuf> {
     paths
         .iter()
@@ -823,7 +873,17 @@ struct Pty {
 }
 
 impl Pty {
-    fn spawn(mut command: CommandBuilder, cwd: &Path, size: PtySize) -> Result<Self, Fault> {
+    #[cfg(test)]
+    fn spawn(command: CommandBuilder, cwd: &Path, size: PtySize) -> Result<Self, Fault> {
+        Self::spawn_private(command, cwd, size, false)
+    }
+
+    fn spawn_private(
+        mut command: CommandBuilder,
+        cwd: &Path,
+        size: PtySize,
+        private: bool,
+    ) -> Result<Self, Fault> {
         let pair = native_pty_system().openpty(size).map_err(terminal_error)?;
         let fd = pair.master.as_raw_fd().ok_or(Code::Terminal)?;
         // SAFETY: the owned master keeps fd open. fcntl only changes its I/O mode.
@@ -862,7 +922,14 @@ impl Pty {
         // Before the program, so that nothing runs that nobody reads. Our own end of the PTY is
         // open until this returns, so the reader does not take the empty PTY for one that ended.
         let output = Output::follow(fd).map_err(terminal_error)?;
-        let child = pair.slave.spawn_command(command).map_err(terminal_error)?;
+        // Some PTY launch errors include the complete command in their diagnostic context.
+        let child = pair.slave.spawn_command(command).map_err(|error| {
+            if private {
+                Fault::from(Code::Terminal)
+            } else {
+                terminal_error(error)
+            }
+        })?;
         Ok(Self {
             output,
             master: Some(pair.master),
@@ -2713,5 +2780,38 @@ done
         fixture_git(&f.repo, &["worktree", "move", from, to]);
         hook(&socket(&said), &begun(), "2", &away, &away);
         remembered(&terminals, &find(&off), Err(()));
+    }
+}
+
+#[cfg(test)]
+mod assignment_args {
+    use super::*;
+
+    #[test]
+    fn assignment_is_one_exact_positional_argument_after_all_options() {
+        let mut command = CommandBuilder::new("codex");
+        command.args([
+            "resume",
+            "test-thread",
+            "--cd",
+            "/a folder",
+            "-c",
+            "hooks=[]",
+        ]);
+        let task = "- 한글 🌿 'quotes' \"double\" $(literal) && |\nsecond\tline\n  ";
+        initial_prompt(&mut command, task);
+        let expected = [
+            "codex",
+            "resume",
+            "test-thread",
+            "--cd",
+            "/a folder",
+            "-c",
+            "hooks=[]",
+            "--",
+            task,
+        ]
+        .map(std::ffi::OsString::from);
+        assert_eq!(command.get_argv().as_slice(), expected.as_slice());
     }
 }

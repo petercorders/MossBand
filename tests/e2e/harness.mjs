@@ -97,6 +97,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       commits: [], commitResults: {}, commitFaults: {}, commitEffects: undefined, commitExecution: undefined,
       pushes: [], pushView: null, pushedView: null, pushFaults: {},
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
+      assignments: [], assignedWork: {}, taskLaunchError: null, taskResponseLost: false, taskDrafts: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: {}, editorMissing: false, editorVersions: [],
@@ -518,14 +519,28 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const index = Number(args.worktreeId.slice(1));
           return fake.bases[args.worktreeId] ?? { branch: "b" + index, commit: (index + 1).toString(16).slice(-1).repeat(40) };
         }
-        if (cmd === "worktree_create") {
+        if (cmd === "task_drafts") return structuredClone(fake.taskDrafts);
+        if (cmd === "task_discard") {
+          fake.taskDrafts = fake.taskDrafts.filter((draft) => draft.id !== args.id);
+          return null;
+        }
+        if (cmd === "worktree_create" || cmd === "task_create") {
+          const instruction = args.instruction;
+          if (instruction) fake.assignments.push({ name: args.name, instruction: structuredClone(instruction) });
           fake.creates.push({ worktreeId: args.worktreeId, name: args.name, expected: args.expected });
           await fake.held["create"];
           if (fake.createErrors.length) throw fake.createErrors.shift();
           const id = "w" + (names.length + fake.added.length);
           const added = { id, projectId: "p0", name: args.name, project, branch: args.name, path: "/x/" + args.name, state: "idle" };
           fake.added.push(added);
-          return added;
+          if (!instruction) return added;
+          const err = fake.taskLaunchError;
+          fake.taskDrafts.push({ ...instruction, name: added.name, worktree: id, stage: err ? "failed" : "uncertain" });
+          if (err) return { room: added, launch: { Err: err } };
+          const active = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: ["SESSION " + id], input: "" };
+          fake.assignedWork[id] = instruction.text.trim().split("\n")[0];
+          if (fake.taskResponseLost) throw "lost";
+          return { room: added, launch: { Ok: { id: active.id, state: active.state } } };
         }
         const removal = (id) => {
           const result = structuredClone({ branch: "b" + id.slice(1), commit: "abcdef0123456789".repeat(3).slice(0, 40), blocks: [], ignored: [], commits: [], stamp: "s1", ...fake.removals[id] });
@@ -554,7 +569,13 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         if (cmd === "terminal_activity") {
           fake.calls++;
           if (fake.fail) throw "lost";
-          const now = Object.fromEntries([...names, ...fake.added].map((_, i) => ["w" + i, { sessionId: sessionId("w" + i, i), report: fake.reports[i], waiting: fake.waits[i] && { number: fake.waits[i][3], kind: fake.waits[i][0], seconds: Math.floor(fake.waits[i][1] + (performance.now() - fake.waits[i][2]) / 1000) } }]).filter((_, i) => i < names.length || fake.waits[i]));
+          const now = Object.fromEntries([...names, ...fake.added].flatMap((_, i) => {
+            const id = "w" + i;
+            const wait = fake.waits[i];
+            if (i >= names.length && !wait && !fake.assignedWork[id]) return [];
+            return [[id, { sessionId: sessionId(id, i), report: fake.reports[i], assignedWork: fake.assignedWork[id],
+              waiting: wait && { number: wait[3], kind: wait[0], seconds: Math.floor(wait[1] + (performance.now() - wait[2]) / 1000) } }]];
+          }));
           if (fake.hold) await fake.hold;
           return now;
         }
@@ -600,9 +621,15 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
               setTimeout(() => Object.assign(started, { state: "exited", failed: true }), 100);
             }
             fake.starts.push({ worktreeId: id, previousId: args.previousId, id: one.id, resume: args.resume });
+            if (args.assignment) {
+              const instruction = structuredClone(args.assignment);
+              fake.assignments.push({ worktreeId: id, resume: args.resume, instruction });
+              fake.taskDrafts.push({ ...instruction, name: names[Number(id.slice(1))] ?? id, worktree: id, stage: "uncertain" });
+            }
           }
           const answer = opened(one);
           await fake.held["start " + id];
+          if (args.assignment && fake.taskResponseLost) throw "lost";
           return answer;
         }
         // Like Terminals::get: a session is reached only by its own worktree and number.

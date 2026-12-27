@@ -214,6 +214,62 @@ impl ReviewRequest {
     }
 }
 
+/// A receipt reads only the verified launcher thread through the same private transport
+/// as change notes. A missing or oversized reply leaves the assignment in recovery.
+pub(super) fn assignment_received(
+    thread: Thread,
+    cwd: &Path,
+    launched: u64,
+    observed: u64,
+    text: &str,
+) -> Option<bool> {
+    let (mut rpc, _helper) = connect().ok()?;
+    let id = thread.to_string();
+    let reply = rpc
+        .request(
+            2,
+            "thread/read",
+            json!({"threadId": id, "includeTurns": true}),
+        )
+        .ok()?;
+    matching_assignment(&reply, &id, cwd, launched, observed, text)
+}
+
+fn matching_assignment(
+    reply: &Value,
+    id: &str,
+    cwd: &Path,
+    launched: u64,
+    observed: u64,
+    text: &str,
+) -> Option<bool> {
+    let session = &reply["thread"];
+    if session["id"].as_str() != Some(id) || session["cwd"].as_str().map(Path::new) != Some(cwd) {
+        return None;
+    }
+    let turn = session["turns"]
+        .as_array()?
+        .iter()
+        .filter_map(|turn| {
+            let started = Thread::parse(turn["id"].as_str()?)?.began()?;
+            (started >= launched).then_some((started, turn))
+        })
+        .min_by_key(|(started, _)| *started)?;
+    if turn.0 != observed {
+        return Some(false);
+    }
+    let item = turn.1["items"]
+        .as_array()?
+        .iter()
+        .find(|item| item["type"] == "userMessage")?;
+    let content = item["content"].as_array()?;
+    Some(
+        content.len() == 1
+            && content[0]["type"] == "text"
+            && content[0]["text"].as_str() == Some(text),
+    )
+}
+
 impl Session {
     fn review_check(&self, position: u64) -> ReviewReply {
         use ReviewReply::*;
@@ -508,6 +564,41 @@ mod tests {
             drop(server);
             assert_eq!(queue_reply(rpc.receive_reply(3)), expected, "{wire:?}");
         }
+    }
+
+    #[test]
+    fn a_receipt_can_only_match_the_exact_first_turn_since_start() {
+        let id = "8942016d-018c-430e-a7f9-47baf45974bf";
+        let here = Path::new("/fern");
+        let first = "00000000-0002-7123-8123-123456789abc";
+        let later = "00000000-0003-7123-8123-123456789abc";
+        let old = "00000000-0001-7123-8123-123456789abc";
+        let turn = |id, text| {
+            json!({
+                "id": id,
+                "items": [{"type": "userMessage", "content": [{"type": "text", "text": text}]}]
+            })
+        };
+        let task = "- 한글 🌿\n";
+        let reply = json!({"thread": {"id": id, "cwd": "/fern", "turns": [
+            turn(old, "older"), turn(first, task), turn(later, task)
+        ]}});
+        assert_eq!(
+            matching_assignment(&reply, id, here, 2, 2, task),
+            Some(true)
+        );
+        assert_eq!(
+            matching_assignment(&reply, id, here, 2, 2, task.trim()),
+            Some(false)
+        );
+        assert_eq!(
+            matching_assignment(&reply, id, here, 2, 3, task),
+            Some(false)
+        );
+        assert_eq!(
+            matching_assignment(&reply, id, Path::new("/other"), 2, 2, task),
+            None
+        );
     }
 
     #[test]
