@@ -354,7 +354,9 @@ export class ChangePush {
     this.cancel.hidden = !busy;
     this.cancel.disabled = phase === "cancel";
     this.compare.hidden = busy || !view?.compare;
-    const notice = problem ? errorText(problem) : !busy && pending && !view ? t.faults.pushUnknown
+    const notice = isFault(problem) && problem.code === "pushRejected" && problem.detail
+      ? `${t.faults.pushRejected}\n${problem.detail}`
+      : problem ? errorText(problem) : !busy && pending && !view ? t.faults.pushUnknown
       : checkout.status.trackingWarning ? t.pushTrackWarning : view?.unresolved ? t.pushPendingOther : "";
     id("push-problem").textContent = notice;
   }

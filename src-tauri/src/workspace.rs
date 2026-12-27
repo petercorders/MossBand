@@ -1,4 +1,5 @@
 pub mod changes;
+mod hook_output;
 pub mod push;
 mod removal;
 

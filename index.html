@@ -251,7 +251,10 @@
       </div>
       <footer class="commit-footer">
         <p id="commit-problem" role="alert"></p>
-        <p id="commit-status" role="status" tabindex="-1"></p>
+        <div class="commit-activity">
+          <p id="commit-status" role="status" tabindex="-1"></p>
+          <p id="commit-elapsed" hidden></p>
+        </div>
         <div class="changes-actions">
           <button id="commit-cancel" type="button" data-t="commitCancel" hidden></button>
           <button id="commit-check" type="button" data-t="commitCheck" hidden></button>

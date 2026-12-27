@@ -386,7 +386,7 @@ fn hook_runs_with_reviewed_oid_and_failure_output_is_safe() {
     let review = lab.check();
     lab.set_hook(
         "pre-push",
-        "printf '%s\n' \"$1\" \"$2\" >&2\ncat >&2\nprintf 'nested: %s\\n' \"$(git rev-parse HEAD 2>&1)\" >&2\nprintf 'fetch: %s\\n' \"$(git config --get remote.origin.url)\" >&2\nprintf '\\033[31mhook failed' >&2\nexit 1",
+        "printf '%s\n' \"$1\" \"$2\" >&2\ncat >&2\nprintf 'nested: %s\\n' \"$(git rev-parse HEAD 2>&1)\" >&2\nprintf 'fetch: %s\\n' \"$(git config --get remote.origin.url)\" >&2\nprintf '\\23331mhook failed\\033[0m\\nsecond line\\007\\n' >&2\nexit 1",
     );
     let fault = lab.publish(&review).err().unwrap();
     assert_eq!(fault.code, Code::PushRejected);
@@ -398,7 +398,7 @@ fn hook_runs_with_reviewed_oid_and_failure_output_is_safe() {
         review.head.as_ref().unwrap(),
         review.head.as_ref().unwrap()
     )));
-    assert!(output.contains("\\u{1b}[31mhook failed"));
+    assert!(output.contains("hook failed\nsecond line\\u{7}\n"));
     assert!(!output.contains('\u{1b}'));
     assert!(!output.contains("{\"event\":"));
     assert!(output.contains(&format!("fetch: {}", lab.bare.display())));

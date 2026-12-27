@@ -43,13 +43,15 @@ interface Effects {
   output: string;
 }
 type Receipt = { kind: "ready" } | { kind: "committed"; commit: string; attempt: string; indexWarning?: boolean; effects?: Effects }
-  | { kind: "notCommitted"; attempt: string; problem?: Fault };
+  | { kind: "notCommitted"; attempt: string; problem?: Fault; retainedStaging?: string[] };
 type Answer = Prepared | Receipt | { kind: "blocked"; receipt: Receipt; problem: Fault };
+type Progress = { kind: "progress"; active: boolean; hook: string | null; seconds: number };
 
 interface Draft {
   message: string;
   pending?: string;
   seen?: string;
+  backgroundProblem?: { attempt: string; problem: unknown };
 }
 
 interface Open {
@@ -67,6 +69,9 @@ interface Open {
   indexWarning?: boolean;
   effects?: Effects;
   canceling?: boolean;
+  progress?: Progress;
+  retainedStaging?: string[];
+  cleanupProblem?: Fault;
   resultUnknown: boolean;
   notRecorded?: boolean;
   busy?: "prepare" | "commit" | "check";
@@ -78,7 +83,7 @@ function element<T extends HTMLElement = HTMLElement>(id: string) {
 }
 
 function commitProblem(error: unknown) {
-  if (!isFault(error) || error.code !== "commitHookFailed") return errorText(error);
+  if (!isFault(error) || !["commitHookFailed", "commitRunTimeout", "commitCanceled"].includes(error.code)) return errorText(error);
   const message = errorText({ code: error.code, value: error.value });
   const output = error.cause?.detail ?? error.detail;
   return output ? `${message}\n${output}` : message;
@@ -105,6 +110,9 @@ export class ChangeCommit {
   private readonly continueButton = element<HTMLButtonElement>("commit-continue");
   private readonly push = element<HTMLButtonElement>("commit-push");
   private readonly drafts = new Map<string, Draft>();
+  private readonly detached = new Map<string, Open>();
+  private progressTimer?: number;
+  private progressRun = 0;
   private openView?: Open;
 
   constructor(
@@ -151,13 +159,18 @@ export class ChangeCommit {
     if (this.openView) return;
     const key = `agent-office.commit-draft.${room.checkoutKey ?? room.id}`;
     const draft = this.drafts.get(key) ?? this.readDraft(key);
-    const view = this.openView = { room, current, files, key, draft, partial, picked: new Set(), resultUnknown: !!draft.pending };
+    const active = this.detached.get(key);
+    const view = this.openView = active ?? { room, current, files, key, draft, partial, picked: new Set(), resultUnknown: !!draft.pending };
+    view.room = room;
+    view.current = current;
     this.message.value = draft.message;
     this.renderChoices(view);
+    this.renderReview(view);
     this.render();
     openModal(this.dialog);
     this.closeButton.focus({ preventScroll: true });
-    void this.status();
+    if (active) this.watchProgress(view);
+    else void this.status();
   }
 
   verify() {
@@ -181,7 +194,11 @@ export class ChangeCommit {
   }
 
   close(detach = false) {
-    if (!this.openView || !detach && this.openView.busy === "commit") return;
+    const view = this.openView;
+    if (!view || !detach && view.busy === "commit" && !this.usesNativeGit(view)) return;
+    if (view.busy === "commit") this.detached.set(view.key, view);
+    this.progressRun++;
+    window.clearTimeout(this.progressTimer);
     this.openView = undefined;
     this.dialog.close();
     if (!detach) this.restoreFocus();
@@ -202,7 +219,8 @@ export class ChangeCommit {
   private keep(view: Open) {
     this.drafts.set(view.key, view.draft);
     try {
-      if (view.draft.message || view.draft.pending || view.draft.seen) localStorage.setItem(view.key, JSON.stringify(view.draft));
+      const { message, pending, seen } = view.draft;
+      if (message || pending || seen) localStorage.setItem(view.key, JSON.stringify({ message, pending, seen }));
       else localStorage.removeItem(view.key);
     } catch { /* The open window still retains the draft. */ }
   }
@@ -217,6 +235,8 @@ export class ChangeCommit {
     const checkingAgain = document.activeElement === this.check;
     view.busy = "check";
     view.problem = undefined;
+    view.cleanupProblem = undefined;
+    view.retainedStaging = undefined;
     view.notRecorded = false;
     this.render();
     try {
@@ -242,11 +262,16 @@ export class ChangeCommit {
     const files = view.files.filter(({ path }) => view.picked.has(path)).map(({ path, previous }) => ({ path, previous }));
     view.busy = "prepare";
     view.problem = undefined;
+    view.retainedStaging = undefined;
     view.notRecorded = false;
     this.render();
     try {
       const answer = await invoke<Answer>("worktree_commit", { worktreeId: view.room.id, action: { kind: "prepare", files } });
       if (!this.identity(view)) return;
+      if (answer.kind === "blocked") {
+        this.showResult(view, answer);
+        return;
+      }
       if (answer.kind !== "prepared") throw Error();
       view.prepared = answer;
       this.renderReview(view);
@@ -268,12 +293,14 @@ export class ChangeCommit {
     const { message } = view.draft;
     view.busy = "commit";
     view.canceling = false;
+    view.progress = undefined;
     view.problem = undefined;
     view.notRecorded = false;
     view.draft.pending = attempt;
     this.keep(view);
     this.render();
     if (!this.cancel.hidden) element("commit-status").focus();
+    this.watchProgress(view);
     try {
       const answer = await invoke<Answer>("worktree_commit", { worktreeId: view.room.id,
         action: { kind: "commit", review, message, attempt } });
@@ -283,12 +310,17 @@ export class ChangeCommit {
       }
       if (this.identity(view)) {
         this.showResult(view, answer);
-        if (!view.receipt) this.refreshed(false);
+        if (!view.receipt) {
+          view.prepared = undefined;
+          this.refreshed(false);
+        }
       }
     } catch (error) {
       view.resultUnknown = unknown(error);
       if (!view.resultUnknown) {
         view.draft.pending = undefined;
+        if (this.identity(view)) view.draft.seen = attempt;
+        else view.draft.backgroundProblem = { attempt, problem: error };
         this.keep(view);
       }
       if (this.identity(view)) {
@@ -298,9 +330,38 @@ export class ChangeCommit {
       }
     } finally {
       view.busy = undefined;
+      this.detached.delete(view.key);
+      if (this.identity(view)) window.clearTimeout(this.progressTimer);
       this.render();
       if (this.identity(view)) (view.resultUnknown ? this.check : view.receipt ? element("commit-receipt") : this.next).focus();
     }
+  }
+
+  private usesNativeGit(view: Open) {
+    const execution = view.prepared?.review.execution;
+    return !!(execution?.hooks.length || execution?.signing);
+  }
+
+  private watchProgress(view: Open) {
+    window.clearTimeout(this.progressTimer);
+    const run = ++this.progressRun;
+    const attempt = view.draft.pending;
+    if (!attempt || !this.usesNativeGit(view)) return;
+    const poll = async () => {
+      try {
+        const progress = await invoke<Progress>("worktree_commit", {
+          worktreeId: view.room.id, action: { kind: "progress", attempt },
+        });
+        if (run === this.progressRun && this.identity(view) && view.busy === "commit" && progress.kind === "progress") {
+          view.progress = progress;
+          this.renderActivity(view);
+        }
+      } catch { /* The commit request reports its outcome independently of polling. */ }
+      if (run === this.progressRun && this.identity(view) && view.busy === "commit") {
+        this.progressTimer = window.setTimeout(poll, 500);
+      }
+    };
+    this.progressTimer = window.setTimeout(poll, 250);
   }
 
   private async cancelCommit() {
@@ -325,10 +386,12 @@ export class ChangeCommit {
     if (answer.kind === "prepared") throw Error();
     if (answer.kind === "blocked") {
       this.showResult(view, answer.receipt);
-      view.problem = answer.problem;
+      if (answer.problem.code === "commitStageRollback") view.cleanupProblem = answer.problem;
+      else view.problem = answer.problem;
       return;
     }
-    const unseenNative = answer.kind === "committed" && !!answer.effects && !pending && view.draft.seen !== answer.attempt;
+    const background = view.draft.backgroundProblem;
+    const unseenNative = answer.kind === "committed" && !!answer.effects && !pending && !background && view.draft.seen !== answer.attempt;
     if (answer.kind === "committed" && (pending === answer.attempt || unseenNative)) {
       view.receipt = answer.commit;
       view.draft.seen = answer.attempt;
@@ -345,8 +408,19 @@ export class ChangeCommit {
     }
     if (pending && (answer.kind !== "committed" || pending !== answer.attempt)) {
       view.notRecorded = true;
-      if (answer.kind === "notCommitted" && pending === answer.attempt) view.problem = answer.problem;
     }
+    if (answer.kind === "notCommitted" && answer.problem &&
+        (pending === answer.attempt || !pending && !background && view.draft.seen !== answer.attempt)) {
+      view.notRecorded = true;
+      view.problem = answer.problem;
+      view.draft.seen = answer.attempt;
+    }
+    view.retainedStaging = answer.kind === "notCommitted" ? answer.retainedStaging : undefined;
+    if (background && !view.receipt && !view.problem) {
+      view.problem = background.problem;
+      view.draft.seen = background.attempt;
+    }
+    view.draft.backgroundProblem = undefined;
     view.resultUnknown = false;
     view.draft.pending = undefined;
     this.keep(view);
@@ -457,7 +531,7 @@ export class ChangeCommit {
     if (!view) return;
     const busy = !!view.busy;
     const picked = view.picked.size;
-    const blocked = !!view.resultUnknown || view.problem && isFault(view.problem) &&
+    const blocked = !!view.resultUnknown || !!view.cleanupProblem || view.problem && isFault(view.problem) &&
       ["commitLocked", "commitBusy", "commitDetached", "commitSigning", "commitHook", "commitConflict",
         "commitOperation", "commitIdentity", "commitIndex", "worktreeNoCommit", "worktreeUnsaved"].includes(view.problem.code);
     const done = !!view.receipt;
@@ -475,7 +549,7 @@ export class ChangeCommit {
     this.push.disabled = busy;
     this.check.hidden = !view.resultUnknown && !blocked;
     this.check.disabled = busy;
-    this.closeButton.disabled = view.busy === "commit";
+    this.closeButton.disabled = view.busy === "commit" && !this.usesNativeGit(view);
     this.cancel.hidden = view.busy !== "commit" || !hooks.length && !signing;
     this.cancel.disabled = !!view.canceling;
     element("commit-hooks").hidden = !hooks.length;
@@ -500,14 +574,27 @@ export class ChangeCommit {
     element("commit-remaining").textContent = view.remaining
       ? (view.remaining.partial ? t.commitRemainingPartial : t.commitRemaining)(view.remaining.files.length)
       : view.remainingProblem ? t.commitRemainingFailed : done ? t.commitReadingRemaining : "";
-    const activity = view.busy === "commit"
-      ? view.canceling ? t.commitCanceling : hooks.length || signing ? t.commitRunningGit : t.commitWriting
-      : view.busy ? t.commitChecking : "";
-    element("commit-status").textContent = activity || (!valid && view.draft.message.trim() ? t.faults.commitMessage : "");
-    element("commit-problem").textContent = view.problem ? commitProblem(view.problem) : view.resultUnknown ? t.faults.commitUnknown
+    this.renderActivity(view);
+    const problem = view.problem ? commitProblem(view.problem) : view.resultUnknown ? t.faults.commitUnknown
       : view.notRecorded ? t.commitNotRecorded : view.indexWarning ? t.commitIndexWarning
       : view.remainingProblem ? errorText(view.remainingProblem) : "";
+    element("commit-problem").textContent = [problem, view.cleanupProblem ? errorText(view.cleanupProblem) : "",
+      view.retainedStaging?.length ? t.commitStagingRetained(view.retainedStaging.join(", ")) : ""].filter(Boolean).join("\n");
     this.renderEffects(view.effects);
+  }
+
+  private renderActivity(view: Open) {
+    const hook = view.busy === "commit" && !view.canceling ? view.progress?.hook : null;
+    const activity = view.busy === "commit"
+      ? view.canceling ? t.commitCanceling : hook ? t.commitHookRunning(hook) : this.usesNativeGit(view) ? t.commitRunningGit : t.commitWriting
+      : view.busy ? t.commitChecking : "";
+    const message = view.draft.message.trim();
+    const status = element("commit-status");
+    const text = activity || (new TextEncoder().encode(message).length > maxBytes ? t.faults.commitMessage : "");
+    if (status.textContent !== text) status.textContent = text;
+    const time = element("commit-elapsed");
+    time.hidden = !hook;
+    time.textContent = hook ? t.commitHookElapsed(view.progress?.seconds ?? 0) : "";
   }
 
   private renderEffects(effects?: Effects) {

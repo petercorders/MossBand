@@ -75,7 +75,7 @@ pub enum Code {
     CommitSigning,
     CommitHook,
     CommitSetupChanged,
-    CommitStageNew,
+    CommitStageRollback,
     CommitHookFailed,
     CommitGitFailed,
     CommitCanceled,
