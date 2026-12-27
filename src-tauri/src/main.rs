@@ -173,9 +173,14 @@ async fn editor_version(
     app: tauri::AppHandle,
     worktree_id: String,
     path: String,
+    for_replacement: Option<bool>,
 ) -> Result<String, Fault> {
     editor_operation(app, worktree_id, move |_, root| {
-        editor::read(root, &path).map(|doc| doc.version)
+        if for_replacement == Some(true) {
+            editor::replacement_version(root, &path)
+        } else {
+            editor::read(root, &path).map(|doc| doc.version)
+        }
     })
     .await
 }
