@@ -295,7 +295,7 @@ const ko = {
   commitDifferentParent: "커밋의 부모가 검토한 HEAD와 다릅니다.",
   commitUnverifiedBranch: "워크트리의 HEAD 기록에서 커밋을 찾았습니다. 검토한 브랜치에 있는지 터미널에서 확인하세요.",
   commitComparisonUnavailable: "검토한 내용과 실제 커밋을 대조하지 못했습니다.",
-  commitPostProblem: "커밋은 기록되었습니다. post-commit 또는 이후 Git 작업이 정상적으로 끝나지 않았습니다.",
+  commitPostProblem: "post-commit 또는 커밋 이후의 Git 작업이 정상적으로 끝나지 않았습니다.",
   commitEffectDetails: "검토 내용과 달라진 점",
   commitEffectPaths: "검토한 패치와 다른 경로",
   commitEffectOmitted: "검토했지만 커밋에 변경이 없는 경로",
@@ -683,8 +683,14 @@ const ko = {
     commitConflict: "해결하지 않은 Git 충돌이 있습니다. 터미널에서 충돌을 해결한 뒤 다시 확인하세요.",
     commitDetached: "HEAD가 브랜치에 연결되어 있지 않습니다. 브랜치를 체크아웃한 뒤 커밋하세요.",
     commitSigning: "잠금이 해제된 에이전트로 비대화형 서명을 완료할 수 없습니다. 출력과 서명 설정을 확인하거나 터미널에서 서명하세요.",
-    commitHook: (hook: string) => `${hook} 설정은 index나 참조를 확인하는 중에도 코드를 실행할 수 있습니다. 이 설정이 필요한 커밋은 터미널에서 진행하세요.`,
-    commitSetupChanged: "검토 뒤 훅 또는 서명 관련 Git 설정이 바뀌었습니다. 다시 검토하세요.",
+    commitHook: (hook: string) => hook === "reference-transaction"
+      ? "reference-transaction 훅은 Git이 브랜치 참조를 갱신할 때 실행됩니다. 참조를 갱신하고 복구하는 절차에 이 훅이 필요한 커밋은 터미널에서 진행하세요."
+      : hook === "post-index-change"
+        ? "post-index-change 훅은 Git이 index를 쓸 때 실행됩니다. 이 훅이 필요한 커밋은 터미널에서 진행하세요."
+        : hook === "core.fsmonitor"
+          ? "사용자 지정 core.fsmonitor는 Git이 변경 파일을 조사할 때 외부 명령을 실행합니다. 터미널에서 커밋하세요."
+          : `${hook} 설정으로는 실행할 훅의 위치를 확인할 수 없습니다. 터미널에서 커밋하세요.`,
+    commitSetupChanged: "검토 뒤 Git 설정 또는 훅이 바뀌었습니다. 다시 검토하세요.",
     commitStageNew: (path: string) => `Git의 부분 커밋을 사용하려면 이 새 파일을 먼저 index에 올려야 합니다. ${path}`,
     commitHookFailed: (hook: string) => `${hook} 훅이 실패하여 커밋하지 않았습니다. 훅이 바꾼 작업 파일은 그대로 있습니다. 도구를 찾지 못했다면 앱은 셸 설정 파일을 읽지 않으므로 PATH를 확인하세요.`,
     commitGitFailed: "Git 또는 훅 출력",
@@ -1075,7 +1081,7 @@ const en: Sentences = {
   commitDifferentParent: "The commit’s parent differs from the reviewed HEAD.",
   commitUnverifiedBranch: "The worktree’s HEAD history records the commit. Check its branch in the terminal.",
   commitComparisonUnavailable: "The actual commit could not be compared with the review.",
-  commitPostProblem: "The commit was recorded. Post-commit or a later Git step did not finish normally.",
+  commitPostProblem: "Post-commit or a later Git step did not finish normally.",
   commitEffectDetails: "Differences from the review",
   commitEffectPaths: "Paths that differ from the reviewed patch",
   commitEffectOmitted: "Reviewed paths with no changes in the commit",
@@ -1456,8 +1462,14 @@ const en: Sentences = {
     commitConflict: "Resolve the Git conflicts in the terminal and try again.",
     commitDetached: "HEAD is detached. Check out a branch before committing.",
     commitSigning: "Could not sign noninteractively with an unlocked agent. Check the output and signing settings, or sign in the terminal.",
-    commitHook: (hook: string) => `The ${hook} setting can run code while the index or references are being checked. Use the terminal for commits that require this setting.`,
-    commitSetupChanged: "The hooks or Git signing settings changed after review. Review the changes again.",
+    commitHook: (hook: string) => hook === "reference-transaction"
+      ? "The reference-transaction hook runs when Git updates branch references. Use the terminal for commits that need this hook during reference updates and recovery."
+      : hook === "post-index-change"
+        ? "The post-index-change hook runs when Git writes the index. Use the terminal for commits that need this hook."
+        : hook === "core.fsmonitor"
+          ? "A custom core.fsmonitor runs an external command while Git looks for changed files. Commit in the terminal."
+          : `The ${hook} setting prevents Mossband from locating hooks. Commit in the terminal.`,
+    commitSetupChanged: "Git settings or hooks changed after review. Review the changes again.",
     commitStageNew: (path: string) => `Stage this new file before using Git’s partial commit: ${path}`,
     commitHookFailed: (hook: string) => `The ${hook} hook failed and Git stopped the commit. Any edits the hook made to working files are still there. For missing tools, check PATH. The app does not load shell startup files.`,
     commitGitFailed: "Output from Git or its hooks",

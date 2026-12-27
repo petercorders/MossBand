@@ -49,6 +49,7 @@ type Answer = Prepared | Receipt | { kind: "blocked"; receipt: Receipt; problem:
 interface Draft {
   message: string;
   pending?: string;
+  seen?: string;
 }
 
 interface Open {
@@ -78,6 +79,7 @@ function element<T extends HTMLElement = HTMLElement>(id: string) {
 
 const maxFiles = 40;
 const maxBytes = 16 * 1024;
+const signingNames: Record<string, string> = { openpgp: "OpenPGP", ssh: "SSH", x509: "X.509" };
 const unknown = (error: unknown) => !isFault(error) || ["noAnswer", "gitTimeout", "commitUnknown", "commitBusy"].includes(error.code);
 
 export class ChangeCommit {
@@ -183,7 +185,8 @@ export class ChangeCommit {
     try {
       const saved = JSON.parse(localStorage.getItem(key) ?? "null");
       if (saved && typeof saved.message === "string") {
-        return { message: saved.message, pending: typeof saved.pending === "string" ? saved.pending : undefined };
+        return { message: saved.message, pending: typeof saved.pending === "string" ? saved.pending : undefined,
+          seen: typeof saved.seen === "string" ? saved.seen : undefined };
       }
     } catch { /* The message stays in memory when storage is unavailable. */ }
     return { message: "" };
@@ -192,7 +195,7 @@ export class ChangeCommit {
   private keep(view: Open) {
     this.drafts.set(view.key, view.draft);
     try {
-      if (view.draft.message || view.draft.pending) localStorage.setItem(view.key, JSON.stringify(view.draft));
+      if (view.draft.message || view.draft.pending || view.draft.seen) localStorage.setItem(view.key, JSON.stringify(view.draft));
       else localStorage.removeItem(view.key);
     } catch { /* The open window still retains the draft. */ }
   }
@@ -318,13 +321,15 @@ export class ChangeCommit {
       view.problem = answer.problem;
       return;
     }
-    if (answer.kind === "committed" && pending === answer.attempt) {
+    const unseenNative = answer.kind === "committed" && !!answer.effects && !pending && view.draft.seen !== answer.attempt;
+    if (answer.kind === "committed" && (pending === answer.attempt || unseenNative)) {
       view.receipt = answer.commit;
+      view.draft.seen = answer.attempt;
       view.indexWarning = answer.indexWarning;
       view.effects = answer.effects;
       view.remaining = undefined;
       view.remainingProblem = undefined;
-      view.draft.message = this.message.value = "";
+      if (pending === answer.attempt) view.draft.message = this.message.value = "";
       view.prepared = undefined;
       view.picked.clear();
       view.files = [];
@@ -357,6 +362,7 @@ export class ChangeCommit {
     view.remaining = undefined;
     view.remainingProblem = undefined;
     view.indexWarning = undefined;
+    view.effects = undefined;
     this.renderChoices(view);
     this.render();
     (this.choices.querySelector<HTMLInputElement>("input:not(:disabled)") ?? this.closeButton).focus();
@@ -468,7 +474,7 @@ export class ChangeCommit {
     element("commit-hooks").hidden = !hooks.length;
     element("commit-hooks").textContent = hooks.length ? t.commitHooks(hooks.join(", ")) : "";
     element("commit-signing").hidden = !signing;
-    element("commit-signing").textContent = signing ? t.commitSigningReview(signing) : "";
+    element("commit-signing").textContent = signing ? t.commitSigningReview(signingNames[signing] ?? signing) : "";
     this.back.disabled = busy;
     this.next.disabled = busy || !!blocked || !picked;
     const valid = !!view.draft.message.trim() && new TextEncoder().encode(view.draft.message.trim()).length <= maxBytes;
@@ -524,7 +530,7 @@ export class ChangeCommit {
       }));
     }
     const patch = element("commit-effect-patch");
-    patch.hidden = !effects?.actualPatch;
+    patch.hidden = element("commit-effect-patch-label").hidden = !effects?.actualPatch;
     patch.textContent = effects?.actualPatch ?? "";
     const body = element("commit-effect-message");
     body.hidden = element("commit-effect-message-label").hidden = message === null;

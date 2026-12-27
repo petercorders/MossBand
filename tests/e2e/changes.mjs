@@ -194,8 +194,8 @@ export async function commitSelectionAndDoubleClick() {
   await p.ok("message stays fixed until preparation completes", () => dialog.locator(commitMessage).evaluate((field) => field.readOnly));
   await page.evaluate(() => fake.release["commit:prepare"]());
   await p.ok("branch on confirmation", () => dialog.locator("#commit-branch").textContent(), "topic 브랜치 · 현재 HEAD 123456789abc");
-  assert.deepEqual(await dialog.locator("summary").allTextContents(), ["a.txt 수정"]);
-  assert.equal(await dialog.locator("pre").textContent(), changedLines);
+  assert.deepEqual(await dialog.locator("#commit-files summary").allTextContents(), ["a.txt 수정"]);
+  assert.equal(await dialog.locator("#commit-files pre").textContent(), changedLines);
   const button = dialog.getByRole("button", { name: "선택한 파일 커밋" });
   await button.focus();
   assert.equal(await button.evaluate((element) => {
@@ -341,6 +341,7 @@ export async function pushStatesAndTimeAreExplicit() {
     ["addresses", /주소가 다르거나 여러 개/, { remote: null }],
     ["tracking", /사용자 지정 원격 추적/, { remote: null }],
     ["signing", /올릴 때 서명/, { remote: null }],
+    ["recursive", /서브모듈 재귀 확인 또는 전송/, { remote: null }],
     ["upstream", /브랜치의 이름이 로컬과 다릅니다/, { remote: null }],
     ["current", /원격 브랜치와 같습니다/, {}],
     ["behind", /원격이 2개 커밋 앞섭니다/, { behind: 2 }],
@@ -398,17 +399,20 @@ export async function pushStopsForChangedHeadRemoteAndHook() {
   for (const [code, problem, detail] of [
     ["pushChanged", /HEAD.*바뀌었습니다/, undefined],
     ["pushRemoteChanged", /원격 브랜치의 이력이 바뀌었습니다/, undefined],
+    ["pushNewBranchListChanged", /다른 브랜치의 끝점이 바뀌었습니다/, undefined],
     ["pushRejected", /올리기를 거절했습니다/, "hook \\u{1b}[31m failed"],
     ["pushAuthentication", /터미널에서 진행/, undefined],
   ]) {
-    const dialog = await checkRemote(page, ahead);
+    const view = code === "pushNewBranchListChanged"
+      ? remoteView("newBranch", { commits: [outgoing], review: 42 }) : ahead;
+    const dialog = await checkRemote(page, view);
     await page.evaluate(([code, detail]) => { fake.pushFaults.push = { code, detail }; }, [code, detail]);
     await page.click("#push-confirm");
     await p.ok(`shows ${code}`, async () => problem.test(await dialog.getByRole("alert").textContent()));
     if (detail) assert.match(await dialog.getByRole("alert").textContent(), /hook \\u\{1b\}/);
     assert.equal(await dialog.locator("#push-confirm").isVisible(), false);
   }
-  assert.equal(await page.evaluate(() => fake.pushes.filter(({ action }) => action.kind === "push").length), 4);
+  assert.equal(await page.evaluate(() => fake.pushes.filter(({ action }) => action.kind === "push").length), 5);
 }
 
 export async function pushCancelPersistsUnknownAndRechecksWithoutRetry() {
@@ -528,6 +532,23 @@ export async function commitResultCanContinueAndStartPush() {
   await p.ok("opens explicit remote review", () => page.locator("#push-status").textContent(), "1 commit to push");
   assert.equal(await dialog.isVisible(), false);
   assert.deepEqual(await page.evaluate(() => fake.pushes.map(({ action }) => action.kind)), ["check"]);
+}
+
+export async function nativeCommitReceiptSurvivesMissingLocalDraft() {
+  const p = await notesFixture();
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.commitResults.w0 = { kind: "committed", commit: "c".repeat(40), attempt: "native-record",
+      effects: { changedPaths: [], actualMessage: null, postCommitProblem: true, output: "hook interrupted" } };
+  });
+  await page.click("#changes-commit");
+  const dialog = page.locator(commitDialog);
+  await p.ok("native receipt from Git without a browser draft", () => dialog.locator("#commit-receipt").textContent(),
+    "커밋 cccccccccccc을 만들었습니다.");
+  await page.click("#commit-close");
+  await page.click("#changes-commit");
+  await p.ok("seen native receipt allows another selection", () => dialog.locator("#commit-select").isVisible());
+  assert.equal(await dialog.locator("#commit-result").isVisible(), false);
 }
 
 async function notesFixture(options) {
