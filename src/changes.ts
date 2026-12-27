@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
+import { ChangeNotesPanel, lineLabel } from "./change-notes-panel";
+import { anchorLines, lineMatch, patchRows, type NoteTarget, type PatchRow, type Scope } from "./changes-notes";
 import { onLanguage } from "./language";
 import { openModal } from "./modal";
 import { errorText, type Room, type Said } from "./model";
 import { language, t } from "./text";
+import type { ReviewConnection } from "./terminal-review";
 import "./changes.css";
 
-type Scope = "pending" | "all";
 type Status = "added" | "modified" | "deleted" | "renamed" | "untracked" | "conflict";
 type Notice = "hidden" | "binaryOrLarge" | "link" | "submodule" | "unavailable";
 interface ChangedFile {
@@ -78,6 +80,11 @@ export class WorktreeChanges {
   private readonly list = byId<HTMLUListElement>("changes-list");
   private readonly edit = byId<HTMLButtonElement>("changes-edit");
   private readonly patch = byId("changes-patch");
+  private readonly fileNote = byId<HTMLButtonElement>("changes-note-file");
+  private readonly addNote = byId<HTMLButtonElement>("changes-note-add");
+  private readonly reviewNotes = byId<HTMLButtonElement>("changes-note-review");
+  private readonly noteCards = byId("changes-file-notes");
+  private readonly notes = new ChangeNotesPanel(() => { this.verifyNotes(); this.render(); });
   private shown?: Shown;
   private revision = 0;
   private timer?: number;
@@ -85,9 +92,15 @@ export class WorktreeChanges {
   private queued = false;
   private editorRoom?: Room;
   private rows = "";
+  private patchKey = "";
+  private noteKey = "";
+  private patchText = "";
+  private patchRows: PatchRow[] = [];
+  private picked?: { first: number; last: number };
+  private patchLanguage = language;
 
   constructor(private readonly openFile: (room: Room, path: string, current: () => boolean) => Promise<void>,
-    private readonly restoreFocus: () => void) {
+    private readonly restoreFocus: () => void, private readonly reviewSession: (room: Room) => ReviewConnection) {
     this.closeButton.addEventListener("click", () => this.close());
     this.dialog.addEventListener("cancel", (event) => { event.preventDefault(); this.close(); });
     this.pending.addEventListener("change", () => this.scope("pending"));
@@ -95,6 +108,16 @@ export class WorktreeChanges {
     this.refresh.addEventListener("click", () => this.request());
     this.list.addEventListener("keydown", (event) => this.moveFileFocus(event));
     this.edit.addEventListener("click", () => void this.editFile());
+    this.patch.addEventListener("keydown", (event) => this.moveLineFocus(event));
+    this.fileNote.addEventListener("click", () => this.openNote(this.fileNote));
+    this.addNote.addEventListener("click", () => this.openNote(this.addNote, true));
+    this.reviewNotes.addEventListener("click", () => {
+      const shown = this.shown;
+      if (!shown) return;
+      this.reviewNotes.focus();
+      const room = shown.room;
+      this.notes.review(this.notes.book(room.checkoutKey ?? room.id), `${room.name} · ${room.project}`, this.reviewSession(room));
+    });
     document.addEventListener("visibilitychange", () => {
       if (!this.shown) return;
       if (document.hidden) {
@@ -120,6 +143,10 @@ export class WorktreeChanges {
     if (this.shown && !this.shown.current()) this.close();
   }
 
+  quitWarning() {
+    return this.notes.quitWarning();
+  }
+
   returnFromEditor(room: Room) {
     if (this.editorRoom !== room) return false;
     this.editorRoom = undefined;
@@ -132,6 +159,8 @@ export class WorktreeChanges {
   private close() {
     if (!this.shown) return;
     this.shown = undefined;
+    this.notes.close();
+    this.picked = undefined;
     this.revision++;
     this.queued = false;
     window.clearTimeout(this.timer);
@@ -145,6 +174,7 @@ export class WorktreeChanges {
     const shown = this.shown;
     if (!shown || shown.scope === scope) return;
     shown.scope = scope;
+    this.picked = undefined;
     shown.error = undefined;
     this.revision++;
     this.render();
@@ -155,6 +185,7 @@ export class WorktreeChanges {
     const shown = this.shown;
     if (!shown || shown.path === path) return;
     shown.path = path;
+    this.picked = undefined;
     this.revision++;
     this.patch.scrollTop = this.patch.scrollLeft = 0;
     this.render();
@@ -169,7 +200,8 @@ export class WorktreeChanges {
   }
 
   private covered() {
-    return !!this.editorRoom || [...document.querySelectorAll("dialog[open]")].some((dialog) => dialog !== this.dialog);
+    return !!this.editorRoom || [...document.querySelectorAll("dialog[open]")]
+      .some((dialog) => dialog !== this.dialog && !this.notes.covers(dialog));
   }
 
   private later() {
@@ -193,6 +225,7 @@ export class WorktreeChanges {
       shown.viewScope = shown.scope;
       shown.view = view;
       shown.error = undefined;
+      if (this.verifyNotes()) this.notes.refresh();
       this.render();
     } catch (error) {
       if (!current()) return;
@@ -295,28 +328,178 @@ export class WorktreeChanges {
     say(byId("changes-preview-note"), !shown ? "" : notice ? notices()[notice] : preview?.partial ? t.changesPartialPatch
       : preview?.patch ? "" : preview ? t.changesNoLines : file ? t.changesReading
         : shown?.path && view ? t.changesGone : t.changesChoose);
-    this.renderPatch(preview?.patch ?? "");
+    const target = shown && !switching && file ? this.target(shown, file) : undefined;
+    this.fileNote.hidden = !target;
+    const book = shown && this.notes.book(shown.room.checkoutKey ?? shown.room.id);
+    const notes = book ? book.notes : [];
+    this.reviewNotes.disabled = !notes.length;
+    say(this.reviewNotes, notes.length ? `${t.noteReview} · ${notes.length}` : t.noteReview);
+    this.renderPatch(preview?.patch ?? "", switching ? undefined : target);
     const status = [shown?.error?.(), view?.partial && t.changesPartialFiles,
-      view?.submodules && t.changesSubmoduleScope].filter(Boolean).join(" ");
+      view?.submodules && t.changesSubmoduleScope, book && book.unsaved && t.noteStorage].filter(Boolean).join(" ");
     say(byId("changes-notice"), status);
     byId("changes-notice").hidden = !status;
   }
 
-  private renderPatch(patch: string) {
-    const hadFocus = document.activeElement === this.patch;
+  private target(shown: Shown, file: ChangedFile): NoteTarget {
+    return { path: file.path, previous: file.previous, scope: shown.scope,
+      base: shown.scope === "all" ? shown.view?.base?.commit ?? null : null };
+  }
+
+  private verifyNotes() {
+    const shown = this.shown;
+    if (!shown?.view || shown.scope !== shown.viewScope) return false;
+    const { view } = shown;
+    const book = this.notes.book(shown.room.checkoutKey ?? shown.room.id);
+    const files = new Map(view.files.map((file) => [file.path, file]));
+    const rows = view.preview && book.notes.some((note) => note.anchor && note.path === view.preview?.path)
+      ? patchRows(view.preview.patch) : [];
+    let changed = false;
+    for (const note of book.notes) {
+      if (note.stale) continue;
+      const baseChanged = note.scope === "all" && note.base !== (view.base?.commit ?? null);
+      if (!baseChanged && note.scope !== shown.scope) continue;
+      const file = files.get(note.path);
+      const compared = view.preview?.path === note.path && !view.preview.notice && !view.preview.partial;
+      if (baseChanged || (!file && !view.partial) || (file && file.previous !== note.previous)
+        || (note.anchor && compared && lineMatch(rows, note.anchor) < 0)) {
+        note.stale = changed = true;
+      }
+    }
+    if (changed) this.notes.save(book);
+    return changed;
+  }
+
+  private renderPatch(patch: string, target?: NoteTarget) {
+    const shown = this.shown;
+    const book = shown && this.notes.book(shown.room.checkoutKey ?? shown.room.id);
+    const notes = book && shown.path ? book.notes.filter((note) => note.path === shown.path) : [];
+    const key = JSON.stringify([patch, target, shown?.room.id]);
+    const patchChanged = this.patchKey !== key;
+    const redraw = patchChanged || this.patchLanguage !== language;
+    if (patchChanged) {
+      this.patchKey = key;
+      this.patchText = patch;
+      this.patchRows = patchRows(patch);
+      this.picked = undefined;
+    }
+    this.patchLanguage = language;
+    const hadFocus = this.patch.contains(document.activeElement);
     this.patch.hidden = !patch;
     if (!patch && hadFocus) this.closeButton.focus({ preventScroll: true });
-    if (this.patch.textContent === patch) return;
-    const restore = keepScroll(this.patch, (child) => child.textContent);
-    this.patch.replaceChildren(...(patch.match(/[^\n]*\n|[^\n]+$/g) ?? []).map((line) => {
-      const part = document.createElement("span");
-      if (line.startsWith("+")) part.className = "changes-plus";
-      if (line.startsWith("-")) part.className = "changes-minus";
-      if (line.startsWith("@@")) part.className = "changes-hunk";
-      part.textContent = line;
-      return part;
+    const notesKey = JSON.stringify([key, language, notes]);
+    if (this.noteKey === notesKey) return this.updateSelection();
+    this.noteKey = notesKey;
+    const restore = keepScroll(this.patch, (child) => child.firstElementChild?.textContent ?? null);
+    const active = document.activeElement as HTMLElement | null;
+    const focusedRow = active?.closest<HTMLElement>(".changes-row")?.dataset.row;
+    const focusedCard = active?.closest<HTMLElement>("[data-note]")?.dataset.note;
+    const focusedAction = active?.textContent;
+    const inline = new Map<number, HTMLElement[]>();
+    if (book) for (const note of notes) {
+      const here = target && note.scope === target.scope && note.base === target.base && note.previous === target.previous;
+      const row = here && !note.stale && note.anchor ? lineMatch(this.patchRows, note.anchor) : -1;
+      const cards = inline.get(row) ?? [];
+      cards.push(this.notes.noteCard(book, note, !here || row < 0 && !!note.anchor));
+      inline.set(row, cards);
+    }
+    if (redraw) this.patch.replaceChildren(...this.patchRows.map(({ raw, line }, index) => {
+      const row = document.createElement("div");
+      row.className = "changes-row";
+      row.dataset.row = String(index);
+      const changed = !!line && (raw.startsWith("+") || raw.startsWith("-"));
+      const code = target && changed ? document.createElement("button") : document.createElement("span");
+      code.className = "changes-code-line";
+      if (raw.startsWith("+")) code.classList.add("changes-plus");
+      if (raw.startsWith("-")) code.classList.add("changes-minus");
+      if (raw.startsWith("@@")) code.classList.add("changes-hunk");
+      code.textContent = raw;
+      if (line) {
+        code.dataset.old = line.old?.toString() ?? "";
+        code.dataset.next = line.next?.toString() ?? "";
+      }
+      if (code instanceof HTMLButtonElement) {
+        code.type = "button";
+        code.dataset.line = String(index);
+        code.setAttribute("aria-label", `${lineLabel({ ...target!, anchor: { lines: [line!], before: [], after: [] } })} · ${line!.text}`);
+        code.addEventListener("click", (event) => {
+          code.focus({ preventScroll: true });
+          if (event.detail !== 0 || this.picked?.last !== index) this.pick(index, event.shiftKey);
+          if (event.detail === 0) this.openNote(code, true);
+        });
+      }
+      row.append(code);
+      return row;
     }));
+    for (const card of this.patch.querySelectorAll(".changes-note-card")) card.remove();
+    for (const [row, cards] of inline) {
+      if (row >= 0) this.patch.children[row]?.append(...cards);
+    }
+    this.noteCards.replaceChildren(...inline.get(-1) ?? []);
+    this.noteCards.hidden = !this.noteCards.childElementCount;
+    this.updateSelection();
     restore();
+    if (focusedCard && (hadFocus || !active?.isConnected)) {
+      const next = [...this.dialog.querySelectorAll<HTMLButtonElement>("[data-note] button")].find((button) =>
+        button.closest<HTMLElement>("[data-note]")?.dataset.note === focusedCard && button.textContent === focusedAction);
+      (next ?? this.reviewNotes).focus({ preventScroll: true });
+    } else if (focusedRow && hadFocus) {
+      (this.patch.querySelector<HTMLButtonElement>(`button[data-line="${focusedRow}"]`) ?? this.patch).focus({ preventScroll: true });
+    }
+  }
+
+  private moveLineFocus(event: KeyboardEvent) {
+    const keys = ["ArrowUp", "ArrowDown", "Home", "End"];
+    if (!keys.includes(event.key) || !(event.target === this.patch || (event.target as HTMLElement).dataset.line)) return;
+    const buttons = [...this.patch.querySelectorAll<HTMLButtonElement>("button[data-line]")];
+    const at = buttons.indexOf(event.target as HTMLButtonElement);
+    if (!buttons.length || at < 0 && event.key === "ArrowUp") return;
+    let index = at + (event.key === "ArrowUp" ? -1 : 1);
+    if (event.key === "Home") index = 0;
+    if (event.key === "End") index = buttons.length - 1;
+    const to = buttons[Math.max(0, Math.min(index, buttons.length - 1))];
+    event.preventDefault();
+    to.focus();
+    if (event.shiftKey) {
+      if (!this.picked && at >= 0) this.pick(Number(buttons[at].dataset.line), false);
+      this.pick(Number(to.dataset.line), true);
+    } else {
+      this.picked = undefined;
+      this.updateSelection();
+    }
+  }
+
+  private pick(index: number, extend: boolean) {
+    const first = extend && this.picked ? this.picked.first : index;
+    this.picked = { first: this.patchRows[first]?.hunk === this.patchRows[index]?.hunk ? first : index, last: index };
+    this.updateSelection();
+  }
+
+  private updateSelection() {
+    const picked = this.picked;
+    const anchor = picked && anchorLines(this.patchRows, picked.first, picked.last);
+    for (const button of this.patch.querySelectorAll<HTMLButtonElement>("button[data-line]")) {
+      const at = Number(button.dataset.line);
+      const selected = picked && at >= Math.min(picked.first, picked.last) && at <= Math.max(picked.first, picked.last);
+      button.setAttribute("aria-pressed", String(!!selected));
+      button.tabIndex = -1;
+    }
+    this.addNote.hidden = !anchor;
+    say(byId("changes-note-hint"), anchor ? t.noteSelection(lineLabel({ anchor } as NoteTarget))
+      : this.patchText ? t.noteSelect : "");
+  }
+
+  private openNote(from: HTMLElement, lines = false) {
+    const shown = this.shown;
+    const file = shown?.view?.files.find(({ path }) => path === shown.path);
+    if (!shown || !file || shown.scope !== shown.viewScope) return;
+    const target = this.target(shown, file);
+    if (lines) {
+      const picked = this.picked;
+      if (!picked || !(target.anchor = anchorLines(this.patchRows, picked.first, picked.last))) return;
+    }
+    from.focus({ preventScroll: true });
+    this.notes.edit(this.notes.book(shown.room.checkoutKey ?? shown.room.id), target);
   }
 
   private async editFile() {

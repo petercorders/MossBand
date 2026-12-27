@@ -40,6 +40,7 @@ export class QuitGuard {
     // Refuses when a session is running that is not among these.
     private readonly approve: (ids: number[] | null) => Promise<boolean | null>,
     private readonly interval = 1000,
+    private readonly extra = () => "",
   ) {
     onLanguage(() => { if (this.dialog.open) this.render(); });
   }
@@ -55,8 +56,10 @@ export class QuitGuard {
     this.asking = true;
     this.expired = false;
     try {
-      const approved = await this.approve([]).catch(() => false);
-      if (approved !== false) return approved === true;
+      if (!this.extra()) {
+        const approved = await this.approve([]).catch(() => false);
+        if (approved !== false) return approved === true;
+      }
       await this.follow();
       return this.expired ? false : await this.ask();
     } finally {
@@ -133,7 +136,7 @@ export class QuitGuard {
   }
 
   private render() {
-    const text = describeQuit(this.shown);
+    const text = [describeQuit(this.shown), this.extra()].filter(Boolean).join("\n");
     if (this.text.textContent !== text) this.text.textContent = text;
     this.agree.textContent = this.shown?.length === 0 ? t.quitNow : t.quitAgree;
   }

@@ -27,6 +27,7 @@ export interface Desk {
 
 export interface Room {
   id: string;
+  checkoutKey?: string | null;
   projectId: string;
   name: string;
   project: string;

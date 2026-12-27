@@ -148,3 +148,228 @@ async function theme(palette) {
 
 export const changesLight = () => theme("light");
 export const changesDark = () => theme("dark");
+
+const readyComposer = "\x1b[?2004h\x1b[2J\x1b[3;1H› \x1b[2mAsk Codex to do anything\x1b[0m\x1b[3;3H";
+const changedLines = "@@ -1,3 +1,4 @@\n context\n-old line\n+first new line\n+another new line\n tail\n";
+const noteCards = "#changes-dialog .changes-note-card";
+const reviewStatus = "#change-review-status";
+const send = "#change-review-send";
+const reviewText = "#change-review-text";
+
+async function notesFixture(options) {
+  const session = (id) => ({ id, state: "running", queue: [readyComposer], input: "" });
+  const p = await open({ ...options, sessions: { w0: session(11), w1: session(22) } });
+  const { page } = p;
+  const repository = { pending: view([file("a.txt"), file("b.txt")], {
+    "a.txt": patch("a.txt", changedLines), "b.txt": patch("b.txt", changedLines),
+  }) };
+  await install(page, { w0: repository, w1: repository });
+  await show(page);
+  await page.click("#terminal-changes");
+  await page.locator(`${list}[data-path="a.txt"]`).click();
+  await page.locator(`${preview} button[data-line="3"]`).waitFor();
+  return p;
+}
+
+async function writeNote(page, text, fileNote = false) {
+  await page.click(fileNote ? "#changes-note-file" : `${preview} button[data-line="3"]`);
+  if (!fileNote) await page.click("#changes-note-add");
+  await page.locator("#change-note-text").fill(text);
+  await page.click("#change-note-close");
+}
+
+export async function changeNotesKeepAndDetach() {
+  const p = await notesFixture();
+  const { page } = p;
+  await page.focus(preview);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Enter");
+  await p.ok("keyboard opens a range", () => page.locator("#change-note-target").textContent(), "a.txt · 이전 2줄 · 현재 2–3줄");
+  await page.locator("#change-note-text").evaluate((textarea) => {
+    textarea.dispatchEvent(new CompositionEvent("compositionstart"));
+    textarea.value = "한글 메모";
+    textarea.dispatchEvent(new InputEvent("input", { data: "메모", isComposing: true }));
+    textarea.dispatchEvent(new CompositionEvent("compositionend", { data: "메모" }));
+  });
+  await page.evaluate(() => { fake.changes.w0.pending.patches["a.txt"].patch = fake.changes.w0.pending.patches["a.txt"].patch.replace("first new line", "updated line"); });
+  await p.ok("editor keeps its original range during refresh", async () => (await page.locator("#change-note-target").textContent()).includes("작성 당시"));
+  await page.click("#change-note-close");
+  await p.ok("detached note remains", () => page.locator("#changes-file-notes .changes-note-content").textContent(), "한글 메모");
+  assert.equal(await page.locator(`${preview} .changes-note-card`).count(), 0);
+  await writeNote(page, "파일 전체를 개선", true);
+  await page.locator(`${list}[data-path="b.txt"]`).click();
+  await p.ok("other file has no notes", () => page.locator(noteCards).count(), 0);
+  await page.keyboard.press("Escape");
+  await show(page, "w1");
+  await page.click("#terminal-changes");
+  assert.equal(await page.locator("#changes-note-review").isDisabled(), true);
+  await page.keyboard.press("Escape");
+  await show(page);
+  await page.click("#terminal-changes");
+  await page.click("#changes-note-review");
+  await p.ok("worktree retained original code", async () => (await page.locator(reviewText).inputValue()).includes("first new line"));
+  await page.locator("#change-review-notes article").first().getByRole("button", { name: "메모 수정" }).click();
+  await page.locator("#change-note-text").fill("수정함");
+  await page.click("#change-note-close");
+  await p.ok("generated message updates before editing it", async () => (await page.locator(reviewText).inputValue()).includes("수정함"));
+  await page.locator("#change-review-notes article").last().getByRole("button", { name: "메모 삭제" }).click();
+  await p.ok("one note left", () => page.locator("#change-review-notes article").count(), 1);
+  await page.locator(reviewText).fill("편집한 글\n한글 그대로");
+  await page.reload();
+  await show(page);
+  await page.click("#terminal-changes");
+  await page.click("#changes-note-review");
+  assert.equal(await page.locator(reviewText).inputValue(), "편집한 글\n한글 그대로");
+}
+
+async function expectReview(p, words) {
+  await p.ok(words, async () => (await p.page.locator(reviewStatus).textContent()).includes(words));
+}
+
+export async function changeNotesSendOnce() {
+  const p = await notesFixture();
+  const { page } = p;
+  await writeNote(page, "원래 메모");
+  await page.click("#changes-note-review");
+  await page.locator(reviewText).evaluate((textarea) => {
+    textarea.dispatchEvent(new CompositionEvent("compositionstart"));
+    textarea.value = "전송문 조합 중";
+    textarea.dispatchEvent(new InputEvent("input", { data: "중", isComposing: true }));
+    fake.changes.w0.pending.patches["a.txt"].patch = fake.changes.w0.pending.patches["a.txt"].patch.replace("first new line", "updated line");
+  });
+  await p.ok("the note's lines changed while composing the message", () =>
+    page.locator("#change-review-notes .changes-note-original").count(), 1);
+  assert.equal(await page.locator(reviewText).inputValue(), "전송문 조합 중");
+  assert.equal(await page.locator(send).isDisabled(), true);
+  await page.locator(reviewText).evaluate((textarea) => textarea.dispatchEvent(new CompositionEvent("compositionend", { data: "중" })));
+  const prompt = "수정 요청\n파일 a.txt\n메모 한글\n\u001b[201~\t\u0003";
+  await page.locator(reviewText).evaluate((textarea, value) => {
+    textarea.value = value;
+    textarea.dispatchEvent(new InputEvent("input"));
+  }, prompt);
+  const cleaned = "수정 요청\n파일 a.txt\n메모 한글\n\\u001b[201~\\t\\u0003";
+  assert.equal(await page.locator(reviewText).inputValue(), cleaned);
+  const reads = await page.evaluate(() => { gate("read w0"); return fake.reads.length; });
+  await p.ok("an unchanged output read is still pending", () => page.evaluate((count) => fake.reads.length > count, reads));
+  await p.ok("send enabled", () => page.locator(send).isEnabled());
+  await page.evaluate(() => { gate("review:w0:response"); });
+  await page.locator(send).evaluate((button) => {
+    button.click();
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  await p.ok("one submission", () => page.evaluate(() => fake.reviewSent.length), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#change-review-dialog").isVisible(), true);
+  assert.equal(await page.locator(send).isDisabled(), true);
+  const calls = await page.evaluate(() => fake.reviews.filter(({ action }) => action.kind === "send"));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action.message, cleaned);
+  assert.equal(calls[0].id, 11);
+  assert.equal(calls[0].worktreeId, "w0");
+  await page.evaluate(() => {
+    fake.release["review:w0:response"]();
+    fake.release["read w0"]();
+  });
+  await expectReview(p, "요청을 받았습니다");
+  await page.click("#change-review-close");
+  await p.ok("sent note has a tag", () => page.locator(`${noteCards}[data-state="sent"]`).count(), 1);
+  await page.click("#changes-note-review");
+  assert.equal(await page.locator(send).isDisabled(), true);
+}
+
+export async function changeNotesRefuseAndLateResponse() {
+  const p = await notesFixture();
+  const { page } = p;
+  await writeNote(page, "보내기 보류", true);
+  await writeNote(page, "두 번째 메모", true);
+  await page.click("#changes-note-review");
+  for (const [kind, label] of [["waiting", "응답이나 승인을 기다립니다"], ["working", "일하는 중"], ["ended", "세션이 꺼져 있거나"], ["unavailable", "확인할 수 없습니다"]]) {
+    await page.evaluate((kind) => { fake.reviewStatus.w0 = kind; }, kind);
+    await expectReview(p, label);
+    assert.equal(await page.locator(send).isDisabled(), true);
+    assert.equal(await page.locator("#change-review-copy").isEnabled(), true);
+  }
+  await page.evaluate(() => {
+    delete fake.reviewStatus.w0;
+    fake.sessions.w0.queue.push("\x1b[2J\x1b[3;1H› Writing my own request");
+  });
+  await expectReview(p, "쓰던 글이 있습니다");
+  assert.equal(await page.locator(send).isDisabled(), true);
+  await page.evaluate((screen) => { fake.sessions.w0.queue.push(screen); }, readyComposer);
+  await p.ok("empty composer becomes available", () => page.locator(send).isEnabled());
+  await page.evaluate(() => { gate("review:w0:send"); });
+  await page.click(send);
+  await p.ok("send reaches the guard", () => page.evaluate(() => fake.reviews.filter(({ action }) => action.kind === "send").length), 1);
+  await page.evaluate(() => {
+    fake.reviewStatus.w0 = "waiting";
+    fake.release["review:w0:send"]();
+  });
+  await expectReview(p, "메모를 보내지 않았습니다");
+  assert.equal(await page.evaluate(() => fake.reviewSent.length), 0);
+  await page.evaluate(() => {
+    delete fake.reviewStatus.w0;
+    fake.reviewLost = true;
+  });
+  await p.ok("retry available after a known refusal", () => page.locator(send).isEnabled());
+  await page.click(send);
+  await expectReview(p, "전송을 확인하지 못했습니다");
+  assert.equal(await page.evaluate(() => fake.reviewSent.length), 1);
+  assert.equal(await page.locator(send).isDisabled(), true);
+  assert.equal(await page.locator("#change-review-copy").isEnabled(), true);
+  await page.locator("#change-review-summary").click();
+  await page.locator("#change-review-notes article").first().getByRole("button", { name: "보낼 메모로 되돌리기" }).click();
+  assert.equal(await page.locator(send).isDisabled(), true);
+  await page.click("#change-review-rebuild");
+  const retry = await page.locator(reviewText).inputValue();
+  assert(retry.includes("보내기 보류"));
+  assert(!retry.includes("두 번째 메모"));
+}
+
+export async function changeNotesDropVanishedTarget() {
+  const p = await notesFixture();
+  const { page } = p;
+  await writeNote(page, "대상이 없어지는 메모", true);
+  await page.click("#changes-note-review");
+  await p.ok("old target ready", () => page.locator(send).isEnabled());
+  await page.evaluate(() => { gate("review:w0:status"); });
+  await page.click(send);
+  await expectReview(p, "Codex에 보내는 중");
+  await page.evaluate(() => {
+    fake.missingRooms = ["w0"];
+    document.querySelector("#refresh").click();
+  });
+  await p.ok("worktree no longer displayed", () => page.locator("#changes-dialog").isVisible(), false);
+  await page.evaluate(() => fake.release["review:w0:status"]());
+  await expectReview(p, "메모를 보내지 않았습니다");
+  assert.equal(await page.evaluate(() => fake.reviews.some(({ action }) => action.kind === "send")), false);
+  await page.click("#change-review-close");
+  await show(page, "w1");
+  await page.click("#terminal-changes");
+  assert.equal(await page.locator("#changes-note-review").isDisabled(), true);
+}
+
+async function noteTheme(colorScheme) {
+  const p = await notesFixture({ colorScheme, viewport: { width: 485, height: 760 } });
+  const { page } = p;
+  await page.click(`${preview} button[data-line="3"]`);
+  await page.click("#changes-note-add");
+  await page.locator("#change-note-text").fill("이 조건에서는 빈 경로를 먼저 확인해 주세요.\n오류 메시지도 같이 보여 주세요.");
+  await page.screenshot({ path: path.join(shots, `notes-${colorScheme}-write.png`) });
+  await page.click("#change-note-close");
+  await page.click("#changes-note-review");
+  await p.ok("ready to review", () => page.locator(send).isEnabled());
+  await page.screenshot({ path: path.join(shots, `notes-${colorScheme}-review.png`) });
+  await page.evaluate(() => { fake.reviewStatus.w0 = "waiting"; });
+  await expectReview(p, "응답이나 승인을 기다립니다");
+  await page.screenshot({ path: path.join(shots, `notes-${colorScheme}-blocked.png`) });
+  await page.click("#change-review-close");
+  await page.evaluate(() => { fake.changes.w0.pending.patches["a.txt"].patch = fake.changes.w0.pending.patches["a.txt"].patch.replace("first new line", "replacement"); });
+  await page.click("#changes-refresh");
+  await p.ok("stale note", async () => (await page.locator("#changes-file-notes").textContent()).includes("작성 당시 코드"));
+  await page.screenshot({ path: path.join(shots, `notes-${colorScheme}-stale.png`) });
+}
+
+export const changeNotesLight = () => noteTheme("light");
+export const changeNotesDark = () => noteTheme("dark");

@@ -97,6 +97,8 @@ In a crowded or narrow window, selected, focused, and waiting residents get prio
 
 Open **Changes** in a resident’s session to see changed files, line counts, and the surrounding lines. Switch from **Uncommitted** to **All changes** when Mossband can verify where the branch was created. Select **Open in editor** to edit an available file.
 
+Select a changed line, or hold Shift to select a range in the same block. Choose **Note on selected lines** or **Note on file**. **Review and send notes** lets you edit the combined message and send it to that resident when Codex has a verified empty composer. You can also copy the message. Notes stay on this device, and a changed location keeps its original code.
+
 Open **Edit files** for quick edits in a worktree. Mossband warns you if the file changes on disk while you’re editing.
 
 The editor recognizes JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS, JSON, Markdown, YAML, TOML, shell scripts such as `setup.sh`, SQL, and files such as `Dockerfile`. Syntax colors, indentation, and bracket matching work offline. Files with unrecognized names open as plain text.

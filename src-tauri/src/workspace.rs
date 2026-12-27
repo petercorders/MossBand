@@ -432,6 +432,7 @@ impl Worktree {
     pub fn room(&self) -> Room {
         Room {
             id: self.id.clone(),
+            checkout_key: self.checkout().ok(),
             project_id: self.project.id.clone(),
             name: label(&self.path),
             project: self.project.name.clone(),
@@ -448,6 +449,7 @@ impl Worktree {
 #[serde(rename_all = "camelCase")]
 pub struct Room {
     pub id: String,
+    pub checkout_key: Option<String>,
     pub project_id: String,
     pub name: String,
     pub project: String,

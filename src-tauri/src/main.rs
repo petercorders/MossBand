@@ -677,6 +677,31 @@ fn terminal_write(
 }
 
 #[tauri::command]
+async fn terminal_review(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    id: u32,
+    action: terminal::ReviewAction,
+) -> Result<terminal::ReviewReply, Fault> {
+    blocking(move || {
+        let office = app.state::<Office>();
+        let request = match office.terminal()?.begin_review(worktree_id, id, action) {
+            terminal::ReviewStart::Reply(reply) => return Ok(reply),
+            terminal::ReviewStart::Send(request) => request,
+        };
+        let outcome = request.deliver(|write| {
+            office
+                .terminal()
+                .map_err(|_| terminal::ReviewReply::Unavailable)?
+                .commit_review(&request, write)
+        });
+        office.terminal()?.finish_review(&request, outcome);
+        Ok(outcome)
+    })
+    .await
+}
+
+#[tauri::command]
 fn terminal_resize(
     office: State<Office>,
     worktree_id: String,
@@ -1157,6 +1182,7 @@ fn main() {
             terminal_read,
             terminal_activity,
             terminal_write,
+            terminal_review,
             terminal_resize,
             quit_check,
             quit_unsaved,

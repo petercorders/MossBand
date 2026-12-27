@@ -22,6 +22,9 @@ use std::{
 };
 use tauri::ipc::Response;
 
+mod review;
+pub use review::{ReviewAction, ReviewReply, ReviewStart};
+
 /// A hook names the conversation within moments of the request. After this it is not coming.
 const HOOK_TAKES: Duration = Duration::from_secs(5);
 const MISSING_ENDED_AGE: Duration = Duration::from_secs(30);
@@ -49,6 +52,7 @@ struct Session {
     missing_since: Option<Instant>,
     /// Started to go on with an earlier conversation.
     resumed: bool,
+    review: review::Review,
 }
 
 #[derive(Serialize)]
@@ -570,6 +574,7 @@ impl Terminals {
             follower: prepared.follower.take(),
             missing_since: None,
             resumed: start.resume,
+            review: review::Review::default(),
         };
         if let Err(error) = session.tree.verify() {
             self.retire(session);
@@ -681,10 +686,12 @@ impl Terminals {
         if bytes.len() > 8192 {
             return Err(Code::InputTooLarge.into());
         }
-        self.get(worktree_id, id)?
-            .pty
-            .write(bytes)
-            .map_err(terminal_error)
+        let session = self.get(worktree_id, id)?;
+        // xterm sends focus notifications while the review dialogue covers the terminal.
+        if !bytes.is_empty() && !matches!(bytes, b"\x1b[I" | b"\x1b[O") {
+            session.review.manual_input();
+        }
+        session.pty.write(bytes).map_err(terminal_error)
     }
 
     pub fn resize(

@@ -1,0 +1,481 @@
+//! Submits a message through the local Codex inbox addressed to the resident's verified conversation.
+
+use super::{codex_paths, find_codex, Pty, Session, Terminals};
+use crate::{
+    activity::{Activity, Report},
+    attention::Composer,
+    conversation::{self, Thread},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, BufReader, Write},
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant, SystemTime},
+};
+
+const MAX_BYTES: usize = 32 * 1024;
+const MAX_REPLY: usize = 512 * 1024;
+const RPC_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ReviewAction {
+    Status {
+        position: u64,
+    },
+    Send {
+        position: u64,
+        message: String,
+        attempt: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ReviewReply {
+    Ended,
+    Waiting,
+    Working,
+    Checking,
+    Unavailable,
+    Unverified,
+    InvalidText,
+    Ready,
+    Sent,
+    Uncertain,
+}
+
+#[derive(Default)]
+pub(super) struct Review {
+    last_input: Option<(Instant, Option<u64>)>,
+    attempts: HashMap<Thread, ReviewReply>,
+    in_flight: Option<Thread>,
+}
+
+pub enum ReviewStart {
+    Reply(ReviewReply),
+    Send(ReviewRequest),
+}
+
+pub struct ReviewRequest {
+    worktree: String,
+    session: u32,
+    thread: String,
+    position: u64,
+    attempt: Thread,
+    message: String,
+    cwd: PathBuf,
+}
+
+impl Terminals {
+    pub fn begin_review(
+        &mut self,
+        worktree_id: String,
+        id: u32,
+        action: ReviewAction,
+    ) -> ReviewStart {
+        use ReviewReply::*;
+        if self.shutting_down {
+            return ReviewStart::Reply(Unavailable);
+        }
+        let Ok(session) = self.get(&worktree_id, id) else {
+            return ReviewStart::Reply(Ended);
+        };
+        match session.pty.poll_child() {
+            Ok(None) => {}
+            Ok(Some(_)) => return ReviewStart::Reply(Ended),
+            Err(_) => return ReviewStart::Reply(Unavailable),
+        }
+        let (position, send) = match action {
+            ReviewAction::Status { position } => (position, None),
+            ReviewAction::Send {
+                position,
+                message,
+                attempt,
+            } => {
+                let Some(attempt) = Thread::parse(&attempt).filter(|_| valid_message(&message))
+                else {
+                    return ReviewStart::Reply(InvalidText);
+                };
+                if let Some(reply) = session.review.attempts.get(&attempt) {
+                    return ReviewStart::Reply(*reply);
+                }
+                (position, Some((attempt, message)))
+            }
+        };
+        let check = session.review_check(position);
+        if check != Ready {
+            return ReviewStart::Reply(check);
+        }
+        let Some(thread) = session.review_thread() else {
+            return ReviewStart::Reply(Unverified);
+        };
+        let Some((attempt, message)) = send else {
+            return ReviewStart::Reply(Ready);
+        };
+        if session.review.in_flight.is_some() {
+            return ReviewStart::Reply(Checking);
+        }
+        session.review.in_flight = Some(attempt);
+        ReviewStart::Send(ReviewRequest {
+            worktree: worktree_id,
+            session: id,
+            thread,
+            position,
+            attempt,
+            message,
+            cwd: session.tree.path.clone(),
+        })
+    }
+
+    pub fn commit_review(
+        &mut self,
+        request: &ReviewRequest,
+        write: &mut dyn FnMut() -> io::Result<()>,
+    ) -> Result<(), ReviewReply> {
+        use ReviewReply::*;
+        if self.shutting_down {
+            return Err(Unavailable);
+        }
+        let session = self
+            .get(&request.worktree, request.session)
+            .map_err(|_| Ended)?;
+        if session.review.in_flight != Some(request.attempt)
+            || !matches!(session.pty.poll_child(), Ok(None))
+        {
+            return Err(Ended);
+        }
+        let gate = session.review_check(request.position);
+        if gate != Ready {
+            return Err(gate);
+        }
+        if session.review_thread().as_ref() != Some(&request.thread) {
+            return Err(Unverified);
+        }
+
+        // Only the write itself holds the session lock, so quitting and keyboard input cannot
+        // intervene between the final check and dispatch. Waiting for Codex does not hold it.
+        write().map_err(|_| Uncertain)
+    }
+
+    pub fn finish_review(&mut self, request: &ReviewRequest, outcome: ReviewReply) {
+        if let Some(session) = self.sessions.get_mut(&request.worktree).filter(|session| {
+            session.id == request.session && session.review.in_flight == Some(request.attempt)
+        }) {
+            session.review.in_flight = None;
+            if matches!(outcome, ReviewReply::Sent | ReviewReply::Uncertain) {
+                session.review.attempts.insert(request.attempt, outcome);
+            }
+        }
+    }
+}
+
+impl ReviewRequest {
+    pub fn deliver(
+        &self,
+        commit: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> Result<(), ReviewReply>,
+    ) -> ReviewReply {
+        use ReviewReply::*;
+        let Ok((mut rpc, _helper)) = connect() else {
+            return Unavailable;
+        };
+        let Ok(reply) = rpc.request(
+            2,
+            "thread/read",
+            json!({"threadId": self.thread, "includeTurns": false}),
+        ) else {
+            return Unavailable;
+        };
+        let status = thread_status(&reply, &self.thread, &self.cwd);
+        if status != Ready {
+            return status;
+        }
+        let event = json!({"id": 3, "method": "thread/queue/add", "params": {
+            "threadId": self.thread,
+            "clientUserMessageId": self.attempt.to_string(),
+            "input": [{"type": "text", "text": self.message, "textElements": []}]
+        }});
+        if let Err(refused) = commit(&mut || rpc.write(&event)) {
+            return refused;
+        }
+        // Once the write is attempted, a missing acknowledgement is never retried here.
+        match rpc.receive(3) {
+            Ok(reply)
+                if reply
+                    .get("queuedSubmission")
+                    .and_then(|turn| turn.get("id"))
+                    .and_then(Value::as_str)
+                    .is_some() =>
+            {
+                Sent
+            }
+            _ => Uncertain,
+        }
+    }
+}
+
+impl Session {
+    fn review_check(&self, position: u64) -> ReviewReply {
+        use ReviewReply::*;
+        let report = self.activity.as_ref().and_then(Activity::report);
+        self.pty
+            .output
+            .with_composer(|composer, usable, end| match composer {
+                Composer::Waiting => Waiting,
+                Composer::Working => Working,
+                Composer::Idle if !usable => Checking,
+                Composer::Idle
+                    if matches!(
+                        report,
+                        Some(Report::Request | Report::Working | Report::Using(_))
+                    ) =>
+                {
+                    Working
+                }
+                Composer::Idle if matches!(report, Some(Report::Quiet)) => Unavailable,
+                Composer::Idle if position == end && !self.pty.output_pending() => Ready,
+                Composer::Idle => Checking,
+                Composer::Unknown => Unavailable,
+            })
+    }
+
+    fn review_thread(&self) -> Option<String> {
+        let (talk, received, started) = self.activity.as_ref()?.review_target()?;
+        let folder = conversation::number(self.tree.path.to_str()?);
+        if talk.side
+            || talk.folder != folder
+            || talk.born != Some(folder)
+            || self.review.last_input.is_some_and(|(input, sent)| {
+                input > received
+                    || !started
+                        .zip(sent)
+                        .is_some_and(|(started, sent)| started >= sent)
+            })
+        {
+            return None;
+        }
+        Some(talk.thread.to_string())
+    }
+}
+
+/// The resident can use an embedded server. A local stdio app-server can write to the same
+/// persistent inbox without starting or resuming the conversation. The socket pair keeps the
+/// JSON stream private and lets the caller bound both reads and writes.
+fn connect() -> io::Result<(Rpc, InboxServer)> {
+    let paths = codex_paths();
+    let executable = find_codex(&paths).ok_or(io::ErrorKind::NotFound)?;
+    let (client, server) = UnixStream::pair()?;
+    let stdin: OwnedFd = server.try_clone()?.into();
+    let stdout: OwnedFd = server.into();
+    let child = Command::new(executable)
+        .args(["app-server", "--listen", "stdio://"])
+        .env(
+            "PATH",
+            std::env::join_paths(paths).map_err(|_| io::ErrorKind::InvalidInput)?,
+        )
+        .stdin(Stdio::from(stdin))
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::null())
+        .spawn()?;
+    let helper = InboxServer(child);
+    Ok((Rpc::initialize(client)?, helper))
+}
+
+struct InboxServer(Child);
+
+impl Drop for InboxServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Review {
+    pub(super) fn manual_input(&mut self) {
+        let sent = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .and_then(|time| u64::try_from(time.as_millis()).ok());
+        self.last_input = Some((Instant::now(), sent));
+    }
+}
+
+fn valid_message(message: &str) -> bool {
+    !message.trim().is_empty()
+        && message.len() <= MAX_BYTES
+        && !message.chars().any(|ch| {
+            ch != '\n'
+                && (ch.is_control()
+                    || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        })
+}
+
+fn thread_status(result: &Value, expected: &str, tree: &Path) -> ReviewReply {
+    use ReviewReply::*;
+    let thread = &result["thread"];
+    if thread["id"].as_str() != Some(expected)
+        || thread["cwd"].as_str().map(Path::new) != Some(tree)
+    {
+        return Unverified;
+    }
+    let status = &thread["status"];
+    match status["type"].as_str() {
+        Some("idle" | "notLoaded") => Ready,
+        Some("active")
+            if status["activeFlags"].as_array().is_some_and(|flags| {
+                flags.iter().any(|flag| {
+                    matches!(
+                        flag.as_str(),
+                        Some("waitingOnApproval" | "waitingOnUserInput")
+                    )
+                })
+            }) =>
+        {
+            Waiting
+        }
+        Some("active") => Working,
+        _ => Unavailable,
+    }
+}
+
+struct Rpc {
+    stream: BufReader<UnixStream>,
+}
+
+impl Rpc {
+    fn initialize(stream: UnixStream) -> io::Result<Self> {
+        stream.set_write_timeout(Some(Duration::from_millis(150)))?;
+        let mut rpc = Self {
+            stream: BufReader::new(stream),
+        };
+        rpc.request(
+            1,
+            "initialize",
+            json!({
+                "clientInfo": {"name": "mossband", "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"experimentalApi": true}
+            }),
+        )?;
+        rpc.write(&json!({"method": "initialized"}))?;
+        Ok(rpc)
+    }
+
+    fn write(&mut self, event: &Value) -> io::Result<()> {
+        let mut line = serde_json::to_vec(event)?;
+        line.push(b'\n');
+        self.stream.get_mut().write_all(&line)
+    }
+
+    fn request(&mut self, id: u32, method: &str, params: Value) -> io::Result<Value> {
+        self.write(&json!({"id": id, "method": method, "params": params}))?;
+        self.receive(id)
+    }
+
+    fn receive(&mut self, id: u32) -> io::Result<Value> {
+        let deadline = Instant::now() + RPC_TIMEOUT;
+        let mut line = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.stream.get_mut().set_read_timeout(Some(left))?;
+            let bytes = self.stream.fill_buf()?;
+            let newline = bytes.iter().position(|&byte| byte == b'\n');
+            let count = newline.map_or(bytes.len(), |offset| offset + 1);
+            if count == 0 || line.len() + count > MAX_REPLY {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            line.extend_from_slice(&bytes[..count]);
+            self.stream.consume(count);
+            if newline.is_none() {
+                continue;
+            }
+            let reply: Value = serde_json::from_slice(&line)?;
+            if reply["id"].as_u64() == Some(u64::from(id)) {
+                return reply
+                    .get("result")
+                    .cloned()
+                    .ok_or_else(|| io::ErrorKind::InvalidData.into());
+            }
+            line.clear();
+        }
+    }
+}
+
+impl Pty {
+    fn output_pending(&self) -> bool {
+        let Some(fd) = self.master.as_ref().and_then(|master| master.as_raw_fd()) else {
+            return true;
+        };
+        let mut ready = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one initialized pollfd lives for this non-blocking poll.
+        unsafe { libc::poll(&mut ready, 1, 0) != 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpc_reads_split_lines_until_the_matching_response() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let mut rpc = Rpc {
+            stream: BufReader::with_capacity(8, client),
+        };
+        server
+            .write_all(b"{\"method\":\"event\"}\n{\"id\":7,\"result\":{\"ok\":true}}\n")
+            .unwrap();
+        assert_eq!(rpc.receive(7).unwrap(), json!({ "ok": true }));
+    }
+
+    #[test]
+    fn review_accepts_newlines_but_no_control_characters() {
+        assert!(valid_message("파일: a.txt\n새 줄 4\n고쳐 주세요."));
+        for message in ["x\x1b[201~\r", "x\u{009b}201~", "x\u{202e}", "x\t", "  "] {
+            assert!(!valid_message(message), "{message:?}");
+        }
+        assert!(!valid_message(&"가".repeat(MAX_BYTES / 3 + 1)));
+    }
+
+    #[test]
+    fn the_inbox_must_name_the_same_idle_thread_at_the_same_checkout() {
+        let result = |id, cwd, status| json!({"thread": {"id": id, "cwd": cwd, "status": status}});
+        let idle = || json!({"type": "idle"});
+        let picked = Path::new("/work/a");
+        assert_eq!(
+            thread_status(&result("abc", "/work/a", idle()), "abc", picked),
+            ReviewReply::Ready
+        );
+        assert_eq!(
+            thread_status(&result("def", "/work/a", idle()), "abc", picked),
+            ReviewReply::Unverified
+        );
+        assert_eq!(
+            thread_status(&result("abc", "/work/b", idle()), "abc", picked),
+            ReviewReply::Unverified
+        );
+        let waiting = json!({"type":"active","activeFlags":["waitingOnApproval"]});
+        assert_eq!(
+            thread_status(&result("abc", "/work/a", waiting), "abc", picked),
+            ReviewReply::Waiting
+        );
+        assert_eq!(
+            thread_status(
+                &result("abc", "/work/a", json!({"type":"active"})),
+                "abc",
+                picked
+            ),
+            ReviewReply::Working
+        );
+    }
+}

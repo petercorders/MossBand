@@ -168,13 +168,50 @@
         <section class="changes-detail" aria-labelledby="changes-path">
           <header>
             <h3 id="changes-path"></h3>
-            <button id="changes-edit" type="button" data-t="changesEdit" hidden></button>
+            <div class="changes-actions">
+              <button id="changes-edit" type="button" data-t="changesEdit" hidden></button>
+              <button id="changes-note-file" type="button" data-t="noteFile" hidden></button>
+            </div>
           </header>
           <p id="changes-preview-note" role="status"></p>
-          <pre id="changes-patch" tabindex="0" aria-labelledby="changes-path" hidden></pre>
+          <div id="changes-patch" tabindex="0" aria-labelledby="changes-path" hidden></div>
+          <div id="changes-file-notes" hidden></div>
         </section>
       </div>
       <p id="changes-notice" role="status" hidden></p>
+      <footer class="changes-note-footer">
+        <p id="changes-note-hint" role="status"></p>
+        <button id="changes-note-add" type="button" data-t="noteSelected" hidden></button>
+        <button id="changes-note-review" type="button" data-t="noteReview" disabled></button>
+      </footer>
+    </dialog>
+    <dialog id="change-note-dialog" class="changes-note-dialog" aria-labelledby="change-note-title">
+      <h2 id="change-note-title"></h2>
+      <p id="change-note-target"></p>
+      <label for="change-note-text" data-t="noteText"></label>
+      <textarea id="change-note-text" rows="5" autofocus></textarea>
+      <p id="change-note-save-status" role="status"></p>
+      <div class="changes-actions">
+        <button id="change-note-close" type="button" data-t="noteDone"></button>
+      </div>
+    </dialog>
+    <dialog id="change-review-dialog" class="changes-note-dialog" aria-labelledby="change-review-title">
+      <h2 id="change-review-title" data-t="noteReview"></h2>
+      <p id="change-review-recipient"></p>
+      <details id="change-review-details">
+        <summary id="change-review-summary"></summary>
+        <div id="change-review-notes"></div>
+      </details>
+      <label id="change-review-label" for="change-review-text" data-t="noteMessage"></label>
+      <textarea id="change-review-text" rows="10" spellcheck="false"></textarea>
+      <button id="change-review-rebuild" type="button" data-t="noteRebuild" hidden></button>
+      <p id="change-review-warning"></p>
+      <p id="change-review-status" role="status"></p>
+      <div class="changes-actions">
+        <button id="change-review-close" type="button" data-t="noteBack" autofocus></button>
+        <button id="change-review-copy" type="button" data-t="noteCopy"></button>
+        <button id="change-review-send" type="button" data-t="noteSend"></button>
+      </div>
     </dialog>
     <dialog id="information-dialog" aria-labelledby="information-title">
       <h2 id="information-title" tabindex="-1"></h2>
