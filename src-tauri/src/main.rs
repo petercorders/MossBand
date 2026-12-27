@@ -560,7 +560,16 @@ async fn conversation_offer(
         let office = app.state::<Office>();
         let check = office.terminal()?.conversation_check(&tree);
         Ok(match check {
-            Ok(conversations) => conversations.offer(workspace.data(), &tree.checkout()?),
+            Ok(conversations) => conversations.offer(
+                workspace.data(),
+                &tree.checkout()?,
+                terminal::codex_home()
+                    .as_deref()
+                    .map(|home| conversation::Recovery {
+                        home,
+                        folder: &tree.path,
+                    }),
+            ),
             Err(offer) => offer,
         })
     })

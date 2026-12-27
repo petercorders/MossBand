@@ -6,7 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { recordOutput } from "./perf";
 import { onLanguage } from "./language";
 import { errorText, isFault, type Desk, type Room, type Said, type SessionState } from "./model";
-import { t } from "./text";
+import { language, t } from "./text";
 
 interface Opened {
   id: number;
@@ -21,9 +21,12 @@ interface Opened {
 }
 
 // What conversation.rs knows of an earlier conversation in a worktree.
-type Offer = "none" | "checking" | "ready" | "unfinished" | "unsure" | "unwritten" | "newer";
+type RecoveryDate = { began: number | null };
+type Offer = "none" | "checking" | "ready" | "unsure" | "unwritten" | "newer"
+  | { interrupted: RecoveryDate } | { unfinished: RecoveryDate };
 
-const resumable = (offer?: Offer) => offer === "ready";
+const resumable = (offer?: Offer) => offer === "ready"
+  || (typeof offer === "object" && "interrupted" in offer);
 
 interface Session extends Opened {
   roomId: string;
@@ -305,7 +308,7 @@ export class WorktreeTerminal {
     this.resumeButton.hidden = !startable || !resumable(offer);
     // Why there is one button or two.
     const choice = startable && known ? (offer === "ready" ? t.resumeReady
-      : offer === "unfinished" ? t.resumeUnfinished
+      : typeof offer === "object" ? this.recoveryMessage(offer)
       : offer === "unwritten" ? t.faults.conversationNotSaved
       : offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure) : "";
     const state = session && {
@@ -318,6 +321,16 @@ export class WorktreeTerminal {
       : selection.error?.() || session?.error?.()
         || state && [state, session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
         || choice || t.codexReady;
+  }
+
+  private recoveryMessage(offer: { interrupted: RecoveryDate } | { unfinished: RecoveryDate }) {
+    const interrupted = "interrupted" in offer;
+    const { began } = interrupted ? offer.interrupted : offer.unfinished;
+    const when = began === null ? "" : t.resumeRecordedStart(
+      new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }).format(began),
+    );
+    return interrupted ? [t.resumeInterrupted, when, t.resumeReady].filter(Boolean).join(" ")
+      : [t.resumeUnfinished, when].filter(Boolean).join(" ");
   }
 
   // Asks whether an earlier conversation can go on. The answer is about the moment of the question, so

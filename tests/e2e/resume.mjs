@@ -52,25 +52,26 @@ export async function resumeChoice() {
 export async function resumeAfterTheAppWasKilled() {
   const p = await stage();
   const { page } = p;
-  const word = "앱이 세션의 기록을 마치기 전에 종료되어 마지막 대화를 확인할 수 없습니다.";
-  await p.offers({ w0: "unfinished", w1: "ready" });
+  const began = Date.UTC(2026, 11, 27, 4, 0);
+  await p.offers({ w0: { interrupted: { began } }, w1: { unfinished: { began } } });
   await p.show(0);
-  await p.ok("only start new", p.choices, ["새로 시작"]);
-  await p.says(word);
-  await page.waitForTimeout(500);
+  await p.ok("a saved conversation can be chosen", p.choices, [again, "새로 시작"]);
+  await p.says("기록된 대화가 마지막 대화가 아닐 수 있습니다");
+  await p.says("기록된 대화는 2026.");
+  await p.says(cost);
   assert.deepEqual(await p.started(), []);
   assert.equal(await p.focus(), "terminal-start");
-  await p.shot("resume-unfinished");
+  await p.shot("resume-interrupted");
 
   await p.show(1);
-  await p.ok("a finished worktree can still resume", p.choices, [again, "새로 시작"]);
-  await p.says(cost);
-  assert.ok(!(await p.status()).includes(word), await p.status());
+  await p.ok("a possibly replaced conversation has no resume button", p.choices, ["새로 시작"]);
+  await p.says("앱이 세션의 기록을 마치기 전에 종료되어 마지막 대화를 확인할 수 없습니다.");
+  await p.says("기록된 대화는 2026.");
+  await p.shot("resume-unfinished");
   await p.show(0);
-  await p.ok("still only start new", p.choices, ["새로 시작"]);
-  await page.click("#terminal-start");
-  await p.has("SESSION w0");
-  assert.deepEqual(await p.started(), [["w0", false]]);
+  await page.click("#terminal-resume");
+  await p.has("RESUMED w0");
+  assert.deepEqual(await p.started(), [["w0", true]]);
 }
 
 export async function resumeUnsure() {
@@ -261,18 +262,19 @@ export async function resumeEnglish() {
   await page.evaluate(() => chooseLanguage("en"));
   await p.ok("English", p.choices, ["Resume conversation", "Start new"]);
   await p.says("Resuming may use more of your Codex plan");
-  await p.offers({ w0: "unfinished" });
+  await p.offers({ w0: { interrupted: { began: Date.UTC(2026, 11, 27, 4, 0) } } });
   await p.show(1);
   await p.show(0);
-  await p.says("Mossband closed before it finished recording the session");
-  await p.ok("only start new", p.choices, ["Start new"]);
+  await p.says("the recorded conversation may not be the last one");
+  await p.says("The recorded conversation started on");
+  await p.ok("the recorded conversation is available", p.choices, ["Resume conversation", "Start new"]);
   // Everything is still inside the panel when it is narrow.
   for (const [width, height] of [[1280, 840], [900, 700], [720, 720]]) {
     await page.setViewportSize({ width, height });
     await page.waitForTimeout(200);
     const out = await page.evaluate(() => {
       const box = document.querySelector("#terminal-panel").getBoundingClientRect();
-      return ["terminal-start", "terminal-status"].filter((id) => {
+      return ["terminal-resume", "terminal-start", "terminal-status"].filter((id) => {
         const one = document.getElementById(id).getBoundingClientRect();
         return !one.width || one.left < box.left || one.right > box.right + .5 || one.bottom > box.bottom;
       });

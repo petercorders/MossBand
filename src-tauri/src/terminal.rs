@@ -114,9 +114,11 @@ pub struct Prepared {
 
 impl Start {
     pub fn prepare(&self, data: &Path) -> Result<Prepared, Fault> {
-        self.prepare_with(Some(data), |cwd, thread| {
+        let home = codex_home();
+        self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
             if thread.is_some_and(|thread| {
-                codex_home().is_some_and(|home| conversation::in_use(&home, thread))
+                home.as_deref()
+                    .is_some_and(|home| conversation::in_use(home, thread))
             }) {
                 return Err(Code::ConversationInUse.into());
             }
@@ -127,17 +129,25 @@ impl Start {
     fn prepare_with(
         &self,
         data: Option<&Path>,
+        home: Option<&Path>,
         command: impl FnOnce(&Path, Option<Thread>) -> Result<CommandBuilder, Fault>,
     ) -> Result<Prepared, Fault> {
         let tree = &self.tree;
         let key = tree.checkout()?;
         // Looked up again here: what the window was told may be old by now.
         let thread = match data.filter(|_| self.resume) {
-            Some(data) => match self.conversations.lookup(data, &key) {
-                Ok(thread) => thread,
+            Some(data) => match self.conversations.lookup(
+                data,
+                &key,
+                home.map(|home| conversation::Recovery {
+                    home,
+                    folder: &tree.path,
+                }),
+            ) {
+                Ok(saved) => saved.map(|saved| saved.thread),
                 Err(LookupError::Unwritten) => return Err(Code::ConversationNotSaved.into()),
                 Err(LookupError::Newer) => return Err(Code::ConversationNewer.into()),
-                Err(LookupError::Unsure | LookupError::Unfinished) => None,
+                Err(LookupError::Unsure | LookupError::Unfinished(_)) => None,
             },
             None => None,
         };
@@ -164,10 +174,10 @@ impl Start {
         let working = follower.clone();
         let activity = data.and_then(|_| {
             Activity::listen(
-                move |talk| {
+                move |talk, start_ms| {
                     if let Some(follower) = &hearing {
                         if let Some(talk) = talk.filter(|_| checkout.verify().is_ok()) {
-                            follower.heard(talk);
+                            follower.heard_at(talk, start_ms);
                         } else {
                             follower.unsure();
                         }
@@ -446,7 +456,7 @@ impl Terminals {
     #[cfg(test)]
     fn offer(&mut self, workspace: &Workspace, tree: &Worktree) -> Result<Offer, Fault> {
         Ok(match self.conversation_check(tree) {
-            Ok(conversations) => conversations.offer(workspace.data(), &tree.checkout()?),
+            Ok(conversations) => conversations.offer(workspace.data(), &tree.checkout()?, None),
             Err(offer) => offer,
         })
     }
@@ -481,7 +491,7 @@ impl Terminals {
         match self.begin_start(tree, previous_id, resume, cols, rows)? {
             StartCheck::Existing(opened) => Ok(opened),
             StartCheck::New(start) => {
-                let mut prepared = start.prepare_with(data, command);
+                let mut prepared = start.prepare_with(data, None, command);
                 self.finish_start(&start, &mut prepared)
             }
         }
@@ -730,7 +740,7 @@ pub fn codex_readiness() -> setup::Tool {
 }
 
 /// Where the Codex of a session keeps its conversations.
-fn codex_home() -> Option<PathBuf> {
+pub(crate) fn codex_home() -> Option<PathBuf> {
     let set = std::env::var_os("CODEX_HOME").filter(|path| !path.is_empty());
     set.map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))
@@ -1018,7 +1028,7 @@ mod tests {
         else {
             panic!("expected a preparation reservation");
         };
-        let mut prepared = start.prepare_with(Some(workspace.data()), |_, _| {
+        let mut prepared = start.prepare_with(Some(workspace.data()), None, |_, _| {
             Ok(CommandBuilder::new("/usr/bin/true"))
         });
         assert!(prepared.is_ok());
@@ -2657,7 +2667,12 @@ done
         let mark = data.join("conversations-in-progress").join(&key);
         fs::write(&mark, &later).unwrap();
         terminals = Terminals::default();
-        assert_eq!(offer(&mut terminals, &moved), Offer::Unfinished);
+        assert_eq!(
+            offer(&mut terminals, &moved),
+            Offer::Unfinished {
+                began: Thread::parse(&later).and_then(Thread::began)
+            }
+        );
         let failed = start(&mut terminals, &moved, None, true).err().unwrap();
         assert!(matches!(failed.code, Code::ConversationUnsure));
         fs::remove_file(mark).unwrap();

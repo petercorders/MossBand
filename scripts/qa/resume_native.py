@@ -397,6 +397,25 @@ def refused():
         lab.close()
 
 
+def resume_after_crash():
+    """A recorded conversation can be chosen after SIGKILL, with a warning and its start time."""
+    lab = Lab("resume-after-crash")
+    try:
+        lab.begin("이끼", "MARK-RECORDED")
+        recorded = lab.record("MARK-RECORDED").stem[-36:]
+        mark, = (lab.data / "conversations-in-progress").iterdir()
+        assert mark.read_text().splitlines()[-1] == recorded
+        assert recorded in (lab.data / "conversations.json").read_text()
+        lab.crash()
+        lab.launch()
+        assert lab.panel("이끼") == [RESUME, NEW]
+        lab.wait_for("기록된 대화가 마지막 대화가 아닐 수 있습니다", "기록된 대화는")
+        assert len(lab.argv()) == 1, "something started by itself"
+        lab.resume("MARK-RECORDED", thread=recorded)
+    finally:
+        lab.close()
+
+
 def killed():
     """Switch twice in one Codex terminal. A failed write and a crash can leave the prior id on disk."""
     lab = Lab("killed")
@@ -433,7 +452,7 @@ def killed():
         mark.chmod(0o600)
         lab.launch()
         assert lab.panel("이끼") == [NEW], "an older conversation is offered"
-        lab.wait_for(word)
+        lab.wait_for(word, "기록된 대화는")
         assert len(lab.argv()) == 1, "something started by itself"
 
         lab.click("button", NEW)
@@ -821,7 +840,7 @@ def search_and_resume():
 
 
 failed = 0
-every = {one.__name__: one for one in (own, moved, fails, alike, refused, killed, new, fork, elsewhere, recreated, taken,
+every = {one.__name__: one for one in (own, moved, fails, alike, refused, resume_after_crash, killed, new, fork, elsewhere, recreated, taken,
                                     swapped, side, spoiled2, unnumbered, later, search_and_resume)}
 for part in [every[name] for name in sys.argv[3:]] or every.values():
     begun = time.time()

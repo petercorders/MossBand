@@ -5,13 +5,12 @@
 //! of fixed names and numbers, so there is no field that could carry a request, a command, a path
 //! or any output into the app. One of the numbers is the id of the conversation.
 
-use crate::conversation::{number, Follower, Talk, Thread};
+use crate::conversation::{beginning, number, Follower, Talk, Thread};
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs::File,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, Read},
     os::unix::net::UnixDatagram,
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
@@ -91,30 +90,6 @@ struct Event {
     tool_use_id: String,
     #[serde(default)]
     tool_input: serde_json::Value,
-}
-
-/// The first line of a conversation's record says where it began. Only that line is parsed.
-#[derive(Deserialize)]
-struct Beginning {
-    r#type: String,
-    payload: Place,
-}
-
-#[derive(Deserialize)]
-struct Place {
-    id: String,
-    cwd: String,
-    forked_from_id: Option<String>,
-    thread_source: Option<String>,
-}
-
-fn beginning(record: &Path) -> Option<Place> {
-    let mut line = Vec::new();
-    BufReader::new(File::open(record).ok()?.take(MAX_EVENT))
-        .read_until(b'\n', &mut line)
-        .ok()?;
-    let first: Beginning = serde_json::from_slice(&line).ok()?;
-    (first.r#type == "session_meta").then_some(first.payload)
 }
 
 impl Event {
@@ -404,7 +379,7 @@ struct Finished {
 impl Activity {
     /// `heard` is told which conversation is current, or that its order cannot be determined.
     pub fn listen(
-        heard: impl Fn(Option<Talk>) + Send + 'static,
+        heard: impl Fn(Option<Talk>, Option<u64>) + Send + 'static,
         worked: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
         use std::sync::atomic::Ordering::Relaxed;
@@ -474,12 +449,13 @@ impl Activity {
                         continue;
                     };
                     let talk = message.talk;
+                    let start_ms = message.start_ms;
                     match tracker
                         .lock()
                         .map(|mut tracker| tracker.apply(message, Instant::now()))
                     {
-                        Ok(Receipt::Current) if talk.is_some() => heard(talk),
-                        Ok(Receipt::Uncertain) => heard(None),
+                        Ok(Receipt::Current) if talk.is_some() => heard(talk, start_ms),
+                        Ok(Receipt::Uncertain) => heard(None, None),
                         _ => {}
                     };
                 }
@@ -812,7 +788,7 @@ pub mod tests {
 
     #[test]
     fn a_socket_takes_only_known_signals() {
-        let activity = Activity::listen(|_| panic!("nothing was said"), || {}).unwrap();
+        let activity = Activity::listen(|_, _| panic!("nothing was said"), || {}).unwrap();
         let path = activity.folder.path().join("s");
         let sender = UnixDatagram::unbound().unwrap();
         for forged in [
@@ -835,7 +811,7 @@ pub mod tests {
     #[test]
     fn a_socket_takes_the_whole_tool_signal_for_a_fork() {
         let (send, received) = std::sync::mpsc::channel();
-        let activity = Activity::listen(move |talk| send.send(talk).unwrap(), || {}).unwrap();
+        let activity = Activity::listen(move |talk, _| send.send(talk).unwrap(), || {}).unwrap();
         let thread = Thread::parse("ffffffff-ffff-7fff-bfff-ffffffffffff").unwrap();
         let talk = Talk {
             thread,
@@ -876,7 +852,7 @@ pub mod tests {
         let first = Thread::parse("00000000-0001-7000-8000-000000000001").unwrap();
         let last = Thread::parse("00000000-0002-7000-8000-000000000002").unwrap();
         let activity = Activity::listen(
-            move |talk| {
+            move |talk, _| {
                 let talk = talk.unwrap();
                 send.send(talk.thread).unwrap();
                 if talk.thread == first {
@@ -937,8 +913,8 @@ pub mod tests {
                 .unwrap();
             let hearing = follower.clone();
             let activity = Activity::listen(
-                move |talk| match talk {
-                    Some(talk) => hearing.heard(talk),
+                move |talk, start_ms| match talk {
+                    Some(talk) => hearing.heard_at(talk, start_ms),
                     None => hearing.unsure(),
                 },
                 || {},
@@ -969,14 +945,22 @@ pub mod tests {
                 "{events:?}"
             );
             if let Some(expected) = expected {
-                assert_eq!(list.offer(data.path(), "tree"), Offer::Ready, "{events:?}");
+                assert_eq!(
+                    list.offer(data.path(), "tree", None),
+                    Offer::Ready,
+                    "{events:?}"
+                );
                 assert_eq!(
                     list.of(data.path(), "tree"),
                     Ok(Thread::parse(ids[expected])),
                     "{events:?}"
                 );
             } else {
-                assert_eq!(list.offer(data.path(), "tree"), Offer::Unsure, "{events:?}");
+                assert_eq!(
+                    list.offer(data.path(), "tree", None),
+                    Offer::Unsure,
+                    "{events:?}"
+                );
                 assert_eq!(list.of(data.path(), "tree"), Err(()), "{events:?}");
             }
         };
