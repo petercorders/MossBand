@@ -3,7 +3,7 @@ import type { Terminal } from "@xterm/xterm";
 import { newNoteId } from "./changes-notes";
 
 export type ReviewStatus = "ready" | "ended" | "waiting" | "working" | "occupied" | "unavailable"
-  | "unverified" | "checking" | "invalidText" | "sent" | "uncertain";
+  | "unverified" | "checking" | "invalidText" | "sent" | "rejected" | "uncertain";
 
 export interface ReviewConnection {
   status(): Promise<ReviewStatus>;

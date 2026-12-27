@@ -8,6 +8,8 @@ use std::{
     os::unix::fs::OpenOptionsExt,
 };
 
+pub mod commit;
+
 const FILES: usize = 200;
 const BLOB: usize = 256 * 1024;
 const PATCH: usize = 96 * 1024;
@@ -426,7 +428,7 @@ impl<'a> ReadGit<'a> {
         editor::preview_text(self.original(&["cat-file", "blob", name])?)
     }
 
-    fn patch(&self, old: &str, new: &str) -> Result<(String, bool), Fault> {
+    fn patch(&self, old: &str, new: &str, exact: bool) -> Result<(String, bool), Fault> {
         if old == new {
             return Ok((String::new(), false));
         }
@@ -434,23 +436,22 @@ impl<'a> ReadGit<'a> {
         let after = self.shadow.path().join("after");
         fs::write(&before, old)?;
         fs::write(&after, new)?;
-        let output = self.run(
-            &[
-                "diff",
-                "--no-index",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--text",
-                "--ignore-cr-at-eol",
-                "--unified=3",
-                "--",
-                before.to_str().ok_or(Code::FileBlocked)?,
-                after.to_str().ok_or(Code::FileBlocked)?,
-            ],
-            true,
-            true,
-        )?;
+        let mut args = vec![
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--text",
+            "--unified=3",
+            "--",
+            before.to_str().ok_or(Code::FileBlocked)?,
+            after.to_str().ok_or(Code::FileBlocked)?,
+        ];
+        if !exact {
+            args.insert(6, "--ignore-cr-at-eol");
+        }
+        let output = self.run(&args, true, true)?;
         let mut text = String::new();
         let mut lines = std::str::from_utf8(&output)
             .map_err(|_| Code::NotText)?
@@ -491,7 +492,7 @@ impl<'a> ReadGit<'a> {
         });
         let result = content.and_then(|(new, present)| {
             preview.editor_path = present.then(|| path.to_owned());
-            self.patch(&self.blob(&item.old_object)?, &new)
+            self.patch(&self.blob(&item.old_object)?, &new, false)
         });
         match result {
             Ok((patch, partial)) => {

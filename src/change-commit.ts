@@ -1,0 +1,397 @@
+import { invoke } from "@tauri-apps/api/core";
+import { newNoteId, patchRows } from "./changes-notes";
+import { onLanguage } from "./language";
+import { openModal } from "./modal";
+import { errorText, isFault, type Fault, type Room } from "./model";
+import { t } from "./text";
+
+interface Pick {
+  path: string;
+  previous: string | null;
+}
+
+export interface CommitFile extends Pick {
+  unavailable?: () => string;
+  status: () => string;
+}
+
+interface Review {
+  branch: string;
+  branchLabel: string;
+  head: string;
+  files: { selection: Pick; version: string }[];
+}
+
+interface Patch {
+  patch: string;
+  oldMode: string | null;
+  newMode: string | null;
+}
+
+type Prepared = { kind: "prepared"; review: Review; files: Patch[] };
+type Receipt = { kind: "ready" } | { kind: "committed"; commit: string; attempt: string; indexWarning?: boolean }
+  | { kind: "notCommitted"; attempt: string };
+type Answer = Prepared | Receipt | { kind: "blocked"; receipt: Receipt; problem: Fault };
+
+interface Draft {
+  message: string;
+  pending?: string;
+}
+
+interface Open {
+  room: Room;
+  current(): boolean;
+  files: CommitFile[];
+  key: string;
+  draft: Draft;
+  partial: boolean;
+  picked: Set<string>;
+  prepared?: Prepared;
+  receipt?: string;
+  indexWarning?: boolean;
+  resultUnknown: boolean;
+  notRecorded?: boolean;
+  busy?: "prepare" | "commit" | "check";
+  problem?: unknown;
+}
+
+function element<T extends HTMLElement = HTMLElement>(id: string) {
+  return document.getElementById(id) as T;
+}
+
+const maxFiles = 40;
+const maxBytes = 16 * 1024;
+const unknown = (error: unknown) => !isFault(error) || ["noAnswer", "gitTimeout", "commitUnknown", "commitBusy"].includes(error.code);
+
+export class ChangeCommit {
+  private readonly dialog = element<HTMLDialogElement>("changes-commit-dialog");
+  private readonly select = element("commit-select");
+  private readonly review = element("commit-review");
+  private readonly choices = element("commit-choices");
+  private readonly changes = element("commit-files");
+  private readonly message = element<HTMLTextAreaElement>("commit-message");
+  private readonly next = element<HTMLButtonElement>("commit-next");
+  private readonly back = element<HTMLButtonElement>("commit-back");
+  private readonly confirm = element<HTMLButtonElement>("commit-confirm");
+  private readonly check = element<HTMLButtonElement>("commit-check");
+  private readonly closeButton = element<HTMLButtonElement>("commit-close");
+  private readonly drafts = new Map<string, Draft>();
+  private openView?: Open;
+
+  constructor(
+    private readonly refreshed: () => void,
+    private readonly restoreFocus: () => void,
+    private readonly residentMayWrite: (room: Room) => boolean,
+  ) {
+    this.next.addEventListener("click", () => void this.prepare());
+    this.confirm.addEventListener("click", () => void this.commit());
+    this.check.addEventListener("click", () => void this.status());
+    this.closeButton.addEventListener("click", () => this.close());
+    this.back.addEventListener("click", () => this.backToSelection());
+    this.message.addEventListener("input", () => {
+      const view = this.openView;
+      if (!view || view.busy) return;
+      view.draft.message = this.message.value;
+      this.keep(view);
+      this.render();
+    });
+    this.dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      this.close();
+    });
+    this.dialog.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) event.preventDefault();
+    });
+    onLanguage(() => {
+      if (!this.openView) return;
+      this.renderChoices(this.openView);
+      this.renderReview(this.openView);
+      this.render();
+    });
+  }
+
+  open(room: Room, files: CommitFile[], partial: boolean, current: () => boolean) {
+    if (this.openView) return;
+    const key = `agent-office.commit-draft.${room.checkoutKey ?? room.id}`;
+    const draft = this.drafts.get(key) ?? this.readDraft(key);
+    const view = this.openView = { room, current, files, key, draft, partial, picked: new Set(), resultUnknown: !!draft.pending };
+    this.message.value = draft.message;
+    this.renderChoices(view);
+    this.render();
+    openModal(this.dialog);
+    this.closeButton.focus({ preventScroll: true });
+    void this.status();
+  }
+
+  verify() {
+    if (!this.openView?.current()) this.close(true);
+    else this.render();
+  }
+
+  close(detach = false) {
+    if (!this.openView || !detach && this.openView.busy === "commit") return;
+    this.openView = undefined;
+    this.dialog.close();
+    if (!detach) this.restoreFocus();
+    this.refreshed();
+  }
+
+  private readDraft(key: string): Draft {
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (saved && typeof saved.message === "string") {
+        return { message: saved.message, pending: typeof saved.pending === "string" ? saved.pending : undefined };
+      }
+    } catch { /* The message stays in memory when storage is unavailable. */ }
+    return { message: "" };
+  }
+
+  private keep(view: Open) {
+    this.drafts.set(view.key, view.draft);
+    try {
+      if (view.draft.message || view.draft.pending) localStorage.setItem(view.key, JSON.stringify(view.draft));
+      else localStorage.removeItem(view.key);
+    } catch { /* The open window still retains the draft. */ }
+  }
+
+  private identity(view: Open) {
+    return this.openView === view && view.current();
+  }
+
+  private async status() {
+    const view = this.openView;
+    if (!view || view.busy) return;
+    const checkingAgain = document.activeElement === this.check;
+    view.busy = "check";
+    view.problem = undefined;
+    view.notRecorded = false;
+    this.render();
+    try {
+      const answer = await invoke<Answer>("worktree_commit", { worktreeId: view.room.id, action: { kind: "status" } });
+      if (this.identity(view)) this.showResult(view, answer);
+    } catch (error) {
+      if (this.identity(view)) {
+        view.problem = error;
+        view.resultUnknown ||= isFault(error) && error.code === "commitUnknown";
+      }
+    } finally {
+      view.busy = undefined;
+      this.render();
+      if (checkingAgain && this.identity(view) && this.check.hidden) {
+        (this.next.hidden || this.next.disabled ? this.closeButton : this.next).focus();
+      }
+    }
+  }
+
+  private async prepare() {
+    const view = this.openView;
+    if (!view || this.next.disabled || !this.identity(view)) return;
+    const files = view.files.filter(({ path }) => view.picked.has(path)).map(({ path, previous }) => ({ path, previous }));
+    view.busy = "prepare";
+    view.problem = undefined;
+    view.notRecorded = false;
+    this.render();
+    try {
+      const answer = await invoke<Answer>("worktree_commit", { worktreeId: view.room.id, action: { kind: "prepare", files } });
+      if (!this.identity(view)) return;
+      if (answer.kind !== "prepared") throw Error();
+      view.prepared = answer;
+      this.renderReview(view);
+    } catch (error) {
+      if (this.identity(view)) view.problem = error;
+    } finally {
+      view.busy = undefined;
+      this.render();
+      if (this.identity(view) && view.prepared) element("commit-branch").focus({ preventScroll: true });
+      else if (this.identity(view)) this.next.focus({ preventScroll: true });
+    }
+  }
+
+  private async commit() {
+    const view = this.openView;
+    if (!view?.prepared || this.confirm.disabled || !this.identity(view)) return;
+    const attempt = newNoteId();
+    const { review } = view.prepared;
+    const { message } = view.draft;
+    view.busy = "commit";
+    view.problem = undefined;
+    view.notRecorded = false;
+    view.draft.pending = attempt;
+    this.keep(view);
+    this.render();
+    try {
+      const answer = await invoke<Answer>("worktree_commit", { worktreeId: view.room.id,
+        action: { kind: "commit", review, message, attempt } });
+      if (answer.kind === "committed" && answer.attempt === attempt) {
+        view.draft.message = "";
+        this.keep(view);
+      }
+      if (this.identity(view)) {
+        this.showResult(view, answer);
+        this.refreshed();
+      }
+    } catch (error) {
+      view.resultUnknown = unknown(error);
+      if (!view.resultUnknown) {
+        view.draft.pending = undefined;
+        this.keep(view);
+      }
+      if (this.identity(view)) {
+        view.problem = error;
+        view.prepared = undefined;
+      }
+    } finally {
+      view.busy = undefined;
+      this.render();
+      if (this.identity(view)) (view.resultUnknown ? this.check : view.receipt ? this.closeButton : this.next).focus();
+    }
+  }
+
+  private showResult(view: Open, answer: Answer) {
+    const pending = view.draft.pending;
+    if (answer.kind === "prepared") throw Error();
+    if (answer.kind === "blocked") {
+      this.showResult(view, answer.receipt);
+      view.problem = answer.problem;
+      return;
+    }
+    if (answer.kind === "committed") {
+      view.receipt = answer.commit;
+      view.indexWarning = answer.indexWarning;
+      if (pending === answer.attempt) {
+        view.draft.message = this.message.value = "";
+        view.prepared = undefined;
+        view.picked.clear();
+        view.files = [];
+        this.renderChoices(view);
+      }
+    }
+    if (pending && (answer.kind !== "committed" || pending !== answer.attempt)) {
+      view.notRecorded = true;
+    }
+    view.resultUnknown = false;
+    view.draft.pending = undefined;
+    this.keep(view);
+  }
+
+  private backToSelection() {
+    const view = this.openView;
+    if (!view || view.busy) return;
+    view.prepared = undefined;
+    this.render();
+    this.next.focus();
+  }
+
+  private label(file: Pick) {
+    return file.previous ? t.changesMove(file.previous, file.path) : file.path;
+  }
+
+  private renderChoices(view: Open) {
+    const focused = (document.activeElement as HTMLElement | null)?.dataset.commitPath;
+    this.choices.replaceChildren(...view.files.map((file, index) => {
+      const row = document.createElement("li");
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.dataset.commitPath = file.path;
+      input.checked = view.picked.has(file.path);
+      const name = document.createElement("span");
+      name.textContent = this.label(file);
+      const detail = document.createElement("span");
+      detail.id = `commit-choice-${index}`;
+      detail.className = "commit-file-detail";
+      detail.textContent = file.unavailable?.() ?? file.status();
+      input.setAttribute("aria-describedby", detail.id);
+      input.addEventListener("change", () => {
+        if (input.checked) view.picked.add(file.path);
+        else view.picked.delete(file.path);
+        this.render();
+      });
+      label.append(input, name);
+      row.append(label, detail);
+      return row;
+    }));
+    if (focused) [...this.choices.querySelectorAll("input")].find((input) => input.dataset.commitPath === focused)?.focus();
+  }
+
+  private renderReview(view: Open) {
+    const prepared = view.prepared;
+    if (!prepared) return;
+    const { branchLabel, head, files } = prepared.review;
+    element("commit-branch").textContent = t.commitBranch(branchLabel, head.slice(0, 12));
+    element("commit-branch").title = head;
+    this.changes.replaceChildren(...files.map(({ selection }, index) => {
+      const { patch, oldMode, newMode } = prepared.files[index];
+      const detail = document.createElement("details");
+      detail.open = index === 0;
+      const title = document.createElement("summary");
+      title.textContent = this.label(selection);
+      const status = view.files.find((file) => file.path === selection.path)?.status();
+      if (status) {
+        const label = document.createElement("span");
+        label.className = "commit-review-status";
+        label.textContent = ` ${status}`;
+        title.append(label);
+      }
+      detail.append(title);
+      if (newMode && oldMode !== newMode && (oldMode === "100755" || newMode === "100755")) {
+        const mode = document.createElement("p");
+        mode.textContent = newMode === "100755" ? t.commitExecutable : t.commitExecutableRemoved;
+        detail.append(mode);
+      }
+      if (patch) {
+        const pre = document.createElement("pre");
+        pre.tabIndex = 0;
+        pre.setAttribute("aria-label", t.commitPatch(this.label(selection)));
+        for (const row of patchRows(patch)) {
+          const line = document.createElement("span");
+          line.className = row.raw[0] === "+" ? "plus" : row.raw[0] === "-" ? "minus" : "";
+          line.textContent = row.raw.replace(/\r/g, "␍");
+          pre.append(line);
+        }
+        detail.append(pre);
+      } else {
+        const none = document.createElement("p");
+        none.textContent = t.changesNoLines;
+        detail.append(none);
+      }
+      return detail;
+    }));
+  }
+
+  private render() {
+    const view = this.openView;
+    if (!view) return;
+    const busy = !!view.busy;
+    const picked = view.picked.size;
+    const blocked = !!view.resultUnknown || view.problem && isFault(view.problem) &&
+      ["commitLocked", "commitBusy", "commitDetached", "commitSigning", "commitHook", "commitConflict",
+        "commitOperation", "commitIdentity", "commitIndex", "worktreeNoCommit", "worktreeUnsaved"].includes(view.problem.code);
+    this.select.hidden = !!view.prepared;
+    this.review.hidden = !view.prepared;
+    this.back.hidden = this.confirm.hidden = !view.prepared;
+    this.next.hidden = !!view.prepared || !view.files.length;
+    this.check.hidden = !view.resultUnknown && !blocked;
+    this.check.disabled = busy;
+    this.closeButton.disabled = view.busy === "commit";
+    this.back.disabled = busy;
+    this.next.disabled = busy || !!blocked || !picked;
+    const valid = !!view.draft.message.trim() && new TextEncoder().encode(view.draft.message.trim()).length <= maxBytes;
+    this.confirm.disabled = busy || !!blocked || !view.prepared || !valid;
+    this.message.readOnly = busy;
+    this.message.setAttribute("aria-invalid", String(!!view.draft.message.trim() && !valid));
+    for (const [index, input] of [...this.choices.querySelectorAll("input")].entries()) {
+      input.disabled = busy || view.resultUnknown || !!view.files[index].unavailable || picked >= maxFiles && !input.checked;
+    }
+    element("commit-count").textContent = t.commitCount(picked, maxFiles);
+    element("commit-omitted").textContent = view.partial ? t.changesPartialFiles : "";
+    element("commit-empty").textContent = !view.files.length && !view.receipt ? t.changesEmpty : "";
+    element("commit-risk").textContent = this.residentMayWrite(view.room) ? t.commitResident : "";
+    element("commit-receipt").textContent = view.receipt ? t.commitCreated(view.receipt.slice(0, 12)) : "";
+    element("commit-receipt").title = view.receipt ?? "";
+    const activity = view.busy === "commit" ? t.commitWriting : view.busy ? t.commitChecking : "";
+    element("commit-status").textContent = activity || (!valid && view.draft.message.trim() ? t.faults.commitMessage : "");
+    element("commit-problem").textContent = view.problem ? errorText(view.problem) : view.resultUnknown ? t.faults.commitUnknown
+      : view.notRecorded ? t.commitNotRecorded : view.indexWarning ? t.commitIndexWarning : "";
+  }
+}

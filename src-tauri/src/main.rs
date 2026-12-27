@@ -565,6 +565,38 @@ async fn worktree_changes(
 }
 
 #[tauri::command]
+async fn worktree_commit(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    action: workspace::changes::commit::Action,
+) -> Result<workspace::changes::commit::Answer, Fault> {
+    use workspace::changes::commit::{self, Action, Answer};
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
+        let unsaved = app
+            .state::<Office>()
+            .unsaved
+            .lock()
+            .map_err(|_| Code::System)?
+            .as_deref()
+            == Some(tree.project_id());
+        if unsaved && !matches!(action, Action::Status) {
+            return Err(Code::WorktreeUnsaved.into());
+        }
+        let receipt = commit::dispatch(&tree, workspace.data(), action)?;
+        if unsaved && !matches!(receipt, Answer::Blocked { .. }) {
+            return Ok(Answer::Blocked {
+                receipt: Box::new(receipt),
+                problem: Code::WorktreeUnsaved.into(),
+            });
+        }
+        Ok(receipt)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn worktree_remove(
     app: tauri::AppHandle,
     diagnostics: State<'_, Diagnostics>,
@@ -1165,6 +1197,7 @@ fn main() {
             worktree_create,
             worktree_removal,
             worktree_changes,
+            worktree_commit,
             worktree_remove,
             worktree_start,
             editor_list,
