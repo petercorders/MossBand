@@ -26,8 +26,14 @@ export class ForestRain {
       this.stop();
       return;
     }
+    if (this.kind !== kind) {
+      this.stop();
+      this.kind = kind;
+      if (this.sheet) this.sheet.id = `forest-${kind}`;
+    }
     if (!this.sheet) {
       const sheet = this.sheet = document.createElement("canvas");
+      sheet.id = `forest-${kind}`;
       sheet.setAttribute("aria-hidden", "true");
       sheet.hidden = true;
       this.ink = sheet.getContext("2d", { alpha: true }) ?? undefined;
@@ -39,9 +45,6 @@ export class ForestRain {
       }));
     }
     if (!this.ink) return;
-    if (this.kind !== kind) this.stop();
-    this.kind = kind;
-    this.sheet.id = `forest-${kind}`;
     this.amount = amount;
     const pixelsWide = Math.max(1, Math.round(width * rasterScale));
     const pixelsHigh = Math.max(1, Math.round(height * rasterScale));
