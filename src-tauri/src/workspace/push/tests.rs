@@ -948,7 +948,8 @@ fn pull_rechecks_the_remote_and_never_moves_a_branch_in_two_worktrees() {
 fn diverged_titles_and_repository_code_never_authorize_a_fast_forward() {
     let lab = Lab::new(true);
     lab.update_remote(|cwd| fs::write(cwd.join("a"), "remote").unwrap());
-    let path = lab.fixture.repo.join(".git/hooks/post-merge");
+    let hook = "post-merge";
+    let path = lab.fixture.repo.join(".git/hooks").join(hook);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "#!/bin/sh\nexit 4\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -957,7 +958,7 @@ fn diverged_titles_and_repository_code_never_authorize_a_fast_forward() {
         .incoming
         .unwrap()
         .blocks
-        .contains(&Fault::with(Code::PullHook, "post-merge")));
+        .contains(&Fault::with(Code::PullHook, hook)));
     lab.commit("Local change");
     let view = lab.check();
     assert!(view.state == State::Diverged);
@@ -1027,15 +1028,16 @@ fn a_directory_replacement_rolls_back_when_an_untracked_empty_directory_is_insid
         fs::write(cwd.join("shape"), "new").unwrap();
         fs::write(cwd.join("readme.txt"), "new readme").unwrap();
     });
-    fs::create_dir(lab.tree.path.join("shape/keep-empty")).unwrap();
+    let extra = "shape/keep-empty";
+    fs::create_dir(lab.tree.path.join(extra)).unwrap();
     let view = lab.check();
     assert_eq!(
         lab.pull(&view).err().unwrap(),
-        Fault::with(Code::PullUntracked, "shape/keep-empty")
+        Fault::with(Code::PullUntracked, extra)
     );
     assert_eq!(head(&Job::default(), &lab.tree.path).unwrap(), old);
     assert_eq!(fs::read(lab.tree.admin.join("index")).unwrap(), before);
-    assert!(lab.tree.path.join("shape/keep-empty").is_dir());
+    assert!(lab.tree.path.join(extra).is_dir());
     assert_eq!(
         fs::read(lab.tree.path.join("shape/leaf")).unwrap(),
         b"initial"
