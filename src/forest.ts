@@ -712,6 +712,12 @@ function gardenBed(parent: T.Group, x: number, z: number, site: number, plants: 
           green.rotation.set(0.78, angle, 0, "YXZ");
         }
       }
+      const stem = piece(row, cylinder, shrubs[2], [0.018, 0.29, 0.018], [0.20, 0.335, 0.68], false);
+      stem.name = "carrot tops";
+      for (const side of [-1, 1]) {
+        piece(row, oval, shrubs[1], [0.036, 0.109, 0.035],
+          [0.20 + side * 0.047, 0.41, 0.68], false).rotation.z = -side * 0.47;
+      }
     }
   }
 }

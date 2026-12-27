@@ -333,6 +333,15 @@ test("small tools open, close and lift independently of the larger tool or baske
   const carrot = (time) => point("water", 3, "harvest grip", time);
   assert(carrot(1.7).visible && !carrot(2.43).visible);
   assert(carrot(1.7).position.z - carrot(2.43).position.z > 0.16);
+  assert(!point("water", 3, "carrot in trug", 1.7).visible);
+  assert(point("water", 3, "carrot in trug", 2.43).visible);
+  const { slot, tool, pose, place } = at("water", 3);
+  const garden = new Group();
+  buildWorkArea(garden, [slot]);
+  garden.updateMatrixWorld(true);
+  const tops = new Box3().setFromObject(garden.getObjectByName("carrot tops"));
+  pose(1.66);
+  assert(tops.distanceToPoint(place(tool.getObjectByName("harvest grip"))) < 0.045);
 });
 
 test("the stacker's log settles on top of the pile", () => {
@@ -388,11 +397,21 @@ test("a wait interrupts each job and returning to work restores the same tool", 
       model.pose(back, 10, grove.workStarted(id), true);
       assert(tool.visible, `${id} works again`);
       assert(!float || (float.visible && line.visible));
-      grove.update(withState({ resting: true }), 11, true);
-      const rest = grove.position(id, 11, true);
+      const beforeRest = neighbors(11);
+      grove.update(withState({ resting: true }), 11, false);
+      assert.deepEqual(neighbors(11), beforeRest, `${id} leaves to rest while the others work`);
+      let rest, time;
+      for (time = 11; time <= 24; time += 0.035) {
+        grove.advance(time, () => true);
+        rest = grove.position(id, time, false);
+        if (rest.action === "rest") break;
+      }
       assert.equal(rest.action, "rest", id);
-      model.pose(rest, 11, grove.workStarted(id), true);
+      model.pose(rest, time, grove.workStarted(id), false);
       assert(!tool.visible, `${id} rests without the tool`);
+      const beforeRestart = neighbors(time + 0.1);
+      grove.update(crew, time + 0.1, false);
+      assert.deepEqual(neighbors(time + 0.1), beforeRestart, `${id} leaves the rest spot while the others work`);
     }
   }
 });

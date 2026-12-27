@@ -568,6 +568,14 @@ export function buildResident(slot: WorkSlot) {
   else if (role === "stir") soupLadle(tool);
   else if (chore) part(tool, chore === "sort" ? "stack" : chore, choreTools[chore].pieces);
   const cropGrip = role === "harvest" ? joint(tool, 0, 0, 0) : undefined;
+  const settledCrop = cropGrip ? part(tool, "carrot in trug", [
+    [oval, 0xcf7848, [0.041, 0.038, 0.099], [0, 0, 0.009], 0.19],
+    [oval, leaves, [0.062, 0.037, 0.051], [0, 0.014, -0.061]],
+  ]) : undefined;
+  if (settledCrop) {
+    settledCrop.name = "carrot in trug";
+    settledCrop.position.set(0.15, 0.14, 0.027);
+  }
   if (cropGrip) {
     cropGrip.name = "harvest grip";
     part(cropGrip, "picked carrot", [
@@ -734,6 +742,10 @@ export function buildResident(slot: WorkSlot) {
             const toBed = Math.max(0, 1 - Math.abs(detail - 1));
             cropGrip.position.set(0.26 - toBed * 0.135, 0.04 - toBed * 0.025, toBed * 0.185);
             cropGrip.visible = detail >= 1 && detail < 2;
+          }
+          if (settledCrop) {
+            settledCrop.visible = detail >= 2 && detail < 4;
+            settledCrop.scale.setScalar(Math.min(1, (4 - detail) / 0.49));
           }
           if (blades) {
             const open = 0.25 + detail * 0.37;

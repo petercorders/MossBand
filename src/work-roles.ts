@@ -55,6 +55,7 @@ const seedsIn = pose(-0.15, 0.50, 0.53, 0.68, 0.83, 0.13, 0.13);
 const seedsAlong = pose(0.14, 0.50, 0.54, 0.68, 0.83, 0.15, -0.12);
 const trug = pose(-0.06, 0.87, 0.43, 0.13, 0, -0.13);
 const trugLoaded = pose(-0.06, 0.87, 0.43, 0.13, 0, -0.13, 0, 3);
+const trugReset = pose(-0.06, 0.87, 0.43, 0.13, 0, -0.13, 0, 4);
 const gatherGreens = pose(0.08, 0.49, 0.48, 0.73, 0.79, 0.12);
 const takeGreens = pose(0.08, 0.49, 0.48, 0.73, 0.79, 0.12, 0, 1);
 const layGreens = pose(0.08, 0.49, 0.48, 0.73, 0.79, 0.12, 0, 2);
@@ -123,7 +124,7 @@ const actions: Record<ToolLoopRole, Action> = {
   ] },
   harvest: { still: trug, keys: [
     [0, trug], [1.17, gatherGreens], [1.66, takeGreens], [2.43, layGreens], [3.51, trugLoaded],
-    [4.58, showGreens], [5.83, showGreens], [6.92, trugLoaded], [8.9, trugLoaded],
+    [4.58, showGreens], [5.83, showGreens], [6.92, trugLoaded], [7.51, trugReset], [8.9, trugReset],
   ] },
   prune: { still: snipHigh, keys: [
     [0, shearsBack], [0.94, openHigh], [1.32, snipHigh], [2.06, shearsBack], [3.34, openLow],
