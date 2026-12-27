@@ -1,5 +1,5 @@
 import {
-  benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, shoreRoom, shoreSpots, siteLength, treeBench,
+  benchSpot, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, shoreRoom, shoreSpots, siteLength, skyMat, treeBench,
   waysideFlowers, waysideWatering, type WorkSlot,
 } from "./commons.ts";
 import type { WorkKind } from "./seats";
@@ -65,6 +65,13 @@ const contains = ({ west, east, north, south }: Box, x: number, z: number, close
   ? x >= west && x <= east && z >= north && z <= south
   : x > west && x < east && z > north && z < south;
 const shelter = solid(benchSpot.x, 1.1, benchSpot.z + 0.34, 4.9);
+const matSin = Math.sin(skyMat.face), matCos = Math.cos(skyMat.face);
+const matDepth = (matCos * skyMat.length + matSin * skyMat.width) / 2;
+const matZ = skyMat.z + matCos * skyMat.center;
+const leisureFurniture = [
+  solid(creekLedge.x, 0.64, creekLedge.z + 0.32, creekLedge.z - 0.28),
+  solid(skyMat.x + matSin * skyMat.center, (matSin * skyMat.length + matCos * skyMat.width) / 2, matZ + matDepth, matZ - matDepth),
+];
 const outsideYard = [
   box(benchSpot.x, Infinity, yard, Infinity),
   { west: -Infinity, east: benchSpot.x - 3, north: south, south: Infinity },
@@ -185,6 +192,7 @@ export class Ground {
 
   free({ x, z }: Spot) {
     if (x < this.west || x > this.east) return false;
+    if (leisureFurniture.some((area) => contains(area, x, z))) return false;
     const site = Math.round(x / siteLength);
     const used = this.sites.get(site);
     const creek = this.channel(x);
@@ -220,7 +228,8 @@ export class Ground {
     const point = (part: number) => ({ x: from.x + dx * part, z: from.z + dz * part });
     const projection = ({ x, z }: Spot) => ((x - from.x) * dx + (z - from.z) * dz) / squared;
     const maxZ = Math.max(from.z, to.z);
-    if ((maxZ > shelter.north && cutsBox(shelter, from, to)) ||
+    if (leisureFurniture.some((area) => cutsBox(area, from, to)) ||
+        (maxZ > shelter.north && cutsBox(shelter, from, to)) ||
         (maxZ >= south && outsideYard.some((area) => cutsBox(area, from, to, true))) ||
         (first <= -1 && Math.min(from.z, to.z) < pine.z + pine.radius && maxZ > pine.z - pine.radius &&
           distance(pine, point(Math.min(1, Math.max(0, projection(pine))))) < pine.radius)) return false;

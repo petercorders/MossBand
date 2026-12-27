@@ -1,7 +1,7 @@
 // Where the user's own resident can walk: over the bridge, around the worksites, and near everybody.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, siteLength, treeBench, walkZ, waysideFlowers, workSlot } from "../src/commons.ts";
+import { benchSpot, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, logBench, siteLength, skyMat, treeBench, walkZ, waysideFlowers, workSlot } from "../src/commons.ts";
 import { Ground } from "../src/ground.ts";
 import { room, talkReach, Wanderer } from "../src/wanderer.ts";
 
@@ -18,6 +18,24 @@ function* along(from, way, stride = 0.05) {
     from = to;
   }
 }
+
+test("the player's resident can walk past either leisure spot without crossing its furniture", () => {
+  const ground = new Ground(forest("fish"));
+  for (const { x, z, reach, rise } of [
+    { x: skyMat.x, z: skyMat.z - 0.15, reach: 1.47, rise: 0 },
+    { x: creekLedge.x, z: creekLedge.z + 0.37, reach: 1.2, rise: 0.44 },
+  ]) {
+    const left = { x: x - 1.55, z }, right = { x: x + reach, z: z + rise };
+    assert(ground.free(left) && ground.free(right));
+    assert.equal(ground.free({ x, z }), false);
+    assert.equal(ground.open(left, right), false);
+    assert.equal(ground.open(right, left), false);
+    const route = ground.way(left, right);
+    assert(route?.length > 1);
+    assert.deepEqual(route.at(-1), right);
+    for (const point of along(left, route)) assert(ground.free(point), JSON.stringify(point));
+  }
+});
 
 test("line checks agree with closely spaced points in either direction", (t) => {
   let seed = 0x71f95;

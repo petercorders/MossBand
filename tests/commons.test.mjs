@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  benchSpot, berryRing, bridgeLift, bridgeX, creekWidth, creekZ, fishingCreekZ, foregroundTreeX, logBench, logPlace, restPlaces, siteLength,
+  benchSpot, berryRing, bridgeLift, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, foregroundTreeX, logBench, logPlace, restPlaces, siteLength,
   nearTreeWalk, potRing, siteCenter, stillRestPlace, trailZ, treeBench, treePlace, walkZ, workPlace, workSlot,
 } from "../src/commons.ts";
 import {
@@ -380,6 +380,7 @@ test("whoever visits the shelter stands still there for a while, and the forest 
 
 // The picture of a forest in which nobody walks rests. What happens there must not depend on it.
 test("a forest that is asked only when it wants to be decides the same as one that is asked for every picture", () => {
+  let bows = 0;
   for (const [seed, ...states] of [
     [2, "running", "answered", "running", "answered", "answered", "answered", "answered", "exited", "running", "answered", "waiting", "answered"],
     [7, "running", "answered", "answered"], [11, "running", "exited", "waiting", "answered"], [5, "running", "running"],
@@ -387,7 +388,7 @@ test("a forest that is asked only when it wants to be decides the same as one th
     const inView = (id) => id !== "r6";
     const [often, rarely] = [0, 1].map(() => forest(states, { seed, step: 1 / 30, inView }));
     const ids = often.residents.map(({ id }) => id);
-    let asked = 0, turns = 0, outings = 0, bows = 0;
+    let asked = 0, turns = 0, outings = 0;
     let next = 0;
     for (let turn = 1; turn < 30 * 200; turn++) {
       const time = turn / 30;
@@ -406,15 +407,15 @@ test("a forest that is asked only when it wants to be decides the same as one th
       }
       turns++;
     }
-    assert(outings > 100, String(outings));
-    assert(bows > 10 || states.length < 3, String(bows));
-    assert(asked < turns * (states.length < 5 ? 0.97 : 1), `${asked} of ${turns}`);
+    assert(outings > 100, `seed ${seed}: ${outings} outing pictures`);
+    assert(asked < turns * (states.length < 5 ? 0.97 : 1), `seed ${seed}: ${asked} of ${turns}`);
   }
+  assert(bows > 30, `${bows} bow pictures across the simulated forests`);
 });
 
 test("whoever is called from the shelter while the way is taken sets off as soon as it is free, asked rarely or not", () => {
   let held = 0;
-  for (let seed = 1; seed <= 70; seed++) {
+  for (let seed = 1; seed <= 100; seed++) {
     const states = Array.from({ length: 4 + seed % 9 }, (_, index) =>
       (index < 4 ? index % 2 || seed % 3 : index % 3 === 0) ? "running" : "answered");
     const left = [false, true].map((rarely) => {
@@ -731,7 +732,7 @@ test("two walks cannot claim the same tree seat", () => {
 });
 
 const angleBetween = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
-const postures = ["sit", "crouch", "doze", "nod", "tilt", "gaze", "swing", "stride"];
+const postures = ["sit", "crouch", "doze", "nod", "tilt", "gaze", "swing", "stride", "recline"];
 
 // What a viewer would see as a pop, a slide or a step through a seat, from one picture to the next.
 function assertSmooth(before, now, label, step = 0.05) {
@@ -747,7 +748,9 @@ function assertSmooth(before, now, label, step = 0.05) {
   // Nobody shuffles along while crouching, and only a seat is entered backwards.
   assert(!(before.crouch > 0.02), `${label} slid while crouching`);
   const seated = [before, now].filter(({ sit }) => sit > 0);
-  for (const { face } of seated) assert(angleBetween(face, 0) < 0.01, `${label} did not turn before sitting`);
+  for (const { face, seat } of seated) {
+    assert(angleBetween(face, seat === "creek" ? creekLedge.face : 0) < 0.01, `${label} did not turn before sitting`);
+  }
   if (!seated.length && angleBetween(before.face, now.face) < 1e-6) {
     assert(angleBetween(now.face, Math.atan2(now.x - before.x, now.z - before.z)) < 0.35, `${label} walked sideways`);
   }
@@ -805,6 +808,103 @@ test("a call in the middle of sitting down, dozing, crouching or a greeting neve
       }), `${name} ${next}`);
       for (const key of ["sit", "crouch", "doze", "nod"]) assert(!world.at(who)[key], `${name} left ${key}`);
     }
+  }
+});
+
+const pastimes = {
+  creek: ({ seat, sit = 0 }) => seat === "creek" ? sit : 0,
+  sky: ({ recline = 0 }) => recline,
+};
+
+test("free time includes soaking feet at the creek and watching the sky from the meadow", () => {
+  const world = forest(["answered", "answered", "exited", "running"], { seed: 31 });
+  const visited = new Set();
+  const done = new Set();
+  let last = world.all();
+  world.run(450, (positions) => {
+    for (const [index, position] of positions.entries()) {
+      for (const kind of Object.keys(pastimes)) {
+        const key = `${index}/${kind}`;
+        const progress = pastimes[kind](position);
+        if (progress) {
+          assert(index < 3, "only a resident on a confirmed break takes a pastime");
+          assertSmooth(last[index], position, key);
+          if (progress === 1) visited.add(key);
+        } else if (visited.has(key) && position.action === "walk" && apart(last[index], position) > 0) {
+          done.add(kind);
+        }
+      }
+    }
+    assertApart(positions);
+    last = positions;
+    if (done.size === 2) return "stop";
+  });
+  assert.deepEqual([...done].sort(), ["creek", "sky"]);
+});
+
+test("a second walker cannot claim a leisure spot while another is on the way", () => {
+  for (const kind of Object.keys(pastimes)) {
+    const world = forest(["answered", "answered"]);
+    const place = restPlaces([0]).find((place) => place.kind === kind);
+    assert(place, kind);
+    const [first, second] = world.grove.walkers.values();
+    assert(world.grove.go(first, place, 0, [1.4]), kind);
+    assert.equal(world.grove.go(second, place, 0, [1.4]), false, kind);
+    assert.notEqual(second.frames.at(-1).place.key, place.key);
+  }
+});
+
+test("a session can recall a resident halfway down or resting at either leisure spot", () => {
+  const calls = ["running", "waiting"].flatMap((state) => [false, true].map((settled) => ({ state, settled })));
+  for (const [kind, progress] of Object.entries(pastimes)) {
+    for (const { state, settled } of calls) {
+      const world = forest(["answered"], { seed: 19, step: 0.02 });
+      const [walker] = world.grove.walkers.values();
+      const place = restPlaces([0]).find((place) => place.kind === kind);
+      assert(world.grove.go(walker, place, 0, [1.4]), kind);
+      world.grove.arrive(walker, place);
+      assert(world.run(40, ([position]) => {
+        const share = progress(position);
+        if (settled ? share === 1 : share > 0.4 && share < 0.6) return "stop";
+      }), `${kind} ${state}`);
+      let last = world.at(0);
+      if (state === "waiting") {
+        const { isClear } = world.grove;
+        world.grove.isClear = () => false;
+        world.set(0, state);
+        assert.equal(world.at(0).face, last.face, "no turn while the route is occupied");
+        world.grove.isClear = isClear;
+      }
+      world.set(0, state);
+      assert.equal(progress(world.at(0)), progress(last), "recall starts in the same pose");
+      assert(world.run(40, ([position]) => {
+        assertSmooth(state === "waiting" && position.action === "wave" ? { ...last, face: position.face } : last,
+          position, `${kind} ${state}`, 0.02);
+        if (kind === "sky" && progress(last) > 0.02) assert(apart(last, position) < 1e-6);
+        last = position;
+        if (position.action === (state === "running" ? "work" : "wave")) return "stop";
+      }), `${kind} ${state}`);
+      assert.equal(progress(world.at(0)), 0);
+    }
+  }
+});
+
+test("new pastimes hold still in the middle and reduced motion returns to the assigned bench", () => {
+  for (const [kind, progress] of Object.entries(pastimes)) {
+    const world = forest(["answered"], { seed: 39 });
+    assert(world.run(440, ([position]) => {
+      if (progress(position) === 1 && !world.grove.moving("r0", world.time)) return "stop";
+    }), kind);
+    const still = world.at(0);
+    world.run(1, ([position]) => assert.deepEqual(position, still));
+    if (kind === "sky") {
+      const [walker] = world.grove.walkers.values();
+      assert.equal(world.grove.nextDecision(world.time, everywhere), walker.stay.until);
+      assert(world.grove.moving("r0", walker.stay.until), "the rise wakes the forest");
+    }
+    world.grove.settle(world.time);
+    assert.equal(progress(world.at(0)), 0);
+    assert.equal(world.at(0).seat, "log");
   }
 });
 

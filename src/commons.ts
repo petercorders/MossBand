@@ -128,6 +128,12 @@ export function southTrailZ(x: number) {
   return creekZ(x) + 2.08;
 }
 
+const bankStep = 0.68;
+const creekSteps = 7;
+const dipX = bridgeX - creekSteps * bankStep;
+export const creekLedge = { x: dipX, z: creekZ(dipX) + creekWidth(dipX) + 0.12, height: 0.27, face: -2.12 };
+export const skyMat = { x: -5.68, z: -1.82, face: 0.52, width: 1.04, length: 2.34, center: -0.34 };
+
 // Residents walk along the trail, but swing out around the feet of anyone on a log bench.
 export function walkZ(x: number) {
   return Math.max(trailZ(x), logBench.z + 1);
@@ -168,11 +174,12 @@ export interface Step {
   trail?: boolean;
   // How far down on the seat. The step before is right in front of it.
   sit?: number;
+  ledge?: boolean;
 }
 
 export interface Place {
   key: string;
-  kind: "work" | "log" | "tree" | "shelter" | "side" | "trail" | "bridge" | "bank";
+  kind: "work" | "log" | "tree" | "shelter" | "side" | "trail" | "bridge" | "bank" | "creek" | "sky";
   face: number;
   look?: "flowers" | "creek";
   // The way in from the shared trail. The first step is on the trail and the last is the place itself.
@@ -217,14 +224,15 @@ export const shelterYard: Place = {
   key: "shelter-yard", kind: "side", face: 0.64,
   approach: [...southSteps, { x: shelterYardX, z: southTrailZ(shelterYardX) + 0.60 }],
 };
-const bankStep = 0.68;
-
-function bankPlace(steps: number, face: number): Place {
-  const walk = Array.from({ length: steps }, (_, index) => {
+function bankWalk(steps: number): Step[] {
+  return [...southSteps, ...Array.from({ length: steps }, (_, index) => {
     const x = bridgeX - (index + 1) * bankStep;
     return { x, z: southTrailZ(x) };
-  });
-  return { key: `bank/${steps}`, kind: "bank", face, look: "creek", approach: [...southSteps, ...walk] };
+  })];
+}
+
+function bankPlace(steps: number, face: number): Place {
+  return { key: `bank/${steps}`, kind: "bank", face, look: "creek", approach: bankWalk(steps) };
 }
 
 // The shelter bench faces away from the creek, so go around its end and sit down from the front.
@@ -244,6 +252,17 @@ export const shelterPlaces = [shelterPlace(-1), shelterPlace(1)];
 const sharedPlaces: Place[] = [
   { key: "bridge", kind: "bridge", face: 1.4, look: "creek", approach: bridgeSteps },
   bankPlace(3, 2.7), bankPlace(6, 3.0), bankPlace(8, -2.8), ...shelterPlaces,
+  {
+    key: "creek-ledge", kind: "creek", face: creekLedge.face,
+    approach: [...bankWalk(creekSteps), {
+      x: creekLedge.x - Math.sin(creekLedge.face) * seatFront, z: creekLedge.z - Math.cos(creekLedge.face) * seatFront,
+    },
+      { x: creekLedge.x, z: creekLedge.z, ledge: true, sit: 1 }],
+  },
+  {
+    key: "sky-mat", kind: "sky", face: skyMat.face,
+    approach: [onTrail(skyMat.x), { x: skyMat.x, z: skyMat.z }],
+  },
 ];
 
 // Every spot a resting resident can choose. Log seats belong to worksites that are in use.
