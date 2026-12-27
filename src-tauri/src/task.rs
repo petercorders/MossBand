@@ -121,7 +121,7 @@ pub(super) async fn task_create(
     instruction: Instruction,
 ) -> Result<CreatedAssignment, Fault> {
     blocking(move || {
-        let workspace = workspace(&app)?;
+        let workspace = crate::workspace(&app)?;
         let data = workspace.data();
         let office = app.state::<Office>();
         let id = instruction.id.clone();
@@ -162,7 +162,7 @@ pub(super) async fn task_drafts(app: tauri::AppHandle) -> Result<Vec<Draft>, Fau
     blocking(move || {
         app.state::<Office>()
             .assignments()?
-            .list(workspace(&app)?.data())
+            .list(crate::workspace(&app)?.data())
     })
     .await
 }
@@ -172,7 +172,7 @@ pub(super) async fn task_discard(app: tauri::AppHandle, id: String) -> Result<()
     blocking(move || {
         app.state::<Office>()
             .assignments()?
-            .discard(workspace(&app)?.data(), &id)
+            .discard(crate::workspace(&app)?.data(), &id)
     })
     .await
 }
