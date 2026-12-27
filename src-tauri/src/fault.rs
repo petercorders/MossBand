@@ -176,9 +176,12 @@ impl Fault {
     }
 
     pub fn said(code: Code, detail: impl std::fmt::Display) -> Self {
-        let mut fault = Self::from(code);
-        fault.detail = Some(detail.to_string());
-        fault
+        Self::from(code).with_detail(detail)
+    }
+
+    pub fn with_detail(mut self, detail: impl std::fmt::Display) -> Self {
+        self.detail = Some(detail.to_string());
+        self
     }
 
     pub fn because(code: Code, cause: Fault) -> Self {

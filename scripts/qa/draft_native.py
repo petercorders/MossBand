@@ -7,6 +7,7 @@ Run these commands under heavy.sh. Build from the prepared copy with the shared 
     TAURI_CONFIG="$(cat draft-qa-config.json)" cargo build --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
     python3 scripts/qa/draft_native.py test <built executable> <new results directory>
     python3 scripts/qa/draft_native.py recovery <built executable> <new results directory>
+    python3 scripts/qa/draft_native.py tabs <built executable> <new results directory>
     python3 scripts/qa/draft_native.py finder <built executable> <new results directory> <test volume>
     python3 scripts/qa/draft_native.py races <built executable> <new results directory>
     python3 scripts/qa/draft_native.py volumes <built executable> <new results directory> <checkout volume> <app-data volume>
@@ -17,6 +18,7 @@ runs with an isolated home and a fake Codex executable.
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -152,20 +154,20 @@ def prepare(copy):
 } });
 watchDisplay(element<HTMLButtonElement>("large-text")''')
     ts = copy / "src/editor.ts"
-    replace(ts, '      void invoke("quit_unsaved",', '      if (!Reflect.get(window, "draftQAHoldUnsaved")) void invoke("quit_unsaved",')
-    replace(ts, '    if (this.quitting || this.draftTimer', '    if (Reflect.get(window, "draftQAHoldUnsaved") || this.quitting || this.draftTimer')
-    replace(ts, "    this.buffer = {\n      path,", '''    Object.assign(window, { draftQAContents: () => view.state.sliceDoc(),
-      draftQADrained: () => !this.writingDraft && this.draftTimer === undefined,
+    replace(ts, '    void invoke("quit_unsaved",', '    if (!Reflect.get(window, "draftQAHoldUnsaved")) void invoke("quit_unsaved",')
+    replace(ts, '    if (buffer.writingDraft) return buffer.writingDraft;', '''    if (Reflect.get(window, "draftQAHoldUnsaved") || Reflect.get(window, "draftQASkip")) return Promise.resolve(false);
+    if (buffer.writingDraft) return buffer.writingDraft;''')
+    replace(ts, '      view.contentDOM.addEventListener("compositionstart",', '''      const qaView = view;
+      Object.assign(window, { draftQAContents: () => this.view?.state.sliceDoc(),
+      draftQADrained: () => [...this.tabs.values()].every((tab) => !tab.writingDraft),
+      draftQARoom: () => this.room,
       draftQAType(text: string) {
-      if (view.state.readOnly) throw new Error("QA buffer is read-only");
+      if (qaView.state.readOnly) throw new Error("QA buffer is read-only");
       const start = performance.now();
-      view.dispatch({ changes: { from: view.state.doc.length, insert: text } });
+      qaView.dispatch({ changes: { from: qaView.state.doc.length, insert: text } });
       return performance.now() - start;
     } });
-    this.buffer = {
-      path,''')
-    replace(ts, "  private queueDraft(delay = DRAFT_DELAY) {", '''  private queueDraft(delay = DRAFT_DELAY) {
-    if ((window as Window & { draftQASkip?: boolean }).draftQASkip) return;''')
+      view.contentDOM.addEventListener("compositionstart",''')
 
 
 def eventually(action, seconds=12):
@@ -202,7 +204,8 @@ class Lab:
         shutil.copy2(ROOT / "scripts/qa/codex", tools / "codex")
         codex_home = self.home / "codex-home"
         codex_home.mkdir()
-        self.env = {"HOME": str(self.home), "CODEX_HOME": str(codex_home), "PATH": f"{tools}:/usr/bin:/bin",
+        self.env = {"HOME": str(self.home), "CFFIXED_USER_HOME": str(self.home),
+                    "CODEX_HOME": str(codex_home), "PATH": f"{tools}:/usr/bin:/bin",
                     "LANG": "en_US.UTF-8", "TMPDIR": os.environ["TMPDIR"], "MOSSBAND_DRAFT_QA": str(self.home)}
         self.repo.mkdir()
         self.file = self.repo / "edit.txt"
@@ -243,7 +246,7 @@ class Lab:
         page = self.home / "page-ready"
         page.unlink(missing_ok=True)
         with (self.folder / "app.log").open("ab") as log:
-            self.proc = subprocess.Popen([self.app, "-ApplePersistenceIgnoreState", "YES", "-AppleLanguages", "(en)"],
+            self.proc = subprocess.Popen([self.app, "-NSQuitAlwaysKeepsWindows", "NO", "-AppleLanguages", "(en)"],
                                          env=self.env, stdout=log, stderr=log)
         eventually(page.exists)
         eventually(lambda: self.do('Boolean(document.querySelector("#room-select").options[0]?.value)'))
@@ -306,9 +309,10 @@ class Lab:
         self.click("#notice-drafts")
         eventually(lambda: self.showing(".editor-draft-list button"))
         self.click(".editor-draft-list button")
-        eventually(lambda: self.showing(".editor-draft-compare"))
-        assert self.do('document.querySelector(".editor-draft-compare textarea").value') == self.file.read_text()
-        draft = self.do('document.querySelectorAll(".editor-draft-compare textarea")[1].value')
+        compare = ".editor-draft-review .editor-draft-compare"
+        eventually(lambda: self.showing(compare))
+        assert self.do(f'document.querySelector("{compare} textarea").value') == self.file.read_text()
+        draft = self.do(f'document.querySelectorAll("{compare} textarea")[1].value')
         self.click("#editor-draft-resume")
         eventually(lambda: self.showing(".cm-content"))
         assert self.do("window.draftQAContents()") == draft
@@ -344,8 +348,6 @@ def crash(app, out, number, phase):
         elif phase == "switch":
             lab.pause(phase)
             lab.click('.editor-entry.file[aria-label="next.txt"]')
-            eventually(lambda: lab.showing("#editor-prompt-save"))
-            lab.click("#editor-prompt-save")
             lab.paused(phase)
         when = lab.kill()
         stable = [marker for marker, at in changes if when - at >= 2]
@@ -532,9 +534,90 @@ def volume_race(app, out, volume, app_volume):
     print("ok staged and interrupted saves keep Git clean across the two test volumes", flush=True)
 
 
+def recover_tabs(app, out):
+    with Lab(app, out / "force-quit-tabs") as lab:
+        third = lab.repo / "notes"
+        third.mkdir()
+        (third / "edit.txt").write_text("Other edit file\n")
+        lab.git("add", "notes")
+        lab.git("-c", "user.name=QA", "-c", "user.email=qa", "commit", "-qm", "Add notes", "--no-gpg-sign")
+        lab.launch()
+        lab.edit()
+        changes = {"edit.txt": "First tab kept", "next.txt": "Second tab kept", "notes/edit.txt": "Third tab kept"}
+        lab.type(changes["edit.txt"])
+        lab.click('.editor-entry.file[aria-label="next.txt"]')
+        eventually(lambda: lab.do('document.querySelector("#editor-path").textContent') == "next.txt")
+        lab.type(changes["next.txt"])
+        lab.click(".editor-entry.folder")
+        eventually(lambda: lab.do('document.querySelector("#editor-folder").textContent') == "notes")
+        lab.click('.editor-entry.file[aria-label="edit.txt"]')
+        eventually(lambda: lab.do('document.querySelector("#editor-path").textContent') == "notes/edit.txt")
+        lab.type(changes["notes/edit.txt"])
+        eventually(lambda: lab.do("window.draftQADrained()"))
+        assert all(lab.checkpointed(text) for text in changes.values())
+        assert lab.do('document.querySelectorAll("[role=tab][aria-selected]").length') == 3
+        assert lab.do('document.querySelectorAll(\'[role=tab][aria-selected="true"]\').length') == 1
+        assert lab.do('''[...document.querySelectorAll(".editor-tab-name, .editor-tab-folder:not([hidden])")].every((label) => {
+          const button = label.closest("button");
+          const right = button.getBoundingClientRect().right - parseFloat(getComputedStyle(button).paddingRight);
+          return label.getBoundingClientRect().right <= right + 1;
+        })'''), "The labels of the three short file names should fit without truncation"
+
+        # A commit is blocked even when the selected tab has no outstanding change.
+        lab.click("#editor-save")
+        eventually(lambda: "Third tab kept" in (third / "edit.txt").read_text())
+        eventually(lambda: lab.do("window.draftQADrained()"))
+        eventually(lambda: lab.do('!document.querySelector(\'[role="tab"][aria-selected="true"]\').parentElement.hasAttribute("data-dirty")'))
+        lab.do('''(window.__TAURI_INTERNALS__.invoke("worktree_commit", {
+          worktreeId: window.draftQARoom().id, action: { kind: "status" },
+        }).then((receipt) => { window.commitStatus = receipt; }, (error) => { window.commitStatus = error; }), true)''')
+        eventually(lambda: lab.do("Boolean(window.commitStatus)"))
+        status = lab.do("window.commitStatus")
+        assert status.get("problem", {}).get("code") == "worktreeUnsaved", status
+
+        # Return the third file to its unsaved state before the real process kill.
+        suffix = " before force quit"
+        lab.type(suffix)
+        changes["notes/edit.txt"] += suffix
+        eventually(lambda: lab.do("window.draftQADrained()"))
+        assert all(lab.checkpointed(text) for text in changes.values())
+        try:
+            screenshot = subprocess.run(
+                [os.environ.get("ORCA_CLI_COMMAND", "orca"), "computer", "get-app-state",
+                 "--app", f"pid:{lab.proc.pid}", "--json", "--screenshot-scale", "1", "--max-elements", "120"],
+                text=True, capture_output=True, check=True, timeout=30,
+            )
+            captured = json.loads(screenshot.stdout)["result"]
+            (out / "editor-tabs.ax.txt").write_text(captured["snapshot"]["treeText"])
+            picture = captured["screenshot"]
+            if picture.get("data"):
+                (out / "editor-tabs.png").write_bytes(base64.b64decode(picture["data"].partition(",")[2]))
+            else:
+                shutil.copy2(picture["path"], out / "editor-tabs.png")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+            print(f"Could not capture a screenshot: {error}", flush=True)
+
+        lab.kill()
+        lab.launch()
+        eventually(lambda: lab.showing("#notice-drafts"))
+        lab.click("#notice-drafts")
+        eventually(lambda: lab.do('document.querySelectorAll(".editor-draft-list button").length') == 3)
+        for path, text in changes.items():
+            selector = f'.editor-draft-list button[aria-label$="{lab.repo / path}"]'
+            assert lab.do(f'Boolean(document.querySelector({json.dumps(selector)}))'), path
+            lab.click(selector)
+            compare = ".editor-draft-review .editor-draft-compare"
+            eventually(lambda: lab.showing(compare))
+            assert text in lab.do(f'document.querySelectorAll("{compare} textarea")[1].value')
+            lab.click('.editor-draft-review button[data-t="editorDraftLater"]')
+            eventually(lambda: not lab.showing(".editor-draft-review"))
+        assert lab.file.read_text() == lab.initial
+    print("ok three draft reviews after SIGKILL, and another tab blocked Commit", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "test", "recovery", "finder", "races", "volumes"))
+    parser.add_argument("action", choices=("prepare", "test", "recovery", "tabs", "finder", "races", "volumes"))
     parser.add_argument("first", type=Path)
     parser.add_argument("out", type=Path, nargs="?")
     parser.add_argument("volume", type=Path, nargs="?")
@@ -548,6 +631,8 @@ def main():
     app = make_app(args.first.resolve(), out)
     if args.action == "recovery":
         return recover_interrupted_save(app, out)
+    if args.action == "tabs":
+        return recover_tabs(app, out)
     if args.action == "finder":
         return finder(app, out, args.volume.resolve())
     if args.action == "volumes":

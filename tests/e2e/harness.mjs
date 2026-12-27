@@ -99,7 +99,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
-      drafts: {}, draftWrites: [], draftTicket: 0, draftActive: null, editorMissing: false,
+      drafts: {}, draftWrites: [], draftTicket: 0, draftActive: {}, editorMissing: false, editorVersions: [],
       // What the page told the menu bar.
       menus: [],
       nudges: { badge: true, alerts: false, quietUntil: 0, authorization: "undecided" },
@@ -228,11 +228,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           fake.destroyRequests++;
           await fake.held["destroy"];
           if (fake.destroyFails) throw "destroy failed";
-          if (fake.draftClosing?.ticket === fake.draftActive?.ticket && fake.draftActive?.claimed
-            && fake.draftActive.sequence <= fake.draftClosing.sequence) {
-            delete fake.drafts[fake.draftActive.id];
-            fake.draftActive = null;
+          for (const stamp of fake.draftClosing ?? []) {
+            const active = fake.draftActive[stamp.ticket];
+            if (active?.claimed && active.sequence <= stamp.sequence) delete fake.drafts[active.id];
           }
+          fake.draftActive = {};
           fake.closed++;
           return null;
         }
@@ -243,7 +243,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (fake.holdEnding) await fake.holdEnding;
           return now;
         }
-        if (cmd === "quit_unsaved") { fake.unsaved.push(args.projectId); return null; }
+        if (cmd === "quit_unsaved") {
+          fake.unsaved.push(args.projectId);
+          fake.unsavedFiles = { worktreeId: args.worktreeId, paths: args.files ?? [] };
+          return null;
+        }
         if (cmd === "quit_approve") {
           if (fake.quitExpired) return null;
           if (args.ids === null) { fake.shuttingDown = true; return true; }
@@ -312,29 +316,35 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         };
         if (cmd === "editor_list") {
           if (args.path && !args.path.split("/").every(allowedEditorName)) throw { code: "fileBlocked" };
-          const listing = fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
+          const listing = fake.folders?.[args.path] ?? fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
           return { ...listing, entries: listing.entries.filter(({ name }) => allowedEditorName(name)) };
         }
         if (["editor_read", "editor_open", "editor_version", "editor_save"].includes(cmd)
             && !args.path.split("/").every(allowedEditorName)) throw { code: "fileBlocked" };
-        const version = (id = args.worktreeId) => fake.versions[id] ?? "1";
-        const disk = (id) => {
-          const text = fake.files[id] ?? "hello\n";
+        const fileKey = (id, path) => `${id}/${path}`;
+        const version = (id = args.worktreeId, path = args.path) => fake.versions[fileKey(id, path)] ?? fake.versions[id] ?? "1";
+        const disk = (id, path = args.path) => {
+          const text = fake.files[fileKey(id, path)] ?? fake.files[id] ?? "hello\n";
           const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
-          return { text, version: version(id), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
+          return { text, version: version(id, path), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
         };
         const room = (name, i) => ({ id: "w" + i, projectId: "p0", name, project, branch: "b" + i,
           path: fake.roomPaths?.[`w${i}`] ?? `/x/${i}`, main: i === 0, state: fake.states[i] });
         const offer = ({ id, revision, original, expired, written }) => ({ id, revision, original, expired, written });
+        const activeTabs = () => Object.values(fake.draftActive);
+        const owned = (record) => activeTabs().some((active) => active.id === record.id && active.claimed === record.revision);
         const openFile = (id, path, taken = null) => {
           const key = `${id}/${path}`;
-          const current = disk(id);
+          const current = disk(id, path);
+          for (const active of activeTabs()) if (active.id === key) delete fake.draftActive[active.ticket];
+          const reserved = new Set([...Object.keys(fake.drafts), ...activeTabs().filter((active) => !active.writeBlocked).map((active) => active.id)]);
+          const writeBlocked = !current.lineSeparator ? "mixedLineEndings" : !reserved.has(key) && reserved.size >= 16 ? "draftLimit" : null;
           const ticket = ++fake.draftTicket;
-          fake.draftActive = { id: key, version: current.version, ticket, sequence: 0, claimed: taken?.revision };
+          fake.draftActive[ticket] = { id: key, version: current.version, ticket, sequence: 0, claimed: taken?.revision, writeBlocked };
           return { disk: current, ticket, offer: !taken && fake.drafts[key] ? offer(fake.drafts[key]) : null,
-            unavailable: false, draftText: taken?.text ?? null };
+            unavailable: false, draftText: taken?.text ?? null, writeBlocked };
         };
-        const getActive = (stamp) => fake.draftActive?.ticket === stamp.ticket ? fake.draftActive : null;
+        const getActive = (stamp) => fake.draftActive[stamp.ticket];
         const clear = (active, stamp) => {
           active.sequence = Math.max(active.sequence, stamp.sequence);
           if (active.claimed && fake.drafts[active.id]?.revision === active.claimed) delete fake.drafts[active.id];
@@ -351,14 +361,23 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (active) clear(active, args.discard);
           return openFile(args.worktreeId, args.path);
         }
-        if (cmd === "editor_version") return version();
+        if (cmd === "editor_version") {
+          fake.editorVersions.push(args.path);
+          const live = version();
+          await fake.held[`version:${args.path}`];
+          return live;
+        }
         if (cmd === "editor_save") {
           if (fake.holdSave) await fake.holdSave;
+          await fake.held[`save:${args.path}`];
+          if (fake.editorSaveFault) throw { code: fake.editorSaveFault };
           if (args.version !== version()) throw { code: "fileChanged" };
           fake.saved.push(args.text);
           fake.saves.push({ worktreeId: args.worktreeId, path: args.path });
-          fake.files[args.worktreeId] = args.text;
-          const saved = fake.versions[args.worktreeId] = String(Number(version()) + 1);
+          const key = fileKey(args.worktreeId, args.path);
+          const saved = String(Number(version()) + 1);
+          fake.versions[key in fake.files ? key : args.worktreeId] = saved;
+          fake.files[key in fake.files ? key : args.worktreeId] = args.text;
           if (!args.draft) return saved;
           const active = getActive(args.draft);
           if (active?.version === args.version) {
@@ -371,19 +390,27 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         if (cmd === "editor_draft") {
           const action = args.action;
           if (action.kind === "list") return {
-            entries: Object.values(fake.drafts).filter((record) => record.revision !== fake.draftActive?.claimed).map(offer),
+            entries: Object.values(fake.drafts).filter((record) => !owned(record)).map(offer),
             unreadable: !!fake.draftCorrupt,
             damaged: fake.draftDamaged,
           };
           if (action.kind === "discardOnClose") {
             fake.draftCloseAttempts = (fake.draftCloseAttempts ?? 0) + 1;
             if (fake.draftCloseFails) throw { code: "draftUnavailable" };
-            fake.draftClosing = action.stamp;
+            fake.draftClosing = action.stamps;
             return null;
           }
-          if (action.kind === "cancelClose") { fake.draftClosing = undefined; return null; }
+          if (action.kind === "cancelClose") {
+            fake.cancelCloseAttempts = (fake.cancelCloseAttempts ?? 0) + 1;
+            if (fake.cancelCloseFailures > 0) {
+              fake.cancelCloseFailures--;
+              throw { code: "draftUnavailable" };
+            }
+            fake.draftClosing = undefined;
+            return null;
+          }
           if (action.kind === "closeEditor") {
-            if (fake.draftActive?.ticket === action.ticket) fake.draftActive = null;
+            delete fake.draftActive[action.ticket];
             return null;
           }
           if (action.kind === "write") {
@@ -392,7 +419,10 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             const active = getActive(action.stamp);
             if (!active || active.version !== action.version || active.sequence >= action.stamp.sequence) return null;
             active.sequence = action.stamp.sequence;
-            if (fake.draftFault) throw { code: fake.draftFault };
+            if (fake.draftFault || active.writeBlocked) {
+              fake.draftFailures = (fake.draftFailures ?? 0) + 1;
+              throw { code: fake.draftFault ?? active.writeBlocked };
+            }
             if (fake.drafts[active.id]?.revision !== active.claimed) throw { code: "draftChanged" };
             const [worktreeId, ...parts] = active.id.split("/");
             const path = parts.join("/");
@@ -410,14 +440,15 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const record = fake.drafts[action.id];
           if (!record || record.revision !== action.revision) throw { code: "draftChanged" };
           if (action.kind === "discard") {
-            if (fake.draftActive?.claimed === record.revision) throw { code: "draftChanged" };
+            if (owned(record)) throw { code: "draftChanged" };
             delete fake.drafts[action.id];
-            if (fake.draftActive?.id === action.id) fake.draftActive.claimed = undefined;
+            for (const active of activeTabs()) if (active.id === action.id) active.claimed = undefined;
             return null;
           }
           const index = Number(record.worktreeId.slice(1));
-          const live = fake.projects && names[index] && !fake.editorMissing ? disk(record.worktreeId) : null;
-          if (action.kind === "review") return { disk: live, text: record.text, conflict: live?.version !== record.base };
+          const live = fake.projects && names[index] && !fake.editorMissing ? disk(record.worktreeId, record.path) : null;
+          if (action.kind === "review") return { disk: live, text: record.text, conflict: live?.version !== record.base,
+            room: live ? room(names[index], index) : null, path: record.path };
           if (action.kind === "resume") {
             if (!live?.lineSeparator || live.version !== action.version) throw { code: "draftChanged" };
             const active = action.discard && getActive(action.discard);
@@ -443,7 +474,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           const index = Number(args.worktreeId?.slice(1));
           const root = names[index] && `${room(names[index], index).path}/`;
           const path = root && record.original?.startsWith(root) ? record.original.slice(root.length) : null;
-          const live = fake.projects && names[index] && path && !fake.editorMissing ? disk(args.worktreeId) : null;
+          const live = fake.projects && names[index] && path && !fake.editorMissing ? disk(args.worktreeId, path) : null;
           const matchesCheckout = !!live && (!record.checkout || record.checkout === args.worktreeId);
           const breaks = [...new Set(record.text.match(/\r\n|\r|\n/g))];
           const lineSeparator = breaks.length > 1 ? null : breaks[0] ?? "\n";
@@ -475,7 +506,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             retainedMissingSessions: fake.retainedMissingSessions,
             recoveries: structuredClone(fake.recoveries),
             recoveryFault: fake.recoveryFault,
-            draftNotice: !!fake.draftCorrupt || Object.values(fake.drafts).some((record) => record.revision !== fake.draftActive?.claimed),
+            draftNotice: !!fake.draftCorrupt || Object.values(fake.drafts).some((record) => !owned(record)),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added].filter((one) => !fake.missingRooms?.includes(one.id))).map((one, i) => {
               const state = fake.sessions[one.id]?.state ?? one.state;
@@ -495,7 +526,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           fake.added.push(added);
           return added;
         }
-        const removal = (id) => structuredClone({ branch: "b" + id.slice(1), commit: "abcdef0123456789".repeat(3).slice(0, 40), blocks: [], ignored: [], commits: [], stamp: "s1", ...fake.removals[id] });
+        const removal = (id) => {
+          const result = structuredClone({ branch: "b" + id.slice(1), commit: "abcdef0123456789".repeat(3).slice(0, 40), blocks: [], ignored: [], commits: [], stamp: "s1", ...fake.removals[id] });
+          if (fake.unsavedFiles?.worktreeId === id) result.blocks.push({ code: "worktreeUnsaved", detail: fake.unsavedFiles.paths.join(", ") });
+          return result;
+        };
         if (cmd === "worktree_removal") {
           const answer = removal(args.worktreeId);
           const error = fake.lookErrors.shift();

@@ -46,8 +46,9 @@ struct Office {
     find: editor::find::Searches,
     drafts: editor::draft::Drafts,
     pushes: workspace::push::Pushes,
-    /// The project whose file the editor holds with changes that are not on disk.
+    /// The project with unsaved editor changes or a save in progress.
     unsaved: Mutex<Option<String>>,
+    unsaved_files: Mutex<Option<UnsavedFiles>>,
     terminal: Mutex<Terminals>,
     known: Known,
     /// What the window calls things, once it has said so.
@@ -55,6 +56,12 @@ struct Office {
     /// The window is hidden and about to be destroyed.
     leaving: AtomicBool,
     close: Mutex<CloseRequest>,
+}
+
+struct UnsavedFiles {
+    project_id: String,
+    worktree_id: Option<String>,
+    files: Vec<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -242,6 +249,13 @@ async fn editor_draft(
 }
 
 impl Office {
+    fn has_project_edits(&self, project_id: &str) -> Result<bool, Fault> {
+        self.unsaved
+            .lock()
+            .map(|unsaved| unsaved.as_deref() == Some(project_id))
+            .map_err(|_| Code::System.into())
+    }
+
     fn terminal(&self) -> Result<MutexGuard<'_, Terminals>, Fault> {
         self.terminal
             .lock()
@@ -283,9 +297,8 @@ impl Office {
             return Some(Fault::with(Code::SessionsRunning, live));
         }
         // What cannot be read may hold something to lose.
-        self.unsaved
-            .lock()
-            .map_or(true, |unsaved| unsaved.as_deref() == Some(project_id))
+        self.has_project_edits(project_id)
+            .unwrap_or(true)
             .then(|| Code::UnsavedFile.into())
     }
 
@@ -307,20 +320,35 @@ impl Office {
         }
     }
 
-    /// What the editor holds that would be lost with a worktree. It says only for which project it
-    /// holds changes, and its drafts say the rest.
+    /// What the editor holds that would be lost with a worktree.
     fn edits(&self, workspace: &Workspace, tree: &workspace::Worktree) -> Vec<Fault> {
         let mut found = Vec::new();
-        if self.unsaved.lock().map_or(true, |unsaved| {
-            unsaved.as_deref() == Some(tree.project_id())
-        }) {
-            found.push(Code::WorktreeUnsaved.into());
+        match self.unsaved.lock() {
+            Ok(unsaved) if unsaved.as_deref() == Some(tree.project_id()) => {
+                let files = self.unsaved_files.lock().ok();
+                match files
+                    .as_deref()
+                    .and_then(Option::as_ref)
+                    .filter(|edits| edits.project_id == tree.project_id())
+                {
+                    Some(edits) if edits.worktree_id.as_ref().is_some_and(|id| id != &tree.id) => {}
+                    Some(edits) if !edits.files.is_empty() => {
+                        found.push(Fault::said(Code::WorktreeUnsaved, edits.files.join(", ")));
+                    }
+                    _ => found.push(Code::WorktreeUnsaved.into()),
+                }
+            }
+            Ok(_) => (),
+            Err(_) => found.push(Code::WorktreeUnsaved.into()),
         }
         let drafts = tree
             .checkout()
             .and_then(|checkout| self.drafts.of_checkout(workspace.data(), &checkout));
         match drafts {
-            Ok(paths) => found.extend(workspace::counted(Code::WorktreeDrafts, &paths)),
+            Ok(paths) => found.extend(
+                workspace::counted(Code::WorktreeDrafts, &paths)
+                    .map(|fault| fault.with_detail(paths.join(", "))),
+            ),
             Err(error) => found.push(Fault::because(Code::WorktreeUnchecked, error)),
         }
         found
@@ -610,18 +638,15 @@ async fn worktree_commit(
     blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
-        let unsaved = app
-            .state::<Office>()
-            .unsaved
-            .lock()
-            .map_err(|_| Code::System)?
-            .as_deref()
-            == Some(tree.project_id());
-        if unsaved && !matches!(action, Action::Status | Action::Cancel { .. }) {
+        if matches!(action, Action::Cancel { .. }) {
+            return commit::dispatch(&tree, workspace.data(), action);
+        }
+        let unsaved = app.state::<Office>().has_project_edits(tree.project_id())?;
+        if unsaved && !matches!(action, Action::Status) {
             return Err(Code::WorktreeUnsaved.into());
         }
         let receipt = commit::dispatch(&tree, workspace.data(), action)?;
-        if unsaved && !matches!(receipt, Answer::Blocked { .. } | Answer::Done) {
+        if unsaved && !matches!(receipt, Answer::Blocked { .. }) {
             return Ok(Answer::Blocked {
                 receipt: Box::new(receipt),
                 problem: Code::WorktreeUnsaved.into(),
@@ -862,13 +887,23 @@ fn destroy(window: &tauri::WebviewWindow) -> Result<(), Fault> {
     })
 }
 
-/// The editor tells which project it holds changes of that are not on disk, if any.
+/// The editor tells which files it holds changes of that are not on disk, if any.
 #[tauri::command]
-fn quit_unsaved(office: State<Office>, project_id: Option<String>) -> Result<(), Fault> {
-    *office
-        .unsaved
-        .lock()
-        .map_err(|_| Fault::from(Code::NoAnswer))? = project_id;
+fn quit_unsaved(
+    office: State<Office>,
+    project_id: Option<String>,
+    worktree_id: Option<String>,
+    files: Option<Vec<String>>,
+) -> Result<(), Fault> {
+    // This order keeps the project flag and the worktree paths consistent for readers.
+    let mut unsaved = office.unsaved.lock().map_err(|_| Code::NoAnswer)?;
+    let mut unsaved_files = office.unsaved_files.lock().map_err(|_| Code::NoAnswer)?;
+    *unsaved_files = project_id.as_ref().map(|project_id| UnsavedFiles {
+        project_id: project_id.clone(),
+        worktree_id,
+        files: files.unwrap_or_default(),
+    });
+    *unsaved = project_id;
     Ok(())
 }
 
@@ -1231,11 +1266,14 @@ fn main() {
                     if payload.event() == PageLoadEvent::Started {
                         let office = window.state::<Office>();
                         if let Ok(data) = window.path().app_data_dir() {
-                            let _ = office.drafts.cancel_close(&data);
+                            office.drafts.reset_window(&data);
                         }
                         let _ = office.cancel_quit();
                         if let Ok(mut unsaved) = office.unsaved.lock() {
                             *unsaved = None;
+                            if let Ok(mut files) = office.unsaved_files.lock() {
+                                *files = None;
+                            }
                         };
                         office.find.stop();
                     }
