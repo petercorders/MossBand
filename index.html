@@ -283,6 +283,16 @@
           <summary id="push-count"></summary>
           <ol id="push-commit-list"></ol>
         </details>
+        <details id="pull-commits" open hidden>
+          <summary id="pull-count"></summary>
+          <ol id="pull-commit-list"></ol>
+        </details>
+        <details id="pull-files" open hidden>
+          <summary id="pull-file-count"></summary>
+          <ul id="pull-file-list"></ul>
+        </details>
+        <ul id="pull-blocks" aria-live="polite" data-t-label="pullBlocked" hidden></ul>
+        <p id="pull-method" data-t="pullMethod" hidden></p>
         <p id="push-hook" data-t="pushHook" hidden></p>
         <progress id="push-progress" data-t-label="pushProgress" hidden></progress>
         <p id="push-problem" role="alert"></p>
@@ -293,6 +303,8 @@
           <button id="push-cancel" type="button" data-t="pushCancel" hidden></button>
           <button id="push-compare" type="button" data-t="pushCompare" hidden></button>
           <button id="push-confirm" type="button" data-t="pushConfirm" hidden></button>
+          <button id="pull-request" type="button" data-t="pullRequest" hidden></button>
+          <button id="pull-confirm" type="button" data-t="pullConfirm" hidden></button>
         </div>
       </footer>
     </dialog>

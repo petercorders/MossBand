@@ -805,3 +805,60 @@ async function noteTheme(colorScheme) {
 
 export const changeNotesLight = () => noteTheme("light");
 export const changeNotesDark = () => noteTheme("dark");
+
+const incomingCommit = { oid: "c".repeat(40), title: "Update the far bank" };
+const incomingReview = (options = {}) => ({
+  review: 81, tip: incomingCommit.oid, commits: [incomingCommit], files: ["a.txt", "src/작업-파일.ts"],
+  blocks: [], previous: null, ...options,
+});
+
+export async function pullReviewShowsPathsAndRefreshesChanges() {
+  const p = await pushFixture({ locale: "en-US", viewport: { width: 440, height: 630 }, colorScheme: "dark" });
+  const { page } = p;
+  const dialog = await checkRemote(page, remoteView("behind", { behind: 1, incoming: incomingReview() }));
+  const button = dialog.getByRole("button", { name: "Pull reviewed commits" });
+  assert.equal(await button.isVisible(), true);
+  assert.match(await dialog.locator("#pull-commit-list").textContent(), /Update the far bank/);
+  assert.match(await dialog.locator("#pull-file-list").textContent(), /src\/작업-파일\.ts/);
+  assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+  await dialog.screenshot({ path: path.join(shots, "pull-review-dark-narrow.png") });
+  await page.evaluate((view) => {
+    fake.pushedView = view;
+    gate("push:pull");
+  }, remoteView("current", { head: incomingCommit.oid }));
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("progressbar").waitFor();
+  await p.ok("the review token was spent", () => page.evaluate(() => fake.pushes.find(({ action }) => action.kind === "pull")?.action.review), 81);
+  await page.evaluate(() => fake.release["push:pull"]());
+  await p.ok("the pull result is announced", () => dialog.locator("#push-status").textContent(), "Pulled the reviewed remote commits.");
+  await page.keyboard.press("Escape");
+  await p.ok("focus restored", p.focus, "changes-push");
+  await p.ok("the pending list shows only the unrelated file", () => page.locator("#changes-list button[data-path]").count(), 1);
+  assert.equal(await page.locator('#changes-dialog button[data-path="b.txt"]').isVisible(), true);
+}
+
+export async function pullBlockersAndDivergenceRequireSeparateReview() {
+  const p = await notesFixture({ locale: "en-US" });
+  const { page } = p;
+  let dialog = await checkRemote(page, remoteView("behind", { behind: 1, incoming: incomingReview({
+    review: null, blocks: [{ code: "pullDraft", value: "src/작업-파일.ts" }, { code: "pullEdited", value: "a.txt" }],
+  }) }));
+  assert.equal(await dialog.locator("#pull-confirm").isVisible(), false);
+  assert.match(await dialog.locator("#pull-blocks").textContent(), /Saved editor draft · src\/작업-파일\.ts/);
+  assert.match(await dialog.locator("#pull-blocks").textContent(), /Working file change · a\.txt/);
+  dialog = await checkRemote(page, remoteView("diverged", { commits: [outgoing], behind: 1,
+    incoming: incomingReview({ review: null, files: [] }) }));
+  assert.match(await dialog.locator("#push-commit-list").textContent(), /Review the fern patch/);
+  assert.match(await dialog.locator("#pull-commit-list").textContent(), /Update the far bank/);
+  await dialog.getByRole("button", { name: "Ask resident to reconcile" }).click();
+  const send = page.locator("#change-review-send");
+  const text = await page.locator("#change-review-text").inputValue();
+  assert.match(text, /suggest how to reconcile them/);
+  assert.match(text, /Review the fern patch/);
+  assert.match(text, /Update the far bank/);
+  assert.equal(await page.evaluate(() => fake.reviewSent.length), 0);
+  await send.click();
+  await p.ok("only the confirmed request was sent", () => page.evaluate(() => fake.reviewSent.length), 1);
+  assert.equal(await page.evaluate(() => fake.pushes.some(({ action }) => action.kind === "pull")), false);
+}

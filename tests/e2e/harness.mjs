@@ -195,6 +195,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (fake.pushFaults[action.kind]) throw fake.pushFaults[action.kind];
           if (action.kind === "check") return { kind: "checked", view: structuredClone(fake.pushView) };
           if (action.kind === "push") return { kind: "pushed", view: structuredClone(fake.pushedView), trackingWarning: false };
+          if (action.kind === "pull") {
+            const pending = fake.changes[args.worktreeId]?.pending;
+            if (pending) pending.files = pending.files.filter(({ path }) => !fake.pushView.incoming.files.includes(path));
+            return { kind: "pulled", view: structuredClone(fake.pushedView) };
+          }
           return { kind: "done" };
         }
         if (cmd === "plugin:event|listen") {

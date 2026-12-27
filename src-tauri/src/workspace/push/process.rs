@@ -106,6 +106,14 @@ impl HookTrace {
 }
 
 impl Job {
+    pub fn seal<T>(&self, launch: impl FnOnce() -> Result<T, Code>) -> Result<T, Code> {
+        let active = self.0.lock().map_err(|_| Code::System)?;
+        if active.canceled {
+            return Err(Code::PushCanceled);
+        }
+        launch()
+    }
+
     pub fn cancel(&self) {
         let mut active = self.0.lock().unwrap_or_else(|error| error.into_inner());
         active.canceled = true;

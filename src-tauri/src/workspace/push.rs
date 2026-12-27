@@ -1,6 +1,7 @@
 //! Remote reads happen after a click. The reviewed object ID and destination stay in Rust;
 //! the webview can only spend the confirmation it was shown, once.
 mod process;
+pub mod pull;
 mod remote;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,7 @@ const PUSH: Duration = Duration::from_secs(15 * 60);
 pub enum Action {
     Check { pending: Option<Pending> },
     Push { review: u32 },
+    Pull { review: u32 },
     Compare,
     Cancel,
 }
@@ -51,6 +53,7 @@ pub struct Pending {
 pub enum Answer {
     Checked { view: View },
     Pushed { view: View, tracking_warning: bool },
+    Pulled { view: View },
     Done,
 }
 
@@ -84,6 +87,8 @@ pub struct View {
     remote: Option<ShownTarget>,
     commits: Vec<Commit>,
     behind: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incoming: Option<pull::Preview>,
     review: Option<u32>,
     observed: Option<bool>,
     unresolved: bool,
@@ -168,19 +173,33 @@ pub struct Pushes {
 struct Operations {
     active: HashMap<String, Arc<Job>>,
     reviews: HashMap<String, (u32, Snapshot)>,
+    pulls: HashMap<String, (u32, Snapshot, pull::Plan)>,
     compare: HashMap<String, (String, Url)>,
     sequence: u32,
 }
 
 impl Pushes {
+    #[cfg(test)]
     pub fn dispatch(
         &self,
         workspace: &Workspace,
         id: &str,
         action: Action,
     ) -> Result<Answer, Fault> {
+        self.dispatch_with(workspace, id, action, |_, _| {
+            Ok((pull::Local::default(), ()))
+        })
+    }
+
+    pub fn dispatch_with<G>(
+        &self,
+        workspace: &Workspace,
+        id: &str,
+        action: Action,
+        protect: impl Fn(&Worktree, bool) -> Result<(pull::Local, G), Fault>,
+    ) -> Result<Answer, Fault> {
         // A second click gets no second operation, including checks and browser launches.
-        let (job, review) = {
+        let (job, review, pull_review) = {
             let mut state = self.state.lock().map_err(|_| Code::System)?;
             if state.active.contains_key(id) {
                 return Err(Code::PushBusy.into());
@@ -188,6 +207,7 @@ impl Pushes {
             let review = match action {
                 Action::Check { .. } => {
                     state.reviews.remove(id);
+                    state.pulls.remove(id);
                     None
                 }
                 Action::Push { review } => {
@@ -199,9 +219,18 @@ impl Pushes {
                 }
                 _ => None,
             };
+            let pull_review = if let Action::Pull { review } = action {
+                let (found, snapshot, plan) = state.pulls.remove(id).ok_or(Code::PullChanged)?;
+                if found != review {
+                    return Err(Code::PullChanged.into());
+                }
+                Some((snapshot, plan))
+            } else {
+                None
+            };
             let job = Arc::new(Job::default());
             state.active.insert(id.to_owned(), job.clone());
-            (job, review)
+            (job, review, pull_review)
         };
         let lease = Operation { pushes: self, id };
         let tree = workspace.resolve(id).map_err(|_| Code::WorktreeChanged)?;
@@ -215,6 +244,14 @@ impl Pushes {
                     stored.push(pending);
                 }
                 let (mut view, snapshot) = inspect(&tree, &job, &stored)?;
+                let incoming = pull::inspect(
+                    &tree,
+                    workspace.data(),
+                    &job,
+                    snapshot.as_ref(),
+                    &view,
+                    || protect(&tree, false).map(|(local, _)| local),
+                )?;
                 if view.observed.is_some() {
                     if let Some(target) = &view.remote {
                         journal.store(&target.key, None)?;
@@ -238,13 +275,21 @@ impl Pushes {
                 if job.canceled() {
                     return Err(Code::PushCanceled.into());
                 }
-                if let Some(snapshot) =
-                    snapshot.filter(|_| matches!(view.state, State::Ahead | State::NewBranch))
-                {
-                    state.sequence = state.sequence.wrapping_add(1);
-                    let key = state.sequence;
-                    view.review = Some(key);
-                    state.reviews.insert(id.to_owned(), (key, snapshot));
+                if let Some(snapshot) = snapshot {
+                    if matches!(view.state, State::Ahead | State::NewBranch) {
+                        state.sequence = state.sequence.wrapping_add(1);
+                        let key = state.sequence;
+                        view.review = Some(key);
+                        state.reviews.insert(id.to_owned(), (key, snapshot));
+                    } else if let Some((mut preview, plan)) = incoming {
+                        if let Some(plan) = plan {
+                            state.sequence = state.sequence.wrapping_add(1);
+                            let key = state.sequence;
+                            preview.review = Some(key);
+                            state.pulls.insert(id.to_owned(), (key, snapshot, plan));
+                        }
+                        view.incoming = Some(preview);
+                    }
                 }
                 Answer::Checked { view }
             }
@@ -272,6 +317,15 @@ impl Pushes {
                     view,
                     tracking_warning,
                 }
+            }
+            Action::Pull { .. } => {
+                let (snapshot, plan) = pull_review.ok_or(Code::PullChanged)?;
+                let mut view =
+                    pull::apply(&tree, workspace.data(), &job, &snapshot, &plan, || {
+                        protect(&tree, true)
+                    })?;
+                view.unresolved = !journal.pending()?.is_empty();
+                Answer::Pulled { view }
             }
             Action::Compare => {
                 let (_, url) = self
@@ -305,6 +359,7 @@ impl Pushes {
             }
             // Invalidate even if the check has just returned. Never spend a dismissed review.
             state.reviews.remove(id);
+            state.pulls.remove(id);
         }
     }
 
@@ -314,6 +369,7 @@ impl Pushes {
                 job.cancel();
             }
             state.reviews.clear();
+            state.pulls.clear();
         }
     }
 }
@@ -348,6 +404,7 @@ impl View {
             remote: None,
             commits: Vec::new(),
             behind: 0,
+            incoming: None,
             review: None,
             observed: None,
             unresolved: false,

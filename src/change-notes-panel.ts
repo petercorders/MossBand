@@ -48,6 +48,7 @@ export function lineLabel(target: NoteTarget) {
 
 function message(notes: ChangeNote[]) {
   if (!notes.length) return "";
+  if (notes.length === 1 && !notes[0].path) return plainPrompt(notes[0].text);
   return plainPrompt([t.noteIntro, ...notes.map((note) => {
     const file = note.previous ? t.changesMove(note.previous, note.path) : note.path;
     const path = `${file} · ${lineLabel(note)}`;
@@ -194,12 +195,22 @@ export class ChangeNotesPanel {
     void this.follow(review);
   }
 
+  propose(key: string, name: string, session: ReviewConnection, text: string) {
+    const book = this.book(`remote.${key}`);
+    if (!book.notes.length) {
+      book.notes.push({ path: "", previous: null, scope: "pending", base: null,
+        id: newNoteId(), text, state: "draft" });
+      this.save(book);
+    }
+    this.review(book, name, session);
+  }
+
   noteCard(book: Book, note: ChangeNote, showPath: boolean) {
     const card = document.createElement("article");
     card.className = "changes-note-card";
     card.dataset.note = note.id;
     card.dataset.state = note.state;
-    const tags = [showPath && `${note.path} · ${lineLabel(note)}`, note.stale && t.noteStale,
+    const tags = [showPath && note.path && `${note.path} · ${lineLabel(note)}`, note.stale && t.noteStale,
       note.state === "sent" && t.noteSent, note.state === "uncertain" && t.noteUncertainTag].filter(Boolean);
     if (tags.length) {
       const location = document.createElement("p");
@@ -218,7 +229,7 @@ export class ChangeNotesPanel {
     detail.textContent = note.text;
     const actions = document.createElement("div");
     actions.className = "changes-actions";
-    if (note.state === "draft") actions.append(button(t.noteEdit, (event) => {
+    if (note.state === "draft" && note.path) actions.append(button(t.noteEdit, (event) => {
       event.stopPropagation();
       (event.currentTarget as HTMLElement).focus();
       this.edit(book, note, note);

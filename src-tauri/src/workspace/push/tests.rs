@@ -706,3 +706,256 @@ fn comparison_url_uses_a_fixed_host_and_encodes_the_branch() {
         assert!(compare(remote, "branch").is_none());
     }
 }
+
+impl Lab {
+    fn update_remote(&self, edit: impl FnOnce(&Path)) -> PathBuf {
+        let publish = self.fixture.dir.path().join("writer");
+        if !publish.exists() {
+            self.git(&["push", "origin", "topic"]);
+            fixture_git(
+                &self.tree.path,
+                &[
+                    "clone",
+                    "-q",
+                    "-b",
+                    "topic",
+                    self.bare.to_str().unwrap(),
+                    publish.to_str().unwrap(),
+                ],
+            );
+        }
+        edit(&publish);
+        fixture_git(&publish, &["add", "-A"]);
+        fixture_git(
+            &publish,
+            &["commit", "--allow-empty", "-qm", "Remote change"],
+        );
+        fixture_git(&publish, &["push", "-q", "origin", "topic"]);
+        publish
+    }
+
+    fn pull(&self, view: &View) -> Result<Answer, Fault> {
+        self.action(Action::Pull {
+            review: view.incoming.as_ref().unwrap().review.unwrap(),
+        })
+    }
+
+    fn check_with(&self, protect: impl Fn() -> pull::Local) -> View {
+        let Answer::Checked { view } = self
+            .pushes
+            .dispatch_with(
+                &self.workspace,
+                &self.tree.id,
+                Action::Check { pending: None },
+                |_, _| Ok((protect(), ())),
+            )
+            .unwrap()
+        else {
+            panic!("check expected");
+        };
+        view
+    }
+}
+
+#[test]
+fn fast_forward_matches_git_pull_in_a_linked_checkout() {
+    let lab = Lab::new(true);
+    let old = head(&Job::default(), &lab.tree.path).unwrap().unwrap();
+    let peer = lab.fixture.dir.path().join("terminal");
+    // Clone before the upstream branch advances.
+    lab.git(&["push", "origin", "topic"]);
+    fixture_git(
+        &lab.tree.path,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            "topic",
+            lab.bare.to_str().unwrap(),
+            peer.to_str().unwrap(),
+        ],
+    );
+    let setup = |cwd: &Path| {
+        fs::write(cwd.join("script"), "old").unwrap();
+        fs::write(cwd.join("parking"), "base").unwrap();
+        fs::write(cwd.join("Case.txt"), "case").unwrap();
+        fs::write(cwd.join("shape"), "was a file").unwrap();
+        fs::create_dir(cwd.join("reverse")).unwrap();
+        fs::write(cwd.join("reverse/a"), "was a directory").unwrap();
+        fixture_git(cwd, &["add", "-A"]);
+        fixture_git(cwd, &["commit", "-qm", "Fixture changes"]);
+    };
+    let writer = lab.update_remote(setup);
+    let first = lab.check();
+    assert!(matches!(lab.pull(&first).unwrap(), Answer::Pulled { .. }));
+    fixture_git(&peer, &["pull", "--ff-only"]);
+    let previous = head(&Job::default(), &writer).unwrap().unwrap();
+    assert_ne!(old, previous);
+    lab.update_remote(|path| {
+        fs::rename(path.join("Case.txt"), path.join("middle")).unwrap();
+        fs::rename(path.join("middle"), path.join("case.txt")).unwrap();
+        fs::write(path.join("script"), "new content").unwrap();
+        fs::set_permissions(path.join("script"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_file(path.join("shape")).unwrap();
+        fs::create_dir(path.join("shape")).unwrap();
+        fs::write(path.join("shape/a"), "now a directory").unwrap();
+        fs::remove_dir_all(path.join("reverse")).unwrap();
+        fs::write(path.join("reverse"), "now a file").unwrap();
+        fs::rename(path.join("readme.txt"), path.join("renamed.txt")).unwrap();
+    });
+    for cwd in [&lab.tree.path, &peer] {
+        fs::write(cwd.join("parking"), "staged elsewhere").unwrap();
+        fixture_git(cwd, &["add", "parking"]);
+        fs::write(cwd.join("parking"), "unstaged elsewhere").unwrap();
+        fs::write(cwd.join("scratch"), "untracked elsewhere").unwrap();
+    }
+    let view = lab.check();
+    let incoming = view.incoming.as_ref().unwrap();
+    assert_eq!(incoming.commits[0].title, "Remote change");
+    assert!(incoming.files.contains(&"shape/a".into()));
+    assert!(incoming.files.contains(&"renamed.txt".into()));
+    assert!(matches!(lab.pull(&view).unwrap(), Answer::Pulled { .. }));
+    fixture_git(&peer, &["pull", "--ff-only"]);
+    let job = Job::default();
+    for args in [
+        vec![
+            "rev-parse",
+            "HEAD^{tree}",
+            "ORIG_HEAD",
+            "refs/remotes/origin/topic",
+        ],
+        vec!["ls-files", "--stage", "-z"],
+        vec!["status", "--porcelain=v1", "-z"],
+        vec!["reflog", "-1", "--format=%H %gs", "HEAD"],
+        vec!["reflog", "-1", "--format=%H %gs", "refs/heads/topic"],
+    ] {
+        let result = local(&job, &lab.tree.path, &args).unwrap();
+        let result = if args[0] == "reflog" {
+            let message = std::str::from_utf8(&result).unwrap().trim_end();
+            let (action, attempt) = message.rsplit_once(" [").expect("attempt in reflog");
+            assert!(attempt.starts_with("mossband-pull-") && attempt.ends_with(']'));
+            format!("{action}\n").into_bytes()
+        } else {
+            result
+        };
+        assert_eq!(result, local(&job, &peer, &args).unwrap(), "{args:?}");
+    }
+    for path in [
+        "script",
+        "shape/a",
+        "reverse",
+        "case.txt",
+        "renamed.txt",
+        "parking",
+        "scratch",
+    ] {
+        assert_eq!(
+            fs::read(lab.tree.path.join(path)).unwrap(),
+            fs::read(peer.join(path)).unwrap(),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        fs::metadata(lab.tree.path.join("script"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o111,
+        0o111
+    );
+    assert!(fs::read_dir(&lab.tree.path)
+        .unwrap()
+        .any(|entry| entry.unwrap().file_name() == "case.txt"));
+    assert_eq!(
+        head(&job, &lab.fixture.repo).unwrap().as_deref(),
+        Some(old.as_str())
+    );
+}
+
+#[test]
+fn pull_protects_paths_and_makes_changed_reviews_spendable_only_once() {
+    let lab = Lab::new(true);
+    lab.update_remote(|cwd| {
+        fs::write(cwd.join("readme.txt"), "new readme").unwrap();
+        fs::write(cwd.join("Photo"), "added photo").unwrap();
+    });
+    let old = head(&Job::default(), &lab.tree.path).unwrap();
+    let view = lab.check();
+    fs::write(lab.tree.path.join("readme.txt"), "unstaged").unwrap();
+    assert_eq!(lab.pull(&view).err().unwrap().code, Code::PullChanged);
+    assert_eq!(lab.pull(&view).err().unwrap().code, Code::PullChanged);
+    // The review exposes every independent source of work for an overlapping path.
+    lab.git(&["add", "readme.txt"]);
+    fs::write(lab.tree.path.join("readme.txt"), "unstaged after staging").unwrap();
+    fs::write(lab.tree.path.join("photo"), "untracked with different case").unwrap();
+    lab.git(&["config", "core.ignorecase", "true"]);
+    let view = lab.check_with(|| pull::Local {
+        resident: true,
+        buffers: vec!["READme.txt".into()],
+        drafts: vec!["Photo".into(), "unrelated".into()],
+    });
+    let incoming = view.incoming.unwrap();
+    assert!(incoming.review.is_none());
+    for (code, path) in [
+        (Code::PullStaged, "readme.txt"),
+        (Code::PullEdited, "readme.txt"),
+        (Code::PullUntracked, "photo"),
+        (Code::PullBuffer, "READme.txt"),
+        (Code::PullDraft, "Photo"),
+    ] {
+        assert!(
+            incoming.blocks.contains(&Fault::with(code, path)),
+            "{code:?}"
+        );
+    }
+    assert!(incoming.blocks.contains(&Code::PullResident.into()));
+    assert_eq!(head(&Job::default(), &lab.tree.path).unwrap(), old);
+    assert_eq!(
+        fs::read_to_string(lab.tree.path.join("photo")).unwrap(),
+        "untracked with different case"
+    );
+}
+
+#[test]
+fn pull_rechecks_the_remote_and_never_moves_a_branch_in_two_worktrees() {
+    let lab = Lab::new(true);
+    lab.update_remote(|cwd| fs::write(cwd.join("first"), "first").unwrap());
+    let view = lab.check();
+    let tip = view.incoming.as_ref().unwrap().tip.clone();
+    lab.update_remote(|cwd| fs::write(cwd.join("second"), "second").unwrap());
+    assert_eq!(lab.pull(&view).err().unwrap().code, Code::PullChanged);
+    assert!(!lab.tree.path.join("first").exists());
+    let duplicate = lab.fixture.dir.path().join("duplicate");
+    lab.git(&[
+        "worktree",
+        "add",
+        "--force",
+        duplicate.to_str().unwrap(),
+        "topic",
+    ]);
+    let incoming = lab.check().incoming.unwrap();
+    assert!(incoming.blocks.contains(&Code::PullCheckout.into()));
+    assert!(incoming.review.is_none());
+    assert_ne!(incoming.tip, tip);
+    assert!(!duplicate.join("first").exists());
+}
+
+#[test]
+fn diverged_titles_and_repository_code_never_authorize_a_fast_forward() {
+    let lab = Lab::new(true);
+    lab.update_remote(|cwd| fs::write(cwd.join("a"), "remote").unwrap());
+    lab.set_hook("post-merge", "exit 4");
+    let view = lab.check();
+    assert!(view
+        .incoming
+        .unwrap()
+        .blocks
+        .contains(&Fault::with(Code::PullHook, "post-merge")));
+    lab.commit("Local change");
+    let view = lab.check();
+    assert!(view.state == State::Diverged);
+    assert_eq!(view.commits[0].title, "Local change");
+    let incoming = view.incoming.unwrap();
+    assert_eq!(incoming.commits[0].title, "Remote change");
+    assert!(incoming.review.is_none());
+}
