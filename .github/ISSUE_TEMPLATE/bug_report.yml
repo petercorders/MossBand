@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a problem you can reproduce in Mossband.
+body:
+  - type: markdown
+    attributes:
+      value: "한국어 요약 · 앱과 macOS 버전, 재현 순서, 실제와 기대 결과를 적어 주세요."
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Mossband version or commit, macOS version, and Codex version if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      description: Include screenshots if helpful. Remove secrets and private paths first.
+    validations:
+      required: true

@@ -1,19 +1,23 @@
 {
   "inputs": {
-    "package-lock.json": "7f64dfcd1c3633a308f5293c95083e8c4f91b839a5c6945c1e3001f3206e49fb",
-    "package.json": "b69a76928716fbed33b76bc6459c27ea66a1d6636813668dac64381b56a5c486",
+    "LICENSE": "cf41a7420ae991d15a2ceb52f2920fec2ba5b1b186a422420dcf41941c51dd9f",
+    "package-lock.json": "7bab0f76837e7c05c43a0c8729f77bc59a201166cf3b824da0e65eaf463e6b6b",
+    "package.json": "e5878aaa3c33415db00bb0657b67a8ae38de68942db4da06c4490a36f27e1382",
+    "scripts/notice-sources/Apache-LICENSE-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "scripts/notice-sources/Mozilla-MPL-2.0.txt": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
     "scripts/notice-sources/alloc-stdlib-0.3.0-LICENSE": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
-    "scripts/notice-sources/index.json": "27b91a107fe54004c1d30f3637875724f21af7230bf3702bb0e167efccb4ba86",
+    "scripts/notice-sources/index.json": "e866828324e829ba1dd7dfdde9129295577442c951edbe0fbdf23774309630ff",
     "scripts/notice-sources/objc2-LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
-    "scripts/notices.mjs": "2dd12c2d03e4deb2fe320aa6b71067fe9e24ff47d21c521e3d7ab74fc0d17af5",
+    "scripts/notices.mjs": "ed403ef434e776893496c430c69c284672cf0a6ad7e2994f416eb41ddf94c4b6",
     "src-tauri/Cargo.lock": "bf94ee3604472ad1f848ecf968cb2cb2d243d50d55595b32ac4e204206635ac8",
-    "src-tauri/Cargo.toml": "333e5d486520e3f701c6f240aa5b1c31ac70a66e80d7f9749bdff432596f716b",
-    "src-tauri/icons/icon.icns": "24a5ac365ff37d43931cf9956adb04e7a765abd0af9e2b1375f5c6438fa36e2c",
-    "src-tauri/icons/icon.png": "95faa36d64f13324db3c2e033aedfd1c87bafd35e5f02938dc75b0509fb76aec",
-    "src-tauri/tauri.conf.json": "52bbd0af6733df866776618174cd2c86463c27d20c1aea6b4b2fed937a156da7",
+    "src-tauri/Cargo.toml": "9d0d7ce8fd7b3c7939012d9d7d6bd618703af28ab0d5ca6d861913312ab7ebeb",
+    "src-tauri/icons/icon.icns": "82c48c55282df40217cfae8a53f225a5482cd67923de67dcf2b84ca931cb1946",
+    "src-tauri/icons/icon.png": "6274b87854f7fa87895c0dcb8956819b9eb014fc2e39934b3a25c4d6369c395d",
+    "src-tauri/icons/mossband.svg": "9de67b3ac68d45b7d0bd0bb25854e4ad9bf0bb203fea12713ef3722800eb3db1",
+    "src-tauri/tauri.conf.json": "01f3e6d8824e952672c9999e633bfe7e7f774f703be49956292cb9f642235dd6",
     "vite.config.ts": "603b6bc7d19924388e1eb57d835f10c6a3e8ec054b2d4a80c2ce55198b19dc93"
   },
-  "outputSha256": "db5d5ab577bae4dae742225d29770c7bad0893feddbbbe7215c311886b16f061",
+  "outputSha256": "9f8130a93e843082985da89d51e883bebe1c21badeaeb0ccb4aa56dcf62fe0ff",
   "entries": [
     {
       "kind": "cargo",
@@ -21,6 +25,7 @@
       "version": "2.0.1",
       "license": "0BSD OR MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-0BSD",
@@ -42,6 +47,7 @@
       "version": "1.1.5",
       "license": "Unlicense OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYING",
@@ -63,6 +69,7 @@
       "version": "3.0.0",
       "license": "BSD-3-Clause",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -76,6 +83,9 @@
       "version": "0.3.0",
       "license": "BSD-3-Clause",
       "missing": [],
+      "sources": [
+        "https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE"
+      ],
       "documents": [
         {
           "name": "alloc-stdlib-0.3.0-LICENSE",
@@ -89,6 +99,7 @@
       "version": "1.0.105",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -106,6 +117,7 @@
       "version": "0.21.7",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -123,6 +135,7 @@
       "version": "0.23.1",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -140,6 +153,7 @@
       "version": "0.11.1",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -157,6 +171,7 @@
       "version": "0.10.2",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -174,6 +189,7 @@
       "version": "2.13.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -191,6 +207,7 @@
       "version": "0.12.3",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -210,6 +227,9 @@
       "missing": [
         "MIT"
       ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/b4167b582b2f75f9a1be75495c41b765344fd03c/LICENSE.md"
+      ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
@@ -225,9 +245,16 @@
       "missing": [
         "MIT"
       ],
+      "sources": [
+        "https://raw.githubusercontent.com/dropbox/rust-brotli-decompressor/e41b4179f5c500f1d7d4df8c38ac8d6d616fab4e/LICENSE"
+      ],
       "documents": [
         {
           "name": "LICENSE",
+          "id": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
+        },
+        {
+          "name": "alloc-stdlib-0.3.0-LICENSE",
           "id": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
         }
       ]
@@ -238,6 +265,7 @@
       "version": "9.1.6",
       "license": "BSD-3-Clause AND MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE.BSD-3-Clause",
@@ -255,6 +283,7 @@
       "version": "1.5.1",
       "license": "Unlicense OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYING",
@@ -276,6 +305,7 @@
       "version": "1.12.2",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -289,6 +319,7 @@
       "version": "1.2.6",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -306,6 +337,7 @@
       "version": "0.3.3",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -323,6 +355,7 @@
       "version": "0.23.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-MIT",
@@ -336,6 +369,7 @@
       "version": "0.14.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -349,6 +383,7 @@
       "version": "1.0.5",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -366,6 +401,7 @@
       "version": "0.10.3",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -383,6 +419,7 @@
       "version": "0.18.4",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -400,6 +437,7 @@
       "version": "0.8.7",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -417,6 +455,7 @@
       "version": "0.10.1",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -434,6 +473,7 @@
       "version": "0.2.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -451,6 +491,7 @@
       "version": "0.25.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYRIGHT",
@@ -472,6 +513,7 @@
       "version": "0.3.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -489,6 +531,7 @@
       "version": "1.5.6",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -506,6 +549,7 @@
       "version": "0.5.17",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -527,6 +571,7 @@
       "version": "0.8.23",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -544,6 +589,7 @@
       "version": "0.2.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -561,6 +607,9 @@
       "version": "0.7.1",
       "license": "MPL-2.0",
       "missing": [],
+      "sources": [
+        "https://crates.io/crates/cssparser-macros/0.7.1"
+      ],
       "documents": [
         {
           "name": "LICENSE",
@@ -574,6 +623,9 @@
       "version": "0.38.0",
       "license": "MPL-2.0",
       "missing": [],
+      "sources": [
+        "https://crates.io/crates/cssparser/0.38.0"
+      ],
       "documents": [
         {
           "name": "LICENSE",
@@ -587,6 +639,7 @@
       "version": "1.0.15",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -604,6 +657,7 @@
       "version": "0.24.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -617,6 +671,7 @@
       "version": "0.24.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -630,6 +685,7 @@
       "version": "0.24.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -643,6 +699,7 @@
       "version": "0.5.9",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-Apache",
@@ -660,6 +717,7 @@
       "version": "2.1.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -673,6 +731,7 @@
       "version": "2.1.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -686,6 +745,7 @@
       "version": "0.11.3",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -703,6 +763,7 @@
       "version": "0.5.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -720,6 +781,7 @@
       "version": "7.0.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -738,13 +800,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -754,6 +823,7 @@
       "version": "0.2.7",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -771,6 +841,7 @@
       "version": "0.30.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -784,6 +855,7 @@
       "version": "1.2.1",
       "license": "MIT/Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -801,6 +873,7 @@
       "version": "0.1.2",
       "license": "Apache-2.0 AND MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -818,6 +891,9 @@
       "version": "0.3.5",
       "license": "MPL-2.0",
       "missing": [],
+      "sources": [
+        "https://crates.io/crates/dtoa-short/0.3.5"
+      ],
       "documents": [
         {
           "name": "LICENSE",
@@ -831,6 +907,7 @@
       "version": "1.0.11",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -851,6 +928,9 @@
         "MIT-0",
         "Apache-2.0"
       ],
+      "sources": [
+        "https://gitlab.com/kornelski/dunce/-/raw/1ee29a83526c9f4c3618e1335f0454c878a54dcf/LICENSE"
+      ],
       "documents": [
         {
           "name": "LICENSE",
@@ -864,6 +944,7 @@
       "version": "1.0.20",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -881,6 +962,7 @@
       "version": "1.2.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -898,6 +980,7 @@
       "version": "1.0.3",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -915,6 +998,7 @@
       "version": "0.4.12",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -932,6 +1016,7 @@
       "version": "0.3.15",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -949,6 +1034,7 @@
       "version": "2.5.0",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -966,6 +1052,7 @@
       "version": "0.3.7",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -983,6 +1070,7 @@
       "version": "0.8.3",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE.md",
@@ -996,6 +1084,7 @@
       "version": "1.1.11",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1013,6 +1102,7 @@
       "version": "1.0.7",
       "license": "Apache-2.0 / MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1030,6 +1120,7 @@
       "version": "0.2.0",
       "license": "Zlib",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1043,6 +1134,7 @@
       "version": "0.2.4",
       "license": "MIT/Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1060,6 +1152,7 @@
       "version": "0.3.1",
       "license": "MIT/Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1077,6 +1170,7 @@
       "version": "0.5.0",
       "license": "MIT/Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1094,6 +1188,7 @@
       "version": "1.2.3",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1111,6 +1206,7 @@
       "version": "0.3.4",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1128,6 +1224,7 @@
       "version": "0.4.4",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1145,6 +1242,7 @@
       "version": "0.3.4",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1162,6 +1260,7 @@
       "version": "0.12.3",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1179,6 +1278,7 @@
       "version": "0.17.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1196,6 +1296,7 @@
       "version": "0.5.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1213,6 +1314,7 @@
       "version": "0.40.1",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1230,6 +1332,7 @@
       "version": "1.6.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1247,6 +1350,7 @@
       "version": "0.4.16",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1264,6 +1368,7 @@
       "version": "0.6.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1277,6 +1382,7 @@
       "version": "2.4.0",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1290,6 +1396,7 @@
       "version": "2.4.0",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1303,6 +1410,7 @@
       "version": "2.4.0",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1316,6 +1424,7 @@
       "version": "2.4.0",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1329,6 +1438,7 @@
       "version": "2.4.0",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1342,6 +1452,7 @@
       "version": "2.4.0",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1355,6 +1466,7 @@
       "version": "2.4.0",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1370,6 +1482,9 @@
       "missing": [
         "Apache-2.0"
       ],
+      "sources": [
+        "https://raw.githubusercontent.com/TedDriggs/ident_case/bf0d863e3006b40a0d923a81d7b2dd2db1136c2c/LICENSE"
+      ],
       "documents": [
         {
           "name": "LICENSE",
@@ -1383,6 +1498,7 @@
       "version": "1.1.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1400,6 +1516,7 @@
       "version": "1.2.2",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1417,6 +1534,7 @@
       "version": "1.9.3",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1434,6 +1552,7 @@
       "version": "2.15.0",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1451,6 +1570,7 @@
       "version": "0.22.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1464,6 +1584,7 @@
       "version": "1.0.19",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1481,6 +1602,7 @@
       "version": "5.0.0",
       "license": "MIT/Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1498,6 +1620,7 @@
       "version": "0.8.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1515,6 +1638,7 @@
       "version": "0.8.3",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1532,6 +1656,7 @@
       "version": "0.2.192",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1549,6 +1674,7 @@
       "version": "0.8.3",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1562,6 +1688,7 @@
       "version": "0.4.14",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1579,6 +1706,7 @@
       "version": "0.4.35",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1596,6 +1724,7 @@
       "version": "0.40.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1613,6 +1742,7 @@
       "version": "2.8.4",
       "license": "Unlicense OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYING",
@@ -1634,6 +1764,7 @@
       "version": "0.3.18",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1651,6 +1782,7 @@
       "version": "0.8.9",
       "license": "MIT OR Zlib OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1676,6 +1808,7 @@
       "version": "0.9.1",
       "license": "MIT OR Zlib OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1701,6 +1834,7 @@
       "version": "1.2.6",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1714,6 +1848,7 @@
       "version": "0.22.3",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1735,6 +1870,7 @@
       "version": "1.0.6",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-MIT",
@@ -1748,6 +1884,7 @@
       "version": "0.28.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -1761,6 +1898,7 @@
       "version": "0.2.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-Apache",
@@ -1779,13 +1917,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1796,13 +1941,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1813,13 +1965,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1831,10 +1990,18 @@
       "missing": [
         "MIT"
       ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
+      ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1845,13 +2012,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1863,10 +2037,18 @@
       "missing": [
         "MIT"
       ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
+      ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1877,13 +2059,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1894,13 +2083,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1911,13 +2107,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1928,13 +2131,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1945,13 +2155,20 @@
       "license": "Zlib OR Apache-2.0 OR MIT",
       "missing": [
         "Zlib",
-        "Apache-2.0",
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
           "name": "objc2-LICENSE.md",
           "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1962,6 +2179,9 @@
       "license": "MIT",
       "missing": [
         "MIT"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md"
       ],
       "documents": [
         {
@@ -1976,6 +2196,7 @@
       "version": "1.21.4",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -1993,6 +2214,9 @@
       "version": "0.2.0",
       "license": "MPL-2.0",
       "missing": [],
+      "sources": [
+        "https://crates.io/crates/option-ext/0.2.0"
+      ],
       "documents": [
         {
           "name": "LICENSE.txt",
@@ -2006,6 +2230,7 @@
       "version": "0.12.5",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2023,6 +2248,7 @@
       "version": "0.9.12",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2040,6 +2266,7 @@
       "version": "2.3.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2057,6 +2284,7 @@
       "version": "0.14.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2070,6 +2298,7 @@
       "version": "0.14.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2083,6 +2312,7 @@
       "version": "0.14.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2096,6 +2326,7 @@
       "version": "0.14.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2109,6 +2340,7 @@
       "version": "0.2.19",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2126,6 +2358,7 @@
       "version": "1.11.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENCE",
@@ -2139,6 +2372,7 @@
       "version": "0.18.1",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2156,6 +2390,7 @@
       "version": "0.9.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE.md",
@@ -2169,6 +2404,7 @@
       "version": "0.1.6",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2182,6 +2418,7 @@
       "version": "0.2.1",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-Apache",
@@ -2199,6 +2436,7 @@
       "version": "0.1.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2212,6 +2450,7 @@
       "version": "1.0.107",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2229,6 +2468,7 @@
       "version": "0.42.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-MIT.md",
@@ -2242,6 +2482,7 @@
       "version": "1.0.47",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2259,6 +2500,7 @@
       "version": "0.6.2",
       "license": "MIT OR Apache-2.0 OR Zlib",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE.md",
@@ -2280,6 +2522,7 @@
       "version": "0.4.19",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2297,6 +2540,7 @@
       "version": "0.8.12",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2314,6 +2558,7 @@
       "version": "1.13.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2331,6 +2576,7 @@
       "version": "0.18.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2344,6 +2590,7 @@
       "version": "2.1.5",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2361,6 +2608,7 @@
       "version": "1.1.7",
       "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYRIGHT",
@@ -2386,6 +2634,7 @@
       "version": "1.0.6",
       "license": "Unlicense/MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYING",
@@ -2407,6 +2656,7 @@
       "version": "0.8.22",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2420,6 +2670,7 @@
       "version": "0.8.22",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2433,6 +2684,7 @@
       "version": "1.2.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2449,10 +2701,20 @@
       "name": "selectors",
       "version": "0.41.0",
       "license": "MPL-2.0",
-      "missing": [
-        "MPL-2.0"
+      "missing": [],
+      "sources": [
+        "https://raw.githubusercontent.com/servo/stylo/34d25f741765a0bdb894f8271852e633299352d8/selectors/Cargo.toml",
+        "https://raw.githubusercontent.com/servo/stylo/34d25f741765a0bdb894f8271852e633299352d8/README.md",
+        "https://raw.githubusercontent.com/servo/stylo/34d25f741765a0bdb894f8271852e633299352d8/selectors/lib.rs",
+        "https://www.mozilla.org/media/MPL/2.0/index.815ca599c9df.txt",
+        "https://crates.io/crates/selectors/0.41.0"
       ],
-      "documents": []
+      "documents": [
+        {
+          "name": "Mozilla-MPL-2.0.txt",
+          "id": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85"
+        }
+      ]
     },
     {
       "kind": "cargo",
@@ -2460,6 +2722,7 @@
       "version": "1.0.28",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2477,6 +2740,7 @@
       "version": "0.1.9",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2494,6 +2758,7 @@
       "version": "1.0.230",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2511,6 +2776,7 @@
       "version": "1.0.230",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2528,6 +2794,7 @@
       "version": "1.0.230",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2545,6 +2812,7 @@
       "version": "0.29.1",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2562,6 +2830,7 @@
       "version": "1.0.157",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2579,6 +2848,7 @@
       "version": "0.1.21",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2596,6 +2866,7 @@
       "version": "1.1.3",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2613,6 +2884,7 @@
       "version": "3.25.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2630,6 +2902,7 @@
       "version": "3.25.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2646,8 +2919,11 @@
       "name": "serial2",
       "version": "0.2.41",
       "license": "BSD-2-Clause OR Apache-2.0",
-      "missing": [
-        "Apache-2.0"
+      "missing": [],
+      "sources": [
+        "https://raw.githubusercontent.com/de-vri-es/serial2-rs/757f39c8ee64fa966d32f4f6bd8d65f51db35544/LICENSE-APACHE",
+        "https://raw.githubusercontent.com/de-vri-es/serial2-rs/757f39c8ee64fa966d32f4f6bd8d65f51db35544/LICENSE-BSD",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
       ],
       "documents": [
         {
@@ -2657,6 +2933,10 @@
         {
           "name": "LICENSE-BSD",
           "id": "8db3a8bca21e298fa56df51250b723d4253755966a5c7a92f8027cdd3aaf5972"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -2666,6 +2946,7 @@
       "version": "0.1.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2683,6 +2964,7 @@
       "version": "0.1.2",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2700,6 +2982,7 @@
       "version": "0.5.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2717,6 +3000,7 @@
       "version": "0.11.3",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2734,6 +3018,7 @@
       "version": "1.1.1",
       "license": "MIT/Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2751,6 +3036,7 @@
       "version": "0.3.10",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE.md",
@@ -2764,6 +3050,7 @@
       "version": "1.0.5",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYING",
@@ -2785,6 +3072,7 @@
       "version": "1.16.7",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2802,6 +3090,7 @@
       "version": "0.6.7",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2819,6 +3108,7 @@
       "version": "1.2.1",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2836,6 +3126,7 @@
       "version": "0.11.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2853,6 +3144,7 @@
       "version": "0.11.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2866,6 +3158,7 @@
       "version": "1.0.9",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2883,6 +3176,7 @@
       "version": "2.0.119",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2900,6 +3194,7 @@
       "version": "3.0.10",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -2917,6 +3212,7 @@
       "version": "0.14.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2930,6 +3226,7 @@
       "version": "0.38.0",
       "license": "Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -2947,6 +3244,7 @@
       "version": "2.8.1",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE-2.0",
@@ -2964,6 +3262,7 @@
       "version": "2.8.1",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE-2.0",
@@ -2981,6 +3280,7 @@
       "version": "2.9.0",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE.spdx",
@@ -3002,6 +3302,7 @@
       "version": "2.8.0",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE.spdx",
@@ -3023,6 +3324,7 @@
       "version": "2.14.0",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE-2.0",
@@ -3040,6 +3342,7 @@
       "version": "2.13.1",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE-2.0",
@@ -3057,6 +3360,7 @@
       "version": "2.11.1",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE-2.0",
@@ -3074,6 +3378,7 @@
       "version": "2.13.1",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE-2.0",
@@ -3091,6 +3396,7 @@
       "version": "3.27.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3108,6 +3414,7 @@
       "version": "0.5.1",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3125,6 +3432,7 @@
       "version": "1.0.69",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3142,6 +3450,7 @@
       "version": "2.0.24",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3159,6 +3468,7 @@
       "version": "1.0.69",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3176,6 +3486,7 @@
       "version": "2.0.24",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3193,6 +3504,7 @@
       "version": "0.1.9",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-Apache",
@@ -3210,6 +3522,7 @@
       "version": "0.2.32",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-Apache",
@@ -3227,6 +3540,7 @@
       "version": "0.3.55",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-Apache",
@@ -3244,6 +3558,7 @@
       "version": "0.8.5",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3257,6 +3572,7 @@
       "version": "1.55.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3270,6 +3586,7 @@
       "version": "1.2.3+spec-1.1.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3287,6 +3604,7 @@
       "version": "1.1.3+spec-1.1.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3304,6 +3622,7 @@
       "version": "1.1.7+spec-1.1.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3321,6 +3640,7 @@
       "version": "1.2.0+spec-1.1.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3338,6 +3658,7 @@
       "version": "0.27.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3359,6 +3680,7 @@
       "version": "1.0.3",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3376,6 +3698,7 @@
       "version": "1.20.1",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3397,6 +3720,7 @@
       "version": "1.0.27",
       "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3418,6 +3742,7 @@
       "version": "2.5.9",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3435,6 +3760,7 @@
       "version": "0.6.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3448,6 +3774,7 @@
       "version": "1.1.0",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYRIGHT",
@@ -3469,6 +3796,7 @@
       "version": "1.0.0",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYRIGHT",
@@ -3490,6 +3818,7 @@
       "version": "1.30.0",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3507,6 +3836,7 @@
       "version": "0.2.1",
       "license": "MIT/Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3524,6 +3854,7 @@
       "version": "2.5.1",
       "license": "Unlicense/MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "COPYING",
@@ -3545,6 +3876,7 @@
       "version": "1.1.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3562,6 +3894,7 @@
       "version": "0.3.0",
       "license": "MIT OR Apache-2.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3579,6 +3912,7 @@
       "version": "0.8.1",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3600,6 +3934,7 @@
       "version": "1.0.5",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-MIT",
@@ -3613,6 +3948,7 @@
       "version": "0.6.4",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3626,6 +3962,7 @@
       "version": "0.58.2",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE",
@@ -3647,6 +3984,7 @@
       "version": "0.8.4",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3660,6 +3998,7 @@
       "version": "0.8.4",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3673,6 +4012,7 @@
       "version": "0.1.8",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3686,6 +4026,7 @@
       "version": "0.1.8",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3699,6 +4040,7 @@
       "version": "0.2.5",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3712,6 +4054,7 @@
       "version": "0.11.7",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3725,6 +4068,7 @@
       "version": "0.11.9",
       "license": "Unicode-3.0",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3738,6 +4082,7 @@
       "version": "0.6.10",
       "license": "Zlib",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3751,6 +4096,7 @@
       "version": "1.0.23",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-MIT",
@@ -3764,6 +4110,7 @@
       "version": "6.20.4",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3777,6 +4124,7 @@
       "version": "6.11.2",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3790,6 +4138,7 @@
       "version": "6.0.3",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3803,6 +4152,7 @@
       "version": "6.3.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3816,6 +4166,7 @@
       "version": "6.0.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3829,6 +4180,7 @@
       "version": "6.4.12",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3842,6 +4194,7 @@
       "version": "6.0.3",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3855,6 +4208,7 @@
       "version": "6.2.5",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3868,6 +4222,7 @@
       "version": "6.0.2",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3881,6 +4236,7 @@
       "version": "6.5.3",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3894,6 +4250,7 @@
       "version": "6.2.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3907,6 +4264,7 @@
       "version": "6.0.2",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3920,6 +4278,7 @@
       "version": "6.10.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3933,6 +4292,7 @@
       "version": "6.1.4",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3946,6 +4306,7 @@
       "version": "6.13.1",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3959,6 +4320,7 @@
       "version": "6.5.5",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3972,6 +4334,7 @@
       "version": "6.9.8",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3985,6 +4348,7 @@
       "version": "6.7.6",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -3998,6 +4362,7 @@
       "version": "6.0.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4011,6 +4376,7 @@
       "version": "6.44.4",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4024,6 +4390,7 @@
       "version": "1.5.7",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4037,6 +4404,7 @@
       "version": "1.1.6",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4050,6 +4418,7 @@
       "version": "1.3.9",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4063,6 +4432,7 @@
       "version": "1.0.3",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4076,6 +4446,7 @@
       "version": "1.2.5",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4089,6 +4460,7 @@
       "version": "1.3.14",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4102,6 +4474,7 @@
       "version": "1.2.4",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4115,6 +4488,7 @@
       "version": "1.5.8",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4128,6 +4502,7 @@
       "version": "1.0.3",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4141,6 +4516,7 @@
       "version": "1.4.14",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4154,6 +4530,7 @@
       "version": "1.8.3",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4167,6 +4544,7 @@
       "version": "1.1.22",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4180,6 +4558,7 @@
       "version": "1.0.3",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4193,6 +4572,7 @@
       "version": "1.1.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4206,6 +4586,7 @@
       "version": "1.0.4",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4219,6 +4600,7 @@
       "version": "2.13.0",
       "license": "Apache-2.0 OR MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE-APACHE-2.0",
@@ -4236,6 +4618,7 @@
       "version": "0.11.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4249,6 +4632,7 @@
       "version": "6.0.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4262,6 +4646,7 @@
       "version": "1.0.7",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4275,6 +4660,7 @@
       "version": "4.1.5",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4288,6 +4674,7 @@
       "version": "0.188.0",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4301,6 +4688,7 @@
       "version": "2.2.8",
       "license": "MIT",
       "missing": [],
+      "sources": [],
       "documents": [
         {
           "name": "LICENSE",
@@ -4312,17 +4700,33 @@
       "kind": "image",
       "name": "src-tauri/icons/icon.icns",
       "version": "0.1.0",
-      "license": null,
+      "license": "MIT",
       "missing": [],
-      "documents": []
+      "sources": [
+        "https://github.com/petercorders/MossBand/blob/main/src-tauri/icons/mossband.svg"
+      ],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "cf41a7420ae991d15a2ceb52f2920fec2ba5b1b186a422420dcf41941c51dd9f"
+        }
+      ]
     },
     {
       "kind": "image",
       "name": "src-tauri/icons/icon.png",
       "version": "0.1.0",
-      "license": null,
+      "license": "MIT",
       "missing": [],
-      "documents": []
+      "sources": [
+        "https://github.com/petercorders/MossBand/blob/main/src-tauri/icons/mossband.svg"
+      ],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "cf41a7420ae991d15a2ceb52f2920fec2ba5b1b186a422420dcf41941c51dd9f"
+        }
+      ]
     }
   ]
 }

@@ -12,6 +12,7 @@ const output = "src/third-party-notices.json";
 const index = "scripts/notices-index.json";
 const sourceFolder = "scripts/notice-sources";
 const sourceIndex = sourceFolder + "/index.json";
+const originalIcons = new Set(["src-tauri/icons/icon.png", "src-tauri/icons/icon.icns"]);
 const targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 const read = (file) => fs.readFileSync(path.join(root, file));
 const json = (file) => JSON.parse(read(file));
@@ -37,7 +38,7 @@ export function noticeInputs() {
   const files = [
     "package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
     "src-tauri/tauri.conf.json", "vite.config.ts", "scripts/notices.mjs",
-    sourceIndex, ...new Set(originals), ...assets(),
+    "LICENSE", "src-tauri/icons/mossband.svg", sourceIndex, ...new Set(originals), ...assets(),
   ];
   return Object.fromEntries(files.sort().map((file) => [file, digest(read(file))]));
 }
@@ -51,18 +52,19 @@ function upstreamEvidence() {
       if (digest(bytes) !== sha256) throw new Error("Upstream notice differs from the pinned source: " + file);
       return [{ name: file, full: bytes.toString("utf8") }];
     });
-    for (const { name, version } of packages) checked.set(name + "@" + version, { revision, originals });
+    const sources = evidence.map(({ url }) => url);
+    for (const { name, version } of packages) checked.set(name + "@" + version, { revision, originals, sources });
   }
   return checked;
 }
 
-function upstreamDocuments(pkg, checked) {
-  if (pkg.kind !== "cargo") return [];
+function upstream(pkg, checked) {
+  if (pkg.kind !== "cargo") return;
   const source = checked.get(pkg.name + "@" + pkg.version);
-  if (!source?.originals.length) return [];
+  if (!source) return;
   const vcs = JSON.parse(fs.readFileSync(path.join(pkg.directory, ".cargo_vcs_info.json"), "utf8"));
   if (vcs.git?.sha1 !== source.revision) throw new Error("Upstream notice is for another release of " + pkg.name);
-  return source.originals;
+  return source;
 }
 
 function npmPackages() {
@@ -198,9 +200,14 @@ function generate() {
     .map((pkg) => {
       const { kind, name, version } = pkg;
       const license = typeof pkg.license === "string" ? pkg.license : null;
-      const docs = [...documents(pkg), ...upstreamDocuments(pkg, checked)];
+      const source = upstream(pkg, checked);
+      const docs = [...documents(pkg), ...(source?.originals ?? [])];
       const missing = missingTexts(license, docs);
-      return { kind, name, version, license, missing, documents: docs.map(({ name, full }) => {
+      const sources = [...(source?.sources ?? [])];
+      if (kind === "cargo" && license?.includes("MPL-2.0")) {
+        sources.push(`https://crates.io/crates/${name}/${version}`);
+      }
+      return { kind, name, version, license, missing, sources, documents: docs.map(({ name, full }) => {
         const id = digest(full);
         texts[id] = full;
         return { name, id };
@@ -208,7 +215,16 @@ function generate() {
     });
   for (const name of assets()) {
     const kind = /\.(?:otf|ttf|ttc|woff2?)$/i.test(name) ? "font" : "image";
-    entries.push({ kind, name, version: config().version, license: null, missing: [], documents: [] });
+    const entry = { kind, name, version: config().version, license: null, missing: [], sources: [], documents: [] };
+    if (originalIcons.has(name)) {
+      const full = read("LICENSE").toString("utf8");
+      const id = digest(full);
+      texts[id] = full;
+      entry.license = "MIT";
+      entry.sources = ["https://github.com/petercorders/MossBand/blob/main/src-tauri/icons/mossband.svg"];
+      entry.documents.push({ name: "LICENSE", id });
+    }
+    entries.push(entry);
   }
   return { entries, texts };
 }

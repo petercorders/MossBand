@@ -97,8 +97,8 @@ function showLicense() {
   license.textContent = entry.license ?? t.noticesUnknown;
   missing.textContent = entry.missing.length ? t.noticesMissing(entry.missing.join(", ")) : "";
   const texts = notices.texts as Record<string, string>;
-  licenseText.textContent = entry.documents.map(({ name, id }) => name + "\n\n" + texts[id]).join("\n\n");
-  licenseText.hidden = !entry.documents.length;
+  licenseText.textContent = [...entry.sources, ...entry.documents.map(({ name, id }) => name + "\n\n" + texts[id])].join("\n\n");
+  licenseText.hidden = !licenseText.textContent;
   licenseText.scrollTop = 0;
 }
 

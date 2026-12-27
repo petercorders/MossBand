@@ -113,8 +113,13 @@ test("upstream versions pin their source URLs and the exact imported originals",
     for (const { name, version } of packages) {
       assert(entries.some((entry) => entry.kind === "cargo" && entry.name === name && entry.version === version));
     }
-    for (const { url, sha256, file } of evidence) {
-      assert(new URL(url).pathname.split("/").includes(revision));
+    for (const { url, sha256, file, referencedBy } of evidence) {
+      if (referencedBy) {
+        assert(evidence.some((source) => source.url === referencedBy && !source.referencedBy));
+        assert(new URL(referencedBy).pathname.split("/").includes(revision));
+      } else {
+        assert(new URL(url).pathname.split("/").includes(revision));
+      }
       assert.match(sha256, /^[a-f0-9]{64}$/);
       if (file) {
         const original = fs.readFileSync(new URL("../scripts/notice-sources/" + file, import.meta.url));

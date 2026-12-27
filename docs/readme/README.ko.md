@@ -9,14 +9,28 @@
 </p>
 
 <p align="center">
-  <a href="#소스에서-빌드하기">소스에서 빌드하기</a> · <a href="../guide.md">사용 안내</a> · <a href="../../README.md">English</a>
+  <a href="#내려받기와-설치">내려받기와 설치</a> · <a href="../guide.md">사용 안내</a> · <a href="../../README.md">English</a>
 </p>
 
 <p align="center">
   <img src="../assets/readme/hero.webp" alt="낮의 개울가 여러 일터에 Codex 주민들이 모여 있다. 주민 한 명이 승인 필요 이름표 아래에서 손을 든다. 밀짚모자를 쓴 내 주민은 통나무 의자에 앉아 쉰다." width="960" />
 </p>
 
-Mossband는 Apple Silicon Mac용으로 개발 중입니다. 아직 내려받을 수 있는 앱이 없어 소스에서 직접 빌드합니다. 한국어와 영어를 지원하며, 사진은 예시 프로젝트를 실제 앱에서 열어 찍었습니다.
+Mossband는 누구나 무료로 쓸 수 있는 오픈소스 앱입니다. 아직 내려받을 수 있는 앱이 없어 소스에서 직접 빌드합니다. 한국어와 영어를 지원하며, 사진은 예시 프로젝트를 실제 앱에서 열어 찍었습니다.
+
+## 내려받기와 설치
+
+첫 배포 뒤 [GitHub Releases](https://github.com/petercorders/MossBand/releases)에서 macOS ZIP과 SHA-256 값을 받습니다. ZIP을 풀어 **Mossband.app**을 **응용 프로그램**으로 옮겨 엽니다. 출시 대상은 macOS 14 이상 Apple Silicon Mac입니다. Intel 빌드와 실행은 확인이 남았습니다. Git을 쓰려면 Apple 명령어 라인 도구(`xcode-select --install`)를 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli)를 설치하고 Codex에서 로그인합니다.
+
+이전 개발용 앱을 썼다면 종료한 뒤 새 앱을 엽니다. 새 위치가 비어 있는 저장소에 이전 앱의 기록이나 WebKit 설정을 복사합니다. 이전 앱에서 만든 워크트리는 원래 위치를 그대로 사용합니다. macOS 알림 권한은 새 앱의 알림 설정에서 다시 허용할 수 있습니다.
+
+제거할 때는 앱을 종료하고 응용 프로그램의 **Mossband.app**을 휴지통으로 옮깁니다. 기록과 설정까지 지우려면 `~/Library/Application Support/io.github.petercorders.mossband`와 `~/Library/WebKit/io.github.petercorders.mossband`를 확인합니다. 기록 폴더를 지우기 전에 작업 중인 Git 워크트리와 초안을 보관합니다. 이전 앱의 기록은 `local.agentoffice.desktop` 이름으로 남아 있을 수 있습니다. Codex 대화는 Codex에서 관리합니다.
+
+## 개인정보
+
+프로젝트 이름과 경로, 저장소와 대화 식별자, 편집 초안과 복구본, 숲 소식과 설정은 이 Mac에 저장됩니다. 커밋·받아오기·푸시 복구 기록에는 메시지, 패치, 훅 출력, 대상과 커밋 ID가 들어갈 수 있습니다. 받아오기에서 만든 파일과 index 복구본은 저장소의 Git 관리 폴더에 남을 수 있습니다. WebKit에는 선택한 코드가 들어갈 수 있는 변경 메모, 커밋 메시지 초안, Git 작업 상태도 남습니다. Mossband는 이용 통계나 진단을 자동으로 보내지 않습니다. 진단은 미리 본 뒤 선택한 파일에 저장할 수 있습니다.
+
+Codex는 설정에 따라 요청과 코드를 모델 제공자에게 보낼 수 있습니다. 신뢰한 Codex 훅은 활동과 대화 식별자를 로컬 소켓으로 Mossband에 보냅니다. 원격 확인, 받아오기, 푸시는 설정한 Git 원격에 연결합니다. 받아오기는 원격 커밋을 내려받고, 푸시는 선택한 커밋을 전송합니다. Git은 설정된 인증 수단과 훅을 사용할 수 있습니다. PR 페이지는 브라우저에서 열립니다. 선택 알림은 답을 기다리는 주민 수를 macOS에 표시합니다.
 
 ## 숲에서 벌어지는 일
 
@@ -119,7 +133,7 @@ JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS,
 
 ## 소스에서 빌드하기
 
-Apple Silicon Mac, Apple 명령어 라인 도구(`xcode-select --install`), [Node.js](https://nodejs.org/) 22.12 이상과 [Rust](https://www.rust-lang.org/tools/install)가 필요합니다. 세션을 실행하려면 `npm install -g @openai/codex`로 [Codex CLI](https://developers.openai.com/codex/cli)를 설치하고 로그인하세요.
+macOS 14 이상, Apple 명령어 라인 도구(`xcode-select --install`), [Node.js](https://nodejs.org/) 22.12 이상과 [Rust](https://www.rust-lang.org/tools/install)가 필요합니다. 세션을 실행하려면 `npm install -g @openai/codex`로 [Codex CLI](https://developers.openai.com/codex/cli)를 설치하고 로그인하세요.
 
 ```sh
 git clone https://github.com/petercorders/MossBand.git
@@ -160,4 +174,4 @@ Mossband는 [Tauri](https://tauri.app/), [Three.js](https://threejs.org/), [xter
 
 ## 라이선스
 
-아직 정하지 않았습니다.
+Mossband의 라이선스는 [MIT](../../LICENSE)입니다. 의존성 고지는 앱의 **정보 → 오픈소스 고지**에서 읽을 수 있습니다.

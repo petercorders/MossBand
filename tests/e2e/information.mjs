@@ -121,7 +121,7 @@ export async function diagnosticsLanguageAndSizes() {
       assert(await page.locator("#information").evaluate(controlFits, 24), [locale, width, height, "information"].join(" "));
       await page.click("#information");
       const stored = await page.locator("#information-about").textContent();
-      for (const file of ["editor-drafts", "editor-draft-discard.pending", "projects-damaged-", "conversations-damaged-", "notifications-damaged-", "projects-saved-1.json", "projects-backup-1.json", "conversations-in-progress", "notifications.json"]) {
+      for (const file of ["editor-drafts", "editor-draft-discard.pending", "projects-damaged-", "conversations-damaged-", "notifications-damaged-", "projects-saved-1.json", "projects-backup-1.json", "conversations-in-progress", "notifications.json", "commit-attempts", "push-attempts", "pull-attempts"]) {
         assert(stored.includes(file), `${locale} should list ${file}`);
       }
       await frame(width, height, "about");
@@ -140,8 +140,10 @@ export async function diagnosticsLanguageAndSizes() {
       assert.match(await page.locator("#notice-contents").textContent(), /THE SOFTWARE IS PROVIDED "AS IS"/);
       await frame(width, height, "notices");
       await choose("image · src-tauri/icons/icon.icns ·");
-      assert.match(await page.locator("#notice-license").textContent(), locale === "ko-KR" ? /확인하지 못했습니다/ : /could not be verified/);
-      assert.equal(await page.locator("#notice-contents").isVisible(), false);
+      assert.equal(await page.locator("#notice-license").textContent(), "MIT");
+      assert.match(await page.locator("#notice-contents").textContent(), /Mossband contributors/);
+      assert(stored.includes("io.github.petercorders.mossband"));
+      assert(stored.includes(locale === "ko-KR" ? "받아오기는 원격 커밋을 내려받고" : "Pulling downloads remote commits"));
       await page.click("#information-close");
     }
   }
