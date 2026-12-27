@@ -14,6 +14,8 @@ export const cylinder = new T.CylinderGeometry(1, 1, 1, 8);
 const ground = new T.PlaneGeometry();
 const stone = new T.DodecahedronGeometry();
 const pineTier = new T.CylinderGeometry(0.06, 1, 1, 7);
+const bareBranch = new T.CylinderGeometry(0.55, 1, 1, 5);
+const branchSnow = new T.SphereGeometry(1, 6, 3);
 
 export const forestFloor = -0.54;
 
@@ -44,6 +46,7 @@ const roof = [matte(0x4c6755), matte(0x5d7960), matte(0x688362)];
 const fir = [matte(0x254d42), matte(0x326251), matte(0x497957), matte(0x60865b)];
 const aspen = [matte(0x778f54), matte(0x98a455), matte(0xb2ac5c)];
 const birch = matte(0xcdbb90);
+const winterBirch = matte(0xa48b6e);
 const shrubs = [matte(0x527048), matte(0x789052), matte(0x8e9d5b)];
 const rocks = [matte(0x817e6e), matte(0x9b9682), matte(0xb1a386)];
 const mat = matte(0xa95742);
@@ -284,33 +287,52 @@ function pine(parent: T.Group, x: number, z: number, scale: number, seed: number
   }
 }
 
-function twig(parent: T.Group, from: XYZ, to: XYZ, radius: number, material: T.Material, shadow = true) {
+function twig(parent: T.Group, from: XYZ, to: XYZ, radius: number, material: T.Material, shadow = true, geometry = cylinder) {
   const direction = new T.Vector3(...to).sub(new T.Vector3(...from));
   const middle = new T.Vector3(...from).addScaledVector(direction, 0.5);
-  const branch = piece(parent, cylinder, material, [radius, direction.length(), radius], middle.toArray(), shadow);
+  const branch = piece(parent, geometry, material, [radius, direction.length(), radius], middle.toArray(), shadow);
   branch.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), direction.normalize());
 }
 
+function bareGroveTree(parent: T.Group, x: number, z: number, scale: number, seed: number) {
+  const point = (px: number, y: number, pz: number): XYZ => [x + px * scale, forestFloor + y * scale, z + pz * scale];
+  const grow = (from: XYZ, to: XYZ, radius: number, material = winterBirch) =>
+    twig(parent, from, to, radius * scale, material, true, bareBranch);
+  const split = point(0.07, 1.62, 0);
+  const leader = point(-0.09, 2.66, -0.19);
+  grow(point(0, 0, 0), split, 0.17);
+  grow(split, leader, 0.10);
+  const lean = (random(seed) - 0.5) * 0.44;
+  grow(leader, point(-0.26 + lean, 3.51, -0.33), 0.05);
+  for (const side of [-1, 1]) {
+    const lift = side === 1 ? 0.24 : 0;
+    const elbow = point(side * 0.60, 2.09 + lift, side * 0.14);
+    const fork = point(side * 0.88, 2.64 + lift, side * 0.31);
+    grow(side === -1 ? split : point(0, 1.85, -0.03), elbow, 0.10);
+    grow(elbow, fork, 0.068);
+    grow(fork, point(side * (1.25 + lean), 3.08 + lift, side * 0.57), 0.041, birch);
+    grow(fork, point(side * 0.68, 3.27 + lift, -side * 0.22), 0.036, birch);
+    // A slim patch lies along the upper side of the branch and leaves its end visible.
+    const direction = new T.Vector3(...fork).sub(new T.Vector3(...elbow));
+    const cap = new T.Vector3(...elbow).addScaledVector(direction, 0.41);
+    cap.y += 0.056 * scale;
+    const patch = piece(parent, branchSnow, snow, [0.057 * scale, direction.length() * 0.48, 0.074 * scale], cap.toArray(), false);
+    patch.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), direction.normalize());
+  }
+}
+
 function groveTree(parent: T.Group, x: number, z: number, scale: number, seed: number, season: Season) {
+  if (season === "winter") {
+    bareGroveTree(parent, x, z, scale, seed);
+    return;
+  }
   const base = forestFloor;
   piece(parent, cylinder, birch, [0.14 * scale, 2.58 * scale, 0.14 * scale],
     [x, base + 1.29 * scale, z]).rotation.z = -0.08;
   for (const fork of [-1, 1]) {
     piece(parent, cylinder, birch, [0.091 * scale, 1.27 * scale, 0.091 * scale],
       [x + fork * 0.30 * scale, base + 1.80 * scale, z]).rotation.z = -fork * 0.57;
-    if (season === "winter") {
-      const joint: XYZ = [x + fork * 0.56 * scale, base + 2.21 * scale, z];
-      const crown: XYZ = [x + fork * (0.86 + random(seed + fork) * 0.15) * scale,
-        base + (2.91 + random(seed - fork) * 0.24) * scale, z - 0.23 * scale];
-      twig(parent, joint, crown, 0.062 * scale, birch);
-      const part = 0.44;
-      const forked: XYZ = joint.map((start, i) => T.MathUtils.lerp(start, crown[i], part)) as XYZ;
-      twig(parent, forked, [x + fork * 1.06 * scale, base + 2.70 * scale, z + 0.36 * scale], 0.038 * scale, bark);
-      piece(parent, oval, snow, [0.25 * scale, 0.076 * scale, 0.20 * scale],
-        [x + fork * 0.45 * scale, base + 2.16 * scale, z], false).rotation.z = fork * 0.45;
-    }
   }
-  if (season === "winter") return;
   for (let lobe = 0; lobe < 6; lobe++) {
     const angle = lobe * Math.PI * 0.4 + seed;
     const spread = lobe === 5 ? 0 : 0.67 * scale;

@@ -8,8 +8,7 @@ import {
 } from "./resident";
 import type { Pastime, WandererPosition } from "./wanderer";
 
-// The user's own resident: built like the others, but dressed for a walk and not for work. The straw hat
-// and the pack are shapes that nobody else has, so that they are not told apart by a color alone.
+// The travel cloak, pack and seasonal hats keep the user's resident recognizable by silhouette.
 const straw = 0xe9c983;
 const strawShade = 0xd2a95f;
 const moss = 0x5c7a3f;
@@ -17,6 +16,8 @@ const cloak = 0xf0e6cf;
 const cloakHem = 0xd9c7a0;
 const leather = 0x8a5c3d;
 const blanket = 0xb9604f;
+const wool = 0x9d4b42;
+const shearling = 0xf0d2a0;
 const skin = skinColors[2];
 const armSpread = 0.17;
 // The cloak is wider than a coat, so what the hands hold is further in front.
@@ -51,7 +52,7 @@ export function buildSelf() {
     [roll, leather, [0.05, 0.115, 0.115], [0.17, 0.635, -0.33]],
   ]);
   const head = joint(upper, 0, 0.59, 0);
-  part(head, "selfHead", [
+  part(head, "selfFace", [
     [oval, hair, [0.345, 0.37, 0.312], [0, 0.265, -0.052]],
     [oval, hair, [0.11, 0.18, 0.13], [-0.27, 0.12, -0.03]],
     [oval, hair, [0.11, 0.18, 0.13], [0.27, 0.12, -0.03]],
@@ -59,12 +60,26 @@ export function buildSelf() {
     [oval, hair, [0.025, 0.036, 0.024], [-0.109, 0.245, 0.285]],
     [oval, hair, [0.025, 0.036, 0.024], [0.109, 0.245, 0.285]],
     [oval, skin, [0.061, 0.05, 0.070], [0, 0.185, 0.282]],
+  ]);
+  const strawHat = part(head, "selfStrawHat", [
     // The brim is lifted in front, or it would hide the face from above.
     [new T.CylinderGeometry(0.545, 0.575, 0.045, 14), straw, [1, 1, 0.94], [0, 0.462, -0.045], -0.30],
     [new T.CylinderGeometry(0.332, 0.350, 0.085, 12), moss, [1, 1, 0.95], [0, 0.515, -0.063], -0.30],
     [new T.CylinderGeometry(0.225, 0.330, 0.175, 12), straw, [1, 1, 0.95], [0, 0.635, -0.10], -0.30],
     [new T.CylinderGeometry(0.15, 0.225, 0.03, 12), strawShade, [1, 1, 0.95], [0, 0.733, -0.130], -0.30],
   ]);
+  const winterHat = part(head, "selfWinterHat", [
+    [oval, wool, [0.362, 0.272, 0.334], [0, 0.51, -0.052]],
+    [oval, shearling, [0.35, 0.101, 0.12], [0, 0.426, 0.235], -0.18],
+    [oval, wool, [0.094, 0.19, 0.132], [-0.303, 0.326, 0.01]],
+    [oval, wool, [0.094, 0.19, 0.132], [0.303, 0.326, 0.01]],
+    [oval, shearling, [0.114, 0.108, 0.112], [0, 0.766, -0.094]],
+  ]);
+  const scarf = warmScarf(upper, true);
+  const dress = (winter: boolean) => {
+    strawHat.visible = !winter;
+    winterHat.visible = scarf.visible = winter;
+  };
   const crown = joint(head, 0, 0.78, 0);
   const feet = joint(group, 0, forestFloor + 0.03, 0);
   const arms = [-1, 1].map((side) => {
@@ -95,12 +110,12 @@ export function buildSelf() {
   };
   // Someone who does not move is one piece, which costs one call to draw instead of nine.
   const moving = [...root.children];
-  const [standing, seated] = [0, 1].map((sit) => {
+  function makeStill(sit: number) {
     bend(sit, 0, 0, 0);
     root.updateMatrixWorld(true);
     const back = root.matrixWorld.clone().invert();
     const pieces: T.BufferGeometry[] = [];
-    for (const child of moving) child.traverse((object) => {
+    for (const child of moving) child.traverseVisible((object) => {
       if (object instanceof T.Mesh) pieces.push(object.geometry.clone().applyMatrix4(object.matrixWorld).applyMatrix4(back));
     });
     const whole = new T.Mesh(mergeGeometries(pieces)!, fabric);
@@ -109,6 +124,10 @@ export function buildSelf() {
     for (const piece of pieces) piece.dispose();
     root.add(whole);
     return whole;
+  }
+  const poses = [false, true].map((winter) => {
+    dress(winter);
+    return [makeStill(0), makeStill(1)];
   });
 
   // The same rod and can that the residents of the sessions use.
@@ -169,8 +188,6 @@ export function buildSelf() {
     new T.MeshBasicMaterial({ color: 0xfff3d0, transparent: true, opacity: 0.85, depthWrite: false }));
   mark.visible = false;
   group.add(mark);
-  let scarf: T.Mesh | undefined;
-
   return {
     group, crown, feet, mark,
     // Answers how far the flower bends that they water.
@@ -180,21 +197,16 @@ export function buildSelf() {
       root.position.set(x, forestFloor + y + Math.abs(stride) * 0.09, z);
       root.rotation.y = face;
       const still = Math.abs(stride) <= 0.01 && speed <= 0.05 && !gaze && !pastime;
-      standing.visible = still && !sit;
-      seated.visible = still && sit === 1;
-      const moves = !standing.visible && !seated.visible;
+      const moves = !still || (sit !== 0 && sit !== 1);
+      for (const [season, [standing, seated]] of poses.entries()) {
+        standing.visible = season === Number(winter) && !moves && sit === 0;
+        seated.visible = season === Number(winter) && !moves && sit === 1;
+      }
       for (const child of moving) child.visible = moves;
-      if (moves || winter) bend(sit, gaze, stride, speed);
+      dress(winter);
+      if (moves) bend(sit, gaze, stride, speed);
       putAway();
       const sway = pastime ? enjoy(pastime, steady) : 0;
-      if (winter) {
-        scarf ??= warmScarf(root, true);
-        scarf.position.copy(upper.position);
-        scarf.rotation.copy(upper.rotation);
-      } else if (scarf) {
-        scarf.removeFromParent();
-        scarf = undefined;
-      }
       return sway;
     },
   };
