@@ -944,7 +944,9 @@ export class OfficeScene {
       }
 
       for (const parcel of parcels) {
-        this.placeWorksite(parcel, square.group.localToWorld(this.point.set(...signPosition(parcel.section.slot, height))).project(this.camera), size);
+        const { slot, desk: { resting } } = parcel.section;
+        const position = signPosition(slot, height, resting);
+        this.placeWorksite(parcel, square.group.localToWorld(this.point.set(...position)).project(this.camera), size);
       }
     }
     this.size = size;
@@ -992,7 +994,7 @@ export class OfficeScene {
     const halfWidth = button.offsetWidth / 2;
     const height = button.offsetHeight;
     const left = T.MathUtils.clamp(x, halfWidth + 3, size.width - halfWidth - 3);
-    const anchor = signByFeet(parcel.section.slot, size.height) ? y + height + 5 : y;
+    const anchor = signByFeet(parcel.section.slot, size.height, parcel.section.desk.resting) ? y + height + 5 : y;
     const bottom = T.MathUtils.clamp(anchor, height + 3, size.height - 3);
     parcel.worksite = { left: left - halfWidth, top: bottom - height, right: left + halfWidth, bottom };
     if (bottom - height - parcel.lift < 3 || bottom - parcel.lift > size.height - 3) parcel.lift = 0;
@@ -1054,12 +1056,12 @@ export class OfficeScene {
     const candidates: { parcel: Parcel; node: HTMLElement; box: SignBox; priority: number; lift: number; canLift: boolean;
       shown: boolean; below?: boolean }[] = [];
     for (const parcel of this.placed) {
-      const { worksite: box, button, residentButton, section: { room: { id }, desk: { waiting }, slot }, lift } = parcel;
+      const { worksite: box, button, residentButton, section: { room: { id }, desk: { waiting, resting }, slot }, lift } = parcel;
       if (!box) continue;
       const priority = id === selected || button === focus || residentButton === focus ? 4
         : id === this.focus?.id || button === this.hovered ? 3 : waiting ? 2 : 0;
       candidates.push({ parcel, node: button, box, priority, lift, canLift: true,
-        shown: !button.hasAttribute("data-sign-hidden"), below: signByFeet(slot, this.size.height) });
+        shown: !button.hasAttribute("data-sign-hidden"), below: signByFeet(slot, this.size.height, resting) });
     }
     for (const parcel of this.nearby) {
       const { residentButton: button, residentLabel: node, resident: anchor } = parcel;

@@ -252,9 +252,9 @@ function shelter(parent: T.Group) {
   }
 }
 
-export function signPosition(slot: WorkSlot, viewHeight: number): XYZ {
+export function signPosition(slot: WorkSlot, viewHeight: number, resting: boolean): XYZ {
   const { worker, kind, seat } = slot;
-  if (signByFeet(slot, viewHeight)) {
+  if (signByFeet(slot, viewHeight, resting)) {
     // The front berry workers face outward, leaving room for their labels on either side of the bench.
     // At the chopping block, draw the label inward to leave the wayside flowers open to clicks.
     const inset = kind === "chop" ? -0.93 : kind === "gather" ? 0.20 : 0;
@@ -268,10 +268,10 @@ export function signPosition(slot: WorkSlot, viewHeight: number): XYZ {
   return [slot.x, 1.55, slot.z];
 }
 
-// In a shallow view the session panel leaves the notice below the forest. In a taller view the
-// nearer row can put its signs by their feet, clear of the hands of the resident behind them.
-export function signByFeet(slot: WorkSlot, viewHeight: number) {
-  return viewHeight >= 200 && slot.kind !== "fish" && slot.seat < 2;
+// Leave the bench free for resting residents and the bottom of a shallow view free for notices.
+// When the nearer row works, their signs can sit by their feet, clear of the hands behind them.
+export function signByFeet(slot: WorkSlot, viewHeight: number, resting: boolean) {
+  return !resting && viewHeight >= 200 && slot.kind !== "fish" && slot.seat < 2;
 }
 
 export function buildCommons(parent: T.Group) {

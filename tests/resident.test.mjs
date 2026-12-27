@@ -410,8 +410,20 @@ test("a wait interrupts each job and returning to work restores the same tool", 
       model.pose(rest, time, grove.workStarted(id), false);
       assert(!tool.visible, `${id} rests without the tool`);
       const beforeRestart = neighbors(time + 0.1);
+      const others = crew.filter((person) => person !== one).map(({ id }) => id);
+      const otherStarts = () => others.map((other) => grove.workStarted(other));
+      const starts = otherStarts();
       grove.update(crew, time + 0.1, false);
       assert.deepEqual(neighbors(time + 0.1), beforeRestart, `${id} leaves the rest spot while the others work`);
+      const returnBy = time + 14;
+      for (time += 0.1; time <= returnBy; time += 0.05) {
+        grove.advance(time, () => true);
+        const resumed = grove.position(id, time, false);
+        model.pose(resumed, time, grove.workStarted(id), false);
+        assert.deepEqual(otherStarts(), starts, `${id}'s return keeps the others' work clocks`);
+        if (tool.visible) break;
+      }
+      assert(tool.visible, `${id} brings back the same tool after resting`);
     }
   }
 });
