@@ -2024,16 +2024,35 @@ mark("descendant-survived-restart")
                 .id
         };
         let limit = Instant::now() + Duration::from_secs(4);
-        while !matches!(terminals.status(&room.id), Status::Exited) {
+        let pty = &mut terminals.sessions.get_mut(&room.id).unwrap().pty;
+        // Reap the leader without starting the drain. The descendant must first get a turn to
+        // write after the leader's exit, even when this test shares the machine with other tests.
+        while pty.child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < limit, "Codex is still running");
             thread::sleep(Duration::from_millis(5));
         }
         let began = Instant::now();
         fs::write(path.join("descendant-go"), b"").unwrap();
+        let limit = began + Duration::from_secs(2);
+        let first_output = b"codex-final\ndescendant-final\n".len();
+        let expected = if flood {
+            first_output + b"old-stream\n".len()
+        } else {
+            first_output
+        };
+        while pty.output.behind() < expected as u64 {
+            assert!(
+                Instant::now() < limit,
+                "the descendant did not write before the drain: {} bytes, {:?}",
+                pty.output.behind(),
+                fs::read_to_string(path.join("descendant-error"))
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(terminals.status(&room.id), Status::Exited));
         terminals
             .resize(&room.id, old, 100, 30)
             .expect("resizing the screen must not report a lost session while it drains");
-        let limit = began + Duration::from_secs(2);
         let mut from = 0;
         let mut output = Vec::new();
         loop {
