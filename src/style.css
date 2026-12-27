@@ -243,7 +243,8 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 }
 #placards .worksite {
   width: max-content;
-  transform: translate(-50%, -100%);
+  /* Composite the stationary nameplate separately from the moving forest. */
+  transform: translate3d(-50%, -100%, 0);
   z-index: 2000;
 }
 #placards .worksite::after {
