@@ -1,6 +1,6 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
-import { Compartment, EditorState, Text, Transaction } from "@codemirror/state";
+import { Compartment, EditorState, Text, Transaction, type StateEffect } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { invoke } from "@tauri-apps/api/core";
@@ -22,7 +22,7 @@ interface DraftList {
   damaged?: { original: string; archive: string | null }[];
   discardIncomplete?: boolean;
 }
-interface DraftPreview { disk: DiskDocument | null; conflict: boolean; text: string }
+interface DraftPreview { disk: DiskDocument | null; conflict: boolean; text: string; room: Room | null; path: string }
 interface RecoveryPreview {
   text: string;
   lineSeparator: string | null;
@@ -30,28 +30,45 @@ interface RecoveryPreview {
   matchesCheckout: boolean;
 }
 interface RecoverySelection { id: string; room?: Room; preview?: RecoveryPreview; error?: Said; firstChangedLine?: number }
-interface Opened { disk: DiskDocument; ticket: number; offer: DraftOffer | null; unavailable: boolean; cleanupWarning: boolean; draftText: string | null }
+interface Opened {
+  disk: DiskDocument;
+  ticket: number;
+  offer: DraftOffer | null;
+  unavailable: boolean;
+  cleanupWarning: boolean;
+  draftText: string | null;
+  writeBlocked?: Fault["code"] | null;
+}
 interface Resumed { opened: Opened; room: Room; path: string }
 interface Saved { version: string; draftWarning: boolean; durabilityWarning?: boolean; recoveryWarning?: boolean }
 interface Stamp { ticket: number; sequence: number }
 type DraftAction = { kind: "list" }
   | { kind: "write"; stamp: Stamp; version: string; text: string }
-  | { kind: "discardBuffer" | "discardOnClose"; stamp: Stamp }
+  | { kind: "discardBuffer"; stamp: Stamp }
+  | { kind: "discardOnClose"; stamps: Stamp[] }
   | { kind: "cancelClose" }
   | { kind: "closeEditor"; ticket: number }
   | ({ kind: "review" | "discard" } & Pick<DraftOffer, "id" | "revision">)
   | ({ kind: "resume"; version: string; discard?: Stamp } & Pick<DraftOffer, "id" | "revision">);
 
 const draft = <T>(action: DraftAction) => invoke<T>("editor_draft", { action });
-const DRAFT_DELAY = 500;
+const DRAFT_RETRY = 1000;
+const TAB_LIMIT = 16;
+// Matches validate_text in the desktop editor.
+const MAX_BYTES = 1024 * 1024;
+const encoder = new TextEncoder();
+const unsupported = /[\u0000-\u0008\u000b\u000e-\u001f\u007f-\u009f]/u;
 
 interface Buffer {
   path: string;
   version: string;
   baseline: Text;
   baselineSeparator: string | null;
-  view: EditorView;
+  state: EditorState;
+  scroll?: StateEffect<unknown>;
+  languageReady?: boolean;
   editable: boolean;
+  writeBlocked?: Fault["code"] | null;
   offer: DraftOffer | null;
   ticket: number;
   sequence: number;
@@ -60,6 +77,23 @@ interface Buffer {
   unconfirmed?: boolean;
   hasDraft: boolean;
   draftWarning: Said | undefined;
+  writingDraft?: Promise<boolean>;
+  draftWritingSequence?: number;
+  draftPaused?: boolean;
+  saving?: boolean;
+  checkRequest?: object;
+  conflict?: Said;
+  info?: Said;
+  preview: boolean;
+}
+
+function dirty(buffer?: Buffer) {
+  return !!buffer?.editable && (buffer.baselineSeparator !== buffer.state.lineBreak || !buffer.baseline.eq(buffer.state.doc));
+}
+
+function needsChoice(buffer?: Buffer) {
+  return dirty(buffer) || !!buffer && !!(buffer.unconfirmed || buffer.hasDraft ||
+    (buffer.draftWritingSequence ?? 0) > buffer.draftFloor);
 }
 
 const editorMarkup = `
@@ -92,6 +126,10 @@ const editorMarkup = `
       <ul id="editor-list" data-t-label="editorEntries"></ul>
     </nav>
     <section class="editor-document" data-t-label="editFiles">
+      <div id="editor-tab-strip" hidden>
+        <div id="editor-tabs" role="tablist" data-t-label="editorTabs" aria-orientation="horizontal"></div>
+        <button id="editor-line" type="button" data-t="editorGoLine" aria-keyshortcuts="Control+G"></button>
+      </div>
       <div id="editor-alert" class="editor-alert" hidden>
         <p id="editor-alert-text" role="status"></p>
         <div>
@@ -99,7 +137,7 @@ const editorMarkup = `
           <button id="editor-reload" type="button" data-t="editorReload"></button>
         </div>
       </div>
-      <div id="editor-content"></div>
+      <div id="editor-content" role="tabpanel" hidden></div>
       <p id="editor-empty" data-t="editorEmpty"></p>
     </section>
   </div>
@@ -243,6 +281,17 @@ export class WorktreeEditor {
       <textarea id="editor-copy-text" data-t-label="editorCopyText" readonly autofocus></textarea>
       <div class="editor-actions"><button data-t="close"></button></div>
     </form>`);
+  private readonly lineDialog = dialog("editor-prompt", "editor-line-title", `
+    <form method="dialog">
+      <h2 id="editor-line-title" data-t="editorGoLine"></h2>
+      <label for="editor-line-number" id="editor-line-range"></label>
+      <input id="editor-line-number" type="text" inputmode="numeric" required pattern="[0-9]+" autofocus>
+      <p id="editor-line-error" role="status"></p>
+      <div class="editor-actions">
+        <button type="button" id="editor-line-cancel" data-t="cancel"></button>
+        <button class="editor-primary" data-t="editorGo"></button>
+      </div>
+    </form>`);
   private readonly recoveryDialog = dialog("editor-prompt editor-history editor-recovery-history", "editor-recovery-title", `
     <form method="dialog">
       <header class="editor-history-header">
@@ -322,6 +371,8 @@ export class WorktreeEditor {
   private readonly saveButton = this.get<HTMLButtonElement>("editor-save");
   private readonly status = this.get("editor-status");
   private readonly content = this.get("editor-content");
+  private readonly tabList = this.get("editor-tabs");
+  private readonly tabButtons = new Map<Buffer, { item: HTMLElement; tab: HTMLButtonElement; close: HTMLButtonElement }>();
   private readonly list = this.get("editor-list");
   private readonly up = this.get<HTMLButtonElement>("editor-up");
   private readonly refresh = this.get<HTMLButtonElement>("editor-refresh");
@@ -333,24 +384,27 @@ export class WorktreeEditor {
   private readonly language = new Compartment();
   private room?: Room;
   private buffer?: Buffer;
+  private readonly tabs = new Map<string, Buffer>();
+  private view?: EditorView;
+  private composing = false;
+  private worktreeMissing = false;
   private folder = "";
   private listing?: Listing;
   private listError?: Said;
   private info?: Said;
-  private conflict?: Said;
   private leaving?: Said;
-  private checking = false;
+  private leaveBuffers: Buffer[] = [];
   private listingNow = false;
   private listingRequest = 0;
   private findReady = false;
   private transitioning = false;
   private quitting = false;
   private quitDiscardFailed = false;
-  private saving = false;
-  private reported = false;
+  private reported = JSON.stringify([null, []]);
   private checkTimer?: number;
-  private draftTimer?: number;
-  private writingDraft?: { buffer: Buffer; sequence: number };
+  private draftRetry?: number;
+  private lineBuffer?: Buffer;
+  private lineInvalid = false;
   private draftList?: DraftList;
   private draftListMessage?: Said;
   private draftListRequest = 0;
@@ -373,7 +427,11 @@ export class WorktreeEditor {
       event.preventDefault();
       void this.leave();
     });
+    this.dialog.addEventListener("pointerdown", (event) => {
+      if (this.inComposition && !this.content.contains(event.target as Node)) event.preventDefault();
+    }, true);
     this.dialog.addEventListener("keydown", (event) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || this.inComposition) return;
       const mode = findShortcut(event);
       if (mode) {
         event.preventDefault();
@@ -381,13 +439,42 @@ export class WorktreeEditor {
         return;
       }
       // Taken here: a browser closes a dialog on a repeated Escape even if its cancel is prevented.
-      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229 && !event.defaultPrevented) {
+      if (event.key === "Escape") {
         event.preventDefault();
         void this.leave();
+        return;
       }
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
+      if (this.tabShortcut(event)) return;
+      if (event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyS") {
         event.preventDefault();
         if (!event.repeat && !this.transitioning) void this.save();
+      }
+    });
+    this.get("editor-line").addEventListener("click", () => this.openLine());
+    this.lineDialog.querySelector("#editor-line-cancel")!.addEventListener("click", () => this.lineDialog.close());
+    this.lineDialog.addEventListener("close", () => {
+      if (!this.lineDialog.open) this.lineBuffer = undefined;
+    });
+    this.lineDialog.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = this.lineDialog.querySelector("input")!;
+      const number = Number(input.value);
+      const { lineBuffer, view } = this;
+      if (!view || this.buffer !== lineBuffer) return;
+      this.lineInvalid = !Number.isSafeInteger(number) || number < 1 || number > view.state.doc.lines;
+      this.renderLine();
+      if (this.lineInvalid) return;
+      this.lineDialog.close();
+      view.dispatch({
+        selection: { anchor: view.state.doc.line(number).from },
+        effects: EditorView.scrollIntoView(view.state.doc.line(number).from, { y: "center" }),
+      });
+      view.focus();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && this.buffer && this.dialog.open) {
+        void this.inspectDisk();
+        void this.checkpointDraft(this.buffer);
       }
     });
     this.saveButton.addEventListener("click", () => void this.save());
@@ -461,8 +548,12 @@ export class WorktreeEditor {
   }
 
   open(room: Room, path?: string) {
-    if (this.room) return;
+    if (this.room) {
+      if (this.room.id === room.id && path) void this.selectFile(path);
+      return;
+    }
     this.room = room;
+    this.worktreeMissing = false;
     this.findReady = false;
     this.info = undefined;
     this.get("editor-title").textContent = room.name;
@@ -477,13 +568,13 @@ export class WorktreeEditor {
   }
 
   private openFind(mode: Parameters<EditorFind["open"]>[1], opener: HTMLElement) {
-    if (this.room && this.findReady && !this.transitioning && !this.saving && !this.buffer?.view.compositionStarted) {
+    if (this.room && this.findReady && !this.transitioning && !this.inComposition) {
       this.find.open(this.room.id, mode, opener);
     }
   }
 
   async openDrafts() {
-    if (this.transitioning || this.saving || this.draftReviewBusy || this.draftsDialog.open || this.draftDialog.open) return;
+    if (this.transitioning || this.draftReviewBusy || this.inComposition || this.draftsDialog.open || this.draftDialog.open) return;
     this.draftList = undefined;
     this.draftListMessage = undefined;
     this.renderDraftList();
@@ -574,7 +665,7 @@ export class WorktreeEditor {
 
   private async draftChoice(work: (offer: DraftOffer, preview: DraftPreview) => Promise<void>) {
     const current = this.draftPreview;
-    if (!current || this.draftReviewBusy || this.saving || this.transitioning) return;
+    if (!current || this.draftReviewBusy || this.transitioning) return;
     this.draftReviewBusy = true;
     this.renderDraftReview();
     try {
@@ -594,7 +685,9 @@ export class WorktreeEditor {
   private discardDraft() {
     return this.draftChoice(async ({ id, revision }) => {
       await draft({ kind: "discard", id, revision });
-      if (this.buffer?.offer?.id === id) this.buffer.offer = null;
+      for (const buffer of this.tabs.values()) {
+        if (buffer.offer?.id === id) buffer.offer = null;
+      }
       this.draftDialog.close();
       if (this.draftsDialog.open) await this.refreshDraftList();
       this.draftsChanged();
@@ -603,20 +696,31 @@ export class WorktreeEditor {
 
   private resumeDraft() {
     return this.draftChoice(async ({ id, revision }, preview) => {
-      if (!preview.disk?.lineSeparator) return;
+      if (!preview.disk?.lineSeparator || !preview.room) return;
+      const otherRoom = this.room && this.room.id !== preview.room.id;
+      const target = otherRoom ? undefined : this.tabs.get(preview.path);
+      const retiring = otherRoom ? [...this.tabs.values()] : target ? [target] : [];
+      if (retiring.some((buffer) => buffer.saving)) throw t.editorTabSaving;
       this.transitioning = true;
       this.lockEditor();
       try {
-        const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveOpen(path, t.editorDraftText)) : "go";
+        if (!otherRoom && !target && !await this.makeRoom()) throw t.editorTabLimit(TAB_LIMIT);
+        const choice = await this.confirmLeave(retiring.filter(needsChoice), (paths) => t.leaveOpen(paths, t.editorDraftText));
         if (choice === "cancel") return;
-        const discard = choice === "discard" ? this.stamp(this.buffer!) : undefined;
-        const { opened, room, path } = await draft<Resumed>({ kind: "resume", id, revision, version: preview.disk.version, discard });
+        const { opened, room, path } = await draft<Resumed>({
+          kind: "resume", id, revision, version: preview.disk.version,
+        });
+        if (otherRoom && !await this.closeBuffers(retiring, choice === "discard")) {
+          await draft({ kind: "closeEditor", ticket: opened.ticket }).catch(() => {});
+          return;
+        }
         this.draftDialog.close();
         this.draftsDialog.close();
         if (!this.room) this.open(room);
-        else if (this.room.id !== room.id) {
+        else if (otherRoom) {
           this.find.close();
           this.room = room;
+          this.worktreeMissing = false;
           this.findReady = false;
           this.get("editor-title").textContent = room.name;
           this.listingRequest++;
@@ -644,7 +748,7 @@ export class WorktreeEditor {
   }
 
   openRecoveries() {
-    if (this.recoveryDialog.open || this.transitioning || this.saving) return;
+    if (this.recoveryDialog.open || this.transitioning || this.inComposition) return;
     this.recoverySelection = undefined;
     this.recoveryProblem = undefined;
     this.renderRecoveries();
@@ -734,29 +838,41 @@ export class WorktreeEditor {
     const preview = selection?.preview;
     const room = selection?.room;
     if (!selection || !preview?.disk?.lineSeparator || !preview.lineSeparator || !preview.matchesCheckout || !room
-      || (this.room && this.room.id !== room.id) || this.recoveryLoading || this.recoveryRemoving || this.transitioning || this.saving) return;
+      || (this.room && this.room.id !== room.id) || this.recoveryLoading || this.recoveryRemoving || this.transitioning) return;
+    const original = this.recoveries.find(({ preview }) => preview === selection.id)?.original;
+    const path = original?.slice(room.path.length + 1);
+    if (!path) return;
+    const buffer = this.tabs.get(path);
+    if (buffer?.saving) {
+      this.recoveryProblem = () => t.editorTabSaving;
+      this.renderRecoveries();
+      return;
+    }
     this.transitioning = this.recoveryLoading = true;
     this.lockEditor();
     this.renderRecoveryPreview();
     try {
-      const buffer = this.buffer;
       const previousVersion = buffer?.version;
-      const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveOpen(path, t.editorRecoveryContents)) : "go";
+      if (!buffer && !await this.makeRoom()) {
+        this.recoveryProblem = () => t.editorTabLimit(TAB_LIMIT);
+        return;
+      }
+      const choice = await this.confirmLeave(buffer && needsChoice(buffer) ? [buffer] : [],
+        (paths) => t.leaveOpen(paths, t.editorRecoveryContents));
       if (choice === "cancel") return;
+      if (buffer) await buffer.writingDraft;
       if (this.recoverySelection !== selection) {
         this.recoveryProblem = () => t.editorRecoveryGone;
         return;
       }
-      const discard = choice === "discard" ? this.stamp(this.buffer!) : undefined;
-      const sameFile = buffer && this.room?.id === room.id && this.recoveries.some(({ preview, original }) =>
-        preview === selection.id && original === `${room.path}/${buffer.path}`);
-      const version = sameFile && buffer.version !== previousVersion ? buffer.version : preview.disk.version;
-      const [path, opened] = await invoke<[string, Opened]>("editor_recovery_open", {
+      const discard = choice === "discard" && buffer ? this.stamp(buffer) : undefined;
+      const version = buffer && buffer.version !== previousVersion ? buffer.version : preview.disk.version;
+      const [loadedPath, opened] = await invoke<[string, Opened]>("editor_recovery_open", {
         id: selection.id, worktreeId: room.id, version, discard,
       });
       this.recoveryDialog.close();
       if (!this.room) this.open(room);
-      this.install(path, opened, true);
+      this.install(loadedPath, opened, { recovery: true });
       this.draftsChanged();
     } catch (error) {
       this.recoveryProblem = () => errorText(error);
@@ -890,9 +1006,12 @@ export class WorktreeEditor {
 
   verify(worktreeIds: ReadonlySet<string>) {
     if (!this.room || worktreeIds.has(this.room.id)) return;
+    this.worktreeMissing = true;
     this.find.close();
-    if (this.buffer) this.conflict ||= () => `${t.editorWorktree} ${t.editorKept}`;
-    else this.info = () => t.editorWorktree;
+    for (const buffer of this.tabs.values()) {
+      buffer.conflict ||= () => `${t.editorWorktree} ${t.editorKept}`;
+    }
+    if (!this.buffer) this.info = () => t.editorWorktree;
     this.render();
   }
 
@@ -910,10 +1029,10 @@ export class WorktreeEditor {
     if (this.draftsDialog.open) this.renderDraftList();
     if (this.draftDialog.open) this.renderDraftReview();
     if (this.recoveryDialog.open) this.renderRecoveries();
+    if (this.lineDialog.open) this.renderLine();
     if (!this.room) return;
-    this.buffer?.view.dispatch({ effects: this.wording.reconfigure(codeWords()) });
-    this.confirm.querySelector("p")!.textContent = this.leaving?.() ?? "";
-    this.confirm.querySelector("h2")!.textContent = this.dirty ? t.editorUnsavedTitle : t.editorDrafts;
+    if (!this.inComposition) this.view?.dispatch({ effects: this.wording.reconfigure(codeWords()) });
+    this.renderLeave();
     this.render();
     this.renderRecoveries();
     const entries = () => [...this.list.querySelectorAll("button")];
@@ -923,49 +1042,165 @@ export class WorktreeEditor {
   }
 
   get unsaved() {
-    return this.needsChoice || this.saving;
+    return [...this.tabs.values()].some((buffer) => buffer.saving || needsChoice(buffer));
   }
 
-  private get needsChoice() {
-    const buffer = this.buffer;
-    const writing = this.writingDraft;
-    return this.dirty || !!buffer && (buffer.unconfirmed || buffer.hasDraft ||
-      writing?.buffer === buffer && writing.sequence > buffer.draftFloor);
+  private get saving() {
+    return [...this.tabs.values()].some((buffer) => buffer.saving);
   }
 
-  private get dirty() {
-    const buffer = this.buffer;
-    return !!buffer?.editable && (buffer.baselineSeparator !== buffer.view.state.lineBreak || !buffer.baseline.eq(buffer.view.state.doc));
+  private get inComposition() {
+    return this.composing || this.view?.compositionStarted === true;
+  }
+
+  private reportUnsaved() {
+    const files = [...this.tabs.values()]
+      .filter((buffer) => buffer.saving || needsChoice(buffer))
+      .map(({ path }) => path);
+    const projectId = files.length ? this.room?.projectId : null;
+    const worktreeId = files.length ? this.room?.id : null;
+    const key = JSON.stringify([worktreeId, files]);
+    if (key === this.reported) return;
+    this.reported = key;
+    void invoke("quit_unsaved", { projectId, worktreeId, files }).catch(() => {
+      if (this.reported === key) this.reported = "";
+    });
   }
 
   private render() {
-    const dirty = this.dirty;
-    if (this.reported !== this.unsaved) {
-      // A project with unsaved edits cannot be taken off the list.
-      this.reported = this.unsaved;
-      void invoke("quit_unsaved", { projectId: this.reported ? this.room!.projectId : null }).catch(() => { this.reported = !this.reported; });
-    }
+    if (this.room) this.reportUnsaved();
     const buffer = this.buffer;
+    const edited = dirty(buffer);
     const held = document.activeElement;
-    this.saveButton.disabled = !this.needsChoice || this.saving || this.transitioning || !!this.conflict;
-    this.check.disabled = !buffer || this.checking || this.saving || this.transitioning;
-    this.reload.disabled = this.saving || this.transitioning;
-    this.get<HTMLButtonElement>("editor-drafts").disabled = this.saving || this.transitioning;
-    this.get<HTMLButtonElement>("editor-find-files").disabled = !this.findReady || this.saving || this.transitioning;
-    this.get<HTMLButtonElement>("editor-find-contents").disabled = !this.findReady || this.saving || this.transitioning;
+    this.saveButton.disabled = !needsChoice(buffer) || !!buffer?.saving || this.transitioning || !!buffer?.conflict;
+    this.check.disabled = !buffer || !!buffer.checkRequest || !!buffer.saving || this.transitioning;
+    this.reload.disabled = !!buffer?.saving || this.transitioning;
+    this.get<HTMLButtonElement>("editor-drafts").disabled = this.transitioning;
+    this.get<HTMLButtonElement>("editor-line").disabled = !buffer || this.transitioning;
+    this.get<HTMLButtonElement>("editor-find-files").disabled = !this.findReady || this.transitioning;
+    this.get<HTMLButtonElement>("editor-find-contents").disabled = !this.findReady || this.transitioning;
     // A button that turns off drops the focus, and then Escape would not reach the key listener.
     if (held instanceof HTMLButtonElement && held.disabled && this.dialog.contains(held)) this.dialog.focus();
-    this.get("editor-alert").hidden = !this.conflict;
-    this.get("editor-alert-text").textContent = this.conflict?.() ?? "";
+    this.get("editor-alert").hidden = !buffer?.conflict && (!buffer?.writeBlocked || buffer.writeBlocked === "mixedLineEndings");
+    this.get("editor-alert-text").textContent = buffer?.conflict?.() ??
+      (buffer?.writeBlocked === "draftLimit" ? t.editorDraftSlots : buffer?.writeBlocked
+        ? errorText({ code: buffer.writeBlocked }) : "");
     this.get("editor-empty").hidden = !!buffer;
+    this.content.hidden = !buffer;
     const path = this.get("editor-path");
-    path.textContent = buffer ? (dirty ? t.editorDirty(buffer.path) : buffer.path) : t.editor;
+    path.textContent = buffer ? (edited ? t.editorDirty(buffer.path) : buffer.path) : t.editor;
     path.title = buffer?.path ?? "";
-    const info = this.info?.();
-    const status = [this.saving ? t.editorSaving : info ?? (dirty ? t.editorUnsaved : ""),
-      buffer?.editable === false ? t.faults.mixedLineEndings : "",
+    const status = [this.info?.() ?? (buffer?.saving ? t.editorSaving : buffer?.info?.() ?? (edited ? t.editorUnsaved : "")),
+      buffer?.editable === false && (!buffer.writeBlocked || buffer.writeBlocked === "mixedLineEndings") ? t.faults.mixedLineEndings : "",
       buffer?.offer ? t.editorDraftFile : "", buffer?.draftWarning?.()].filter(Boolean).join(" ");
     if (this.status.textContent !== status) this.status.textContent = status;
+    this.renderTabs();
+  }
+
+  private renderTabs() {
+    this.get("editor-tab-strip").hidden = !this.tabs.size;
+    for (const [buffer, { item }] of this.tabButtons) {
+      if (this.tabs.get(buffer.path) === buffer) continue;
+      item.remove();
+      this.tabButtons.delete(buffer);
+    }
+    let next = this.tabList.firstElementChild;
+    for (const buffer of this.tabs.values()) {
+      let buttons = this.tabButtons.get(buffer);
+      if (!buttons) {
+        const item = document.createElement("div");
+        item.className = "editor-tab";
+        item.setAttribute("role", "presentation");
+        const tab = document.createElement("button");
+        tab.type = "button";
+        tab.id = `editor-tab-${buffer.ticket}`;
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-controls", this.content.id);
+        tab.innerHTML = '<span class="editor-tab-state" aria-hidden="true"></span><span class="editor-tab-name"></span><span class="editor-tab-folder"></span>';
+        tab.addEventListener("click", (event) => this.switchTab(buffer, event.detail !== 0));
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "editor-tab-close";
+        close.textContent = "×";
+        close.setAttribute("aria-keyshortcuts", "Control+Shift+W");
+        close.addEventListener("click", () => void this.closeTab(buffer));
+        item.append(tab, close);
+        buttons = { item, tab, close };
+        this.tabButtons.set(buffer, buttons);
+      }
+      const { item, tab, close } = buttons;
+      if (item !== next) this.tabList.insertBefore(item, next);
+      next = item.nextElementSibling;
+      const active = buffer === this.buffer;
+      const edited = needsChoice(buffer);
+      const label = [buffer.path, edited ? t.editorUnsavedTitle : "", buffer.preview ? t.editorTabPreview : "",
+        buffer.conflict ? t.editorTabConflict : ""].filter(Boolean).join(" · ");
+      tab.setAttribute("aria-label", label);
+      tab.title = label;
+      tab.querySelector(".editor-tab-name")!.textContent = fileName(buffer.path);
+      const folder = tab.querySelector<HTMLElement>(".editor-tab-folder")!;
+      const duplicate = [...this.tabs.values()].some((other) => other !== buffer && fileName(other.path) === fileName(buffer.path));
+      folder.hidden = !duplicate;
+      folder.textContent = duplicate ? containingFolder(buffer.path) || t.editorRoot : "";
+      item.toggleAttribute("data-dirty", edited);
+      item.toggleAttribute("data-preview", buffer.preview);
+      item.toggleAttribute("data-active", active);
+      item.toggleAttribute("data-conflict", !!buffer.conflict);
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      close.setAttribute("aria-label", t.editorTabClose(buffer.path));
+      close.title = t.editorTabClose(buffer.path);
+      close.tabIndex = active ? 0 : -1;
+      if (active) this.content.setAttribute("aria-labelledby", tab.id);
+    }
+  }
+
+  private tabShortcut(event: KeyboardEvent) {
+    const tabs = [...this.tabs.values()];
+    if (!tabs.length) return false;
+    const index = tabs.indexOf(this.buffer!);
+    const onTab = event.target instanceof Element && event.target.matches('[role="tab"]');
+    let target: Buffer | undefined;
+    if ((event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") ||
+        (onTab && !event.ctrlKey && !event.metaKey && !event.altKey && ["ArrowLeft", "ArrowRight"].includes(event.key))) {
+      const step = event.shiftKey || event.key === "ArrowLeft" ? -1 : 1;
+      target = tabs[(index + step + tabs.length) % tabs.length];
+    } else if (onTab && !event.ctrlKey && !event.metaKey && !event.altKey && ["Home", "End"].includes(event.key)) {
+      target = event.key === "Home" ? tabs[0] : tabs.at(-1);
+    } else if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
+      const number = Number(event.code.at(-1));
+      target = number === 9 ? tabs.at(-1) : tabs[number - 1];
+    } else if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey && event.code === "KeyW") {
+      event.preventDefault();
+      if (!event.repeat && this.buffer) void this.closeTab(this.buffer);
+      return true;
+    } else if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.code === "KeyG") {
+      event.preventDefault();
+      if (!event.repeat) this.openLine();
+      return true;
+    } else return false;
+    event.preventDefault();
+    if (target) this.switchTab(target, !onTab);
+    return true;
+  }
+
+  private openLine() {
+    if (!this.buffer || !this.view || this.transitioning || this.inComposition || this.lineDialog.open) return;
+    this.lineBuffer = this.buffer;
+    this.lineInvalid = false;
+    const input = this.lineDialog.querySelector("input")!;
+    const current = this.view.state.doc.lineAt(this.view.state.selection.main.head).number;
+    input.value = String(current);
+    this.renderLine();
+    this.openPrompt(this.lineDialog);
+    input.select();
+  }
+
+  private renderLine() {
+    const lines = this.lineBuffer?.state.doc.lines ?? 1;
+    this.lineDialog.querySelector("label")!.textContent = t.editorLineRange(lines);
+    this.lineDialog.querySelector("p")!.textContent = this.lineInvalid ? t.editorLineInvalid(lines) : "";
+    this.lineDialog.querySelector("input")!.setAttribute("aria-invalid", String(this.lineInvalid));
   }
 
   private async browse(path: string) {
@@ -1037,128 +1272,215 @@ export class WorktreeEditor {
   }
 
   private async selectFile(path: string, reload = false, target?: FindTarget) {
-    if (this.transitioning || this.saving) return;
-    const here = !reload && this.buffer?.path === path ? this.buffer : undefined;
-    if (here && !target) {
+    const room = this.room;
+    if (!room || this.transitioning || this.inComposition) return;
+    const here = this.tabs.get(path);
+    if (here && reload && here.saving) return;
+    if (here && !reload && !target) {
+      here.preview = false;
+      this.switchTab(here, true);
       if (here.offer) void this.reviewDraft(here.offer);
-      else here.view.focus();
       return;
     }
-    const room = this.room;
-    if (!room) return;
     this.transitioning = true;
+    this.info = undefined;
     this.lockEditor();
     try {
       if (target && here) {
+        this.activate(here, true);
         const live = await invoke<string>("editor_version", { worktreeId: room.id, path });
-        if (live !== target.version || live === here.version || this.needsChoice || here.offer) {
+        if (live !== here.version) here.conflict ||= kept({ code: "fileChanged" });
+        if (live !== target.version || live === here.version || needsChoice(here) || here.offer || here.saving) {
           this.revealFind(target, here, live);
           if (here.offer && live === target.version) void this.reviewDraft(here.offer);
           return;
         }
-        // The search saw the current disk version and the clean buffer holds an older one.
+        // The search saw the current disk version and the clean tab holds an older one.
       }
-      const choice = this.needsChoice ? await this.confirmLeave((open) => reload ? t.leaveReload(open) : t.leaveOpen(open, path), reload) : "go";
+      const choice = await this.confirmLeave(here && needsChoice(here) ? [here] : [], t.leaveReload, true);
       if (choice === "cancel") return;
-      const discard = choice === "discard" ? this.stamp(this.buffer!) : undefined;
+      if (!here && !await this.makeRoom(!!target)) return;
+      if (here) await here.writingDraft;
+      const discard = choice === "discard" && here ? this.stamp(here) : undefined;
       this.info = () => t.editorReading(path);
       this.render();
       const opened = await invoke<Opened>("editor_open", { worktreeId: room.id, path, discard });
-      this.install(path, opened);
-      if (target && this.buffer) this.revealFind(target, this.buffer, opened.disk.version);
+      const buffer = this.install(path, opened, { preview: here?.preview ?? (!!target && !opened.offer) });
+      if (target) this.revealFind(target, buffer, opened.disk.version);
       if (opened.offer && !opened.offer.expired) void this.reviewDraft(opened.offer);
     } catch (error) {
       this.info = () => errorText(error);
-      if (reload) this.conflict = kept(error);
+      if (here) here.conflict ||= kept(error);
     } finally {
       this.transitioning = false;
       this.lockEditor();
     }
   }
 
+  private async makeRoom(replacePreview = false) {
+    if (replacePreview || this.tabs.size >= TAB_LIMIT) {
+      const preview = [...this.tabs.values()].find((buffer) => buffer.preview && !needsChoice(buffer) && !buffer.saving);
+      if (preview) {
+        await this.closeBuffers([preview], false);
+        const fallback = [...this.tabs.values()].at(-1);
+        if (!this.buffer && fallback) this.activate(fallback, true);
+      }
+    }
+    if (this.tabs.size < TAB_LIMIT) return true;
+    this.info = () => t.editorTabLimit(TAB_LIMIT);
+    return false;
+  }
+
   private revealFind(target: FindTarget, buffer: Buffer, live: string) {
+    const view = this.view;
+    if (this.buffer !== buffer || !view) return;
     const { version, line } = target;
-    const { baseline, view } = buffer;
+    const { baseline } = buffer;
     view.focus();
     if (version !== live) {
-      this.info = () => t.editorFindDiskChanged;
+      buffer.info = () => t.editorFindDiskChanged;
       return;
     }
     if (!line) {
-      this.info = undefined;
+      buffer.info = undefined;
       return;
     }
     const doc = view.state.doc;
     if (version !== buffer.version || line.number > Math.min(baseline.lines, doc.lines)) {
-      this.info = () => t.editorFindBufferChanged;
+      buffer.info = () => t.editorFindBufferChanged;
       return;
     }
     const diskLine = baseline.line(line.number);
     const openLine = doc.line(line.number);
     if (line.end > Math.min(diskLine.length, openLine.length) ||
         !baseline.slice(0, diskLine.from + line.end).eq(doc.slice(0, openLine.from + line.end))) {
-      this.info = () => t.editorFindBufferChanged;
+      buffer.info = () => t.editorFindBufferChanged;
       return;
     }
     view.dispatch({
       selection: { anchor: openLine.from + line.start, head: openLine.from + line.end },
       scrollIntoView: true,
     });
-    this.info = undefined;
+    buffer.info = undefined;
   }
 
-  private install(path: string, { disk, ticket, offer, unavailable, cleanupWarning, draftText }: Opened, recovery = false) {
-    this.clearDraftTimer();
-    this.buffer?.view.destroy();
+  private install(path: string, opened: Opened, { preview = false, recovery = false } = {}) {
+    const { disk, ticket, offer, unavailable, cleanupWarning, draftText, writeBlocked } = opened;
     const separator = draftText === null ? disk.lineSeparator
       : draftText.match(/\r\n?|\n/)?.[0] ?? disk.lineSeparator;
-    const editable = disk.lineSeparator !== null;
-    const view = new EditorView({
-      parent: this.content,
-      state: EditorState.create({ doc: draftText ?? disk.text, extensions: [
-        // CodeMirror recognizes LF, CRLF and CR when there is no explicit separator.
-        separator === null ? [] : [
-          EditorState.lineSeparator.of(separator),
-          EditorView.clipboardInputFilter.of((text) => text.replace(/\r\n?|\n/g, separator)),
-        ],
-        this.readOnly.of(EditorState.readOnly.of(!editable || !!offer)),
-        lineNumbers(), highlightActiveLine(), highlightSpecialChars(), drawSelection(), bracketMatching(), indentOnInput(),
-        history(), keymap.of([...defaultKeymap, ...historyKeymap]), codeColors, this.language.of([]),
-        EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off" }), this.wording.of(codeWords()),
-        EditorView.updateListener.of((update) => {
-          if (!update.docChanged) return;
-          this.info = undefined;
-          this.render();
-          this.queueDraft();
-        }),
-      ] }),
-    });
-    this.buffer = {
-      path, version: disk.version, baseline: draftText === null ? view.state.doc : Text.of(disk.text.split(/\r\n?|\n/)),
-      baselineSeparator: disk.lineSeparator, view, editable, offer, ticket, sequence: 0, draftFloor: 0,
-      checkpoint: recovery && draftText !== disk.text ? undefined : view.state.doc, hasDraft: !recovery && draftText !== null,
+    const editable = disk.lineSeparator !== null && !writeBlocked;
+    const state = EditorState.create({ doc: draftText ?? disk.text, extensions: [
+      // CodeMirror recognizes LF, CRLF and CR when there is no explicit separator.
+      separator === null ? [] : [
+        EditorState.lineSeparator.of(separator),
+        EditorView.clipboardInputFilter.of((text) => text.replace(/\r\n?|\n/g, separator)),
+      ],
+      this.readOnly.of(EditorState.readOnly.of(!editable || !!offer)),
+      lineNumbers(), highlightActiveLine(), highlightSpecialChars(), drawSelection(), bracketMatching(), indentOnInput(),
+      history(), keymap.of([...defaultKeymap, ...historyKeymap]), codeColors, this.language.of([]),
+      EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off" }), this.wording.of(codeWords()),
+      EditorState.transactionFilter.of((change) => {
+        if (!change.docChanged) return change;
+        let invalid = false;
+        change.changes.iterChanges((_from, _to, _start, _end, inserted) => {
+          invalid ||= unsupported.test(inserted.toString());
+        });
+        const tooLarge = change.newDoc.length * 3 > MAX_BYTES &&
+          encoder.encode(change.newDoc.sliceString(0, undefined, change.startState.lineBreak)).length > MAX_BYTES;
+        if (!invalid && !tooLarge) return change;
+        queueMicrotask(() => {
+          buffer.info = () => t.editorEditRejected(invalid ? t.faults.notText : t.faults.fileTooLarge);
+          if (this.buffer === buffer) this.render();
+        });
+        return [];
+      }),
+      EditorView.updateListener.of((update) => {
+        if (this.buffer !== buffer || update.view !== this.view) return;
+        buffer.state = update.state;
+        if (!update.docChanged) return;
+        buffer.preview = false;
+        buffer.info = this.info = undefined;
+        void this.checkpointDraft(buffer);
+        this.render();
+      }),
+    ] });
+    const buffer: Buffer = {
+      path, version: disk.version, baseline: draftText === null ? state.doc : Text.of(disk.text.split(/\r\n?|\n/)),
+      baselineSeparator: disk.lineSeparator, state, editable, writeBlocked, offer, ticket, sequence: 0, draftFloor: 0,
+      checkpoint: recovery && draftText !== disk.text ? undefined : state.doc, hasDraft: !recovery && draftText !== null,
       draftWarning: cleanupWarning ? () => t.editorDraftCleanup : unavailable ? () => t.editorDraftExistingUnreadable : undefined,
+      preview,
+      info: recovery ? () => t.editorRecoveryOpened : draftText === null ? undefined : () => t.editorDraftContinued,
     };
-    this.info = recovery ? () => t.editorRecoveryOpened : draftText === null ? undefined : () => t.editorDraftContinued;
-    this.conflict = undefined;
-    this.renderList();
-    view.focus();
-    if (recovery) this.queueDraft();
-    void this.applyLanguage(this.buffer);
+    const replaced = this.tabs.get(path);
+    this.tabs.set(path, buffer);
+    if (replaced) void draft({ kind: "closeEditor", ticket: replaced.ticket }).catch(() => {});
+    this.info = undefined;
+    this.activate(buffer, true);
+    if (recovery) void this.checkpointDraft(buffer);
+    return buffer;
   }
 
-  private async applyLanguage(buffer: Buffer) {
+  private switchTab(buffer: Buffer, focusEditor: boolean) {
+    if (this.transitioning || this.inComposition || this.tabs.get(buffer.path) !== buffer) return;
+    const changed = this.buffer !== buffer;
+    this.info = undefined;
+    this.activate(buffer, focusEditor);
+    if (changed) {
+      void this.inspectDisk();
+      void this.checkpointDraft(buffer);
+    }
+  }
+
+  private activate(buffer: Buffer, focusEditor: boolean) {
+    if (this.buffer !== buffer) {
+      this.detach();
+      this.buffer = buffer;
+      this.content.hidden = false;
+      buffer.state = buffer.state.update({ effects: this.editorEffects(buffer) }).state;
+      const view = this.view = new EditorView({ parent: this.content, state: buffer.state });
+      view.contentDOM.addEventListener("compositionstart", () => { this.composing = true; });
+      view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(() => {
+        if (this.view !== view) return;
+        this.composing = false;
+      }));
+      if (buffer.scroll) view.dispatch({ effects: buffer.scroll });
+      void this.applyLanguage(buffer, view);
+      this.renderList();
+    }
+    this.render();
+    const buttons = this.tabButtons.get(buffer);
+    buttons?.item.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (focusEditor) this.view?.focus();
+    else buttons?.tab.focus({ preventScroll: true });
+  }
+
+  private detach() {
+    this.clearDraftRetry();
+    if (this.view && this.buffer) {
+      this.buffer.state = this.view.state;
+      this.buffer.scroll = this.view.scrollSnapshot();
+      this.buffer.checkRequest = undefined;
+      // Complete the final checkpoint, then the detached tab needs no timers or editor view.
+      void this.checkpointDraft(this.buffer);
+      this.view.destroy();
+    }
+    this.view = this.buffer = undefined;
+    this.composing = false;
+  }
+
+  private async applyLanguage(buffer: Buffer, view: EditorView) {
+    if (buffer.languageReady) return;
     const language = await loadEditorLanguage(buffer.path)?.catch(() => undefined);
     if (!language) return;
     const apply = () => {
-      const view = this.buffer?.view;
-      if (this.buffer !== buffer || !this.room || !view) return;
-      if (view.compositionStarted) {
+      if (this.view !== view || this.buffer !== buffer) return;
+      if (this.inComposition) {
         // Give CodeMirror and the browser a turn to commit the final IME input.
         view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(apply), { once: true });
         return;
       }
-      // Recheck the bracket at the existing cursor against the new syntax tree.
+      buffer.languageReady = true;
       view.dispatch({
         effects: this.language.reconfigure(language),
         selection: view.state.selection,
@@ -1168,152 +1490,172 @@ export class WorktreeEditor {
     apply();
   }
 
-  private clearDraftTimer() {
-    window.clearTimeout(this.draftTimer);
-    this.draftTimer = undefined;
-  }
-
-  private queueDraft(delay = DRAFT_DELAY) {
-    const buffer = this.buffer;
-    if (this.quitting || this.draftTimer !== undefined || this.writingDraft || !buffer?.editable || buffer.offer
-      || buffer.checkpoint === buffer.view.state.doc) return;
-    this.draftTimer = window.setTimeout(() => {
-      this.draftTimer = undefined;
-      void this.checkpointDraft();
-    }, delay);
+  private clearDraftRetry() {
+    window.clearTimeout(this.draftRetry);
+    this.draftRetry = undefined;
   }
 
   private stamp(buffer: Buffer): Stamp {
     return { ticket: buffer.ticket, sequence: ++buffer.sequence };
   }
 
-  private async checkpointDraft() {
-    const buffer = this.buffer;
-    if (this.writingDraft || !buffer?.editable || buffer.offer) return;
-    const state = buffer.view.state;
-    if (state.doc === buffer.checkpoint) return;
-    const stamp = this.stamp(buffer);
-    const version = buffer.version;
-    const current = () => this.buffer === buffer && buffer.version === version && stamp.sequence > buffer.draftFloor;
-    this.writingDraft = { buffer, sequence: stamp.sequence };
-    let failed = false;
+  private checkpointDraft(buffer: Buffer): Promise<boolean> {
+    if (buffer.writingDraft) return buffer.writingDraft;
+    if (this.quitting || buffer.draftPaused || !buffer.editable || buffer.offer ||
+      buffer.checkpoint === buffer.state.doc) return Promise.resolve(buffer.checkpoint === buffer.state.doc);
+    return buffer.writingDraft = this.writeDrafts(buffer);
+  }
+
+  private async writeDrafts(buffer: Buffer) {
+    if (this.buffer === buffer) this.clearDraftRetry();
+    let interrupted = false;
     try {
-      await draft({ kind: "write", stamp, version, text: state.sliceDoc() });
-      if (current()) {
+      // Start immediately and coalesce input received while the durable write is in flight.
+      while (!buffer.draftPaused && buffer.checkpoint !== buffer.state.doc) {
+        const state = buffer.state;
+        const version = buffer.version;
+        const stamp = this.stamp(buffer);
+        buffer.draftWritingSequence = stamp.sequence;
+        await draft({ kind: "write", stamp, version, text: state.sliceDoc() });
+        if (buffer.version !== version || stamp.sequence <= buffer.draftFloor) {
+          interrupted = true;
+          return false;
+        }
         buffer.checkpoint = state.doc;
         buffer.hasDraft = true;
         buffer.draftWarning = undefined;
       }
+      return buffer.checkpoint === buffer.state.doc;
     } catch (error) {
-      failed = true;
-      if (current()) buffer.draftWarning = () => t.editorDraftWriteFailed(errorText(error));
+      buffer.draftWarning = () => t.editorDraftWriteFailed(errorText(error));
+      if (this.buffer === buffer && !this.quitting && !this.transitioning && !buffer.saving) {
+        this.draftRetry = window.setTimeout(() => {
+          if (this.buffer === buffer && !this.transitioning && !document.hidden) void this.checkpointDraft(buffer);
+        }, DRAFT_RETRY);
+      }
+      return false;
     } finally {
-      this.writingDraft = undefined;
-      if (this.buffer === buffer) this.render();
-      // Input received during the write is already waiting in CodeMirror's current document.
-      this.queueDraft(failed ? DRAFT_DELAY * 2 : 0);
-    }
-  }
-
-  private async discardCheckpoint() {
-    const buffer = this.buffer;
-    if (!buffer) return;
-    this.clearDraftTimer();
-    const stamp = this.stamp(buffer);
-    buffer.draftFloor = stamp.sequence;
-    buffer.checkpoint = buffer.view.state.doc;
-    try {
-      await draft({ kind: "discardBuffer", stamp });
-      buffer.hasDraft = false;
-      buffer.draftWarning = undefined;
-    } catch {
-      buffer.draftWarning = () => t.editorDraftCleanup;
-      this.draftsChanged();
+      buffer.writingDraft = undefined;
+      buffer.draftWritingSequence = undefined;
+      if (interrupted && this.tabs.get(buffer.path) === buffer) void this.checkpointDraft(buffer);
       this.render();
     }
   }
 
-  private async save() {
-    const { room, buffer } = this;
-    if (!room || !buffer || this.saving || this.conflict) return false;
-    if (!this.needsChoice) return true;
-    this.saving = true;
-    this.lockEditor();
-    const state = buffer.view.state;
+  private async discardCheckpoint(buffer: Buffer) {
+    buffer.draftPaused = true;
+    // The stamp fences a write already in flight. Do not resume that writer during a close.
     const stamp = this.stamp(buffer);
+    buffer.draftFloor = stamp.sequence;
     try {
+      await draft({ kind: "discardBuffer", stamp });
+      buffer.checkpoint = buffer.state.doc;
+      buffer.hasDraft = false;
+      buffer.unconfirmed = false;
+      buffer.draftWarning = undefined;
+      return true;
+    } catch {
+      buffer.draftWarning = () => t.editorDraftCleanup;
+      buffer.draftPaused = false;
+      this.draftsChanged();
+      return false;
+    }
+  }
+
+  private async save(buffer = this.buffer) {
+    const room = this.room;
+    if (!room || !buffer || buffer.saving || buffer.conflict || this.inComposition) return false;
+    if (!needsChoice(buffer)) return true;
+    buffer.saving = true;
+    this.info = undefined;
+    this.lockEditor();
+    const state = buffer.state;
+    try {
+      void this.checkpointDraft(buffer);
+      buffer.draftPaused = true;
+      const stamp = this.stamp(buffer);
+      // The native save compares this file's version before it writes and at the exchange.
       const saved = await invoke<Saved>("editor_save", {
         worktreeId: room.id, path: buffer.path, version: buffer.version, text: state.sliceDoc(), draft: stamp,
       });
-      this.clearDraftTimer();
       buffer.version = saved.version;
-      buffer.draftFloor = buffer.sequence;
+      buffer.draftFloor = stamp.sequence;
       buffer.baseline = state.doc;
       buffer.baselineSeparator = state.lineBreak;
       buffer.unconfirmed = !!(saved.durabilityWarning && saved.draftWarning);
       if (buffer.unconfirmed) {
-        if (!buffer.hasDraft) buffer.checkpoint = undefined;
+        if (!buffer.hasDraft || buffer.checkpoint !== state.doc) buffer.checkpoint = undefined;
         buffer.draftWarning = () => t.editorDraftKeepFailed;
-        this.queueDraft();
         return false;
       }
       buffer.checkpoint = state.doc;
       buffer.hasDraft = false;
       buffer.draftWarning = saved.draftWarning ? () => t.editorDraftCleanup : undefined;
-      this.info = () => [saved.durabilityWarning ? t.editorSaveDurability : t.editorSaved,
+      buffer.info = () => [saved.durabilityWarning ? t.editorSaveDurability : t.editorSaved,
         saved.recoveryWarning ? t.faults.recoveryProtectionFull : ""].filter(Boolean).join(" ");
       if (saved.draftWarning || saved.durabilityWarning || saved.recoveryWarning) this.draftsChanged();
       return true;
     } catch (error) {
       // Saving again can help with these. With anything else the file may not be what was opened.
-      if (isFault(error) && ["disk", "diskFull", "fileExchangeUnsupported", "recoveryUnavailable", "fileTooLarge", "notText"].includes(error.code)) this.info = kept(error);
-      else this.conflict = kept(error);
+      if (isFault(error) && ["disk", "diskFull", "fileExchangeUnsupported", "recoveryUnavailable", "fileTooLarge", "notText"].includes(error.code)) {
+        buffer.info = kept(error);
+      } else buffer.conflict = kept(error);
       return false;
     } finally {
-      this.saving = false;
+      buffer.saving = buffer.draftPaused = false;
+      if (this.buffer === buffer || buffer.unconfirmed) void this.checkpointDraft(buffer);
       this.lockEditor();
     }
   }
 
   private async inspectDisk(manual = false) {
     const { room, buffer } = this;
-    if (!room || !buffer || this.checking || this.transitioning || this.saving) return;
+    if (!room || !buffer || buffer.checkRequest || this.transitioning || buffer.saving || this.worktreeMissing) return;
     const version = buffer.version;
-    const current = () => this.room === room && this.buffer === buffer && buffer.version === version && !this.saving && !this.transitioning;
-    this.checking = true;
+    const request = buffer.checkRequest = {};
+    const current = () => this.room === room && this.buffer === buffer && buffer.version === version &&
+      buffer.checkRequest === request && !buffer.saving && !this.transitioning && !this.worktreeMissing;
+    this.info = undefined;
     this.render();
     try {
-      const diskVersion = await invoke<string>("editor_version", { worktreeId: room.id, path: buffer.path });
+      const live = await invoke<string>("editor_version", { worktreeId: room.id, path: buffer.path });
       if (!current()) return;
-      if (diskVersion !== version) this.conflict ||= kept({ code: "fileChanged" });
+      if (live !== version) buffer.conflict ||= kept({ code: "fileChanged" });
       else if (manual) {
-        this.conflict = undefined;
-        this.info = () => t.editorSame;
+        buffer.conflict = undefined;
+        buffer.info = () => t.editorSame;
       }
     } catch (error) {
-      if (current()) this.conflict ||= kept(error);
+      if (current()) buffer.conflict ||= kept(error);
     } finally {
-      this.checking = false;
+      if (buffer.checkRequest === request) buffer.checkRequest = undefined;
       this.render();
     }
   }
 
   private copyBuffer() {
-    if (!this.buffer) return;
+    if (!this.view) return;
     const text = this.copyDialog.querySelector("textarea")!;
-    text.value = this.buffer.view.state.sliceDoc();
+    text.value = this.view.state.sliceDoc();
     this.openPrompt(this.copyDialog);
     text.select();
   }
 
-  private async confirmLeave(question: (path: string) => string, reload = false, keepDraft = false): Promise<"go" | "discard" | "cancel" | "keep"> {
-    const path = this.buffer!.path;
-    this.leaving = () => question(path);
-    this.confirm.querySelector("h2")!.textContent = this.dirty ? t.editorUnsavedTitle : t.editorDrafts;
-    this.confirm.querySelector("p")!.textContent = this.leaving();
+  private renderLeave() {
+    this.confirm.querySelector("p")!.textContent = this.leaving?.() ?? "";
+    this.confirm.querySelector("h2")!.textContent = this.leaveBuffers.some(dirty) ? t.editorUnsavedTitle : t.editorDrafts;
+  }
+
+  private async confirmLeave(buffers: Buffer[], question: (paths: string) => string, reload = false, keepDraft = false):
+    Promise<"go" | "discard" | "cancel" | "keep"> {
+    if (!buffers.length) return "go";
+    const paths = buffers.map(({ path }) => path).join("\n");
+    this.leaveBuffers = buffers;
+    this.leaving = () => question(paths);
+    this.renderLeave();
     const save = this.confirm.querySelector<HTMLButtonElement>("#editor-prompt-save")!;
     save.hidden = reload;
-    save.disabled = !!this.conflict;
+    save.disabled = buffers.some((buffer) => buffer.conflict);
     this.confirm.querySelector<HTMLButtonElement>("#editor-prompt-keep")!.hidden = !keepDraft;
     const answer = new Promise<string>((resolve) => {
       const pending = new AbortController();
@@ -1334,56 +1676,71 @@ export class WorktreeEditor {
         if (event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
-        finish("cancel");
+        if (!event.isComposing && event.keyCode !== 229) finish("cancel");
       }, { signal: pending.signal });
     });
     this.openPrompt(this.confirm);
     const choice = await answer;
-    if (choice === "save") return await this.save() ? "go" : "cancel";
+    this.leaveBuffers = [];
+    this.leaving = undefined;
+    if (choice === "save") {
+      for (const buffer of buffers) {
+        if (!await this.save(buffer)) {
+          this.activate(buffer, true);
+          return "cancel";
+        }
+      }
+      return "go";
+    }
     if (choice === "keep" && keepDraft) return "keep";
     return choice === "discard" ? "discard" : "cancel";
   }
 
-  // Asks about unsaved changes before the next question. The buffer stays locked and open until
-  // then, so nothing is lost if the user decides to stay.
+  // Keep the tabs open and locked until the separate session question succeeds.
   async beforeQuit(proceed: () => Promise<boolean>) {
     if (!this.room) return proceed();
-    if (this.transitioning || this.saving) return false;
+    if (this.transitioning || this.inComposition) return false;
+    if (this.saving) {
+      this.info = () => t.editorTabSaving;
+      this.render();
+      return false;
+    }
     this.find.close();
     this.transitioning = true;
     this.lockEditor();
     try {
-      const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveQuit(path), false, this.quitDiscardFailed) : "go";
+      const buffers = [...this.tabs.values()].filter(needsChoice);
+      const choice = await this.confirmLeave(buffers, t.leaveQuit, false, this.quitDiscardFailed);
       if (choice === "cancel") return false;
-      if (choice === "keep" && this.buffer) {
-        this.clearDraftTimer();
-        await this.checkpointDraft();
-        if (!this.buffer.hasDraft || this.buffer.checkpoint !== this.buffer.view.state.doc) {
-          this.info = () => t.editorDraftKeepFailed;
-          this.queueDraft();
-          return false;
+      if (choice === "keep" || choice === "discard") {
+        for (const buffer of buffers) {
+          const kept = await this.checkpointDraft(buffer);
+          if (choice === "keep" && (!kept || !buffer.hasDraft)) {
+            this.activate(buffer, true);
+            this.info = () => t.editorDraftKeepFailed;
+            return false;
+          }
         }
       }
-      const leaving = await proceed();
-      this.quitting = leaving;
-      if (leaving) this.clearDraftTimer();
-      if (leaving && choice === "discard" && this.buffer) {
+      this.quitting = await proceed();
+      if (this.quitting) this.clearDraftRetry();
+      if (this.quitting && choice === "discard") {
         try {
-          await draft({ kind: "discardOnClose", stamp: this.stamp(this.buffer) });
+          await draft({ kind: "discardOnClose", stamps: buffers.map((buffer) => this.stamp(buffer)) });
         } catch (error) {
           const cancelError = await invoke("quit_cancel").then(() => undefined, (failure: unknown) => failure);
           this.quitting = false;
           this.quitDiscardFailed = true;
           this.info = () => [t.editorDraftQuitRetry, errorText(error), cancelError ? errorText(cancelError) : ""].filter(Boolean).join(" ");
-          this.queueDraft();
           return false;
         }
       }
-      return leaving;
+      return this.quitting;
     } finally {
       if (!this.quitting) {
         this.transitioning = false;
         this.lockEditor();
+        if (this.buffer) void this.checkpointDraft(this.buffer);
       }
     }
   }
@@ -1394,35 +1751,80 @@ export class WorktreeEditor {
       this.quitting = false;
       this.transitioning = false;
       this.lockEditor();
-      this.queueDraft();
+      if (this.buffer) void this.checkpointDraft(this.buffer);
     }
+  }
+
+  private async closeTab(buffer: Buffer) {
+    if (this.transitioning || this.inComposition || this.tabs.get(buffer.path) !== buffer) return;
+    if (buffer.saving) {
+      this.info = () => t.editorTabSaving;
+      this.render();
+      return;
+    }
+    const tabs = [...this.tabs.values()];
+    const index = tabs.indexOf(buffer);
+    const neighbor = tabs[index + 1] ?? tabs[index - 1];
+    this.transitioning = true;
+    this.lockEditor();
+    try {
+      const choice = await this.confirmLeave(needsChoice(buffer) ? [buffer] : [], t.leaveTab);
+      if (choice === "cancel" || !await this.closeBuffers([buffer], choice === "discard")) return;
+      this.info = undefined;
+      if (!this.buffer && neighbor) this.activate(neighbor, true);
+      else if (!this.buffer) this.filter.focus();
+      this.renderList();
+    } finally {
+      this.transitioning = false;
+      this.lockEditor();
+      if (neighbor && this.buffer === neighbor) {
+        void this.inspectDisk();
+        void this.checkpointDraft(neighbor);
+      }
+    }
+  }
+
+  private async closeBuffers(buffers: Buffer[], discard: boolean) {
+    let closed = false;
+    for (const buffer of buffers) {
+      if (discard && needsChoice(buffer) && !await this.discardCheckpoint(buffer)) {
+        this.activate(buffer, true);
+        void this.checkpointDraft(buffer);
+        if (closed) this.draftsChanged();
+        return false;
+      }
+      buffer.draftPaused = true;
+      if (this.buffer === buffer) this.detach();
+      this.tabs.delete(buffer.path);
+      this.render();
+      await draft({ kind: "closeEditor", ticket: buffer.ticket }).catch(() => {});
+      closed = true;
+    }
+    if (closed) this.draftsChanged();
+    return true;
   }
 
   private async leave() {
     const room = this.room;
     if (!room) return true;
-    if (this.transitioning || this.saving) return false;
+    if (this.transitioning || this.inComposition) return false;
+    if (this.saving) {
+      this.info = () => t.editorTabSaving;
+      this.render();
+      return false;
+    }
     this.find.close();
     this.transitioning = true;
     this.lockEditor();
     try {
-      const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveClose(path)) : "go";
-      if (choice === "cancel") return false;
-      if (choice === "discard") await this.discardCheckpoint();
+      const buffers = [...this.tabs.values()];
+      const choice = await this.confirmLeave(buffers.filter(needsChoice), t.leaveClose);
+      if (choice === "cancel" || !await this.closeBuffers(buffers, choice === "discard")) return false;
       if (this.copyDialog.open) this.copyDialog.close();
       if (this.recoveryDialog.open) this.recoveryDialog.close();
       this.room = undefined;
       this.listingRequest++;
       this.listingNow = false;
-      this.clearDraftTimer();
-      if (this.buffer) {
-        const { ticket, view } = this.buffer;
-        view.destroy();
-        await draft({ kind: "closeEditor", ticket }).catch(() => {});
-        this.draftsChanged();
-      }
-      this.buffer = undefined;
-      this.conflict = undefined;
       this.info = undefined;
       window.clearInterval(this.checkTimer);
       this.dialog.close();
@@ -1434,12 +1836,14 @@ export class WorktreeEditor {
     }
   }
 
+  private editorEffects(buffer: Buffer) {
+    return [this.readOnly.reconfigure(EditorState.readOnly.of(
+      !buffer.editable || !!buffer.offer || !!buffer.saving || this.transitioning,
+    )), this.wording.reconfigure(codeWords())];
+  }
+
   private lockEditor() {
-    if (this.buffer) {
-      this.buffer.view.dispatch({ effects: this.readOnly.reconfigure(EditorState.readOnly.of(
-        !this.buffer.editable || !!this.buffer.offer || this.saving || this.transitioning,
-      )) });
-    }
+    if (this.buffer && !this.inComposition) this.view?.dispatch({ effects: this.editorEffects(this.buffer) });
     this.render();
   }
 }

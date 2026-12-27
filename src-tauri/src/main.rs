@@ -45,8 +45,7 @@ struct Office {
     editor: editor::Editor,
     find: editor::find::Searches,
     drafts: editor::draft::Drafts,
-    /// The project whose file the editor holds with changes that are not on disk.
-    unsaved: Mutex<Option<String>>,
+    unsaved: Mutex<Option<Unsaved>>,
     terminal: Mutex<Terminals>,
     known: Known,
     /// What the window calls things, once it has said so.
@@ -54,6 +53,12 @@ struct Office {
     /// The window is hidden and about to be destroyed.
     leaving: AtomicBool,
     close: Mutex<CloseRequest>,
+}
+
+struct Unsaved {
+    project_id: String,
+    worktree_id: Option<String>,
+    files: Vec<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -284,7 +289,11 @@ impl Office {
         // What cannot be read may hold something to lose.
         self.unsaved
             .lock()
-            .map_or(true, |unsaved| unsaved.as_deref() == Some(project_id))
+            .map_or(true, |unsaved| {
+                unsaved
+                    .as_ref()
+                    .is_some_and(|edits| edits.project_id == project_id)
+            })
             .then(|| Code::UnsavedFile.into())
     }
 
@@ -306,14 +315,23 @@ impl Office {
         }
     }
 
-    /// What the editor holds that would be lost with a worktree. It says only for which project it
-    /// holds changes, and its drafts say the rest.
+    /// What the editor holds that would be lost with a worktree.
     fn edits(&self, workspace: &Workspace, tree: &workspace::Worktree) -> Vec<Fault> {
         let mut found = Vec::new();
-        if self.unsaved.lock().map_or(true, |unsaved| {
-            unsaved.as_deref() == Some(tree.project_id())
-        }) {
-            found.push(Code::WorktreeUnsaved.into());
+        match self.unsaved.lock() {
+            Ok(unsaved) => {
+                if let Some(edits) = unsaved.as_ref().filter(|edits| {
+                    edits.project_id == tree.project_id()
+                        && edits.worktree_id.as_ref().is_none_or(|id| id == &tree.id)
+                }) {
+                    found.push(if edits.files.is_empty() {
+                        Code::WorktreeUnsaved.into()
+                    } else {
+                        Fault::said(Code::WorktreeUnsaved, edits.files.join(", "))
+                    });
+                }
+            }
+            Err(_) => found.push(Code::WorktreeUnsaved.into()),
         }
         let drafts = tree
             .checkout()
@@ -809,13 +827,22 @@ fn destroy(window: &tauri::WebviewWindow) -> Result<(), Fault> {
     })
 }
 
-/// The editor tells which project it holds changes of that are not on disk, if any.
+/// The editor tells which files it holds changes of that are not on disk, if any.
 #[tauri::command]
-fn quit_unsaved(office: State<Office>, project_id: Option<String>) -> Result<(), Fault> {
+fn quit_unsaved(
+    office: State<Office>,
+    project_id: Option<String>,
+    worktree_id: Option<String>,
+    files: Option<Vec<String>>,
+) -> Result<(), Fault> {
     *office
         .unsaved
         .lock()
-        .map_err(|_| Fault::from(Code::NoAnswer))? = project_id;
+        .map_err(|_| Fault::from(Code::NoAnswer))? = project_id.map(|project_id| Unsaved {
+        project_id,
+        worktree_id,
+        files: files.unwrap_or_default(),
+    });
     Ok(())
 }
 
@@ -1167,7 +1194,7 @@ fn main() {
                     if payload.event() == PageLoadEvent::Started {
                         let office = window.state::<Office>();
                         if let Ok(data) = window.path().app_data_dir() {
-                            let _ = office.drafts.cancel_close(&data);
+                            office.drafts.reset_window(&data);
                         }
                         let _ = office.cancel_quit();
                         if let Ok(mut unsaved) = office.unsaved.lock() {

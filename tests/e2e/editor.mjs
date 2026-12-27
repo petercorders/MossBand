@@ -879,3 +879,174 @@ export async function editorAppearanceContrast() {
     }
   }
 }
+
+export async function editorTabsKeepStateAndFenceLateResponses() {
+  const p = await start({ locale: "en-US", viewport: { width: 660, height: 570 } });
+  const { page } = p;
+  const select = (path) => page.getByRole("tab", { name: new RegExp("^" + path.replace(/[.]/g, "\\.")) });
+  const path = () => page.locator("#editor-path").textContent();
+  await p.show(1);
+  await page.evaluate(() => {
+    fake.folders = {
+      "": { entries: [{ name: "shared.txt", directory: false }, { name: "notes", directory: true }, { name: "third.txt", directory: false }] },
+      notes: { entries: [{ name: "shared.txt", directory: false }] },
+    };
+    fake.files["w1/shared.txt"] = Array.from({ length: 105 }, (_, index) => "First line " + (index + 1)).join("\n");
+    fake.files["w1/notes/shared.txt"] = "second file\n";
+    fake.files["w1/third.txt"] = "third file\n";
+  });
+  await page.click("#terminal-files");
+  await page.getByRole("button", { name: "shared.txt", exact: true }).click();
+  await p.ok("first tab", path, "shared.txt");
+  await page.keyboard.press("Control+g");
+  await page.fill("#editor-line-number", "106");
+  await page.keyboard.press("Enter");
+  await p.ok("out of bounds shows the line range", () => page.locator("#editor-line-error").textContent(),
+    "Enter a line number between 1 and 105.");
+  await page.fill("#editor-line-number", "70");
+  await page.keyboard.press("Enter");
+  await p.ok("go to line", () => page.locator(".cm-activeLine").textContent(), "First line 70");
+  await page.keyboard.insertText("Kept ");
+  const scroll = () => page.locator(".cm-scroller").evaluate((element) => element.scrollTop);
+  await p.ok("scrolled into view", async () => await scroll() > 300);
+  const firstScroll = await scroll();
+
+  await page.locator(".editor-entry.folder").click();
+  await page.getByRole("button", { name: "shared.txt", exact: true }).click();
+  await p.ok("second tab", path, "notes/shared.txt");
+  assert.deepEqual(await page.locator(".editor-tab-folder").allTextContents(), ["Root folder", "notes"]);
+  await page.keyboard.insertText("Second edit ");
+  await page.getByRole("button", { name: "shared.txt", exact: true }).click();
+  assert.equal(await page.getByRole("tab").count(), 2, "reopening the same path reuses the tab");
+  assert.equal(await p.prompt(), false);
+
+  await page.locator(".cm-content").evaluate((node) => {
+    node.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "한" }));
+    node.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", ctrlKey: true, isComposing: true, bubbles: true }));
+    document.querySelector('[role="tab"][aria-selected="false"]').click();
+  });
+  assert.equal(await path(), "notes/shared.txt · Edited");
+  await page.locator(".cm-content").evaluate((node) => {
+    node.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "한" }));
+  });
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.keyboard.press("Control+Shift+Tab");
+  await p.ok("previous tab by keyboard", path, "shared.txt · Edited");
+  await p.ok("line and cursor restored", () => page.locator(".cm-activeLine").textContent(), "Kept First line 70");
+  await p.ok("scroll restored", async () => Math.abs(await scroll() - firstScroll) < 25);
+  await page.keyboard.press("Meta+z");
+  await p.ok("undo history restored", () => page.locator(".cm-activeLine").textContent(), "First line 70");
+  await page.keyboard.press("Meta+Shift+z");
+  await p.ok("redo history restored", () => page.locator(".cm-activeLine").textContent(), "Kept First line 70");
+
+  await page.evaluate(() => {
+    fake.versions["w1/shared.txt"] = "2";
+    gate("version:shared.txt");
+  });
+  const checks = () => page.evaluate(() => fake.editorVersions.filter((path) => path === "shared.txt").length);
+  const before = await checks();
+  await page.click("#editor-check");
+  await p.ok("first version response held", checks, before + 1);
+  await page.keyboard.press("Meta+2");
+  await p.ok("numbered jump", path, "notes/shared.txt · Edited");
+  await page.evaluate(() => fake.release["version:shared.txt"]());
+  assert.equal(await page.locator("#editor-alert").isVisible(), false);
+
+  await page.evaluate(() => gate("save:notes/shared.txt"));
+  await page.click("#editor-save");
+  await p.ok("second save started", () => page.locator("#editor-status").textContent(), "Saving…");
+  await page.keyboard.press("Meta+1");
+  await p.ok("first conflict detected upon return", () => page.locator("#editor-alert").isVisible());
+  await page.getByRole("button", { name: "Close notes/shared.txt tab" }).click();
+  assert.equal(await page.getByRole("tab").count(), 2);
+  await page.evaluate(() => fake.release["save:notes/shared.txt"]());
+  await p.ok("second file saved", () => page.evaluate(() => fake.files["w1/notes/shared.txt"]), "Second edit second file\n");
+  assert.match(await page.locator(".cm-activeLine").textContent(), /Kept First line 70/);
+  assert.equal(await page.locator("#editor-alert").isVisible(), true);
+  assert.equal(await checks(), before + 2);
+  await page.keyboard.press("Control+Tab");
+  await p.ok("next tab by keyboard", path, "notes/shared.txt");
+  assert.equal(await page.locator("#editor-alert").isVisible(), false);
+  await page.keyboard.press("Control+Shift+w");
+  await p.ok("keyboard closes clean tab", () => page.getByRole("tab").count(), 1);
+  assert.equal(await select("shared.txt").getAttribute("aria-selected"), "true");
+}
+
+export async function editorTabsKeepThreeDraftsOnCloseAndQuit() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await p.show(1);
+  await page.evaluate(() => {
+    const paths = ["one.txt", "two.txt", "three.txt"];
+    fake.listing = { entries: paths.map((name) => ({ name, directory: false })) };
+    for (const path of paths) fake.files[`w1/${path}`] = `disk ${path}\n`;
+  });
+  await page.click("#terminal-files");
+  for (const [index, name] of ["one.txt", "two.txt", "three.txt"].entries()) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await p.ok("selected file", () => page.locator("#editor-path").textContent(), name);
+    await page.keyboard.insertText(`Draft ${index + 1}: `);
+  }
+  const draftNames = () => page.evaluate(() => Object.keys(fake.drafts).sort());
+  await p.ok("three independent drafts", draftNames, ["w1/one.txt", "w1/three.txt", "w1/two.txt"]);
+  const blocks = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("worktree_removal", { worktreeId: "w1" }));
+  assert.deepEqual(blocks.blocks, [{ code: "worktreeUnsaved", detail: "one.txt, two.txt, three.txt" }]);
+
+  await page.getByRole("button", { name: "Close two.txt tab" }).click();
+  const prompt = page.locator("#editor-prompt-text");
+  await prompt.waitFor();
+  assert.match(await prompt.textContent(), /two.txt/);
+  assert.doesNotMatch(await prompt.textContent(), /one.txt|three.txt/);
+  await page.keyboard.press("Escape");
+  await page.click("#editor-close");
+  await prompt.waitFor();
+  assert.match(await prompt.textContent(), /one.txt\ntwo.txt\nthree.txt/);
+  await page.keyboard.press("Escape");
+
+  await page.evaluate(() => { fake.destroyFails = true; requestClose(); });
+  await prompt.waitFor();
+  assert.match(await prompt.textContent(), /one.txt\ntwo.txt\nthree.txt/);
+  await page.click("#editor-discard");
+  await p.ok("destroy failed and discard was canceled", () => page.evaluate(() => fake.destroyRequests === 1 && !fake.draftClosing));
+  await p.ok("failed destruction kept all drafts", draftNames, ["w1/one.txt", "w1/three.txt", "w1/two.txt"]);
+  await page.getByRole("tab", { name: /one.txt/ }).click();
+  assert.match(await p.content(), /Draft 1/);
+
+  await page.evaluate(() => { fake.destroyFails = false; requestClose(); });
+  await prompt.waitFor();
+  await page.click("#editor-discard");
+  await p.ok("window destroyed", () => page.evaluate(() => fake.closed), 1);
+  assert.deepEqual(await draftNames(), []);
+}
+
+export async function editorTabLimitAndDraftSlots() {
+  const p = await start({ locale: "en-US", viewport: { width: 610, height: 540 }, colorScheme: "dark" });
+  const { page } = p;
+  await p.show(1);
+  await page.evaluate(() => {
+    fake.listing = { entries: Array.from({ length: 17 }, (_, index) => ({ name: `file-${index + 1}.txt`, directory: false })) };
+    fake.drafts["w0/earlier.txt"] = { id: "w0/earlier.txt", original: "/x/0/earlier.txt", worktreeId: "w0",
+      path: "earlier.txt", text: "previously recovered text", revision: "prior", base: "0", expired: false };
+  });
+  await page.click("#terminal-files");
+  for (let i = 1; i <= 16; i++) {
+    await page.getByRole("button", { name: `file-${i}.txt`, exact: true }).click();
+    await p.ok("tab opened", () => page.getByRole("tab").count(), i);
+  }
+  assert.match(await page.locator("#editor-alert-text").textContent(), /All 16 draft slots/);
+  const code = page.locator(".cm-content");
+  await page.keyboard.insertText("cannot edit");
+  assert.doesNotMatch(await code.textContent(), /cannot edit/);
+  await page.getByRole("button", { name: "file-17.txt", exact: true }).click();
+  assert.match(await page.locator("#editor-status").textContent(), /Up to 16 tabs/);
+  assert.equal(await page.getByRole("tab").count(), 16);
+  assert.equal(await page.locator("#editor-tabs").evaluate((element) => element.scrollWidth > element.clientWidth), true);
+  await p.shot("editor-tabs-narrow-dark");
+
+  await page.getByRole("button", { name: "Close file-1.txt tab" }).click();
+  await page.click("#editor-reload");
+  await p.ok("reloading can reserve the freed slot", () => page.locator("#editor-alert").isVisible(), false);
+  await page.keyboard.insertText("protected edit");
+  await p.ok("draft in the freed slot", () => page.evaluate(() => fake.drafts["w1/file-16.txt"]?.text.includes("protected edit")));
+  await p.shot("editor-tabs-narrow-edit-dark");
+}

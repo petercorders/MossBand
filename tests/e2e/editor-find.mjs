@@ -170,27 +170,56 @@ export async function editorFindLinesAndEdits() {
     await page.click("#editor-find-contents");
     await query.fill("other");
     await rows.first().click();
-    await page.waitForSelector("#editor-prompt-text:visible");
   };
   await page.evaluate(() => {
     fake.find.answers.other = structuredClone(fake.find.answers.needle);
     fake.find.answers.other.files[0].path = "src/other.txt";
   });
-  await chooseOther();
-  await page.keyboard.press("Escape");
-  await p.ok("cancel keeps the old file", () => page.locator("#editor-path").textContent(), "readme.txt · Edited");
-  assert.equal(await page.evaluate(() => fake.find.opens.length), 1);
-  await chooseOther();
   await page.evaluate(() => { fake.editorMissing = true; });
-  await page.click("#editor-discard");
+  await chooseOther();
   await p.ok("deleted result is reported", () => page.locator("#editor-status").textContent(), "The file or folder was moved or deleted.");
   assert.match(await page.locator(".cm-content").textContent(), /unsaved new line/);
 
+  await page.evaluate(() => {
+    fake.editorMissing = false;
+    fake.files["w0/src/other.txt"] = "first line\n🙂 Needle here\n";
+    fake.versions["w0/src/other.txt"] = "2";
+  });
   await chooseOther();
-  await page.evaluate(() => { fake.editorMissing = false; });
-  await page.click("#editor-prompt-save");
   await p.ok("latest file opens with stale match notice", () => page.locator("#editor-status").textContent(),
     "The file on disk changed after the search. Search again to find its current location.");
   assert.equal(await page.locator("#editor-path").textContent(), "src/other.txt");
-  assert.deepEqual(await page.evaluate(() => fake.saves), [{ worktreeId: "w0", path: "readme.txt" }]);
+  assert.equal(await page.locator("#editor-prompt-text").isVisible(), false);
+  assert.deepEqual(await page.evaluate(() => fake.saves), []);
+  await page.getByRole("tab", { name: /readme.txt.*Unsaved/ }).click();
+  assert.match(await page.locator(".cm-content").textContent(), /unsaved new line/);
+}
+
+export async function editorFindReusesAndPromotesPreviewTabs() {
+  const p = await start({ locale: "en-US" });
+  const { page, query, rows } = p;
+  await p.edit("w0");
+  await page.evaluate(() => {
+    for (const path of ["one.txt", "two.txt", "three.txt"]) {
+      fake.files[`w0/${path}`] = `first\nNeedle in ${path}\n`;
+      fake.find.answers[path] = { files: [{ path, version: "1", lines: [
+        { number: 2, start: 0, end: 6, before: "", matched: "Needle", after: ` in ${path}` },
+      ] }], limited: false };
+    }
+  });
+  const find = async (path) => {
+    await page.click("#editor-find-contents");
+    await query.fill(path);
+    await rows.first().click();
+    await p.ok(path, () => page.locator("#editor-path").textContent(), path);
+    await p.ok("find selected the match", () => page.evaluate(() => getSelection().toString()), "Needle");
+  };
+  await find("one.txt");
+  await find("two.txt");
+  assert.equal(await page.getByRole("tab", { name: /one.txt/ }).count(), 0);
+  await page.keyboard.insertText("Edited");
+  await find("three.txt");
+  await page.getByRole("tab", { name: /two.txt.*Unsaved/ }).click();
+  assert.match(await page.locator(".cm-content").textContent(), /Edited in two.txt/);
+  assert.equal(await page.locator(".editor-tab[data-preview]").count(), 1);
 }

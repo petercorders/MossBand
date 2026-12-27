@@ -10,7 +10,7 @@ use rustix::fs::{self, AtFlags, Dir, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{Read, Write},
     os::unix::fs::MetadataExt,
@@ -166,6 +166,7 @@ pub struct Opened {
     unavailable: bool,
     cleanup_warning: bool,
     draft_text: Option<String>,
+    write_blocked: Option<Code>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -187,7 +188,7 @@ pub enum Action {
         stamp: Stamp,
     },
     DiscardOnClose {
-        stamp: Stamp,
+        stamps: Vec<Stamp>,
     },
     CancelClose,
     CloseEditor {
@@ -214,7 +215,12 @@ pub enum Action {
 pub enum Answer {
     Done(()),
     List(Offers),
-    Review(Preview),
+    Review {
+        #[serde(flatten)]
+        preview: Preview,
+        room: Option<Box<Room>>,
+        path: String,
+    },
     Resume {
         opened: Opened,
         room: Box<Room>,
@@ -235,7 +241,6 @@ pub enum Saved {
 }
 
 struct Active {
-    ticket: u64,
     sequence: u64,
     version: String,
     target: Target,
@@ -243,13 +248,14 @@ struct Active {
     /// The exact draft this buffer has already written or taken up.
     claimed: Option<String>,
     show_claimed: bool,
+    write_blocked: Option<Code>,
 }
 
 #[derive(Default)]
 struct State {
     ticket: u64,
-    active: Option<Active>,
-    closing: Option<Closing>,
+    active: BTreeMap<u64, Active>,
+    closing: Vec<Closing>,
 }
 
 struct Closing {
@@ -272,8 +278,8 @@ impl Drafts {
                 text,
             } => self.write(data, stamp, &version, &text).map(Answer::Done),
             Action::DiscardBuffer { stamp } => self.discard_buffer(data, stamp).map(Answer::Done),
-            Action::DiscardOnClose { stamp } => {
-                self.schedule_close(data, stamp)?;
+            Action::DiscardOnClose { stamps } => {
+                self.schedule_close(data, &stamps)?;
                 Ok(Answer::Done(()))
             }
             Action::CancelClose => {
@@ -281,22 +287,20 @@ impl Drafts {
                 Ok(Answer::Done(()))
             }
             Action::CloseEditor { ticket } => {
-                let mut state = self.state()?;
-                if state
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.ticket == ticket)
-                {
-                    state.active = None;
-                }
+                self.state()?.active.remove(&ticket);
                 Ok(Answer::Done(()))
             }
             Action::Review { id, revision } => {
                 let record = self.load(data, &id, &revision)?;
                 let tree = workspace.resolve_checkout(record.checkout()).ok();
-                Ok(Answer::Review(
-                    record.preview(tree.as_ref().map(Root::worktree)),
-                ))
+                let path = record.target.path.clone();
+                let room = tree.as_ref().map(|tree| Box::new(tree.room()));
+                let preview = record.preview(tree.as_ref().map(Root::worktree));
+                Ok(Answer::Review {
+                    preview,
+                    room,
+                    path,
+                })
             }
             Action::Discard { id, revision } => {
                 self.discard(data, &id, &revision).map(Answer::Done)
@@ -344,16 +348,29 @@ impl Drafts {
         let mut state = self.state()?;
         let cleanup_warning = discard.is_some_and(|stamp| state.discard(data, stamp).is_err());
         let id = target.id();
-        let found = (|| {
+        let (found, mut write_blocked) = (|| {
             let store = Store::open(data, false, Some(root))?;
-            store
+            let write_blocked = state
+                .reserve(store.as_ref(), &id)
+                .err()
+                .map(|error| error.code);
+            let found = store
+                .as_ref()
                 .map(|store| store.read(&id))
                 .transpose()
-                .map(Option::flatten)
-        })();
+                .map(Option::flatten);
+            Ok::<_, Fault>((found, write_blocked))
+        })()
+        .unwrap_or_else(|error| {
+            let code = error.code;
+            (Err(error.into()), Some(code))
+        });
+        if disk.line_separator.is_none() {
+            write_blocked = Some(Code::MixedLineEndings);
+        }
         let unavailable = found.is_err();
         let offer = found.ok().flatten().map(|record| record.offer(id));
-        let ticket = state.activate(target, root, &disk.version, None);
+        let ticket = state.activate(target, root, &disk.version, None, write_blocked);
         Ok(Opened {
             disk,
             ticket,
@@ -361,6 +378,7 @@ impl Drafts {
             unavailable,
             cleanup_warning,
             draft_text: None,
+            write_blocked,
         })
     }
 
@@ -386,14 +404,13 @@ impl Drafts {
         let (target, root) = Target::for_file(root, path).map_err(unavailable)?;
         let mut state = self.state()?;
         let id = target.id();
-        if let Some(store) = Store::open(data, false, Some(root))? {
+        let store = Store::open(data, false, Some(root))?;
+        state.reserve(store.as_ref(), &id)?;
+        if let Some(store) = store {
             if let Some(existing) = store.read(&id)? {
-                let can_discard =
-                    discard
-                        .zip(state.active.as_ref())
-                        .is_some_and(|(stamp, active)| {
-                            stamp.ticket == active.ticket && active.owns(&id, &existing.checksum)
-                        });
+                let can_discard = discard
+                    .and_then(|stamp| state.active.get(&stamp.ticket))
+                    .is_some_and(|active| active.owns(&id, &existing.checksum));
                 if !can_discard {
                     return Err(Code::RecoveryDraftExists.into());
                 }
@@ -402,7 +419,7 @@ impl Drafts {
         if let Some(stamp) = discard {
             state.discard(data, stamp)?;
         }
-        let ticket = state.activate(target, root, &disk.version, None);
+        let ticket = state.activate(target, root, &disk.version, None, None);
         Ok((
             path.to_owned(),
             Opened {
@@ -412,19 +429,23 @@ impl Drafts {
                 unavailable: false,
                 cleanup_warning: false,
                 draft_text: Some(source.document.text),
+                write_blocked: None,
             },
         ))
     }
 
     pub fn write(&self, data: &Path, stamp: Stamp, version: &str, text: &str) -> Result<(), Fault> {
         let mut state = self.state()?;
-        let Some(active) = state.active.as_mut().filter(|active| {
-            active.ticket == stamp.ticket
-                && stamp.sequence > active.sequence
-                && version == active.version
-        }) else {
+        let Some(active) = state
+            .active
+            .get_mut(&stamp.ticket)
+            .filter(|active| stamp.sequence > active.sequence && version == active.version)
+        else {
             return Ok(());
         };
+        if let Some(code) = active.write_blocked {
+            return Err(code.into());
+        }
         active.sequence = stamp.sequence;
         validate_text(text)?;
         if line_separator(text).is_none() {
@@ -499,8 +520,8 @@ impl Drafts {
         let mut state = self.state()?;
         let Some(active) = state
             .active
-            .as_mut()
-            .filter(|active| active.ticket == stamp.ticket && active.version == old)
+            .get_mut(&stamp.ticket)
+            .filter(|active| active.version == old)
         else {
             return Ok(());
         };
@@ -519,50 +540,66 @@ impl Drafts {
         self.state()?.discard(data, stamp)
     }
 
-    fn schedule_close(&self, data: &Path, stamp: Stamp) -> Result<(), Fault> {
+    fn schedule_close(&self, data: &Path, stamps: &[Stamp]) -> Result<(), Fault> {
         let mut state = self.state()?;
-        let Some(active) = state
-            .active
-            .as_ref()
-            .filter(|active| active.ticket == stamp.ticket && active.sequence <= stamp.sequence)
-        else {
+        if !state.closing.is_empty() {
             return Err(Code::DraftChanged.into());
-        };
-        let id = active.target.id();
-        if let Some(closing) = state.closing.as_mut() {
-            closing.stamp = stamp;
-            return Ok(());
         }
         let mut pending = ClosePending::read(data)?;
-        let added = pending.ids.insert(id.clone());
+        let closing = stamps
+            .iter()
+            .map(|&stamp| {
+                let active = state
+                    .active
+                    .get(&stamp.ticket)
+                    .filter(|active| active.sequence <= stamp.sequence)
+                    .ok_or(Code::DraftChanged)?;
+                let id = active.target.id();
+                let added = pending.ids.insert(id.clone());
+                Ok::<_, Fault>(Closing { stamp, id, added })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         pending.write(data)?;
-        state.closing = Some(Closing { stamp, id, added });
+        state.closing = closing;
         Ok(())
     }
 
     pub fn window_closed(&self, data: &Path) {
         if let Ok(mut state) = self.state() {
-            if let Some(Closing { stamp, id, .. }) = state.closing.take() {
-                let current = state.active.as_ref().is_some_and(|active| {
-                    active.ticket == stamp.ticket && active.sequence <= stamp.sequence
-                });
+            for Closing { stamp, id, .. } in std::mem::take(&mut state.closing) {
+                let current = state
+                    .active
+                    .get(&stamp.ticket)
+                    .is_some_and(|active| active.sequence <= stamp.sequence);
                 if current && state.discard(data, stamp).is_ok() {
                     let _ = ClosePending::remove(data, &id);
                 }
             }
-            state.active = None;
+            state.active.clear();
         }
     }
 
     pub fn cancel_close(&self, data: &Path) -> Result<(), Fault> {
         let mut state = self.state()?;
-        if let Some(closing) = &state.closing {
-            if closing.added {
-                ClosePending::remove(data, &closing.id)?;
+        if !state.closing.is_empty() {
+            let mut pending = ClosePending::read(data)?;
+            for closing in &state.closing {
+                if closing.added {
+                    pending.ids.remove(&closing.id);
+                }
             }
-            state.closing = None;
+            pending.write(data)?;
+            state.closing.clear();
         }
         Ok(())
+    }
+
+    pub fn reset_window(&self, data: &Path) {
+        let _ = self.cancel_close(data);
+        if let Ok(mut state) = self.state() {
+            state.closing.clear();
+            state.active.clear();
+        }
     }
 
     pub fn waiting(&self, data: &Path) -> bool {
@@ -571,17 +608,17 @@ impl Drafts {
         }
         let waiting = || {
             let state = self.state()?;
-            let active = state
-                .active
-                .as_ref()
-                .filter(|active| active.claimed.is_some() && !active.show_claimed)
-                .map(|active| active.target.id());
             let Some(store) = Store::open(data, false, None)? else {
                 return Ok(false);
             };
             Ok::<_, Fault>(
-                store.ids()?.iter().any(|id| Some(id) != active.as_ref())
-                    || store.list_quarantine(&mut Vec::new())?,
+                store.ids()?.iter().any(|id| {
+                    !state.active.values().any(|active| {
+                        active.claimed.is_some()
+                            && !active.show_claimed
+                            && active.target.id() == *id
+                    })
+                }) || store.list_quarantine(&mut Vec::new())?,
             )
         };
         waiting().unwrap_or(true)
@@ -590,7 +627,7 @@ impl Drafts {
     pub fn list(&self, data: &Path, hide_open: bool) -> Result<Offers, Fault> {
         let state = self.state()?;
         let mut offers = Offers {
-            discard_incomplete: state.closing.is_none() && data.join(CLOSE_PENDING).exists(),
+            discard_incomplete: state.closing.is_empty() && data.join(CLOSE_PENDING).exists(),
             ..Offers::default()
         };
         let Some(store) = Store::open(data, false, None)? else {
@@ -607,7 +644,7 @@ impl Drafts {
             match store.read(&id) {
                 Ok(Some(record)) => {
                     if !hide_open
-                        || !state.active.as_ref().is_some_and(|active| {
+                        || !state.active.values().any(|active| {
                             !active.show_claimed && active.owns(&id, &record.checksum)
                         })
                     {
@@ -619,8 +656,8 @@ impl Drafts {
                     offers.unreadable = true;
                     let target = state
                         .active
-                        .as_ref()
-                        .filter(|active| active.target.id() == id)
+                        .values()
+                        .find(|active| active.target.id() == id)
                         .map(|active| active.target.clone())
                         .or_else(|| store.unchecked_target(&id));
                     if let Some(target) = target {
@@ -667,8 +704,8 @@ impl Drafts {
         let mut state = self.state()?;
         if state
             .active
-            .as_ref()
-            .is_some_and(|active| !active.show_claimed && active.owns(id, revision))
+            .values()
+            .any(|active| !active.show_claimed && active.owns(id, revision))
         {
             return Err(Code::DraftChanged.into());
         }
@@ -677,13 +714,13 @@ impl Drafts {
         store.remove(id)?;
         if let Some(active) = state
             .active
-            .as_mut()
-            .filter(|active| active.target.id() == id)
+            .values_mut()
+            .find(|active| active.target.id() == id)
         {
             active.claimed = None;
         }
         store.sync()?;
-        if state.closing.is_none() && data.join(CLOSE_PENDING).exists() {
+        if state.closing.is_empty() && data.join(CLOSE_PENDING).exists() {
             if let Ok(ids) = store.ids() {
                 let _ = ClosePending::prune(data, &ids, &store);
             }
@@ -715,15 +752,16 @@ impl Drafts {
         if disk.version != version || disk.line_separator.is_none() {
             return Err(Code::DraftChanged.into());
         }
+        state.reserve(Some(&store), id)?;
         drop(store);
         let cleanup_warning = discard.is_some_and(|stamp| {
             state
                 .active
-                .as_ref()
+                .get(&stamp.ticket)
                 .is_some_and(|active| active.target.id() != id)
                 && state.discard(data, stamp).is_err()
         });
-        let ticket = state.activate(target, folder, &disk.version, Some(envelope.checksum));
+        let ticket = state.activate(target, folder, &disk.version, Some(envelope.checksum), None);
         Ok(Opened {
             disk,
             ticket,
@@ -731,17 +769,35 @@ impl Drafts {
             unavailable: false,
             cleanup_warning,
             draft_text: Some(record.text),
+            write_blocked: None,
         })
     }
 }
 
 impl State {
+    // Count on-disk drafts and the editor's promises to protect new edits together.
+    // A resumed draft occupies its existing slot, and a clean tab releases its slot on close.
+    fn reserve(&self, store: Option<&Store>, id: &str) -> Result<(), Fault> {
+        let mut reserved: BTreeSet<_> = store
+            .map(Store::ids)
+            .transpose()?
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        reserved.extend(
+            self.active
+                .values()
+                .filter(|active| active.write_blocked.is_none())
+                .map(|active| active.target.id()),
+        );
+        if !reserved.contains(id) && reserved.len() >= COUNT_LIMIT {
+            return Err(Code::DraftLimit.into());
+        }
+        Ok(())
+    }
+
     fn discard(&mut self, data: &Path, stamp: Stamp) -> Result<(), Fault> {
-        if let Some(active) = self
-            .active
-            .as_mut()
-            .filter(|active| active.ticket == stamp.ticket)
-        {
+        if let Some(active) = self.active.get_mut(&stamp.ticket) {
             if active.sequence > stamp.sequence {
                 return Err(Code::DraftChanged.into());
             }
@@ -757,18 +813,23 @@ impl State {
         root: (u64, u64),
         version: &str,
         claimed: Option<String>,
+        write_blocked: Option<Code>,
     ) -> u64 {
         self.ticket += 1;
-        self.closing = None;
-        self.active = Some(Active {
-            ticket: self.ticket,
-            sequence: 0,
-            version: version.into(),
-            target,
-            root,
-            claimed,
-            show_claimed: false,
-        });
+        let id = target.id();
+        self.active.retain(|_, active| active.target.id() != id);
+        self.active.insert(
+            self.ticket,
+            Active {
+                sequence: 0,
+                version: version.into(),
+                target,
+                root,
+                claimed,
+                show_claimed: false,
+                write_blocked,
+            },
+        );
         self.ticket
     }
 }
