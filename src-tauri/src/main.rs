@@ -346,12 +346,10 @@ impl Office {
             .checkout()
             .and_then(|checkout| self.drafts.of_checkout(workspace.data(), &checkout));
         match drafts {
-            Ok(paths) if !paths.is_empty() => {
-                let mut fault = Fault::said(Code::WorktreeDrafts, paths.join(", "));
-                fault.value = Some(paths.len().to_string());
-                found.push(fault);
-            }
-            Ok(_) => (),
+            Ok(paths) => found.extend(
+                workspace::counted(Code::WorktreeDrafts, &paths)
+                    .map(|fault| fault.with_detail(paths.join(", "))),
+            ),
             Err(error) => found.push(Fault::because(Code::WorktreeUnchecked, error)),
         }
         found
