@@ -8,6 +8,7 @@ Run these commands under heavy.sh. Build from the prepared copy with the shared 
     python3 scripts/qa/draft_native.py test <built executable> <new results directory>
     python3 scripts/qa/draft_native.py recovery <built executable> <new results directory>
     python3 scripts/qa/draft_native.py tabs <built executable> <new results directory>
+    python3 scripts/qa/draft_native.py lines <built executable> <new results directory>
     python3 scripts/qa/draft_native.py finder <built executable> <new results directory> <test volume>
     python3 scripts/qa/draft_native.py races <built executable> <new results directory>
     python3 scripts/qa/draft_native.py volumes <built executable> <new results directory> <checkout volume> <app-data volume>
@@ -615,9 +616,31 @@ def recover_tabs(app, out):
     print("ok three draft reviews after SIGKILL, and another tab blocked Commit", flush=True)
 
 
+def editor_lines(app, out):
+    with Lab(app, out / "line-numbers") as lab:
+        lab.file.write_text("\n".join(f"Line {number}" for number in range(1, 181)))
+        lab.launch()
+        lab.edit()
+        # Capture positions without asking CodeMirror to measure them first.
+        result = lab.do(r'''(() => {
+          const content = document.querySelector(".cm-content");
+          const lines = new Map([...content.querySelectorAll(".cm-line")].map((line) =>
+            [Number(line.textContent.match(/^Line (\d+)$/)?.[1]), line.getBoundingClientRect().top]));
+          const [, ...numbers] = document.querySelectorAll(".cm-lineNumbers .cm-gutterElement");
+          return { hidden: document.hidden, rows: numbers.flatMap((node) => {
+            const number = Number(node.textContent);
+            return lines.has(number) ? [{ number, body: lines.get(number), gutter: node.getBoundingClientRect().top }] : [];
+          }) };
+        })()''')
+        (out / "line-numbers.json").write_text(json.dumps(result, indent=2))
+        assert len(result["rows"]) >= 10, result
+        assert all(abs(row["body"] - row["gutter"]) <= 1 for row in result["rows"]), result
+        print(f"ok {len(result['rows'])} aligned line numbers (hidden={result['hidden']})", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "test", "recovery", "tabs", "finder", "races", "volumes"))
+    parser.add_argument("action", choices=("prepare", "test", "recovery", "tabs", "lines", "finder", "races", "volumes"))
     parser.add_argument("first", type=Path)
     parser.add_argument("out", type=Path, nargs="?")
     parser.add_argument("volume", type=Path, nargs="?")
@@ -633,6 +656,8 @@ def main():
         return recover_interrupted_save(app, out)
     if args.action == "tabs":
         return recover_tabs(app, out)
+    if args.action == "lines":
+        return editor_lines(app, out)
     if args.action == "finder":
         return finder(app, out, args.volume.resolve())
     if args.action == "volumes":

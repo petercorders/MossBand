@@ -1488,6 +1488,13 @@ export class WorktreeEditor {
       }));
       void this.applyLanguage(buffer, view);
       this.renderList();
+      // Let the tab and its layout mount before reading geometry. WebKit can
+      // pause the animation frame CodeMirror uses to measure a hidden window.
+      if (document.hidden) queueMicrotask(() => {
+        if (this.view !== view) return;
+        view.requestMeasure();
+        view.coordsAtPos(0);
+      });
     }
     this.render();
     const buttons = this.tabButtons.get(buffer);
