@@ -2214,6 +2214,14 @@ mod review4_interrupted {
             let disk = fs::read_to_string(base.join("checkout/first.txt")).unwrap();
             let editor = Editor::default();
             let history = entries(&editor, &data);
+            let interrupted_id = || {
+                history
+                    .first()
+                    .and_then(|entry| entry["remove"].as_str())
+                    .unwrap_or_else(|| {
+                        panic!("{phase}: no interrupted save to remove in {history:?}")
+                    })
+            };
             match phase {
                 "before-write" => {
                     assert_eq!(disk, "original on disk");
@@ -2221,7 +2229,7 @@ mod review4_interrupted {
                 }
                 "after-write" | "before-swap" => {
                     assert_eq!(disk, "original on disk");
-                    let id = history[0]["remove"].as_str().unwrap();
+                    let id = interrupted_id();
                     assert_eq!(
                         editor.preview_recovery(&data, id).unwrap().document.text,
                         ENTERED
@@ -2229,7 +2237,7 @@ mod review4_interrupted {
                 }
                 "after-rollback" => {
                     assert_eq!(disk, "external edit");
-                    let id = history[0]["remove"].as_str().unwrap();
+                    let id = interrupted_id();
                     assert_eq!(
                         editor.preview_recovery(&data, id).unwrap().document.text,
                         ENTERED

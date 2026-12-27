@@ -10,11 +10,10 @@ use crate::record_file;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    ffi::CString,
     fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Read, Write},
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime},
@@ -660,44 +659,38 @@ fn unwritten(error: io::Error) -> LookupError {
     }
 }
 
-/// Whether some program holds this conversation. Codex keeps a file of that name open for as long as
-/// it may write to it. Nothing is opened or locked here, and where Codex has no such file it says
-/// itself that the conversation is in use.
+/// Whether Codex holds the conversation's writer lock. Where the OS cannot report that lock,
+/// Codex still decides whether it can resume the conversation.
 pub fn in_use(codex_home: &Path, thread: Thread) -> bool {
     held(&codex_home.join(format!("thread-writer-locks/{thread}.lock")))
 }
 
 #[cfg(target_os = "macos")]
 fn held(path: &Path) -> bool {
-    use std::ffi::{c_char, c_int, c_void};
+    use std::os::fd::AsRawFd;
 
-    const ALL: u32 = 1;
-    extern "C" {
-        fn proc_listpidspath(
-            kind: u32,
-            info: u32,
-            path: *const c_char,
-            flags: u32,
-            buffer: *mut c_void,
-            size: c_int,
-        ) -> c_int;
-    }
-    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    else {
         return false;
     };
-    let mut pids = [0 as c_int; 16];
-    // SAFETY: the path is a valid C string and the buffer as large as stated.
-    let length = unsafe {
-        proc_listpidspath(
-            ALL,
-            0,
-            path.as_ptr(),
-            0,
-            pids.as_mut_ptr().cast(),
-            size_of_val(&pids) as c_int,
-        )
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    // Darwin reports a conflicting flock through F_GETLK. Querying a read lock over the whole
+    // file detects the exclusive writer without briefly acquiring a lock of our own.
+    let mut lock = libc::flock {
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+        l_type: libc::F_RDLCK,
+        l_whence: libc::SEEK_SET as _,
     };
-    length > 0
+    // SAFETY: file owns the descriptor and lock is writable for the duration of F_GETLK.
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) };
+    result == 0 && lock.l_type == libc::F_WRLCK
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1551,16 +1544,20 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_conversation_is_in_use_while_a_program_holds_its_file() {
+    fn a_conversation_is_in_use_only_while_its_writer_holds_the_lock() {
+        use rustix::fs::{flock, FlockOperation};
+
         let home = tempfile::tempdir().unwrap();
         let thread = Thread::parse(ONE).unwrap();
         assert!(!in_use(home.path(), thread));
         let locks = home.path().join("thread-writer-locks");
         fs::create_dir(&locks).unwrap();
-        let held = fs::File::create(locks.join(format!("{ONE}.lock"))).unwrap();
-        assert!(in_use(home.path(), thread));
+        let writer = fs::File::create(locks.join(format!("{ONE}.lock"))).unwrap();
+        assert!(!in_use(home.path(), thread), "an open file is not a lock");
+        flock(&writer, FlockOperation::NonBlockingLockExclusive).unwrap();
+        assert!(in_use(home.path(), thread), "the writer holds the lock");
         assert!(!in_use(home.path(), Thread::parse(TWO).unwrap()));
-        drop(held);
-        assert!(!in_use(home.path(), thread));
+        flock(&writer, FlockOperation::Unlock).unwrap();
+        assert!(!in_use(home.path(), thread), "the open file was unlocked");
     }
 }
