@@ -94,14 +94,14 @@
 #forest-news-confirm footer { display: flex; gap: 0.55rem; flex-wrap: wrap; justify-content: end; }
 
 @media (max-width: 840px) {
-  body:has(#terminal-panel:not([hidden])) .map-controls { gap: 6px; }
-  body:has(#terminal-panel:not([hidden])) #forest-news {
+  :is(:root[data-large-text], body:has(#terminal-panel:not([hidden]))) .map-controls { gap: 6px; }
+  :is(:root[data-large-text], body:has(#terminal-panel:not([hidden]))) #forest-news {
     width: 34px;
     padding: 0;
   }
-  body:has(#terminal-panel:not([hidden])) #forest-news span { display: none; }
-  body:has(#terminal-panel:not([hidden])) #forest-news::before { margin: 0; }
-  body:has(#terminal-panel:not([hidden])) #forest-news:not(.has-paper)::before {
+  :is(:root[data-large-text], body:has(#terminal-panel:not([hidden]))) #forest-news span { display: none; }
+  :is(:root[data-large-text], body:has(#terminal-panel:not([hidden]))) #forest-news::before { margin: 0; }
+  :is(:root[data-large-text], body:has(#terminal-panel:not([hidden]))) #forest-news:not(.has-paper)::before {
     content: "";
     display: inline-block;
     width: 1em;
