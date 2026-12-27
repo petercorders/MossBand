@@ -97,6 +97,8 @@ pub enum Code {
     Disk,
     RecoveryUnavailable,
     RecoveryTooLarge,
+    RecoveryProtectionFull,
+    RecoveryInterruptedUnkept,
     DraftUnavailable,
     DraftChanged,
     DraftLimit,

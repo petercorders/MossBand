@@ -132,10 +132,10 @@ export async function editorLateWriteRecovery() {
   await p.ok("late write shown", () => page.locator("#editor-recovery-note").isVisible());
   assert.match(await p.content(), /saved in Mossband/);
   await page.click("#editor-recovery");
-  assert.equal(await page.locator(".editor-prompt[open] textarea").inputValue(), `별도로 변경된 버전 · ${original}\n${recovery}`);
+  assert.equal(await page.locator(".editor-prompt[open] textarea:visible").inputValue(), `별도로 변경된 버전 · ${original}\n${recovery}`);
   await page.evaluate(() => { fake.recoveries[0].path = null; });
   await p.ok("missing recovery explained", () =>
-    page.locator(".editor-prompt[open] textarea").inputValue().then((value) => value.includes("보관 한도")));
+    page.locator(".editor-prompt[open] textarea:visible").inputValue().then((value) => value.includes("보관 한도")));
   assert.match(await page.locator("#editor-recovery-note").textContent(), /이전 파일의 상태를 확인/);
 }
 
@@ -291,7 +291,49 @@ async function reachDraftAndRecovery({ page }) {
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await page.click("#notice-recovery");
-  assert.match(await page.locator("dialog[open] textarea").inputValue(), /\/app\/recovery\/previous/);
+  assert.match(await page.locator("dialog[open] textarea:visible").inputValue(), /\/app\/recovery\/previous/);
+}
+
+export async function editorInterruptedRecoveryCanBeReadAndDeleted() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.recoveries = [{
+      original: "/x/0/readme.txt", path: "/app/recovery/first/previous", remove: "first",
+      interrupted: true, text: "first interrupted edit",
+    }, {
+      original: "/x/0/readme.txt", path: "/app/recovery/second/previous", remove: "second",
+      interrupted: true, text: "second interrupted edit",
+    }];
+    fake.recoveryFault = { code: "recoveryProtectionFull" };
+  });
+  await page.click("#refresh");
+  await page.locator("#notice-recovery").click();
+  const history = page.locator("dialog[open]").filter({ has: page.locator("#editor-recovery-title") });
+  assert.match(await history.locator("[role=status]").textContent(), /storage for interrupted saves is full/);
+  await history.getByRole("button", { name: /View recovery file.*\/second\/previous/ }).click();
+  await p.ok("matching recovery body", () => history.locator("#editor-recovery-text").inputValue(), "second interrupted edit");
+  page.once("dialog", (confirmation) => confirmation.accept());
+  await history.getByRole("button", { name: /Delete recovery file.*\/second\/previous/ }).click();
+  await p.ok("only the reviewed entry is removed", () => history.getByRole("button", { name: /\/second\/previous/ }).count(), 0);
+  assert.equal(await history.getByRole("button", { name: /View recovery file.*\/first\/previous/ }).count(), 1);
+  assert.equal(await history.locator("#editor-recovery-text").isVisible(), false);
+}
+
+export async function editorDamagedDraftShowsTheOriginalAndArchive() {
+  const p = await start({ locale: "en-US" });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.draftCorrupt = true;
+    fake.draftDamaged = [{
+      original: "/x/0/readme.txt",
+      archive: "/app/editor-drafts/damaged-test/draft",
+    }];
+  });
+  await page.click("#refresh");
+  await page.click("#notice-drafts");
+  const drafts = page.locator("dialog[open]").filter({ has: page.locator("#editor-drafts-title") });
+  await drafts.getByText(/Unreadable draft.*\/x\/0\/readme\.txt.*\/app\/editor-drafts\/damaged-test\/draft/).waitFor();
 }
 
 export async function editorDraftComparesAndNeverWritesUntilSave() {

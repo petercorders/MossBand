@@ -15,11 +15,16 @@ interface Entry { name: string; directory: boolean }
 interface Listing { entries: Entry[]; limited: boolean }
 interface DiskDocument { text: string; version: string; lineSeparator: string | null }
 interface DraftOffer { id: string; revision: string; original: string; expired: boolean }
-interface DraftList { entries: DraftOffer[]; unreadable: boolean; discardIncomplete?: boolean }
+interface DraftList {
+  entries: DraftOffer[];
+  unreadable: boolean;
+  damaged?: { original: string; archive: string | null }[];
+  discardIncomplete?: boolean;
+}
 interface DraftPreview { disk: DiskDocument | null; conflict: boolean; text: string }
 interface Opened { disk: DiskDocument; ticket: number; offer: DraftOffer | null; unavailable: boolean; cleanupWarning: boolean; draftText: string | null }
 interface Resumed { opened: Opened; room: Room; path: string }
-interface Saved { version: string; draftWarning: boolean; durabilityWarning?: boolean }
+interface Saved { version: string; draftWarning: boolean; durabilityWarning?: boolean; recoveryWarning?: boolean }
 interface Stamp { ticket: number; sequence: number }
 type DraftAction = { kind: "list" }
   | { kind: "write"; stamp: Stamp; version: string; text: string }
@@ -155,6 +160,7 @@ export class WorktreeEditor {
       <p role="status"></p>
       <textarea data-t-label="editorRecoveryPaths" readonly autofocus></textarea>
       <ul class="editor-draft-list"></ul>
+      <textarea id="editor-recovery-text" data-t-label="editorRecoveryContents" readonly hidden></textarea>
       <div class="editor-actions"><button data-t="close"></button></div>
     </form>`);
   private readonly draftsDialog = dialog("editor-prompt", "editor-drafts-title", `
@@ -220,6 +226,8 @@ export class WorktreeEditor {
   private recoveryFault?: Fault | null;
   private recoveryProblem?: Said;
   private recoveryRemoving = false;
+  private recoveryPreview?: string;
+  private recoveryPreviewRequest = 0;
   private recoveryButtons = "";
 
   constructor(private readonly restoreFocus: (room: Room) => void, private readonly draftsChanged: () => void) {
@@ -253,6 +261,9 @@ export class WorktreeEditor {
       this.openRecoveries();
     });
     this.get("editor-drafts").addEventListener("click", () => void this.openDrafts());
+    this.recoveryDialog.addEventListener("close", () => {
+      if (!this.recoveryDialog.open) this.clearRecoveryPreview();
+    });
     this.draftDialog.querySelector("#editor-draft-resume")!.addEventListener("click", () => void this.resumeDraft());
     this.draftDialog.querySelector("#editor-draft-discard")!.addEventListener("click", () => void this.discardDraft());
     this.draftDialog.addEventListener("submit", (event) => {
@@ -334,6 +345,10 @@ export class WorktreeEditor {
       button.textContent = offer.expired ? t.editorDraftOlder(offer.original) : offer.original;
       button.addEventListener("click", () => void this.reviewDraft(offer));
       row.append(button);
+      return row;
+    }), ...(list?.damaged ?? []).map(({ original, archive }) => {
+      const row = document.createElement("li");
+      row.textContent = t.editorDraftDamaged(original, archive);
       return row;
     }));
     if (focus) (entries.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`) ?? this.draftsDialog.querySelector<HTMLElement>("[autofocus]"))?.focus({ preventScroll: true });
@@ -439,9 +454,39 @@ export class WorktreeEditor {
   }
 
   openRecoveries() {
+    this.clearRecoveryPreview();
     this.recoveryProblem = undefined;
     this.renderRecoveries();
     openModal(this.recoveryDialog);
+  }
+
+  private clearRecoveryPreview() {
+    this.recoveryPreviewRequest++;
+    this.recoveryPreview = undefined;
+    const field = this.recoveryDialog.querySelector<HTMLTextAreaElement>("#editor-recovery-text")!;
+    field.value = "";
+    field.hidden = true;
+  }
+
+  private async previewRecovery(record: Recovery) {
+    if (!record.remove) return;
+    this.clearRecoveryPreview();
+    const request = this.recoveryPreviewRequest;
+    this.recoveryPreview = record.remove;
+    this.recoveryProblem = undefined;
+    this.renderRecoveries();
+    try {
+      const text = await invoke<string>("editor_recovery_preview", { id: record.remove });
+      if (!this.recoveryDialog.open || this.recoveryPreviewRequest !== request) return;
+      const field = this.recoveryDialog.querySelector<HTMLTextAreaElement>("#editor-recovery-text")!;
+      field.value = text;
+      field.hidden = false;
+      field.focus();
+    } catch (error) {
+      if (!this.recoveryDialog.open || this.recoveryPreviewRequest !== request) return;
+      this.recoveryProblem = () => errorText(error);
+      this.renderRecoveries();
+    }
   }
 
   private async removeRecovery(record: Recovery) {
@@ -486,16 +531,24 @@ export class WorktreeEditor {
     const status = this.recoveryDialog.querySelector("[role=status]")!;
     status.textContent = this.recoveryProblem?.() ?? (this.recoveryFault ? errorText(this.recoveryFault) : "");
     const removals = this.recoveries.filter(({ remove }) => remove);
-    const key = JSON.stringify([t.editorRecoveryRemove, removals]);
+    if (this.recoveryPreview && !removals.some(({ remove }) => remove === this.recoveryPreview)) {
+      this.clearRecoveryPreview();
+    }
+    const key = JSON.stringify([t.editorRecoveryPreview, t.editorRecoveryRemove, removals]);
     if (this.recoveryButtons === key) return;
     this.recoveryButtons = key;
     this.recoveryDialog.querySelector("ul")!.replaceChildren(...removals.map((record) => {
       const item = document.createElement("li");
+      const preview = document.createElement("button");
+      preview.type = "button";
+      preview.textContent = `${t.editorRecoveryPreview} · ${record.path}`;
+      preview.addEventListener("click", () => void this.previewRecovery(record));
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = `${t.editorRecoveryRemove} · ${record.path}`;
+      button.textContent = t.editorRecoveryRemove;
+      button.setAttribute("aria-label", `${t.editorRecoveryRemove} · ${record.path}`);
       button.addEventListener("click", () => void this.removeRecovery(record));
-      item.append(button);
+      item.append(preview, button);
       return item;
     }));
   }
@@ -696,7 +749,7 @@ export class WorktreeEditor {
       path, version: disk.version, baseline: draftText === null ? view.state.doc : Text.of(disk.text.split(/\r\n?|\n/)),
       baselineSeparator: disk.lineSeparator, view, editable, offer, ticket, sequence: 0, draftFloor: 0,
       checkpoint: view.state.doc, hasDraft: draftText !== null,
-      draftWarning: cleanupWarning ? () => t.editorDraftCleanup : unavailable ? () => t.faults.draftUnavailable : undefined,
+      draftWarning: cleanupWarning ? () => t.editorDraftCleanup : unavailable ? () => t.editorDraftExistingUnreadable : undefined,
     };
     this.info = draftText === null ? undefined : () => t.editorDraftContinued;
     this.conflict = undefined;
@@ -818,8 +871,9 @@ export class WorktreeEditor {
       buffer.checkpoint = state.doc;
       buffer.hasDraft = false;
       buffer.draftWarning = saved.draftWarning ? () => t.editorDraftCleanup : undefined;
-      this.info = () => saved.durabilityWarning ? t.editorSaveDurability : t.editorSaved;
-      if (saved.draftWarning || saved.durabilityWarning) this.draftsChanged();
+      this.info = () => [saved.durabilityWarning ? t.editorSaveDurability : t.editorSaved,
+        saved.recoveryWarning ? t.faults.recoveryProtectionFull : ""].filter(Boolean).join(" ");
+      if (saved.draftWarning || saved.durabilityWarning || saved.recoveryWarning) this.draftsChanged();
       return true;
     } catch (error) {
       // Saving again can help with these. With anything else the file may not be what was opened.

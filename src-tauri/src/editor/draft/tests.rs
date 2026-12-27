@@ -696,3 +696,71 @@ impl Lab {
         record.preview(Some(Root::fixture(&self.root)))
     }
 }
+
+#[test]
+fn review4_unreadable_draft_allows_new_checkpoints() {
+    if let Some(base) = std::env::var_os("MOSSBAND_REVIEW4_DRAFT_CHILD") {
+        let base = Path::new(&base);
+        let root = base.join("checkout");
+        let data = base.join("app");
+        let restarted = Drafts::default();
+        let opened = restarted
+            .open(&data, Root::fixture(&root), "file.txt", None)
+            .unwrap();
+        assert!(opened.unavailable);
+        assert!(opened.offer.is_none());
+        assert!(opened.disk.line_separator.is_some());
+        for seq in 1..=3 {
+            restarted
+                .write(
+                    &data,
+                    stamp(&opened, seq),
+                    &opened.disk.version,
+                    "new typed text",
+                )
+                .unwrap();
+        }
+        unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+        panic!("kill should not return");
+    }
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 1, "earlier checkpoint").unwrap();
+    let previous = lab.offer();
+    let record_path = lab.data.join(FOLDER).join(&previous.id);
+    disk::write(&record_path, b"truncated draft record").unwrap();
+    use std::os::unix::process::ExitStatusExt;
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "editor::draft::tests::review4_unreadable_draft_allows_new_checkpoints",
+        ])
+        .env("MOSSBAND_REVIEW4_DRAFT_CHILD", lab.root.parent().unwrap())
+        .status()
+        .unwrap();
+    assert_eq!(child.signal(), Some(libc::SIGKILL));
+
+    let offers = Drafts::default().list(&lab.data, true).unwrap();
+    assert!(offers.unreadable);
+    assert_eq!(offers.entries.len(), 1);
+    let offer = &offers.entries[0];
+    let recovered = Drafts::default()
+        .load(&lab.data, &offer.id, &offer.revision)
+        .unwrap();
+    assert_eq!(recovered.text, "new typed text");
+    assert_eq!(offers.damaged.len(), 1);
+    let damaged = &offers.damaged[0];
+    assert_eq!(damaged.original, lab.root.join("file.txt"));
+    assert_eq!(
+        disk::read_to_string(damaged.archive.as_ref().unwrap()).unwrap(),
+        "truncated draft record",
+    );
+    Drafts::default()
+        .discard(&lab.data, &offer.id, &offer.revision)
+        .unwrap();
+    assert!(Drafts::default().waiting(&lab.data));
+    assert_eq!(
+        disk::read_to_string(lab.root.join("file.txt")).unwrap(),
+        "original"
+    );
+}

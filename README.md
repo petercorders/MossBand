@@ -97,7 +97,7 @@ In a crowded or narrow window, selected, focused, and waiting residents get prio
 
 Open **Edit files** for quick edits in a worktree. Mossband warns you if the file changes on disk while you’re editing.
 
-The editor recognizes JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS, JSON, Markdown, YAML, TOML, shell scripts, SQL, and files such as `Dockerfile` and `.zshrc`. Syntax colors, indentation, and bracket matching work offline. Files with unrecognized names open as plain text.
+The editor recognizes JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS, JSON, Markdown, YAML, TOML, shell scripts such as `setup.sh`, SQL, and files such as `Dockerfile`. Syntax colors, indentation, and bracket matching work offline. Files with unrecognized names open as plain text.
 
 After an unexpected quit, open **Editing drafts** to compare a recovered draft with the file on disk. Choose **Continue editing** to reopen the draft, then save to apply it. If Mossband cannot confirm the save, it tries to keep the draft and tells you what happened.
 
