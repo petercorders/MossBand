@@ -422,8 +422,8 @@ export class ChangePush {
     const incoming = view?.incoming;
     const activity = phase === "cancel" ? t.pushCanceling : phase === "push" ? t.pushSending
       : phase === "pull" ? t.pullApplying : phase === "check" ? t.pushReading : "";
-    const summary = view && (this.result(checkout.status) || this.description(view));
-    this.status.textContent = activity || [summary, incoming?.blocks.length && t.pullBlockStatus].filter(Boolean).join(" ");
+    const reviewedStatus = view && (this.result(checkout.status) || this.description(view));
+    this.status.textContent = activity || [reviewedStatus, incoming?.blocks.length && t.pullBlockStatus].filter(Boolean).join(" ");
     id("push-time").textContent = this.time(view);
     id("push-destination").hidden = !target;
     id("push-remote-name").textContent = target?.name ?? "";
