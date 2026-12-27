@@ -560,6 +560,7 @@ def recover_tabs(app, out):
         lab.click("#editor-save")
         eventually(lambda: "Third tab kept" in (third / "edit.txt").read_text())
         eventually(lambda: lab.do("window.draftQADrained()"))
+        eventually(lambda: lab.do('!document.querySelector(\'[role="tab"][aria-selected="true"]\').parentElement.hasAttribute("data-dirty")'))
         lab.do('''(window.__TAURI_INTERNALS__.invoke("worktree_commit", {
           worktreeId: window.draftQARoom().id, action: { kind: "status" },
         }).then((receipt) => { window.commitStatus = receipt; }, (error) => { window.commitStatus = error; }), true)''')
@@ -568,8 +569,11 @@ def recover_tabs(app, out):
         assert status.get("problem", {}).get("code") == "worktreeUnsaved", status
 
         # Return the third file to its unsaved state before the real process kill.
-        lab.type(" before force quit")
+        suffix = " before force quit"
+        lab.type(suffix)
+        changes["notes/edit.txt"] += suffix
         eventually(lambda: lab.do("window.draftQADrained()"))
+        assert all(lab.checkpointed(text) for text in changes.values())
         try:
             screenshot = subprocess.run(
                 [os.environ.get("ORCA_CLI_COMMAND", "orca"), "computer", "get-app-state",
