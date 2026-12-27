@@ -1068,7 +1068,10 @@ fn crashed_pull(lab: &Lab, point: &str) -> (String, String, Vec<u8>) {
     let start = Instant::now();
     loop {
         match pull::share(&lab.tree, lab.workspace.data()) {
-            Ok(_) => break,
+            Ok(lease) => {
+                rustix::fs::flock(&lease, rustix::fs::FlockOperation::Unlock).unwrap();
+                break;
+            }
             Err(problem) => {
                 assert!(problem.code == Code::PushBusy && start.elapsed() < Duration::from_secs(5))
             }

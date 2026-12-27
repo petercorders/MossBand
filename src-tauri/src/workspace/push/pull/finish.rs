@@ -120,6 +120,26 @@ impl Files {
     }
 }
 
+// Checks and acknowledgements never hand their lease to a helper. Explicit
+// unlock makes the boundary independent of a concurrent fork closing its FDs.
+struct CheckLease(File);
+
+impl CheckLease {
+    fn exclusive(&self) -> Result<(), Fault> {
+        rustix::fs::flock(
+            &self.0,
+            rustix::fs::FlockOperation::NonBlockingLockExclusive,
+        )
+        .map_err(|_| Code::PushBusy.into())
+    }
+}
+
+impl Drop for CheckLease {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 pub(super) fn share(tree: &Worktree, data: &Path) -> Result<File, Fault> {
     Files::new(tree, data)?.acquire(false)
 }
@@ -147,7 +167,7 @@ pub(in crate::workspace::push) fn previous<G>(
 ) -> Result<Recovery, Fault> {
     tree.verify()?;
     let files = Files::new(tree, data)?;
-    let lease = files.acquire(false)?;
+    let lease = CheckLease(files.acquire(false)?);
     let read = || {
         let record = record_file::read::<Receipt>(&files.receipt).map_err(|_| Code::PullUnknown)?;
         if record.newer() {
@@ -156,14 +176,10 @@ pub(in crate::workspace::push) fn previous<G>(
         Ok(record)
     };
     let mut record = read()?;
-    let lease = if !record.missing && record.content.outcome == Outcome::Unknown {
-        drop(lease);
-        let exclusive = files.acquire(true)?;
+    if !record.missing && record.content.outcome == Outcome::Unknown {
+        lease.exclusive()?;
         record = read()?;
-        exclusive
-    } else {
-        lease
-    };
+    }
     let mut view = Recovery::default();
     let common = tree.recovery_admin_path();
     if !tree.matches_recovery_admin(&fs::symlink_metadata(common)?) {
@@ -303,7 +319,7 @@ pub(in crate::workspace::push) fn acknowledge(
 ) -> Result<(), Fault> {
     tree.verify()?;
     let files = Files::new(tree, data)?;
-    let _lock = files.acquire(true)?;
+    let _lock = CheckLease(files.acquire(true)?);
     let mut record = record_file::read::<Receipt>(&files.receipt).map_err(|_| Code::PullUnknown)?;
     if record.missing
         || record.newer()
