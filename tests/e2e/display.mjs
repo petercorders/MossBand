@@ -401,3 +401,17 @@ export async function displayLongWorktree() {
   await page.keyboard.press("End");
   await p.ok("details can be scrolled using only the keyboard", () => details.evaluate((el) => el.scrollTop > 0));
 }
+
+export async function displayLongTerminalPath() {
+  const p = await start("en", { width: 720, height: 528 });
+  const { page } = p;
+  const path = `/projects/${"folder-with-a-long-name/".repeat(8)}coastal-garden`;
+  await page.evaluate((path) => { fake.roomPaths = { w0: path }; }, path);
+  await page.click("#refresh");
+  await page.click("#large-text");
+  await selectResident(p);
+  await openSession(p);
+  await p.ok("full path available", () => page.locator("#terminal-cwd").getAttribute("title"), path);
+  await p.ok("the running console has room for prompts", () => page.evaluate(() => fake.resizes.at(-1)?.rows >= 5));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 528);
+}

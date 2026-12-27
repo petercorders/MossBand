@@ -649,7 +649,10 @@ export class WorktreeTerminal {
 
   // Output that is repeated belongs to the size it was written for.
   private fit(session: Session) {
-    if (session.position >= session.sent && session.host.parentElement === this.output) session.fit.fit();
+    if (session.position < session.sent || session.host.parentElement !== this.output) return;
+    // A temporarily collapsed panel can offer one row, which the PTY cannot accept.
+    const size = session.fit.proposeDimensions();
+    if (size && size.rows >= 2) session.fit.fit();
   }
 
   // Repeated output repeats what the program once asked the terminal. An earlier page has answered
