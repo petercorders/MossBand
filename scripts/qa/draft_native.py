@@ -157,16 +157,17 @@ watchDisplay(element<HTMLButtonElement>("large-text")''')
     replace(ts, '    void invoke("quit_unsaved",', '    if (!Reflect.get(window, "draftQAHoldUnsaved")) void invoke("quit_unsaved",')
     replace(ts, '    if (buffer.writingDraft) return buffer.writingDraft;', '''    if (Reflect.get(window, "draftQAHoldUnsaved") || Reflect.get(window, "draftQASkip")) return Promise.resolve(false);
     if (buffer.writingDraft) return buffer.writingDraft;''')
-    replace(ts, '      const view = this.view = new EditorView({ parent: this.content, state: buffer.state });', '''      const view = this.view = new EditorView({ parent: this.content, state: buffer.state });
+    replace(ts, '      view.contentDOM.addEventListener("compositionstart",', '''      const qaView = view;
       Object.assign(window, { draftQAContents: () => this.view?.state.sliceDoc(),
       draftQADrained: () => [...this.tabs.values()].every((tab) => !tab.writingDraft),
       draftQARoom: () => this.room,
       draftQAType(text: string) {
-      if (view.state.readOnly) throw new Error("QA buffer is read-only");
+      if (qaView.state.readOnly) throw new Error("QA buffer is read-only");
       const start = performance.now();
-      view.dispatch({ changes: { from: view.state.doc.length, insert: text } });
+      qaView.dispatch({ changes: { from: qaView.state.doc.length, insert: text } });
       return performance.now() - start;
-    } });''')
+    } });
+      view.contentDOM.addEventListener("compositionstart",''')
 
 
 def eventually(action, seconds=12):
@@ -569,21 +570,25 @@ def recover_tabs(app, out):
         # Return the third file to its unsaved state before the real process kill.
         lab.type(" before force quit")
         eventually(lambda: lab.do("window.draftQADrained()"))
-        screenshot = subprocess.run(
-            [os.environ.get("ORCA_CLI_COMMAND", "orca"), "computer", "get-app-state",
-             "--app", f"pid:{lab.proc.pid}", "--json", "--screenshot-scale", "1", "--max-elements", "120"],
-            text=True, capture_output=True, check=True,
-        )
-        captured = json.loads(screenshot.stdout)["result"]
-        (out / "editor-tabs.ax.txt").write_text(captured["snapshot"]["treeText"])
-        picture = captured["screenshot"]
-        if picture.get("data"):
-            (out / "editor-tabs.png").write_bytes(base64.b64decode(picture["data"].partition(",")[2]))
-        else:
-            shutil.copy2(picture["path"], out / "editor-tabs.png")
+        try:
+            screenshot = subprocess.run(
+                [os.environ.get("ORCA_CLI_COMMAND", "orca"), "computer", "get-app-state",
+                 "--app", f"pid:{lab.proc.pid}", "--json", "--screenshot-scale", "1", "--max-elements", "120"],
+                text=True, capture_output=True, check=True, timeout=30,
+            )
+            captured = json.loads(screenshot.stdout)["result"]
+            (out / "editor-tabs.ax.txt").write_text(captured["snapshot"]["treeText"])
+            picture = captured["screenshot"]
+            if picture.get("data"):
+                (out / "editor-tabs.png").write_bytes(base64.b64decode(picture["data"].partition(",")[2]))
+            else:
+                shutil.copy2(picture["path"], out / "editor-tabs.png")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+            print(f"Could not capture a screenshot: {error}", flush=True)
 
         lab.kill()
         lab.launch()
+        eventually(lambda: lab.showing("#notice-drafts"))
         lab.click("#notice-drafts")
         eventually(lambda: lab.do('document.querySelectorAll(".editor-draft-list button").length') == 3)
         for path, text in changes.items():

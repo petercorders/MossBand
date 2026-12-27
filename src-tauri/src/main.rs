@@ -45,7 +45,9 @@ struct Office {
     editor: editor::Editor,
     find: editor::find::Searches,
     drafts: editor::draft::Drafts,
-    unsaved: Mutex<Option<Unsaved>>,
+    /// The project with unsaved editor changes or a save in progress.
+    unsaved: Mutex<Option<String>>,
+    unsaved_files: Mutex<Option<UnsavedFiles>>,
     terminal: Mutex<Terminals>,
     known: Known,
     /// What the window calls things, once it has said so.
@@ -55,7 +57,7 @@ struct Office {
     close: Mutex<CloseRequest>,
 }
 
-struct Unsaved {
+struct UnsavedFiles {
     project_id: String,
     worktree_id: Option<String>,
     files: Vec<String>,
@@ -249,11 +251,7 @@ impl Office {
     fn has_project_edits(&self, project_id: &str) -> Result<bool, Fault> {
         self.unsaved
             .lock()
-            .map(|unsaved| {
-                unsaved
-                    .as_ref()
-                    .is_some_and(|edits| edits.project_id == project_id)
-            })
+            .map(|unsaved| unsaved.as_deref() == Some(project_id))
             .map_err(|_| Code::System.into())
     }
 
@@ -325,18 +323,23 @@ impl Office {
     fn edits(&self, workspace: &Workspace, tree: &workspace::Worktree) -> Vec<Fault> {
         let mut found = Vec::new();
         match self.unsaved.lock() {
-            Ok(unsaved) => {
-                if let Some(edits) = unsaved.as_ref().filter(|edits| {
-                    edits.project_id == tree.project_id()
-                        && edits.worktree_id.as_ref().is_none_or(|id| id == &tree.id)
-                }) {
-                    found.push(if edits.files.is_empty() {
-                        Code::WorktreeUnsaved.into()
-                    } else {
-                        Fault::said(Code::WorktreeUnsaved, edits.files.join(", "))
-                    });
+            Ok(unsaved) if unsaved.as_deref() == Some(tree.project_id()) => {
+                let files = self.unsaved_files.lock().ok();
+                match files
+                    .as_deref()
+                    .and_then(Option::as_ref)
+                    .filter(|edits| edits.project_id == tree.project_id())
+                {
+                    Some(edits) if edits.worktree_id.as_ref().is_some_and(|id| id != &tree.id) => {
+                        ()
+                    }
+                    Some(edits) if !edits.files.is_empty() => {
+                        found.push(Fault::said(Code::WorktreeUnsaved, edits.files.join(", ")));
+                    }
+                    _ => found.push(Code::WorktreeUnsaved.into()),
                 }
             }
+            Ok(_) => (),
             Err(_) => found.push(Code::WorktreeUnsaved.into()),
         }
         let drafts = tree
@@ -867,14 +870,15 @@ fn quit_unsaved(
     worktree_id: Option<String>,
     files: Option<Vec<String>>,
 ) -> Result<(), Fault> {
-    *office
-        .unsaved
-        .lock()
-        .map_err(|_| Fault::from(Code::NoAnswer))? = project_id.map(|project_id| Unsaved {
-        project_id,
+    // This order keeps the project flag and the worktree paths consistent for readers.
+    let mut unsaved = office.unsaved.lock().map_err(|_| Code::NoAnswer)?;
+    let mut unsaved_files = office.unsaved_files.lock().map_err(|_| Code::NoAnswer)?;
+    *unsaved_files = project_id.as_ref().map(|project_id| UnsavedFiles {
+        project_id: project_id.clone(),
         worktree_id,
         files: files.unwrap_or_default(),
     });
+    *unsaved = project_id;
     Ok(())
 }
 
@@ -1231,6 +1235,9 @@ fn main() {
                         let _ = office.cancel_quit();
                         if let Ok(mut unsaved) = office.unsaved.lock() {
                             *unsaved = None;
+                            if let Ok(mut files) = office.unsaved_files.lock() {
+                                *files = None;
+                            }
                         };
                         office.find.stop();
                     }

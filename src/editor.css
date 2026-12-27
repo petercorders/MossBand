@@ -115,6 +115,14 @@
   border-bottom: 1px solid var(--editor-divider, #d5dbcc);
 }
 #editor-tab-strip[hidden] { display: none; }
+.editor button.editor-tabs-scroll {
+  flex: 0 0 24px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  font-size: 1rem;
+}
+.editor button.editor-tabs-scroll[aria-disabled="true"] { opacity: 0.45; }
 #editor-tabs {
   display: flex;
   flex: 1;

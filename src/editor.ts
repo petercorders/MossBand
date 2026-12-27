@@ -127,7 +127,9 @@ const editorMarkup = `
     </nav>
     <section class="editor-document" data-t-label="editFiles">
       <div id="editor-tab-strip" hidden>
+        <button id="editor-tabs-back" class="editor-tabs-scroll" type="button" data-t-label="editorTabsBack" hidden>‹</button>
         <div id="editor-tabs" role="tablist" data-t-label="editorTabs" aria-orientation="horizontal"></div>
+        <button id="editor-tabs-forward" class="editor-tabs-scroll" type="button" data-t-label="editorTabsForward" hidden>›</button>
         <button id="editor-line" type="button" data-t="editorGoLine" aria-keyshortcuts="Control+G"></button>
       </div>
       <div id="editor-alert" class="editor-alert" hidden>
@@ -372,7 +374,10 @@ export class WorktreeEditor {
   private readonly status = this.get("editor-status");
   private readonly content = this.get("editor-content");
   private readonly tabList = this.get("editor-tabs");
+  private readonly tabBack = this.get<HTMLButtonElement>("editor-tabs-back");
+  private readonly tabForward = this.get<HTMLButtonElement>("editor-tabs-forward");
   private readonly tabButtons = new Map<Buffer, { item: HTMLElement; tab: HTMLButtonElement; close: HTMLButtonElement }>();
+  private tabPresentation = "";
   private readonly list = this.get("editor-list");
   private readonly up = this.get<HTMLButtonElement>("editor-up");
   private readonly refresh = this.get<HTMLButtonElement>("editor-refresh");
@@ -451,6 +456,10 @@ export class WorktreeEditor {
       }
     });
     this.get("editor-line").addEventListener("click", () => this.openLine());
+    this.tabBack.addEventListener("click", () => this.tabList.scrollBy(-this.tabList.clientWidth * 0.8, 0));
+    this.tabForward.addEventListener("click", () => this.tabList.scrollBy(this.tabList.clientWidth * 0.8, 0));
+    this.tabList.addEventListener("scroll", () => this.renderTabOverflow());
+    new ResizeObserver(() => this.renderTabOverflow()).observe(this.get("editor-tab-strip"));
     this.lineDialog.querySelector("#editor-line-cancel")!.addEventListener("click", () => this.lineDialog.close());
     this.lineDialog.addEventListener("close", () => {
       if (!this.lineDialog.open) this.lineBuffer = undefined;
@@ -1098,6 +1107,10 @@ export class WorktreeEditor {
   }
 
   private renderTabs() {
+    const presentation = JSON.stringify([locale, this.buffer?.ticket, [...this.tabs.values()]
+      .map((buffer) => [buffer.ticket, needsChoice(buffer), buffer.preview, !!buffer.conflict])]);
+    if (this.tabPresentation === presentation) return;
+    this.tabPresentation = presentation;
     this.get("editor-tab-strip").hidden = !this.tabs.size;
     for (const [buffer, { item }] of this.tabButtons) {
       if (this.tabs.get(buffer.path) === buffer) continue;
@@ -1153,6 +1166,17 @@ export class WorktreeEditor {
       close.tabIndex = active ? 0 : -1;
       if (active) this.content.setAttribute("aria-labelledby", tab.id);
     }
+    this.renderTabOverflow();
+  }
+
+  private renderTabOverflow() {
+    // Measure against the space available without the scroll buttons.
+    const gap = parseFloat(getComputedStyle(this.get("editor-tab-strip")).columnGap) || 0;
+    const controls = this.tabBack.hidden ? 0 : this.tabBack.offsetWidth + this.tabForward.offsetWidth + 2 * gap;
+    const tabs = this.tabList;
+    this.tabBack.hidden = this.tabForward.hidden = tabs.scrollWidth <= tabs.clientWidth + controls;
+    this.tabBack.setAttribute("aria-disabled", String(tabs.scrollLeft < 1));
+    this.tabForward.setAttribute("aria-disabled", String(tabs.scrollLeft + tabs.clientWidth >= tabs.scrollWidth - 1));
   }
 
   private tabShortcut(event: KeyboardEvent) {
@@ -1438,13 +1462,14 @@ export class WorktreeEditor {
       this.buffer = buffer;
       this.content.hidden = false;
       buffer.state = buffer.state.update({ effects: this.editorEffects(buffer) }).state;
-      const view = this.view = new EditorView({ parent: this.content, state: buffer.state });
+      const view = this.view = new EditorView({
+        parent: this.content, state: buffer.state, scrollTo: buffer.scroll,
+      });
       view.contentDOM.addEventListener("compositionstart", () => { this.composing = true; });
       view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(() => {
         if (this.view !== view) return;
         this.composing = false;
       }));
-      if (buffer.scroll) view.dispatch({ effects: buffer.scroll });
       void this.applyLanguage(buffer, view);
       this.renderList();
     }
@@ -1615,7 +1640,7 @@ export class WorktreeEditor {
     const request = buffer.checkRequest = {};
     const current = () => this.room === room && this.buffer === buffer && buffer.version === version &&
       buffer.checkRequest === request && !buffer.saving && !this.transitioning && !this.worktreeMissing;
-    this.info = undefined;
+    if (manual) this.info = undefined;
     this.render();
     try {
       const live = await invoke<string>("editor_version", { worktreeId: room.id, path: buffer.path });

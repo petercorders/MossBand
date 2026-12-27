@@ -909,6 +909,7 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   await page.keyboard.insertText("Kept ");
   const scroll = () => page.locator(".cm-scroller").evaluate((element) => element.scrollTop);
   await p.ok("scrolled into view", async () => await scroll() > 300);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const firstScroll = await scroll();
 
   await page.locator(".editor-entry.folder").click();
@@ -933,7 +934,8 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   await page.keyboard.press("Control+Shift+Tab");
   await p.ok("previous tab by keyboard", path, "shared.txt · Edited");
   await p.ok("line and cursor restored", () => page.locator(".cm-activeLine").textContent(), "Kept First line 70");
-  await p.ok("scroll restored", async () => Math.abs(await scroll() - firstScroll) < 25);
+  await p.ok("scroll restored", async () => Math.abs(await scroll() - firstScroll) < 25)
+    .catch(async (error) => { throw new Error(`Scroll offset changed from ${firstScroll} to ${await scroll()}`, { cause: error }); });
   await page.keyboard.press("Meta+z");
   await p.ok("undo history restored", () => page.locator(".cm-activeLine").textContent(), "First line 70");
   await page.keyboard.press("Meta+Shift+z");
@@ -1041,6 +1043,11 @@ export async function editorTabLimitAndDraftSlots() {
   assert.match(await page.locator("#editor-status").textContent(), /Up to 16 tabs/);
   assert.equal(await page.getByRole("tab").count(), 16);
   assert.equal(await page.locator("#editor-tabs").evaluate((element) => element.scrollWidth > element.clientWidth), true);
+  const scrollLeft = () => page.locator("#editor-tabs").evaluate((element) => element.scrollLeft);
+  const before = await scrollLeft();
+  await page.getByRole("button", { name: "Show earlier tabs" }).click();
+  await p.ok("overflow can be explored with a mouse", async () => await scrollLeft() < before);
+  await page.getByRole("button", { name: "Show later tabs" }).click();
   await p.shot("editor-tabs-narrow-dark");
 
   await page.getByRole("button", { name: "Close file-1.txt tab" }).click();
