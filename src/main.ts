@@ -544,6 +544,7 @@ function focusSession() {
 window.addEventListener("keydown", (event) => {
   if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
   if (event.code !== "Digit1" && event.code !== "Digit2") return;
+  if (event.target instanceof Element && event.target.closest("dialog.editor[open]")) return;
   event.preventDefault();
   event.stopPropagation();
   if (document.querySelector("dialog[open]")) return;
