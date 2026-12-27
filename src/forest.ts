@@ -51,16 +51,47 @@ const trail = matte(0xc4a475);
 const bank = matte(0x92966e);
 const creekEdge = matte(0x60928e);
 const creek = matte(0x3c8588);
+const dryCreek = creek.defines ?? { STANDARD: "" };
+const wetCreek = { ...dryCreek, FOREST_CREEK_RAIN: 1 };
 const creekSky = { value: new T.Color() };
 const creekReflection = { value: 0 };
+const creekRain = { value: 0 };
+const creekClock = { value: 0 };
 creek.onBeforeCompile = (shader) => {
   shader.uniforms.creekSky = creekSky;
   shader.uniforms.creekReflection = creekReflection;
-  shader.vertexShader = `attribute float reflection; varying float reflected;\n${shader.vertexShader}`
-    .replace("#include <color_vertex>", "#include <color_vertex>\nreflected = reflection;");
-  shader.fragmentShader = `uniform vec3 creekSky; uniform float creekReflection; varying float reflected;\n${shader.fragmentShader}`
-    .replace("#include <color_fragment>",
-      "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, creekSky, creekReflection * reflected);");
+  shader.uniforms.creekRain = creekRain;
+  shader.uniforms.creekClock = creekClock;
+  shader.vertexShader = `attribute float reflection; varying float reflected;
+    #ifdef FOREST_CREEK_RAIN
+      varying vec2 waterPoint;
+    #endif
+    ${shader.vertexShader}`.replace("#include <color_vertex>", `#include <color_vertex>
+      reflected = reflection;
+      #ifdef FOREST_CREEK_RAIN
+        vec4 creekPoint = vec4(position, 1.0);
+        #ifdef USE_INSTANCING
+          creekPoint = instanceMatrix * creekPoint;
+        #endif
+        waterPoint = (modelMatrix * creekPoint).xz;
+      #endif`);
+  shader.fragmentShader = `uniform vec3 creekSky; uniform float creekReflection; varying float reflected;
+    #ifdef FOREST_CREEK_RAIN
+      uniform float creekRain; uniform float creekClock; varying vec2 waterPoint;
+    #endif
+    ${shader.fragmentShader}`.replace("#include <color_fragment>", `#include <color_fragment>
+      diffuseColor.rgb = mix(diffuseColor.rgb, creekSky, creekReflection * reflected);
+      #ifdef FOREST_CREEK_RAIN
+        vec2 tiled = waterPoint * vec2(2.65, 2.9);
+        vec2 cell = floor(tiled);
+        float offset = fract(sin(dot(cell, vec2(12.41, 78.23))) * 4731.4);
+        float age = fract(creekClock + offset);
+        vec2 center = vec2(0.28 + offset * 0.44, 0.26 + fract(offset * 7.3) * 0.48);
+        float radius = length(fract(tiled) - center);
+        float ring = 1.0 - smoothstep(0.012, 0.058, abs(radius - age * 0.37));
+        float glimmer = step(0.29, offset) * smoothstep(0.02, 0.14, age) * (1.0 - smoothstep(0.27, 0.95, age));
+        diffuseColor.rgb += creekSky * ring * glimmer * creekRain * 0.38;
+      #endif`);
 };
 const ripple = matte(0x92b6a9);
 const rippleTints = [new T.Color(0.72, 0.85, 0.87), new T.Color(0.46, 0.68, 0.73), new T.Color(1, 1, 1)];
@@ -120,6 +151,16 @@ export function colorCreek(water: T.Color, shallows: T.Color, glint: T.Color, re
   creekReflection.value = reflection;
 }
 
+export function rainOnCreek(amount: number, seconds: number) {
+  if (!!amount !== !!creekRain.value) {
+    // Change programs once at either end of a shower. The clear program has no rain coordinates or rings.
+    creek.defines = amount ? wetCreek : dryCreek;
+    creek.needsUpdate = true;
+  }
+  creekRain.value = amount;
+  creekClock.value = seconds;
+}
+
 export function lightLantern(amount: number) {
   lanternGlass.emissiveIntensity = amount * 2.15;
   glow.visible = amount > 0;
@@ -154,6 +195,9 @@ const groundTexture = (() => {
   return map;
 })();
 
+const dryGrass = new T.Color(0xffffff);
+const wetGrass = new T.Color(0x9eb3ae);
+
 export function buildMeadow() {
   const group = new T.Group();
   const material = new T.MeshStandardMaterial({ map: groundTexture, roughness: 1 });
@@ -161,6 +205,7 @@ export function buildMeadow() {
   grass.rotation.x = -Math.PI / 2;
   return {
     group,
+    wet(amount: number) { material.color.lerpColors(dryGrass, wetGrass, amount); },
     resize(width: number, depth: number, center: number) {
       grass.scale.set(width, depth, 1);
       groundTexture.repeat.set(width / 44, depth / 36);
