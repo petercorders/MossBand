@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { benchSpot, bridgeX, creekWidth, creekZ, fishingCreekZ, logBench, treeBench, walkZ, workSlot } from "../src/commons.ts";
 import { Ground } from "../src/ground.ts";
-import { room, talkReach } from "../src/wanderer.ts";
+import { room, talkReach, Wanderer } from "../src/wanderer.ts";
 
 const kinds = ["chop", "haul", "water", "fish", "gather", "cook"];
 const gap = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -11,13 +11,43 @@ const forest = (...sites) => sites.flatMap((kind, site) => [0, 1, 2, 3].map((sea
 const worker = ({ origin, worker }) => ({ x: origin + worker.x, z: worker.z });
 
 // Every few centimeters of a way, with where it begins.
-function* along(from, way) {
+function* along(from, way, stride = 0.05) {
   for (const to of way) {
-    const steps = Math.ceil(gap(from, to) / 0.05);
+    const steps = Math.max(1, Math.ceil(gap(from, to) / stride));
     for (let step = 0; step <= steps; step++) yield { x: from.x + (to.x - from.x) * step / steps, z: from.z + (to.z - from.z) * step / steps };
     from = to;
   }
 }
+
+test("each part of the way is walkable, including where arrow keys can go", () => {
+  let seed = 71;
+  const random = () => ((seed = Math.imul(seed, 1664525) + 1013904223 | 0) >>> 0) / 2 ** 32;
+  for (const sites of [[], ...kinds.map((kind) => [kind]), kinds, ["fish", "chop", "fish"]]) {
+    const ground = new Ground(forest(...sites));
+    const nearFlower = [{ x: -3.58, z: -1.40 }, { x: -3.58, z: -0.42 }, { x: -3.91, z: -1.28 }, { x: -3.88, z: -1.32 }];
+    const spot = () => ground.nearest({ x: ground.west + (ground.east - ground.west) * random(), z: -5.8 + 13.5 * random() });
+    const check = (from, to, reachable = true) => {
+      const way = ground.way(from, to);
+      if (reachable) assert(way.length && gap(way.at(-1), to) < 0.01, JSON.stringify({ sites, from, to, end: way.at(-1) }));
+      for (const at of along(from, way, 0.008)) {
+        assert(ground.free(at), JSON.stringify({ sites, from, to, at, way }));
+      }
+    };
+    for (const from of nearFlower) for (const to of nearFlower) {
+      if (ground.free(from) && ground.free(to)) check(from, to);
+    }
+    for (let i = 0; i < 52; i++) {
+      const from = spot();
+      if (i < 26) {
+        // Walk from arbitrary off-grid places with the same steps as direction keys.
+        const me = new Wanderer(from, ground);
+        const angle = random() * 2 * Math.PI;
+        for (let j = 0; j < 4; j++) me.hop({ x: Math.cos(angle), z: Math.sin(angle) }, []);
+        check(from, { x: me.x, z: me.z });
+      } else check(from, spot(), false);
+    }
+  }
+});
 
 test("the creek is crossed on the bridge and nowhere else", () => {
   const ground = new Ground(forest("chop", "fish"));

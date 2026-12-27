@@ -37,6 +37,12 @@ const yard = 8;
 const farBank = { west: -7, east: 7.4 };
 const benchPlaces = [0, 1, 2, 3];
 const pine = { x: -9.3, z: -2.6, radius: 1.1 };
+const bridgeDeck = 0.47;
+const bridgePosts = 1.2;
+const postBank = 1.45;
+const fishingRoom = 0.75;
+
+interface Box { west: number; east: number; north: number; south: number }
 
 // What stands on a worksite and who works there, from its middle to the side, and its front and rear.
 const workAreas: Record<Exclude<WorkKind, "fish">, { side: number; front: number; rear: number }> = {
@@ -51,8 +57,50 @@ export type Landmark = WorkKind | "bridge" | "shelter" | "bank" | "trail";
 
 const distance = (a: Spot, b: Spot) => Math.hypot(a.x - b.x, a.z - b.z);
 const headingOf = (from: Spot, to: Spot) => Math.atan2(to.x - from.x, to.z - from.z);
-const within = (x: number, z: number, side: number, front: number, rear: number) =>
-  Math.abs(x) < side + girth && z < front + girth && z > rear - girth;
+const box = (x: number, side: number, north: number, south: number): Box =>
+  ({ west: x - side, east: x + side, north, south });
+const solid = (x: number, side: number, front: number, rear: number) =>
+  box(x, side + girth, rear - girth, front + girth);
+const contains = ({ west, east, north, south }: Box, x: number, z: number) =>
+  x > west && x < east && z > north && z < south;
+const shelter = solid(benchSpot.x, 1.1, benchSpot.z + 0.34, 4.9);
+const outsideYard = [
+  box(benchSpot.x, Infinity, yard, Infinity),
+  { west: -Infinity, east: benchSpot.x - 3, north: south, south: Infinity },
+  { west: benchSpot.x + 3, east: Infinity, north: south, south: Infinity },
+];
+const creekCuts = [bridgeX - bridgePosts, bridgeX - bridgeDeck, bridgeX + bridgeDeck, bridgeX + bridgePosts];
+
+// The inside of a box can be crossed for much less than a step at its corner.
+function cutsBox({ west, east, north, south }: Box, from: Spot, to: Spot) {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  if (Math.max(from.x, to.x) <= west || Math.min(from.x, to.x) >= east ||
+      Math.max(from.z, to.z) <= north || Math.min(from.z, to.z) >= south) return false;
+  const enter = Math.max(0, dx ? ((dx > 0 ? west : east) - from.x) / dx : 0,
+    dz ? ((dz > 0 ? north : south) - from.z) / dz : 0);
+  const leave = Math.min(1, dx ? ((dx > 0 ? east : west) - from.x) / dx : 1,
+    dz ? ((dz > 0 ? south : north) - from.z) / dz : 1);
+  return enter < leave;
+}
+
+// The bank is curved. Endpoints prove the interval if the segment is steeper than the
+// bank, or if their clearance covers all the variation between them.
+function above(edge: (x: number) => number, from: Spot, to: Spot, slope: number): boolean {
+  const at = (x: number, z: number) => z - edge(x);
+  const check = (x: number, z: number, a: number, endX: number, endZ: number, b: number): boolean => {
+    if (a < 0 || b < 0) return false;
+    const change = Math.abs(endZ - z);
+    const bend = slope * Math.abs(endX - x);
+    if (change >= bend || a + b >= change + bend) return true;
+    const middleX = (x + endX) / 2;
+    const middleZ = (z + endZ) / 2;
+    const middle = at(middleX, middleZ);
+    if (bend < 1e-6) return middle >= 0;
+    return check(x, z, a, middleX, middleZ, middle) && check(middleX, middleZ, middle, endX, endZ, b);
+  };
+  return check(from.x, from.z, at(from.x, from.z), to.x, to.z, at(to.x, to.z));
+}
 
 export class Ground {
   readonly west = -margin;
@@ -60,6 +108,7 @@ export class Ground {
   readonly seats: readonly Nook[];
   readonly nooks: readonly Nook[];
   private readonly sites = new Map<number, { kind: WorkKind; workers: Spot[] }>();
+  private readonly obstacles = new Map<number, Box[]>();
 
   constructor(slots: readonly WorkSlot[] = []) {
     for (const { site, kind, origin, worker } of slots) {
@@ -69,6 +118,22 @@ export class Ground {
     this.east = Math.max(0, ...this.sites.keys()) * siteLength + margin;
     // The first bench and its flowers are there before anybody works beside them.
     const sites = [...new Set([0, ...this.sites.keys()])];
+    for (const site of sites) {
+      const x = site * siteLength;
+      const used = this.sites.get(site);
+      const boxes = [
+        solid(x, logBench.length / 2, logBench.z + 0.27, logBench.z - 0.53),
+        ...[-1, 1].map((side) => box(x + side * waysideFlowers.x, 0.6, waysideFlowers.z - 0.4, waysideFlowers.z + 0.4)),
+      ];
+      if (used) {
+        boxes.push(solid(x, treeBench.length / 2, treeBench.z + 0.18, clearedTreeLine));
+        if (used.kind !== "fish") {
+          const { side, front, rear } = workAreas[used.kind];
+          boxes.push(solid(x, side, front, rear));
+        }
+      }
+      this.obstacles.set(site, boxes);
+    }
     this.seats = sites.flatMap((site) => benchPlaces.map((bench): Nook => {
       const { key, approach } = logPlace(site, bench);
       const { x, z } = approach.at(-1)!;
@@ -108,7 +173,7 @@ export class Ground {
 
   // Water, its stony edge and the posts of the bridge, measured from the middle of the creek.
   private bank(x: number) {
-    return Math.max(creekWidth(x) + girth, Math.abs(x - bridgeX) < 1.2 ? 1.45 : 0);
+    return Math.abs(x - bridgeX) < bridgePosts ? postBank : creekWidth(x) + girth;
   }
 
   beyondCreek({ x, z }: Spot) {
@@ -119,22 +184,16 @@ export class Ground {
     if (x < this.west || x > this.east) return false;
     const site = Math.round(x / siteLength);
     const used = this.sites.get(site);
-    const local = x - site * siteLength;
     const creek = this.channel(x);
-    if (Math.abs(z - creek) < this.bank(x)) return Math.abs(x - bridgeX) < 0.47;
+    if (Math.abs(z - creek) < this.bank(x)) return Math.abs(x - bridgeX) < bridgeDeck;
     if (z > creek) {
       if (x < farBank.west || x > farBank.east) return false;
-      if (within(x - benchSpot.x, z, 1.1, benchSpot.z + 0.34, 4.9)) return false;
+      if (contains(shelter, x, z)) return false;
       return z < (Math.abs(x - benchSpot.x) < 3 ? yard : south);
     }
     if (z < (used ? clearedTreeLine : treeLine) || distance({ x, z }, pine) < pine.radius) return false;
-    if ((used || site === 0) && within(local, z, logBench.length / 2, logBench.z + 0.27, logBench.z - 0.53)) return false;
-    if ((used || site === 0) && Math.abs(Math.abs(local) - waysideFlowers.x) < 0.6 && Math.abs(z - waysideFlowers.z) < 0.4) return false;
-    if (!used) return true;
-    if (within(local, z, treeBench.length / 2, treeBench.z + 0.18, clearedTreeLine)) return false;
-    if (used.kind === "fish") return used.workers.every((worker) => distance(worker, { x, z }) > 0.75);
-    const { side, front, rear } = workAreas[used.kind];
-    return !within(local, z, side, front, rear);
+    if (this.obstacles.get(site)?.some((area) => contains(area, x, z))) return false;
+    return used?.kind !== "fish" || used.workers.every((worker) => distance(worker, { x, z }) > fishingRoom);
   }
 
   // The water that is meant by a place in the picture.
@@ -144,12 +203,73 @@ export class Ground {
 
   // Whether the straight line between two places is free.
   open(from: Spot, to: Spot) {
-    const steps = Math.ceil(distance(from, to) / 0.1);
-    for (let step = 1; step <= steps; step++) {
-      const share = step / steps;
-      if (!this.free({ x: from.x + (to.x - from.x) * share, z: from.z + (to.z - from.z) * share })) return false;
+    return this.free(from) && this.free(to) && this.clearLine(from, to);
+  }
+
+  // The endpoints have already been checked, for example as nodes in the search.
+  private clearLine(from: Spot, to: Spot) {
+    const first = Math.round(Math.min(from.x, to.x) / siteLength);
+    const last = Math.round(Math.max(from.x, to.x) / siteLength);
+    const dx = to.x - from.x;
+    const dz = to.z - from.z;
+    const squared = dx * dx + dz * dz;
+    if (!squared) return true;
+    const point = (part: number) => ({ x: from.x + dx * part, z: from.z + dz * part });
+    const projection = ({ x, z }: Spot) => ((x - from.x) * dx + (z - from.z) * dz) / squared;
+    const maxZ = Math.max(from.z, to.z);
+    if ((maxZ > shelter.north && cutsBox(shelter, from, to)) ||
+        (maxZ > south && outsideYard.some((area) => cutsBox(area, from, to))) ||
+        (first <= -1 && Math.min(from.z, to.z) < pine.z + pine.radius && maxZ > pine.z - pine.radius &&
+          distance(pine, point(Math.min(1, Math.max(0, projection(pine))))) < pine.radius)) return false;
+    let fishing = false;
+    for (let site = first; site <= last; site++) {
+      if (this.obstacles.get(site)?.some((area) => cutsBox(area, from, to))) return false;
+      const work = this.sites.get(site);
+      const line = work ? clearedTreeLine : treeLine;
+      if (Math.min(from.z, to.z) < line && cutsBox(box(site * siteLength, siteLength / 2, -Infinity, line), from, to)) return false;
+      if (work?.kind === "fish" && work.workers.some((worker) => {
+        const part = projection(worker);
+        const nearest = point(Math.min(1, Math.max(0, part)));
+        if (distance(worker, nearest) > fishingRoom) return false;
+        // The deck is walkable even where a fishing spot borders it. The chord through
+        // the worker's circle has to lie wholly inside the part of the deck over water.
+        const gap = distance(worker, point(part));
+        const reach = Math.sqrt(Math.max(0, fishingRoom ** 2 - gap ** 2) / squared);
+        const a = point(Math.max(0, part - reach));
+        const b = point(Math.min(1, part + reach));
+        return Math.max(Math.abs(a.x - bridgeX), Math.abs(b.x - bridgeX)) >= bridgeDeck ||
+          !above((x) => this.channel(x) - postBank, a, b, 2.1) ||
+          !above((x) => -this.channel(x) - postBank, { x: a.x, z: -a.z }, { x: b.x, z: -b.z }, 2.1);
+      })) return false;
+      fishing ||= work?.kind === "fish";
     }
-    return true;
+    // Even at the lowest bend, the water and the posts are above this line.
+    if (maxZ < 1.05) return true;
+    const start = dx < 0 ? to : from;
+    const end = dx < 0 ? from : to;
+    let a = start;
+    for (const x of creekCuts) {
+      if (x <= start.x || x >= end.x) continue;
+      const b = { x, z: from.z + dz * (x - from.x) / dx };
+      if (!this.openBank(a, b, fishing)) return false;
+      a = b;
+    }
+    return this.openBank(a, end, fishing);
+  }
+
+  private openBank(a: Spot, b: Spot, fishing: boolean) {
+    const middle = (a.x + b.x) / 2;
+    const off = Math.abs(middle - bridgeX);
+    if (off < bridgeDeck) return true;
+    const posts = off < bridgePosts;
+    const edge = (x: number, side: number) => side * this.channel(x) + (posts ? postBank : creekWidth(x) + girth);
+    // Bounds on the slope of the channel plus the width. Fishing blends the bank
+    // out at the ends of a worksite, which makes for a steeper curve there.
+    const slope = fishing ? 2.1 : 0.35;
+    if (this.beyondCreek(a)) {
+      return a.x >= farBank.west && b.x <= farBank.east && above((x) => edge(x, 1), a, b, slope);
+    }
+    return above((x) => edge(x, -1), { x: a.x, z: -a.z }, { x: b.x, z: -b.z }, slope);
   }
 
   // The closest place to stand, if need be with more conditions.
@@ -175,6 +295,9 @@ export class Ground {
   // The way on foot, without its beginning. Where the goal cannot be reached it ends as close to it as
   // possible. `crowded` makes a detour around whoever stands in the way worthwhile.
   way(from: Spot, to: Spot, crowded: (spot: Spot) => boolean = () => false): Spot[] {
+    if (!this.free(from)) return [];
+    const reaches = this.free(to);
+    if (reaches && !crowded(to) && this.clearLine(from, to) && !this.passes(from, to, crowded)) return [to];
     const ends = [from.x, to.x, ...this.beyondCreek(from) === this.beyondCreek(to) ? [] : [bridgeX]];
     const low = Math.max(this.west, Math.min(...ends) - 6);
     const high = Math.min(this.east, Math.max(...ends) + 6);
@@ -190,19 +313,22 @@ export class Ground {
 
     const column = Math.round((from.x - low) / cell);
     const row = Math.round((from.z - clearedTreeLine) / cell);
-    for (let reach = 0; reach < 4 && !queue.size; reach++) {
+    for (let reach = 1; reach < 4 && !queue.size; reach++) {
       for (let down = -reach; down <= reach; down++) {
         for (let across = -reach; across <= reach; across++) {
           const [x, z] = [column + across, row + down];
           const index = z * columns + x;
           if (x < 0 || x >= columns || z < 0 || z >= rows || !passable(index)) continue;
-          cost[index] = distance(from, spotAt(index));
-          queue.push(index, cost[index] + distance(spotAt(index), to));
+          const there = spotAt(index);
+          if (!this.clearLine(from, there)) continue;
+          cost[index] = distance(from, there);
+          queue.push(index, cost[index] + distance(there, to));
         }
       }
     }
     let best = -1;
     let left = Infinity;
+    let exact = false;
     while (queue.size) {
       const index = queue.pop();
       if (done[index]) continue;
@@ -213,7 +339,11 @@ export class Ground {
         left = rest;
         best = index;
       }
-      if (rest < cell) break;
+      if (reaches && rest < cell * 1.5 && this.clearLine(here, to)) {
+        best = index;
+        exact = true;
+        break;
+      }
       const x = index % columns;
       for (let down = -1; down <= 1; down++) {
         for (let across = -1; across <= 1; across++) {
@@ -222,7 +352,7 @@ export class Ground {
               done[next] || !passable(next)) continue;
           const there = spotAt(next);
           const total = cost[index] + Math.hypot(down, across) * cell * (crowded(there) ? 12 : 1);
-          if (total >= cost[next]) continue;
+          if (total >= cost[next] || !this.clearLine(here, there)) continue;
           cost[next] = total;
           before[next] = index;
           queue.push(next, total + distance(there, to));
@@ -232,7 +362,7 @@ export class Ground {
     if (best < 0) return [];
     const cells: Spot[] = [];
     for (let index = best; index >= 0; index = before[index]) cells.unshift(spotAt(index));
-    if (this.free(to) && this.open(cells.at(-1)!, to)) cells.push(to);
+    if (exact) cells.push(to);
     return this.straighten(from, cells, crowded);
   }
 
@@ -242,7 +372,7 @@ export class Ground {
     for (let index = 0; index < cells.length;) {
       let next = index;
       // Someone to walk around keeps the bend that the search made for them.
-      while (next + 1 < cells.length && !crowded(cells[next]) && this.open(here, cells[next + 1]) &&
+      while (next + 1 < cells.length && !crowded(cells[next]) && this.clearLine(here, cells[next + 1]) &&
           !this.passes(here, cells[next + 1], crowded)) next++;
       here = cells[next];
       path.push(here);

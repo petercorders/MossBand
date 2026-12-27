@@ -352,7 +352,7 @@ export class OfficeScene {
     this.grove.update(sections.map(({ room: { id }, slot, desk: { state, resting, waiting } }) => ({ id, slot, state, resting, waiting: !!waiting })),
       this.time, this.reduced);
     const { led, settled } = this.self;
-    this.self.settle(new Ground(sections.map(({ slot }) => slot)));
+    const relocated = this.self.settle(new Ground(sections.map(({ slot }) => slot)), this.crowd());
     if (this.reduced) this.self.dodge(this.crowd());
     this.layoutParcels = sections.map(({ room }) => this.parcels.get(room.id)!);
     if (previous.some((parcel, index) => this.layoutParcels[index] !== parcel)) {
@@ -361,8 +361,14 @@ export class OfficeScene {
     }
     this.requestedOffset = Math.min(this.requestedOffset, this.travel);
     this.meadow.group.position.copy(this.right).multiplyScalar(this.travel / 2);
-    this.invalidate();
-    if (this.reduced) this.announceChange(led, settled);
+    if (relocated) {
+      this.follow();
+      this.panning = false;
+      this.arriveAtOnce(settled);
+    } else {
+      this.invalidate();
+      if (this.reduced || led !== this.self.led) this.announceChange(led, settled);
+    }
   }
 
   goTo(id: string, reveal = false) {
@@ -627,12 +633,12 @@ export class OfficeScene {
     return closest;
   }
 
-  private arriveAtOnce() {
+  private arriveAtOnce(left?: Nook["kind"]) {
     this.panTo(1);
     this.invalidate();
     this.sinkTo(1);
     this.invalidate();
-    this.announceStop();
+    this.announceStop(left, true);
   }
 
   // Whoever cannot see it has to hear that their place is gone.
@@ -641,7 +647,7 @@ export class OfficeScene {
     if (left || (led && !this.self.led)) this.announceStop(left);
   }
 
-  private announceStop(left?: Nook["kind"]) {
+  private announceStop(left?: Nook["kind"], changedPlace = false) {
     // Whoever pushes against a bench stops without another picture, but may sit down now.
     this.moved();
     window.clearTimeout(this.stopTimer);
@@ -651,11 +657,13 @@ export class OfficeScene {
       this.panned = false;
       const offer = this.offered();
       const { settled } = this.self;
+      const place = this.self.ground.landmark(this.self);
+      if (left && changedPlace) this.stopped({ nook: { kind: left, is: "left" }, place });
       this.stopped({
         beside: offer && "section" in offer ? offer.section.room.id : undefined,
-        nook: left ? { kind: left, is: "left" } : settled ? { kind: settled, is: "taken" }
+        nook: left && !changedPlace ? { kind: left, is: "left" } : settled ? { kind: settled, is: "taken" }
           : offer && "needs" in offer ? { kind: offer.kind, is: "free" } : undefined,
-        place: this.self.ground.landmark(this.self),
+        place,
       });
     }, stopTime);
   }
