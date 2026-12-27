@@ -26,6 +26,7 @@
     "allow-editor-save",
     "allow-editor-draft",
     "allow-editor-recovery",
+    "allow-editor-recovery-preview",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-terminal-attach",

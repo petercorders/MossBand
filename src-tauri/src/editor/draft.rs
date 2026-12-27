@@ -22,6 +22,7 @@ use std::{
 const FOLDER: &str = "editor-drafts";
 const PENDING: &str = "draft-pending";
 const CLOSE_PENDING: &str = "editor-draft-discard.pending";
+const DAMAGED: &str = "damaged-";
 const SCHEMA: u32 = 1;
 const COUNT_LIMIT: usize = 16;
 const RECORD_LIMIT: usize = 2 * MAX_BYTES + 32 * 1024;
@@ -137,7 +138,14 @@ pub struct Offer {
 pub struct Offers {
     entries: Vec<Offer>,
     unreadable: bool,
+    damaged: Vec<Damaged>,
     discard_incomplete: bool,
+}
+
+#[derive(Serialize)]
+struct Damaged {
+    original: PathBuf,
+    archive: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -220,6 +228,7 @@ pub enum Saved {
         version: String,
         draft_warning: bool,
         durability_warning: bool,
+        recovery_warning: bool,
     },
 }
 
@@ -369,7 +378,17 @@ impl Drafts {
         }
         let id = active.target.id();
         let store = Store::open(data, true, Some(active.root))?.ok_or(Code::DraftUnavailable)?;
-        let prior = store.read(&id)?;
+        let prior = match store.read(&id) {
+            Ok(prior) => prior,
+            Err(ReadFailure::Damaged) => {
+                let archive = store.quarantine(&id, &active.target)?;
+                active.claimed = None;
+                archive.sync_all().map_err(disk_fault)?;
+                store.sync()?;
+                None
+            }
+            Err(error) => return Err(error.into()),
+        };
         if prior.as_ref().map(|record| &record.checksum) != active.claimed.as_ref() {
             return Err(Code::DraftChanged.into());
         }
@@ -506,7 +525,10 @@ impl Drafts {
             let Some(store) = Store::open(data, false, None)? else {
                 return Ok(false);
             };
-            Ok::<_, Fault>(store.ids()?.iter().any(|id| Some(id) != active.as_ref()))
+            Ok::<_, Fault>(
+                store.ids()?.iter().any(|id| Some(id) != active.as_ref())
+                    || store.list_quarantine(&mut Vec::new())?,
+            )
         };
         waiting().unwrap_or(true)
     }
@@ -539,10 +561,28 @@ impl Drafts {
                     }
                 }
                 Ok(None) => (),
-                Err(_) => offers.unreadable = true,
+                Err(_) => {
+                    offers.unreadable = true;
+                    let target = state
+                        .active
+                        .as_ref()
+                        .filter(|active| active.target.id() == id)
+                        .map(|active| active.target.clone())
+                        .or_else(|| store.unchecked_target(&id));
+                    if let Some(target) = target {
+                        offers.damaged.push(Damaged {
+                            original: target.original,
+                            archive: None,
+                        });
+                    }
+                }
             }
         }
+        offers.unreadable |= store.list_quarantine(&mut offers.damaged)?;
         offers.entries.sort_by(|a, b| a.original.cmp(&b.original));
+        offers
+            .damaged
+            .sort_by(|a, b| (&a.original, &a.archive).cmp(&(&b.original, &b.archive)));
         Ok(offers)
     }
 
@@ -800,12 +840,34 @@ impl Active {
 
 struct Store {
     dir: recovery::Locked,
+    path: PathBuf,
+}
+
+#[derive(Debug)]
+enum ReadFailure {
+    Damaged,
+    Unavailable(Fault),
+}
+
+impl From<Fault> for ReadFailure {
+    fn from(fault: Fault) -> Self {
+        Self::Unavailable(fault)
+    }
+}
+
+impl From<ReadFailure> for Fault {
+    fn from(failure: ReadFailure) -> Self {
+        match failure {
+            ReadFailure::Damaged => Code::DraftUnavailable.into(),
+            ReadFailure::Unavailable(fault) => fault,
+        }
+    }
 }
 
 impl Store {
     fn open(data: &Path, create: bool, root: Option<(u64, u64)>) -> Result<Option<Self>, Fault> {
         let base_path = data.canonicalize().map_err(disk_fault)?;
-        let base = File::from(fs::open(base_path, DIRECTORY, Mode::empty()).map_err(disk_fault)?);
+        let base = File::from(fs::open(&base_path, DIRECTORY, Mode::empty()).map_err(disk_fault)?);
         let outside = |dir: &File| -> Result<(), Fault> {
             if let Some(root) = root {
                 if recovery::inside(dir, root).map_err(unavailable)? {
@@ -832,6 +894,7 @@ impl Store {
         outside_git(&dir)?;
         let store = Self {
             dir: recovery::Locked::now(dir).map_err(disk_fault)?,
+            path: base_path.join(FOLDER),
         };
         store.recover_pending();
         Ok(Some(store))
@@ -853,66 +916,187 @@ impl Store {
         Ok(ids)
     }
 
-    fn read(&self, id: &str) -> Result<Option<Envelope>, Fault> {
+    fn read(&self, id: &str) -> Result<Option<Envelope>, ReadFailure> {
         if !is_id(id) {
-            return Err(Code::DraftChanged.into());
+            return Err(Fault::from(Code::DraftChanged).into());
         }
         let envelope = self.read_entry(id)?;
         if envelope
             .as_ref()
             .is_some_and(|entry| entry.record.target.id() != id)
         {
-            return Err(Code::DraftUnavailable.into());
+            return Err(Fault::from(Code::DraftUnavailable).into());
         }
         Ok(envelope)
     }
 
-    fn read_entry(&self, name: &str) -> Result<Option<Envelope>, Fault> {
-        let file = match fs::openat(
-            &self.dir,
-            name,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(file) => private_file(File::from(file))?,
-            Err(rustix::io::Errno::NOENT) => return Ok(None),
-            Err(error) => return Err(disk_fault(error)),
+    fn read_entry(&self, name: &str) -> Result<Option<Envelope>, ReadFailure> {
+        let Some(bytes) = read_bytes(&self.dir, name)? else {
+            return Ok(None);
         };
-        let mut bytes = Vec::new();
-        file.take(RECORD_LIMIT as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(disk_fault)?;
-        if bytes.len() > RECORD_LIMIT {
-            return Err(Code::DraftUnavailable.into());
+        // Check the version independently of the body, which can change in a later format.
+        #[derive(Deserialize)]
+        struct Header {
+            schema: u64,
         }
-        let envelope: Envelope = serde_json::from_slice(&bytes).map_err(unavailable)?;
-        if envelope.schema != SCHEMA
-            || Envelope::checksum(&envelope.record, envelope.previous.as_deref())?
-                != envelope.checksum
+        let header: Header = serde_json::from_slice(&bytes).map_err(|error| {
+            if error.is_syntax() || error.is_eof() {
+                ReadFailure::Damaged
+            } else {
+                ReadFailure::Unavailable(Code::DraftUnavailable.into())
+            }
+        })?;
+        if header.schema > u64::from(SCHEMA) {
+            return Err(Fault::from(Code::DraftNewer).into());
+        }
+        if header.schema != u64::from(SCHEMA) {
+            return Err(Fault::from(Code::DraftUnavailable).into());
+        }
+        let envelope: Envelope =
+            serde_json::from_slice(&bytes).map_err(|_| ReadFailure::Damaged)?;
+        if Envelope::checksum(&envelope.record, envelope.previous.as_deref())? != envelope.checksum
             || validate_text(&envelope.record.text).is_err()
             || line_separator(&envelope.record.text).is_none()
         {
-            return Err(Code::DraftUnavailable.into());
+            return Err(ReadFailure::Damaged);
         }
         Ok(Some(envelope))
     }
 
+    fn unchecked_target(&self, id: &str) -> Option<Target> {
+        #[derive(Deserialize)]
+        struct WithTarget {
+            record: TargetOnly,
+        }
+        #[derive(Deserialize)]
+        struct TargetOnly {
+            target: Target,
+        }
+        let bytes = read_bytes(&self.dir, id).ok()??;
+        let target = serde_json::from_slice::<WithTarget>(&bytes)
+            .ok()?
+            .record
+            .target;
+        (target.id() == id
+            && target.original.is_absolute()
+            && target.original.ends_with(&target.path))
+        .then_some(target)
+    }
+
+    fn quarantine(&self, id: &str, target: &Target) -> Result<File, Fault> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let bytes = serde_json::to_vec(target).map_err(unavailable)?;
+        for _ in 0..64 {
+            let name = format!(
+                "{DAMAGED}{id}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            match fs::mkdirat(&self.dir, name.as_str(), Mode::RWXU) {
+                Ok(()) => (),
+                Err(rustix::io::Errno::EXIST) => continue,
+                Err(error) => return Err(disk_fault(error)),
+            }
+            let folder = fs::openat(&self.dir, name.as_str(), DIRECTORY, Mode::empty())
+                .map_err(disk_fault)?;
+            let folder = recovery::check_private(File::from(folder)).map_err(unavailable)?;
+            let publish = (|| {
+                let mut metadata = File::from(
+                    fs::openat(
+                        &folder,
+                        "target.json",
+                        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+                        Mode::RUSR | Mode::WUSR,
+                    )
+                    .map_err(disk_fault)?,
+                );
+                metadata.write_all(&bytes).map_err(disk_fault)?;
+                metadata.sync_all().map_err(disk_fault)?;
+                folder.sync_all().map_err(disk_fault)?;
+                self.sync()?;
+                fs::renameat(&self.dir, id, &folder, "draft").map_err(disk_fault)
+            })();
+            if publish.is_err() {
+                let _ = fs::unlinkat(&folder, "target.json", AtFlags::empty());
+                let _ = fs::unlinkat(&self.dir, name.as_str(), AtFlags::REMOVEDIR);
+            }
+            return publish.map(|()| folder);
+        }
+        Err(Code::DraftUnavailable.into())
+    }
+
+    fn list_quarantine(&self, paths: &mut Vec<Damaged>) -> Result<bool, Fault> {
+        let mut unreadable = false;
+        for entry in Dir::read_from(&self.dir).map_err(disk_fault)? {
+            let entry = entry.map_err(disk_fault)?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            let Some((id, _)) = name
+                .strip_prefix(DAMAGED)
+                .and_then(|name| name.split_once('-'))
+            else {
+                continue;
+            };
+            if !is_id(id) {
+                continue;
+            }
+            let Ok(folder) = fs::openat(&self.dir, name, DIRECTORY, Mode::empty())
+                .map(File::from)
+                .map_err(Fault::from)
+                .and_then(recovery::check_private)
+            else {
+                continue;
+            };
+            let Ok(stat) = fs::statat(&folder, "draft", AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            unreadable = true;
+            let Ok(Some(bytes)) = read_bytes(&folder, "target.json") else {
+                continue;
+            };
+            let Ok(target) = serde_json::from_slice::<Target>(&bytes) else {
+                continue;
+            };
+            if target.id() == id {
+                let archive = (fs::FileType::from_raw_mode(stat.st_mode)
+                    == fs::FileType::RegularFile)
+                    .then(|| self.path.join(name).join("draft"));
+                paths.push(Damaged {
+                    original: target.original,
+                    archive,
+                });
+            }
+        }
+        Ok(unreadable)
+    }
+
     fn recover_pending(&self) {
+        if let Ok(Some(id)) = self.pending_to_restore() {
+            if fs::renameat(&self.dir, PENDING, &self.dir, id).is_ok() {
+                let _ = self.sync();
+            }
+        }
+    }
+
+    fn pending_to_restore(&self) -> Result<Option<String>, Fault> {
         // A process can stop after the last byte reached the kernel but before the rename.
         // Only publish a complete record based on the exact checkpoint still on disk.
-        let Ok(Some(pending)) = self.read_entry(PENDING) else {
-            return;
+        let pending = match self.read_entry(PENDING) {
+            Ok(Some(pending)) => pending,
+            Ok(None) | Err(ReadFailure::Damaged) => return Ok(None),
+            Err(error) => return Err(error.into()),
         };
         let id = pending.record.target.id();
-        let Ok(current) = self.read(&id) else { return };
-        if pending.previous.as_deref() != current.as_ref().map(|entry| entry.checksum.as_str())
-            || current.is_none() && !self.ids().is_ok_and(|ids| ids.len() < COUNT_LIMIT)
-        {
-            return;
+        let current = self.read(&id)?;
+        if pending.previous.as_deref() != current.as_ref().map(|entry| entry.checksum.as_str()) {
+            return Ok(None);
         }
-        if fs::renameat(&self.dir, PENDING, &self.dir, id).is_ok() {
-            let _ = self.sync();
+        if current.is_none() && self.ids()?.len() >= COUNT_LIMIT {
+            return Err(Code::DraftLimit.into());
         }
+        Ok(Some(id))
     }
 
     fn checked(&self, id: &str, revision: &str) -> Result<Envelope, Fault> {
@@ -929,6 +1113,9 @@ impl Store {
     ) -> Result<(), Fault> {
         // One private scratch name, reused after an interrupted process. The last committed record
         // stays in place through serialization, a partial write, or a failed file sync.
+        if self.pending_to_restore()?.is_some() {
+            return Err(Code::DraftUnavailable.into());
+        }
         self.remove(PENDING)?;
         let file = fs::openat(
             &self.dir,
@@ -959,6 +1146,27 @@ impl Store {
     fn sync(&self) -> Result<(), Fault> {
         self.dir.sync_all().map_err(disk_fault)
     }
+}
+
+fn read_bytes(dir: &File, name: &str) -> Result<Option<Vec<u8>>, Fault> {
+    let file = match fs::openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(file) => private_file(File::from(file))?,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(disk_fault(error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(RECORD_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(disk_fault)?;
+    if bytes.len() > RECORD_LIMIT {
+        return Err(Code::DraftUnavailable.into());
+    }
+    Ok(Some(bytes))
 }
 
 fn outside_git(base: &File) -> Result<(), Fault> {

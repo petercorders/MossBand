@@ -68,6 +68,7 @@ pub struct Document {
 pub struct SaveCommit {
     pub version: String,
     pub durable: bool,
+    pub recovery_warning: bool,
 }
 
 impl SaveCommit {
@@ -79,7 +80,11 @@ impl SaveCommit {
                 callback();
             }
         });
-        Self { version, durable }
+        Self {
+            version,
+            durable,
+            recovery_warning: false,
+        }
     }
 }
 
@@ -477,7 +482,15 @@ impl Editor {
             .saving
             .lock()
             .map_err(|_| Fault::from(Code::RecoveryUnavailable))?;
-        Store::remove_damaged(data, id)
+        Store::remove_protected(data, id)
+    }
+
+    pub fn preview_recovery(&self, data: &Path, id: &str) -> Result<String, Fault> {
+        let _saving = self
+            .saving
+            .lock()
+            .map_err(|_| Fault::from(Code::RecoveryUnavailable))?;
+        Store::preview_protected(data, id)
     }
 }
 
@@ -539,16 +552,23 @@ struct Prepared {
 
 impl Prepared {
     fn new(
-        store: &Store,
+        backup: Stage,
         local: Option<Stage>,
         path: &Path,
         original: &Snapshot,
         baseline: &str,
         text: &str,
     ) -> Result<Self, Fault> {
-        let backup = store.stage()?;
         let staged = local.as_ref().unwrap_or(&backup);
+        #[cfg(test)]
+        if let Some(step) = SAVE_TEST_STEP.get() {
+            step("before-write");
+        }
         write_version(&staged.dir, "previous", original, text)?;
+        #[cfg(test)]
+        if let Some(step) = SAVE_TEST_STEP.get() {
+            step("after-write");
+        }
         let file = snapshot(&staged.dir, "previous", OFlags::RDONLY)?;
         if file.document.text != text {
             return Err(Code::FileChanged.into());
@@ -611,26 +631,33 @@ fn save_inner(
     let prepare = |fallback| {
         let store = recovery_store(fallback)?;
         let device = parent.metadata()?.dev();
-        let local = if store.device()? == device {
+        let same_volume = store.device()? == device;
+        // A rollback can briefly leave both its same-volume stage and an archived copy.
+        let protect = Store::can_protect(data, if same_volume { 1 } else { 2 });
+        let local = if same_volume {
             None
         } else {
-            Some(Store::local(data, root, device, &store)?.stage()?)
+            Some(Store::local(data, root, device, &store)?.stage(protect)?)
         };
-        Prepared::new(
-            &store,
+        let prepared = Prepared::new(
+            store.stage(protect)?,
             local,
             &original_path,
             &original,
             &original_fingerprint,
             text,
-        )
+        )?;
+        Ok((prepared, protect))
     };
-    let Prepared {
-        mut backup,
-        mut local,
-        id,
-        fingerprint: replacement_fingerprint,
-    } = prepare(false).or_else(|error| match error.code {
+    let (
+        Prepared {
+            mut backup,
+            mut local,
+            id,
+            fingerprint: replacement_fingerprint,
+        },
+        protect,
+    ) = prepare(false).or_else(|error: Fault| match error.code {
         Code::FileChanged | Code::FileTooLarge | Code::NotText => Err(error),
         _ => prepare(true).map_err(|fallback| {
             if error.code == Code::DiskFull {
@@ -640,6 +667,11 @@ fn save_inner(
             }
         }),
     })?;
+    let confirm = |version, file: &File, stage| {
+        let mut saved = SaveCommit::confirm(version, file, &parent, Some(stage));
+        saved.recovery_warning = !protect;
+        saved
+    };
     let (validated_parent, _) = file_target(root, path)?;
     if identity(&validated_parent.metadata()?) != parent_identity
         || snapshot(&validated_parent, name, OFlags::RDONLY)?
@@ -715,7 +747,7 @@ fn save_inner(
                     return Err(error);
                 }
                 let mut fallback = recovery_store(true)
-                    .and_then(|store| store.stage())
+                    .and_then(|store| store.stage(protect))
                     .map_err(|_| error)?;
                 copy(&mut fallback)?;
                 backup = fallback;
@@ -742,12 +774,8 @@ fn save_inner(
                 };
                 let error = match archived {
                     Ok(()) => {
-                        let saved = SaveCommit::confirm(
-                            installed.document.version,
-                            &installed.file,
-                            &parent,
-                            Some(&stage.dir),
-                        );
+                        let saved =
+                            confirm(installed.document.version, &installed.file, &stage.dir);
                         if saved.durable && backup.flush_copy() {
                             stage.discard().map_err(|_| backup.recovery())?;
                         }
@@ -792,12 +820,7 @@ fn save_inner(
                     .and_then(|displaced| fingerprint(&displaced))
                     .is_ok_and(|displaced| displaced == original_fingerprint)
             {
-                let saved = SaveCommit::confirm(
-                    installed.document.version,
-                    &installed.file,
-                    &parent,
-                    Some(&backup.dir),
-                );
+                let saved = confirm(installed.document.version, &installed.file, &backup.dir);
                 return if still_verified(&installed.metadata) {
                     Ok(saved)
                 } else {
@@ -816,6 +839,7 @@ fn save_inner(
 
 #[cfg(test)]
 thread_local! {
+    static SAVE_TEST_STEP: std::cell::Cell<Option<fn(&str)>> = const { std::cell::Cell::new(None) };
     static FAIL_COMMIT_SYNC: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static AFTER_COMMIT_SYNC: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
@@ -1846,5 +1870,270 @@ mod tests {
             fs::read_to_string(recovery).unwrap(),
             "late replacement write"
         );
+    }
+}
+
+#[cfg(test)]
+mod review4_interrupted {
+    use super::*;
+    use std::{fs, os::unix::process::ExitStatusExt, process::Command, time::SystemTime};
+
+    const PHASE: &str = "MOSSBAND_SAVE_TEST_PHASE";
+    const ENTERED: &str = "only copy of text entered before the crash";
+
+    fn kill_at(phase: &str) {
+        if std::env::var(PHASE).as_deref() == Ok(phase) {
+            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+            panic!("kill should not return");
+        }
+    }
+
+    #[test]
+    fn review4_interrupted_save_child() {
+        let Some(run) = std::env::var_os("MOSSBAND_REVIEW4_INTERRUPTED") else {
+            return;
+        };
+        let run = Path::new(&run);
+        let checkout = run.join("checkout");
+        let root = Root::fixture(&checkout);
+        let disk = read(root, "first.txt").unwrap();
+        SAVE_TEST_STEP.set(Some(kill_at));
+        AFTER_COMMIT_SYNC
+            .with(|step| *step.borrow_mut() = Some(Box::new(|| kill_at("after-flush"))));
+        let _ = save_inner(
+            &run.join("app"),
+            root,
+            "first.txt",
+            &disk.version,
+            ENTERED,
+            (
+                || {
+                    kill_at("before-swap");
+                    if matches!(
+                        std::env::var(PHASE).as_deref(),
+                        Ok("before-rollback" | "after-rollback")
+                    ) {
+                        fs::write(checkout.join("first.txt"), "external edit").unwrap();
+                    }
+                },
+                || kill_at("after-swap"),
+                |_| kill_at("before-rollback"),
+            ),
+            &mut None,
+        );
+        panic!("save did not reach the interruption point");
+    }
+
+    fn fixture() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        fs::create_dir(base.join("checkout")).unwrap();
+        fs::create_dir(base.join("app")).unwrap();
+        fs::write(base.join("checkout/first.txt"), "original on disk").unwrap();
+        fs::write(base.join("checkout/second.txt"), "other original").unwrap();
+        temp
+    }
+
+    fn crash(base: &Path, phase: &str) {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "editor::review4_interrupted::review4_interrupted_save_child",
+            ])
+            .env("MOSSBAND_REVIEW4_INTERRUPTED", base)
+            .env(PHASE, phase)
+            .status()
+            .unwrap();
+        assert_eq!(child.signal(), Some(libc::SIGKILL), "{phase}");
+    }
+
+    fn entries(editor: &Editor, data: &Path) -> Vec<serde_json::Value> {
+        serde_json::to_value(editor.recoveries(data).unwrap().entries)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .to_vec()
+    }
+
+    #[test]
+    fn review4_ordinary_saves_preserve_interrupted_text() {
+        let run = fixture();
+        let base = run.path().canonicalize().unwrap();
+        let checkout = base.join("checkout");
+        let app = base.join("app");
+        crash(&base, "before-swap");
+
+        let editor = Editor::default();
+        let history = entries(&editor, &app);
+        assert_eq!(history[0]["interrupted"], true);
+        let path = Path::new(history[0]["path"].as_str().unwrap());
+        let id = history[0]["remove"].as_str().unwrap();
+        assert_eq!(editor.preview_recovery(&app, id).unwrap(), ENTERED);
+        assert!(!app.join("editor-drafts").exists());
+
+        let root = Root::fixture(&checkout);
+        for n in 0..16 {
+            let version = read(root, "second.txt").unwrap().version;
+            editor
+                .save(
+                    &app,
+                    root,
+                    "second.txt",
+                    &version,
+                    &format!("other save {n}"),
+                )
+                .unwrap();
+        }
+        let store = Store::for_save(
+            &Store::location(&app, false),
+            &File::open(&checkout).unwrap(),
+        )
+        .unwrap();
+        store
+            .sweep(
+                SystemTime::now() + Duration::from_secs(8 * 24 * 60 * 60),
+                false,
+            )
+            .unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), ENTERED);
+        assert_eq!(
+            fs::read_to_string(checkout.join("first.txt")).unwrap(),
+            "original on disk"
+        );
+        assert_eq!(editor.preview_recovery(&app, id).unwrap(), ENTERED);
+        editor.remove_recovery(&app, id).unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            editor.preview_recovery(&app, id).unwrap_err().code,
+            Code::FileChanged
+        );
+        assert!(!entries(&editor, &app)
+            .iter()
+            .any(|entry| entry["interrupted"] == true));
+    }
+
+    #[test]
+    fn a_process_killed_at_each_save_step_keeps_the_last_available_copy() {
+        for phase in [
+            "before-write",
+            "after-write",
+            "before-swap",
+            "after-swap",
+            "after-flush",
+            "before-rollback",
+            "after-rollback",
+        ] {
+            let run = fixture();
+            let base = run.path().canonicalize().unwrap();
+            crash(&base, phase);
+            let data = base.join("app");
+            let disk = fs::read_to_string(base.join("checkout/first.txt")).unwrap();
+            let editor = Editor::default();
+            let history = entries(&editor, &data);
+            match phase {
+                "before-write" => {
+                    assert_eq!(disk, "original on disk");
+                    assert!(history.is_empty());
+                }
+                "after-write" | "before-swap" => {
+                    assert_eq!(disk, "original on disk");
+                    let id = history[0]["remove"].as_str().unwrap();
+                    assert_eq!(editor.preview_recovery(&data, id).unwrap(), ENTERED);
+                }
+                "after-rollback" => {
+                    assert_eq!(disk, "external edit");
+                    let id = history[0]["remove"].as_str().unwrap();
+                    assert_eq!(editor.preview_recovery(&data, id).unwrap(), ENTERED);
+                }
+                "before-rollback" => {
+                    assert_eq!(disk, ENTERED);
+                    let previous = history[0]["path"].as_str().unwrap();
+                    assert_eq!(fs::read_to_string(previous).unwrap(), "external edit");
+                }
+                _ => {
+                    assert_eq!(disk, ENTERED);
+                    assert_eq!(history[0]["remove"], serde_json::Value::Null);
+                    let previous = history[0]["path"].as_str().unwrap();
+                    assert_eq!(fs::read_to_string(previous).unwrap(), "original on disk");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_interrupted_history_warns_and_saves_without_evicting_kept_text() {
+        let run = fixture();
+        let base = run.path().canonicalize().unwrap();
+        let app = base.join("app");
+        let checkout = base.join("checkout");
+        let editor = Editor::default();
+        let root = Root::fixture(&checkout);
+        let protected = || {
+            entries(&editor, &app)
+                .into_iter()
+                .filter_map(|entry| entry["remove"].as_str().map(str::to_owned))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        for _ in 0..16 {
+            crash(&base, "before-swap");
+        }
+        let kept = protected();
+        assert_eq!(kept.len(), 16);
+        assert_eq!(
+            editor.recoveries(&app).unwrap().fault.unwrap().code,
+            Code::RecoveryProtectionFull
+        );
+
+        for phase in ["after-write", "before-swap"] {
+            crash(&base, phase);
+            assert_eq!(protected(), kept);
+        }
+        let version = read(root, "second.txt").unwrap().version;
+        let saved = editor
+            .save(
+                &app,
+                root,
+                "second.txt",
+                &version,
+                "saved despite the limit",
+            )
+            .unwrap();
+        assert!(saved.recovery_warning);
+        assert_eq!(
+            fs::read_to_string(checkout.join("second.txt")).unwrap(),
+            "saved despite the limit"
+        );
+        assert_eq!(protected(), kept);
+
+        editor.remove_recovery(&app, kept.first().unwrap()).unwrap();
+        assert_eq!(
+            editor.recoveries(&app).unwrap().fault.unwrap().code,
+            Code::RecoveryInterruptedUnkept,
+        );
+        assert!(
+            Store::can_protect(&app, 1),
+            "deleting a recovery frees one slot"
+        );
+        crash(&base, "before-swap");
+        let after = protected();
+        assert_eq!(after.len(), 16, "{:?}", entries(&editor, &app));
+    }
+}
+
+#[cfg(test)]
+mod review4_language {
+    use super::*;
+
+    #[test]
+    fn hidden_shell_configuration_stays_private() {
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path().canonicalize().unwrap();
+        std::fs::write(root.join(".zshrc"), "export FOREST=green").unwrap();
+        std::fs::write(root.join("setup.sh"), "export FOREST=green").unwrap();
+        let root = Root::fixture(&root);
+        let listing = list(root, "").unwrap();
+        assert!(listing.entries.iter().any(|entry| entry.name == "setup.sh"));
+        assert!(!listing.entries.iter().any(|entry| entry.name == ".zshrc"));
+        assert_eq!(read(root, ".zshrc").err().unwrap().code, Code::FileBlocked);
     }
 }

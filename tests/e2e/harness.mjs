@@ -248,7 +248,22 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           damageList(null);
           return missing ? null : "/app/projects-damaged-x/projects.json";
         }
-        if (cmd === "editor_list") return fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
+        // Mirrors the editor's name rules. The fake has no file metadata or links.
+        const allowedEditorName = (name) => {
+          const lower = name.toLowerCase();
+          return name.length && new TextEncoder().encode(name).length <= 255 && !/[/:\\\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(name)
+            && (!name.startsWith(".") || [".gitignore", ".gitattributes", ".editorconfig", ".github"].includes(lower))
+            && !["node_modules", "target", "secrets", "credentials", "keychains", "shadow", "service-account.json"].includes(lower)
+            && ![".env", "id_rsa", "id_ed25519", "id_ecdsa", "credentials.", "secrets.", "token."].some((prefix) => lower.startsWith(prefix))
+            && ![".pem", ".key", ".p12", ".pfx", ".kdbx", ".jks", ".keystore", ".secret"].some((suffix) => lower.endsWith(suffix));
+        };
+        if (cmd === "editor_list") {
+          if (args.path && !args.path.split("/").every(allowedEditorName)) throw { code: "fileBlocked" };
+          const listing = fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
+          return { ...listing, entries: listing.entries.filter(({ name }) => allowedEditorName(name)) };
+        }
+        if (["editor_read", "editor_open", "editor_version", "editor_save"].includes(cmd)
+            && !args.path.split("/").every(allowedEditorName)) throw { code: "fileBlocked" };
         const version = (id = args.worktreeId) => fake.versions[id] ?? "1";
         const disk = (id) => {
           const text = fake.files[id] ?? "hello\n";
@@ -297,13 +312,14 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             if (fake.saveAndDraftUnconfirmed) return { version: saved, draftWarning: true, durabilityWarning: true };
             clear(active, args.draft);
           }
-          return { version: saved, draftWarning: false };
+          return { version: saved, draftWarning: false, recoveryWarning: fake.recoveryFault?.code === "recoveryProtectionFull" };
         }
         if (cmd === "editor_draft") {
           const action = args.action;
           if (action.kind === "list") return {
             entries: Object.values(fake.drafts).filter((record) => record.revision !== fake.draftActive?.claimed).map(offer),
             unreadable: !!fake.draftCorrupt,
+            damaged: fake.draftDamaged,
           };
           if (action.kind === "discardOnClose") {
             fake.draftCloseAttempts = (fake.draftCloseAttempts ?? 0) + 1;
@@ -356,7 +372,17 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           }
           throw new Error("unknown draft action");
         }
-        if (cmd === "editor_recovery") return { entries: structuredClone(fake.recoveries) };
+        if (cmd === "editor_recovery" || cmd === "editor_recovery_preview") {
+          const id = cmd === "editor_recovery" ? args.remove : args.id;
+          if (id) {
+            const index = fake.recoveries.findIndex((entry) => entry.remove === id);
+            if (index < 0) throw { code: "fileChanged" };
+            if (cmd === "editor_recovery_preview") return fake.recoveries[index].text;
+            fake.recoveries.splice(index, 1);
+            fake.recoveryFault = null;
+          }
+          return { entries: structuredClone(fake.recoveries), fault: fake.recoveryFault };
+        }
         const sessionId = (id, i) => fake.sessions[id]?.id ?? i + 1;
         if (cmd === "office_snapshot") { if (fake.lost) throw fake.lost; if (typeof args.fresh !== "boolean") throw "fresh"; fake.fresh.push(args.fresh); await fake.held["snapshot"]; }
         if (cmd === "office_snapshot") {
@@ -366,6 +392,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           return { projects: structuredClone(listed), projectCount: listed.length,
             retainedMissingSessions: fake.retainedMissingSessions,
             recoveries: structuredClone(fake.recoveries),
+            recoveryFault: fake.recoveryFault,
             draftNotice: !!fake.draftCorrupt || Object.values(fake.drafts).some((record) => record.revision !== fake.draftActive?.claimed),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added].filter((one) => !fake.missingRooms?.includes(one.id))).map((one, i) => {

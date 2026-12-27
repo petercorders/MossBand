@@ -30,6 +30,7 @@ const BACKUPS: usize = 3;
 const BEFORE: &str = "backup";
 /// The list of projects as it was last saved. Never counted together with the others.
 const SAVED: &str = "saved";
+const EMPTY_STAGE: &str = ".record-empty-";
 const LIMIT: u64 = 16 * 1024 * 1024;
 
 pub struct Record<T> {
@@ -132,23 +133,83 @@ pub fn read_for_update<T: Default + DeserializeOwned>(path: &Path) -> io::Result
 /// Replaces a record as a whole or not at all. One of a later version stays, and one that is damaged
 /// or of an earlier format is kept under another name.
 pub fn store<T: Default + DeserializeOwned + Serialize>(path: &Path, record: &T) -> io::Result<()> {
-    store_with(path, record, || Ok(()))
-}
-
-/// Record the last unregistration before publishing the empty list. If the app stops immediately
-/// after publication, losing the primary file still won't revive the older registrations.
-pub fn clear_list<T: DeserializeOwned + Serialize>(path: &Path) -> io::Result<()> {
-    let empty = Vec::<T>::new();
-    store_with(path, &empty, || keep_list(path, &empty, SystemTime::now()))
-}
-
-fn store_with<T: Default + DeserializeOwned + Serialize>(
-    path: &Path,
-    record: &T,
-    before_publish: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
     let data = folder(path)?;
     let file = written(data, record)?;
+    preserve_current::<T>(data, path)?;
+    file.persist(path)?;
+    File::open(data)?.sync_all()
+}
+
+/// Publish the empty list and its recovery boundary with the same rename. A staged source
+/// still on disk means that a prepared boundary did not take effect.
+pub fn clear_list<T: DeserializeOwned + Serialize>(path: &Path) -> io::Result<()> {
+    clear_with::<T>(path, (|| {}, || {}))
+}
+
+fn clear_with<T: DeserializeOwned + Serialize>(
+    path: &Path,
+    (before_publish, after_publish): (impl FnOnce(), impl FnOnce()),
+) -> io::Result<()> {
+    let data = folder(path)?;
+    let mut stage = tempfile::Builder::new()
+        .prefix(EMPTY_STAGE)
+        .tempfile_in(data)?;
+    stage.write_all(b"[]")?;
+    stage.as_file().sync_all()?;
+    let saved = backups(data, path, SAVED)?;
+    let previous = read_boundary(data, path, &saved)?;
+    let saved_number = next(&[saved
+        .last()
+        .copied()
+        .unwrap_or(0)
+        .max(previous.map_or(0, |previous| previous.saved))])?;
+    let empty_backup = written(data, &Vec::<T>::new())?;
+    preserve_current::<Vec<T>>(data, path)?;
+    // prepare may have put the primary into the old-format series just now.
+    let before = backups(data, path, BEFORE)?
+        .last()
+        .copied()
+        .unwrap_or(0)
+        .max(previous.and_then(|previous| previous.before).unwrap_or(0));
+    let next = Boundary {
+        before: Some(before),
+        saved: saved_number,
+    };
+    let staged = stage
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("empty project list has no file name"))?
+        .to_owned();
+    let mark = Clearing {
+        previous,
+        next,
+        staged,
+    };
+    let mut journal = NamedTempFile::new_in(data)?;
+    serde_json::to_writer(&mut journal, &mark)?;
+    journal.as_file().sync_all()?;
+    let (_, stage) = stage.keep()?;
+    journal.persist(boundary_path(data, path)?)?;
+    File::open(data)?.sync_all()?;
+    before_publish();
+    fs::rename(stage, path)?;
+    File::open(data)?.sync_all()?;
+    after_publish();
+
+    // Older versions use the same JSON list backups. The journal is already committed even
+    // if the app stops before this redundant empty copy reaches its compatibility name.
+    if empty_backup
+        .persist_noclobber(backup_path(data, path, SAVED, saved_number)?)
+        .is_ok()
+    {
+        File::open(data)?.sync_all()?;
+        trim_saved(data, path, saved, saved_number, true)?;
+    }
+    Ok(())
+}
+
+fn preserve_current<T: Default + DeserializeOwned>(data: &Path, path: &Path) -> io::Result<()> {
     // Only now, so that a full disk does not fill the backups with one and the same record.
     match read::<T>(path) {
         Ok(record) if record.newer() => return Err(io::Error::other(Newer)),
@@ -159,9 +220,7 @@ fn store_with<T: Default + DeserializeOwned + Serialize>(
         }
         Err(error) => return Err(error),
     }
-    before_publish()?;
-    file.persist(path)?;
-    File::open(data)?.sync_all()
+    Ok(())
 }
 
 fn folder(path: &Path) -> io::Result<&Path> {
@@ -189,48 +248,127 @@ fn encoded(record: &impl Serialize) -> io::Result<Vec<u8>> {
 }
 
 /// Keeps a copy of the list as it is on the disk, to restore when that is damaged. It is no link,
-/// which would be damaged together with the list. An empty list records an intentional removal of
-/// all projects, without taking the place of an earlier nonempty backup.
+/// which would be damaged together with the list.
 pub fn keep<T: DeserializeOwned + Serialize>(path: &Path) -> io::Result<()> {
     let record = read::<Vec<T>>(path)?;
     if record.newer() || record.missing {
         return Ok(());
     }
-    keep_list(path, &record.content, fs::metadata(path)?.modified()?)
+    keep_list(path, &record.content, fs::metadata(path)?.modified()?).map(|_| ())
 }
 
-fn keep_list(path: &Path, entries: &[impl Serialize], saved: SystemTime) -> io::Result<()> {
+fn keep_list(path: &Path, entries: &[impl Serialize], saved: SystemTime) -> io::Result<u64> {
     let data = folder(path)?;
-    let mut numbers = backups(data, path, SAVED)?;
+    let numbers = backups(data, path, SAVED)?;
+    let boundary = read_boundary(data, path, &numbers)?.map_or(0, |boundary| boundary.saved);
+    let encoded = encoded(&entries)?;
     if let Some(&last) = numbers.last() {
-        let last = backup_path(data, path, SAVED, last)?;
-        if load(&last).ok().flatten() == Some(encoded(&entries)?) {
-            let last = File::open(last)?;
-            if last.metadata()?.modified()? != saved {
-                last.set_modified(saved)?;
+        let backup = backup_path(data, path, SAVED, last)?;
+        if (last > boundary || last == boundary && entries.is_empty())
+            && load(&backup).ok().flatten().as_deref() == Some(encoded.as_slice())
+        {
+            let backup = File::open(backup)?;
+            if backup.metadata()?.modified()? != saved {
+                backup.set_modified(saved)?;
             }
-            return Ok(());
+            return Ok(last);
         }
     }
-    let new = next(&numbers)?;
+    let last = numbers.last().copied().unwrap_or(0);
+    let new = if entries.is_empty() && last < boundary {
+        boundary
+    } else {
+        next(&[last.max(boundary)])?
+    };
     let file = written(data, &entries)?;
     file.as_file().set_modified(saved)?;
     file.persist_noclobber(backup_path(data, path, SAVED, new)?)?;
     File::open(data)?.sync_all()?;
-    // The newest empty save has its own place. Older empty saves are superseded.
+    trim_saved(data, path, numbers, new, entries.is_empty())?;
+    Ok(new)
+}
+
+fn trim_saved(
+    data: &Path,
+    path: &Path,
+    mut numbers: Vec<u64>,
+    new: u64,
+    empty: bool,
+) -> io::Result<()> {
+    // The last empty list has its own place, even after another project is registered.
+    let mut kept_empty = empty;
+    numbers.reverse();
     numbers.retain(|&number| {
         let old = backup_path(data, path, SAVED, number).ok();
         if let Some(old) = old.filter(|old| load(old).ok().flatten().as_deref() == Some(b"[]")) {
-            let _ = fs::remove_file(old);
+            if kept_empty {
+                let _ = fs::remove_file(old);
+            }
+            kept_empty = true;
             false
         } else {
             true
         }
     });
-    if !entries.is_empty() {
+    numbers.reverse();
+    if !empty {
         numbers.push(new);
     }
     forget(data, path, SAVED, &numbers)
+}
+
+#[derive(Clone, Copy, serde::Deserialize, Serialize)]
+struct Boundary {
+    before: Option<u64>,
+    saved: u64,
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct Clearing {
+    previous: Option<Boundary>,
+    next: Boundary,
+    staged: String,
+}
+
+fn boundary_path(data: &Path, path: &Path) -> io::Result<PathBuf> {
+    Ok(data.join(format!("{}-cleared.json", stem(path)?)))
+}
+
+fn read_boundary(data: &Path, path: &Path, saved: &[u64]) -> io::Result<Option<Boundary>> {
+    let journal = || -> io::Result<Option<Boundary>> {
+        let Some(bytes) = load(&boundary_path(data, path)?)? else {
+            return Ok(None);
+        };
+        let clearing: Clearing = serde_json::from_slice(&bytes).map_err(invalid)?;
+        let staged = Path::new(&clearing.staged);
+        if !clearing.staged.starts_with(EMPTY_STAGE)
+            || staged.file_name() != Some(staged.as_os_str())
+        {
+            return Err(invalid("invalid staged empty project list"));
+        }
+        match fs::symlink_metadata(data.join(staged)) {
+            Ok(_) => Ok(clearing.previous),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(clearing.next)),
+            Err(error) => Err(error),
+        }
+    };
+    let last_empty = saved.iter().rev().copied().find(|&number| {
+        backup_path(data, path, SAVED, number)
+            .ok()
+            .and_then(|backup| load(&backup).ok().flatten())
+            .as_deref()
+            == Some(b"[]")
+    });
+    match (journal(), last_empty) {
+        (Ok(Some(boundary)), empty) if empty.is_none_or(|number| number <= boundary.saved) => {
+            Ok(Some(boundary))
+        }
+        (_, Some(saved)) => Ok(Some(Boundary {
+            before: None,
+            saved,
+        })),
+        (journal, None) => journal,
+    }
 }
 
 /// A list that is damaged, and the backup that can take its place.
@@ -307,9 +445,17 @@ pub fn damage<T: DeserializeOwned>(path: &Path) -> io::Result<Option<Damage<T>>>
 /// The backups of both series. Within one the number counts, whatever the clock said, and between
 /// them the time at which the list was saved.
 fn latest_first(data: &Path, path: &Path) -> io::Result<Vec<PathBuf>> {
-    let series = |kind| -> io::Result<Vec<_>> {
-        backups(data, path, kind)?
+    let saved_numbers = backups(data, path, SAVED)?;
+    // Old versions published an empty list without marking the other series. There is
+    // no reliable ordering between that list and the old-format backups.
+    let (before_boundary, saved_boundary) = read_boundary(data, path, &saved_numbers)?
+        .map_or((0, 0), |boundary| {
+            (boundary.before.unwrap_or(u64::MAX), boundary.saved)
+        });
+    let series = |kind, numbers: Vec<u64>, cutoff| -> io::Result<Vec<_>> {
+        numbers
             .into_iter()
+            .filter(|&number| number > cutoff)
             .map(|number| {
                 let path = backup_path(data, path, kind, number)?;
                 let saved = fs::symlink_metadata(&path).and_then(|of| of.modified());
@@ -317,7 +463,8 @@ fn latest_first(data: &Path, path: &Path) -> io::Result<Vec<PathBuf>> {
             })
             .collect()
     };
-    let (mut saved, mut before) = (series(SAVED)?, series(BEFORE)?);
+    let mut saved = series(SAVED, saved_numbers, saved_boundary)?;
+    let mut before = series(BEFORE, backups(data, path, BEFORE)?, before_boundary)?;
     let mut all = Vec::new();
     loop {
         // Nothing is before any time.
@@ -400,7 +547,10 @@ fn replace(file: NamedTempFile, path: &Path, kept: &Path, judged: &[u8]) -> io::
 /// The new backup has the highest number, whatever the clock says.
 fn back_up(data: &Path, path: &Path) -> io::Result<()> {
     let mut numbers = backups(data, path, BEFORE)?;
-    let new = next(&numbers)?;
+    let boundary = read_boundary(data, path, &backups(data, path, SAVED)?)?
+        .and_then(|boundary| boundary.before)
+        .unwrap_or(0);
+    let new = next(&[numbers.last().copied().unwrap_or(0).max(boundary)])?;
     numbers.push(new);
     fs::hard_link(path, backup_path(data, path, BEFORE, new)?)?;
     File::open(data)?.sync_all()?;
@@ -423,13 +573,18 @@ fn forget(data: &Path, path: &Path, kind: &str, numbers: &[u64]) -> io::Result<(
 /// The numbers of the backups that are there, the oldest first.
 fn backups(data: &Path, path: &Path, kind: &str) -> io::Result<Vec<u64>> {
     let prefix = format!("{}-{kind}-", stem(path)?);
-    let mut numbers: Vec<u64> = fs::read_dir(data)?
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name();
-            let number = name.to_str()?.strip_prefix(&prefix)?;
-            number.strip_suffix(".json")?.parse().ok()
-        })
-        .collect();
+    let mut numbers = Vec::new();
+    for entry in fs::read_dir(data)? {
+        let name = entry?.file_name();
+        if let Some(number) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .and_then(|number| number.strip_suffix(".json"))
+            .and_then(|number| number.parse::<u64>().ok())
+        {
+            numbers.push(number);
+        }
+    }
     numbers.sort_unstable();
     Ok(numbers)
 }
@@ -1048,5 +1203,142 @@ mod tests {
             let _ = fs::create_dir(&path);
         }
         assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "[]");
+    }
+}
+
+#[cfg(test)]
+mod review4_records {
+    use super::*;
+    use std::{os::unix::process::ExitStatusExt, process::Command, time::Duration};
+
+    const CLEAR_CHILD: &str = "MOSSBAND_TEST_CLEAR_PATH";
+    const CLEAR_STEP: &str = "MOSSBAND_TEST_CLEAR_STEP";
+
+    fn list(name: &str) -> Vec<Value> {
+        vec![serde_json::json!({ "name": name })]
+    }
+
+    #[test]
+    fn review4_damaged_new_backup_cannot_revive_cleared_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        store(&path, &list("previously removed A")).unwrap();
+        keep::<Value>(&path).unwrap();
+        clear_list::<Value>(&path).unwrap();
+        assert_eq!(
+            fs::read(dir.path().join("projects-saved-2.json")).unwrap(),
+            b"[]"
+        );
+        store(&path, &list("new B")).unwrap();
+        keep::<Value>(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(dir.path().join("projects-saved-3.json"), "[{").unwrap();
+        assert!(damage::<Value>(&path).unwrap().is_none());
+        fs::remove_file(dir.path().join("projects-saved-2.json")).unwrap();
+        assert!(damage::<Value>(&path).unwrap().is_none());
+        fs::write(&path, "broken").unwrap();
+        assert!(damage::<Value>(&path).unwrap().unwrap().backup.is_none());
+    }
+
+    #[test]
+    fn review4_clock_rollback_cannot_revive_cleared_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        published::store(&path, &list("legacy A")).unwrap();
+        File::open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(3600))
+            .unwrap();
+        clear_list::<Value>(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"[]");
+        assert_eq!(
+            fs::read(dir.path().join("projects-saved-1.json")).unwrap(),
+            b"[]"
+        );
+        fs::remove_file(&path).unwrap();
+        assert!(damage::<Value>(&path).unwrap().is_none());
+    }
+
+    #[test]
+    fn clear_child() {
+        let Some(path) = std::env::var_os(CLEAR_CHILD) else {
+            return;
+        };
+        let stop = |step| {
+            if std::env::var(CLEAR_STEP).as_deref() == Ok(step) {
+                unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+                panic!("kill should not return");
+            }
+        };
+        clear_with::<Value>(Path::new(&path), (|| stop("before"), || stop("after"))).unwrap();
+        panic!("clear did not reach the interruption point");
+    }
+
+    #[test]
+    fn a_killed_clear_changes_the_boundary_when_the_primary_is_published() {
+        for step in ["before", "after"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("projects.json");
+            store(&path, &list("original A")).unwrap();
+            keep::<Value>(&path).unwrap();
+            let exit = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "record_file::review4_records::clear_child"])
+                .env(CLEAR_CHILD, &path)
+                .env(CLEAR_STEP, step)
+                .status()
+                .unwrap();
+            assert_eq!(exit.signal(), Some(libc::SIGKILL), "{step}");
+            assert!(!dir.path().join("projects-saved-2.json").exists());
+            fs::remove_file(&path).unwrap();
+            let damage = damage::<Value>(&path).unwrap();
+            if step == "before" {
+                assert_eq!(
+                    damage.unwrap().backup.unwrap().entries[0]["name"],
+                    "original A"
+                );
+            } else {
+                assert!(damage.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn saved_lists_after_a_clear_work_with_an_old_reader_and_a_damaged_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = data.join("projects.json");
+        published::store(&path, &list("old A")).unwrap();
+        File::open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(3600))
+            .unwrap();
+        clear_list::<Value>(&path).unwrap();
+        let legacy_empty = data.join("projects-saved-1.json");
+        assert_eq!(
+            published::read::<Vec<Value>>(&legacy_empty).unwrap(),
+            Vec::<Value>::new()
+        );
+        assert_eq!(
+            published::read::<Vec<Value>>(&data.join("projects-backup-1.json")).unwrap(),
+            list("old A")
+        );
+
+        fs::write(boundary_path(data, &path).unwrap(), "{").unwrap();
+        store(&path, &list("new B")).unwrap();
+        keep::<Value>(&path).unwrap();
+        assert_eq!(
+            published::read::<Vec<Value>>(&path).unwrap()[0]["name"],
+            "new B"
+        );
+        fs::remove_file(&path).unwrap();
+        let found = damage::<Value>(&path).unwrap().unwrap();
+        assert_eq!(found.backup.unwrap().entries[0]["name"], "new B");
+        assert!(matches!(
+            restore::<Value>(&path, &found.stamp).unwrap(),
+            Some(Restored::Missing)
+        ));
+        fs::write(&path, "broken").unwrap();
+        fs::write(data.join("projects-saved-2.json"), "also broken").unwrap();
+        assert!(damage::<Value>(&path).unwrap().unwrap().backup.is_none());
     }
 }

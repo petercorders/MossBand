@@ -172,6 +172,15 @@ async fn editor_save(
                             version: saved.version,
                             draft_warning,
                             durability_warning: !saved.durable,
+                            recovery_warning: saved.recovery_warning,
+                        })
+                    }
+                    None if saved.durable && saved.recovery_warning => {
+                        Ok(editor::draft::Saved::WithDraft {
+                            version: saved.version,
+                            draft_warning: false,
+                            durability_warning: false,
+                            recovery_warning: true,
                         })
                     }
                     None if saved.durable => Ok(editor::draft::Saved::Version(saved.version)),
@@ -336,6 +345,15 @@ async fn editor_recovery(
     .await
 }
 
+#[tauri::command]
+async fn editor_recovery_preview(app: tauri::AppHandle, id: String) -> Result<String, Fault> {
+    blocking(move || {
+        let data = workspace(&app)?.data().to_owned();
+        app.state::<Office>().editor.preview_recovery(&data, &id)
+    })
+    .await
+}
+
 /// `fresh` asks Git even if nothing seems to have changed.
 #[tauri::command]
 async fn office_snapshot(
@@ -356,9 +374,10 @@ async fn office_snapshot(
         {
             Ok(history) => {
                 snapshot.recoveries = history.entries;
-                snapshot.recovery_fault = history
-                    .fault
-                    .map(|error| Fault::because(Code::RecoveryUnavailable, error));
+                snapshot.recovery_fault = history.fault.map(|error| match error.code {
+                    Code::RecoveryProtectionFull | Code::RecoveryInterruptedUnkept => error,
+                    _ => Fault::because(Code::RecoveryUnavailable, error),
+                });
             }
             Err(error) => {
                 snapshot.recovery_fault = Some(Fault::because(Code::RecoveryUnavailable, error))
@@ -1085,6 +1104,7 @@ fn main() {
             editor_save,
             editor_draft,
             editor_recovery,
+            editor_recovery_preview,
             terminal_attach,
             terminal_start,
             conversation_offer,
