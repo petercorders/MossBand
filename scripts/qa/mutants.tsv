@@ -34,7 +34,7 @@ commons	src/motion.ts	const place = walker.resting ? stillRestPlace	const place 
 commons	src/motion.ts	 || waiting !== walker.waiting		대기가 이동을 바꾸지 않음
 commons	src/motion.ts	!resting && !waiting && !goal	!resting && !goal	대기 중 공용 쉼터 방문
 commons	src/motion.ts	  if (calling) return { x, z, face: 0, y: 0, action: "wave" };\n		손을 흔들지 않음
-commons	src/motion.ts	time / (2.6 + (index % 5) * 0.23) + index * 0.618	time / 2.6	모두 같은 박자
+commons	src/motion.ts	(time / waveCycle(index) + index * 0.618) % 1	(time / 2.6) % 1	모두 같은 박자
 commons	src/commons.ts	return creekZ(x) - 2.05 + 0.08 * Math.sin(x * 0.8);	return creekZ(x) - 1.15 + 0.08 * Math.sin(x * 0.8);	trail overlaps creek
 attention	src/attention.ts	else if (active.isConnected) active.focus({ preventScroll: true });	else if (active.isConnected) return;	순서가 바뀔 때 포커스를 잃음
 attention	src/attention.ts	if (this.root.hidden) this.leave();	if (this.root.hidden) return;	목록이 사라질 때 포커스를 잃음
@@ -55,7 +55,7 @@ rust	src-tauri/src/attention.rs	(Scan::Escape | Scan::CommandEscape(_), b']')	(S
 rust	src-tauri/src/terminal.rs	let running = matches!(session.opened().state, Status::Running);	let running = !matches!(session.opened().state, Status::Unknown) || true;	끝난 프로세스의 대기
 rust	src-tauri/src/output.rs	.filter(|_| followed && kept.end.is_none())	.filter(|_| followed || true)	끝난 프로세스의 대기
 rust	src-tauri/src/output.rs	        self.attention.read(bytes);\n		출력을 읽지 않음
-attention	src/office.ts	this.time += Math.min(elapsed, 100) / 1000;	this.time += Math.min(elapsed, 100) * 0;	freeze-walk
+attention	src/office.ts	this.time += Math.min(elapsed, 100 + this.nap) / 1000;	this.time += Math.min(elapsed, 100 + this.nap) * 0;	freeze-walk
 attention	src/office.ts	this.inView = entry.isIntersecting;	this.inView = entry.isIntersecting || this.canvas.clientWidth > 0;	ignore-intersection
 sessions	src/office.ts	viewport.scrollLeft += event.deltaY * unit;		휠이 숲을 옮기지 않음
 sessions	src/main.ts	renderSelection();\n  robotOpen.focus({ preventScroll: true });	renderSelection();\n  if (!element("terminal-panel").hidden) terminal.open(findSection(id)!.room, findSection(id)!.desk);\n  robotOpen.focus({ preventScroll: true });	보기만 해도 세션 패널이 바뀜
@@ -131,7 +131,7 @@ walking	src/main.ts	selectedResident = anchor;	selectedResident = undefined;	말
 walking	src/office.ts	    }\n    this.moved();\n  }	    }\n  }	걷는 동안 말풍선이 따라가지 않음
 walking	src/office.ts	const residentButton = deskButton(id, () => this.select(id, residentButton));	const residentButton = deskButton(id, () => this.select(this.layoutParcels[0].section.room.id, residentButton));	누른 주민이 아닌 워크트리가 열림
 walking	src/terminal.ts	session.drained = true;	session.drained = true; this.sessions.delete(session.roomId);	종료하면 출력 기록을 버림
-walking	src/office.ts	button.style.transform = `translate3d(${x}px, ${top}px, 0) translateX(-50%)`;	button.style.transform = `translate3d(${x + 60}px, ${top}px, 0) translateX(-50%)`; button.style.pointerEvents = "none";	걷는 주민을 누를 수 없음
+walking	src/office.ts	button.style.transform = `translate3d(${x}px, ${foot - box.height}px, 0) translateX(-50%)`;	button.style.transform = `translate3d(${x + 60}px, ${foot - box.height}px, 0) translateX(-50%)`; button.style.pointerEvents = "none";	걷는 주민을 누를 수 없음
 walking	src/main.ts	: work.text);	: work.hint);	말풍선에 문장이 없음
 walking	src/text.ts	done: "응답을 마치고 대기 중",	done: "새 활동 신호 없음",	답을 마친 주민의 문장이 다름
 create	src/main.ts	if (creating && event.key === "Escape") event.preventDefault();		생성 중 Escape 를 브라우저에 맡김
@@ -352,6 +352,7 @@ rust	src-tauri/src/single.rs	_ if begun.elapsed() >= patience =>	_ if begun.elap
 rust	src-tauri/src/single.rs	let before = answers(&lock);	let before = 0;	지난 답을 새 답으로 봄
 hidden	src/office.ts	elapsed < frameInterval - early	elapsed < frameInterval - 1	세 프레임마다 그림
 hidden	src/office.ts	elapsed < frameInterval - early	elapsed < frameInterval / 2 - early	프레임마다 그림
+hidden	src/office.ts	this.takeNap(frameInterval / 2 + early - (performance.now() - began));	this.takeNap(0);	프레임마다 그림
 hidden	src/main.ts	    scene?.hold(answer);\n		돌아온 첫 장면에 끝난 대기가 손을 듦
 hidden	src/office.ts	if (document.hidden) return;\n      this.wakeLight();	if (document.hidden && this.size) this.draw(this.size);\n      this.wakeLight();	보이기 전에 옛 상태를 그림
 hidden	src/office.ts	    window.setTimeout(release, patience);\n		답이 없으면 그리지 않음
@@ -677,7 +678,7 @@ wanderer	src/wanderer.ts	    if (this.nook && claimed(this.nook, crowd)) this.st
 wanderer	src/wanderer.ts	distance(one, need) < room || one.ahead.some((spot) => distance(spot, need) < room)	distance(one, need) < room	쉬러 온 주민이 닿은 뒤에야 일어남
 wanderer	src/wanderer.ts	one.ahead.some((spot) => distance(spot, need) < room)	one.ahead.some((spot) => distance(spot, need) < 1.1)	지나가는 주민 때문에 일어남
 wanderer	src/wanderer.ts	      this.goal = this.nook = this.heading = undefined;	      this.goal = this.heading = undefined;	걸어도 일어나지 않음
-wanderer	src/wanderer.ts	    if (this.on) return this.stay(seconds, crowd);	    if (this.on && this.nook) return this.stay(seconds, crowd);	앉은 채 미끄러져 감
+wanderer	src/wanderer.ts	    if (this.on) return this.stay(seconds, crowd, shared);	    if (this.on && this.nook) return this.stay(seconds, crowd, shared);	앉은 채 미끄러져 감
 wanderer	src/wanderer.ts	Math.abs(turnOf(this.face, this.nook.face)) < 0.01	true	돌아서지 않고 앉거나 시작함
 wanderer	src/wanderer.ts	(this.nook ? !this.settled : this.on));	!!(this.nook || this.on));	앉아 있는 동안 계속 그림
 wanderer	src/wanderer.ts	if (!kept(this.on)) this.stand();		사라진 의자에 앉아 있음
@@ -685,7 +686,7 @@ wanderer	src/wanderer.ts	    if (crowd.some((one) => distance(one, on) < room / 
 wanderer	src/wanderer.ts	    if (this.on && this.nook && !claimed(this.on, crowd)) {	    if (this.on && this.nook) {	움직임을 줄이면 자리를 비키지 않음
 wanderer	src/wanderer.ts	    if (this.on) this.look = 	    if (false) this.look = 	앉아서 말을 걸면 상대를 보지 않음
 resident	src/resident.ts	      const glance = waving ? undefined : met;	      const glance = met;	반응이 손 흔들기를 가림
-resident	src/resident.ts	(steady ? 0.18 : chopLift(phase)) * busy;	steady ? 0.18 : chopLift(phase);	도끼를 휘두르면서 다른 곳을 봄
+resident	src/resident.ts	(steady ? 0.18 : chopLift(time - started, slot.index)) * busy;	steady ? 0.18 : chopLift(time - started, slot.index);	도끼를 휘두르면서 다른 곳을 봄
 resident	src/resident.ts	[watering.pour * busy, watering.flow * busy]	[watering.pour, watering.flow]	물을 부으면서 다른 곳을 봄
 resident	src/resident.ts	        head.quaternion.slerp(looking.premultiply(turned.copy(upper.quaternion).conjugate()), glance.share);		말을 걸어도 알아보지 않음
 resident	src/resident.ts	looking.premultiply(turned.copy(upper.quaternion).conjugate())	looking	몸을 숙인 주민이 땅을 봄
@@ -707,13 +708,13 @@ stroll	src/main.ts	  return !!met || !!scene?.settleHere();	  return !!met;	Ente
 stroll	src/main.ts	  if (scene?.meet(id)) announcer	  if (scene?.meet("")) announcer	말을 걸어도 반응이 없음
 stroll	src/office.ts	    if (this.reduced) this.announceChange(led, settled);\n		움직임을 줄였을 때 자리를 비킨 것을 알리지 않음
 wanderer	src/wanderer.ts	: [takeSeconds, putSeconds];	: [0.01, 1.2];	도구가 갑자기 나타나고 그만두는 데 오래 걸림
-wanderer	src/wanderer.ts	      if (!gaze && this.idle) return false;\n		낚시하는 내내 새로 그림
+wanderer	src/wanderer.ts	      if (!gaze && this.idle! > (shared ? calmPicture : 0)) return false;\n		낚시하는 내내 새로 그림
 wanderer	src/wanderer.ts	    if (this.on) this.look = 	    if (this.on?.kind === "log") this.look = 	물을 주다 말을 걸면 몸이 꽃에서 돌아감
 wanderer	src/wanderer.ts	one.key === nook.key && distance(one, nook) < 0.01	one.key !== nook.key	낚시터가 된 개울가에서 계속 낚시함
 wanderer	src/ground.ts	needs: [at, between] };	needs: [at] };	붓는 물 속으로 주민이 지나감
-wanderer	src/motion.ts	  return kind === "fish" && at < from ? drawn : drawn + calmPicture;	  return drawn;	물을 주고 물고기를 올리는 동안 필요 없이 많이 그림
-resident	src/motion.ts	fish: { from: 1.96,	fish: { from: 1.40,	찌가 물에 닿기 전에 그림이 멈춤
-resident	src/motion.ts	water: { from: 2.41,	water: { from: 1.90,	물뿌리개를 세우기 전에 그림이 멈춤
+wanderer	src/motion.ts	const every = 0, calm = 0.058, still = Infinity;	const every = 0, calm = 0, still = Infinity;	물을 주고 물고기를 올리는 동안 필요 없이 많이 그림
+resident	src/motion.ts	fish: [[1.96, every]	fish: [[1.40, every]	찌가 물에 닿기 전에 그림이 멈춤
+resident	src/motion.ts	leisure: [[0.224, still], [2.41, calm]	leisure: [[0.224, still], [1.90, calm]	물뿌리개를 세우기 전에 그림이 멈춤
 resident	src/self.ts	hanging, holding.copy(arm.quaternion), share);	hanging, arm.quaternion, share);	팔이 도구를 잡지 않음
 resident	src/self.ts	const rodHands = { x: 0.05, y: 0.13, z: 0.39 };	const rodHands = { x: 0.15, y: 0, z: 0.42 };	왼손이 낚싯대에 닿지 않음
 resident	src/self.ts	const rodHands = { x: 0.05, y: 0.13, z: 0.39 };	const rodHands = { x: 0.05, y: 0, z: 0.29 };	낚싯대가 망토를 뚫음
@@ -735,6 +736,33 @@ stroll	src/main.ts	bounds: { width: bounds.width, bottom: bottomEdge }, keep,	bo
 stroll	src/main.ts	  const anchor = people?.resident ?? boxIn(bounds, button);	  const anchor = boxIn(bounds, button);	일하는 몸짓을 따라 말풍선이 흔들림
 stroll	src/office.ts	    if (!offer || !("needs" in offer)) return false;	    if (!offer || !("needs" in offer) || offer.kind !== "log") return false;	Enter로 낚시와 물 주기를 시작하지 못함
 stroll	src/office.ts	for (const nook of settled ? [] : ground.nooks) {	for (const nook of ground.nooks) {	낚시하는 동안에도 Enter가 낚시를 권함
-stroll	src/office.ts	    else if (enjoys()) this.takeNap(this.self.idle! * 1000);	    else if (enjoys()) this.lastDraw = undefined;	찌가 가라앉은 뒤 낚시가 멈춤
+stroll	src/office.ts	enjoys() ? this.self.idle! : Infinity, longestNap)	Infinity) - (enjoys() ? Infinity : 0)	찌가 가라앉은 뒤 낚시가 멈춤
 stroll	src/office.ts	focused && !this.reduced && this.selfModel.group.visible	focused && this.selfModel.group.visible	움직임을 줄여도 낚시를 계속 그림
 layout	src/main.ts	`${bounds.width} ${bounds.height} ${people?.scale}`	""	창 크기가 바뀐 뒤 말풍선이 옛 자리에 남음
+resident	src/motion.ts	chop: [[0.38 * chopCycle, every]	chop: [[0.2 * chopCycle, every]	도끼를 드는 동안 그림이 멈춤
+resident	src/motion.ts	[0.69 * chopCycle, every]	[0.69 * chopCycle, calm]	도끼 내려치기가 끊김
+resident	src/motion.ts	haul: [[5.45, every]	haul: [[5.45, calm]	장작을 나르는 걸음이 끊김
+resident	src/motion.ts	[at + 1.74, calm], 		베리가 바구니에 늦게 떨어짐
+resident	src/motion.ts	  if (kind === "chop") return drawn + lasts(own, chopPhase(elapsed, index) * chopCycle);	  if (kind === "chop") return drawn;	도끼를 쉬는 동안에도 계속 그림
+resident	src/motion.ts	[[0.6 * cycle, every], [cycle, still]]	[[0.6 * cycle, calm], [cycle, still]]	흔드는 손이 끊김
+resident	src/motion.ts	[[0.6 * cycle, every], [cycle, still]]	[[cycle, every]]	손을 쉬는 동안에도 계속 그림
+resident	src/resident.ts	      for (const role of roles.values()) role.count = 0;\n		떠난 주민의 몸이 남음
+resident	src/resident.ts	  mesh.layers.set(understudy);\n  parent.add(mesh);	  parent.add(mesh);	주민을 두 번 그림
+resident	src/resident.ts	      if (role) larger.instanceMatrix.array.set(role.instanceMatrix.array);\n		주민이 많으면 몸의 일부가 사라짐
+resident	src/forest.ts	userData.tint.toArray(colors, index);	colors[index] = 1;	풍경이 제 색을 잃음
+resident	src/forest.ts	.applyMatrix4(matrixWorld);	;	풍경이 한곳에 모임
+resident	src/forest.ts	plants?.has(object.parent as T.Group) ? painted : pigmented;	pigmented;	물을 받는 꽃이 흔들리지 않음
+commons	src/motion.ts	next = Math.min(next, this.nextOuting);	next = Math.min(next, Infinity);	그림이 쉬는 동안 쉼터에 가지 않음
+commons	src/motion.ts	next = Math.min(next, this.nextEncounter);	next = Math.min(next, Infinity);	그림이 쉬는 동안 이웃과 인사하지 않음
+commons	src/motion.ts	due > time) next = Math.min(next, due);	due > time) next = Math.min(next, due + 1);	쉬던 주민이 늦게 일어남
+commons	src/motion.ts	time >= frames[leg].at ? frames[leg + 1].at : undefined;	time >= frames[leg].at ? frames[leg + 1].at + 1 : undefined;	쉼터에서 늦게 떠남
+wanderer	src/wanderer.ts	(shared ? calmPicture : 0)	0	주민과 함께 그리는 장에서 내 주민만 멈춰 있음
+walking	src/office.ts	    if (!this.isSeen(parcel)) return Infinity;\n		보이지 않는 주민 때문에 계속 그림
+walking	src/office.ts	    this.napTimer = window.setTimeout(() => this.requestFrame(), length);\n		한 번 쉰 그림이 다시 움직이지 않음
+walking	src/office.ts	    return waiting ? nextWavePicture(slot.index, this.posed)\n	    return waiting ? Infinity\n	기다리는 주민의 손이 멈춤
+walking	src/office.ts	    this.wake();\n    if (!direction) {	    if (!direction) {	쉬던 만큼 내 주민이 한 번에 건너뜀
+walking	src/office.ts	  show(sections: SeatedSection[]) {\n    this.wake();\n	  show(sections: SeatedSection[]) {\n	쉬던 만큼 주민이 한 번에 건너뜀
+walking	src/office.ts	this.time += Math.min(elapsed, 100 + this.nap) / 1000;	this.time += Math.min(elapsed, 100) / 1000;	그림이 쉬면 숲의 시간이 느려짐
+walking	src/office.ts	 && Math.abs(x - old.x) < 0.5 && Math.abs(foot - old.bottom) < 0.5) continue;	) continue;	걷는 주민을 누르는 곳이 따라가지 않음
+hidden	src/office.ts	      this.takeNap(frameInterval / 2 + early - (performance.now() - began));	      this.takeNap(frameInterval + early - (performance.now() - began));	걷는 모습이 초당 20장으로 끊김
+commons	src/motion.ts	return !goal && frames[leg].place	return frames[leg].place	쉼터에서 불린 주민이 길을 늦게 찾음
