@@ -26,18 +26,22 @@ export async function wildlifeYieldsToWait() {
   const { page, wait, see, ok } = await open({ ...options, states: names.map((_, i) => i ? "unknown" : "running") });
   await wait(0, "permission");
   await ok("one resident asks for attention", async () => (await see(0)).mark, "Needs approval");
-  const area = await page.locator("#floor").boundingBox();
+  const floor = page.locator("#floor");
+  const area = await floor.boundingBox();
   const clip = { x: area.x + area.width * 0.55, y: area.y + area.height * 0.24,
     width: area.width * 0.16, height: area.height * 0.30 };
-  const flowers = await page.screenshot({ clip });
-  const caller = await page.locator("#floor").screenshot();
-  await ok("waiting resident continues to move", async () => !(await page.locator("#floor").screenshot()).equals(caller));
+  // Hide the overlay only in the captured pixels. The nameplates keep their layout and visibility state.
+  const forestOnly = { style: "#placards { opacity: 0 !important; }" };
+  const flowerPicture = () => page.screenshot({ clip, ...forestOnly });
+  const flowers = await flowerPicture();
+  const caller = await floor.screenshot(forestOnly);
+  await ok("waiting resident continues to move", async () => !(await floor.screenshot(forestOnly)).equals(caller));
   await page.waitForTimeout(7600);
-  assert((await page.screenshot({ clip })).equals(flowers), "nothing flutters at the flowers while a resident waits");
-  const raised = await page.locator("#floor").screenshot();
-  await ok("the resident still waves after seven seconds", async () => !(await page.locator("#floor").screenshot()).equals(raised));
+  assert((await flowerPicture()).equals(flowers), "nothing flutters at the flowers while a resident waits");
+  const raised = await floor.screenshot(forestOnly);
+  await ok("the resident still waves after seven seconds", async () => !(await floor.screenshot(forestOnly)).equals(raised));
   await wait(0, null);
   await ok("the resident returns to work", async () => !(await see(0)).mark);
-  const quiet = await page.screenshot({ clip });
-  await ok("the butterfly visits after the wait", async () => !(await page.screenshot({ clip })).equals(quiet), true, 11_000);
+  const quiet = await flowerPicture();
+  await ok("the butterfly visits after the wait", async () => !(await flowerPicture()).equals(quiet), true, 11_000);
 }
