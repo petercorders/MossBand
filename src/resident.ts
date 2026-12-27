@@ -513,6 +513,63 @@ export function buildLegs(root: T.Group) {
   });
 }
 
+// A waxed brim leaves the face clear. The umbrella is a folded leaf on a hazel twig.
+function rainGear(upper: T.Group, head: T.Group, hand: T.Group) {
+  const brim = part(head, "waxed brim", [
+    [oval, 0xb47d33, [0.385, 0.13, 0.355], [0, 0.50, -0.018], -0.12],
+    [oval, 0xe3ab52, [0.466, 0.046, 0.402], [0, 0.435, 0.032], 0.075],
+    [oval, 0xf0bc6c, [0.16, 0.047, 0.083], [0.20, 0.476, 0.235], 0.08],
+  ]);
+  const holder = joint(upper, 0, 0, 0);
+  holder.rotation.y = Math.PI;
+  part(holder, "leaf stem", [
+    [cylinder, 0xa68e61, [0.024, 1.02, 0.024], [0, 0.46, 0]],
+  ]);
+  const canopy = joint(holder, 0, 0.97, 0);
+  canopy.rotation.set(0.11, 0.28, -0.16);
+  part(canopy, "leaf umbrella", [
+    [oval, 0x53845c, [0.73, 0.13, 0.53], [-0.32, -0.01, 0], 0.08],
+    [oval, 0x76a269, [0.58, 0.10, 0.40], [-0.61, -0.04, 0], 0.04],
+    [oval, 0xaabf79, [0.99, 0.023, 0.025], [-0.31, 0.098, 0]],
+    [oval, 0x97b778, [0.031, 0.02, 0.32], [-0.22, 0.084, 0]],
+    [oval, 0x97b778, [0.029, 0.012, 0.27], [-0.58, 0.067, 0]],
+  ]);
+  const reach = new T.Vector3();
+  let hat = 0;
+  let leaf = 0;
+  let last: number | undefined;
+  return (position: ResidentPosition, amount: number, resting: boolean, waiting: boolean, now: number, steady: boolean) => {
+    const covered = position.sit && (position.seat === "tree" || position.seat === "shelter");
+    const umbrella = resting && !waiting && !covered && !position.recline && !position.crouch &&
+      (position.action === "walk" || position.action === "rest" && position.seat === "log");
+    const dryHead = !covered && (!resting || waiting);
+    const wanted = Math.min(1, amount * 2.4);
+    const hatTarget = dryHead ? wanted : 0;
+    const leafTarget = umbrella ? wanted : 0;
+    const step = steady ? 1 : Math.min(1, (now - (last ?? now - 16)) / 700);
+    last = now;
+    const fold = (from: number, to: number) => from + T.MathUtils.clamp(to - from, -step, step);
+    hat = fold(hat, hatTarget);
+    leaf = fold(leaf, leafTarget);
+    brim.visible = hat > 0.005;
+    brim.scale.set(0.70 + hat * 0.30, 0.82 + hat * 0.18, 0.70 + hat * 0.30);
+    holder.visible = leaf > 0.005;
+    if (holder.visible) {
+      // Take the twig at the side of the body, then unfold it as the forearm rises.
+      if (resting && !waiting) {
+        const open = ease(leaf);
+        hand.rotation.x = T.MathUtils.lerp(hand.rotation.x, -1.58, open);
+        hand.rotation.z = T.MathUtils.lerp(hand.rotation.z, -0.31, open);
+      }
+      holder.position.copy(reach.set(0, -armLength, 0.02).applyQuaternion(hand.quaternion).add(hand.position));
+      holder.scale.set(leaf, leaf, leaf);
+      holder.rotation.z = -0.48 * (1 - leaf);
+      canopy.scale.set(1, 1, 0.12 + 0.88 * ease(leaf));
+    }
+    return hat !== hatTarget || leaf !== leafTarget;
+  };
+}
+
 export function buildResident(slot: WorkSlot) {
   const { shade } = slot;
   const role = workRole(slot.kind, slot.seat);
@@ -550,6 +607,7 @@ export function buildResident(slot: WorkSlot) {
   const feet = joint(group, 0, forestFloor + 0.03, 0);
   const left = joint(upper, -shoulders.x, shoulders.y, shoulders.z);
   const right = joint(upper, shoulders.x, shoulders.y, shoulders.z);
+  let cover: ReturnType<typeof rainGear> | undefined;
   for (const arm of [left, right]) {
     part(arm, `arm${shade}`, [
       [oval, coat, [0.123, 0.256, 0.119], [0, -0.16, 0]],
@@ -646,6 +704,10 @@ export function buildResident(slot: WorkSlot) {
 
   return {
     group, crown, feet,
+    dress(position: ResidentPosition, rain: number, resting: boolean, waiting: boolean, now: number, steady: boolean) {
+      if (rain > 0) cover ??= rainGear(upper, head, left);
+      return cover?.(position, rain, resting, waiting, now, steady) ?? false;
+    },
     dispose() {
       tackle?.dispose();
       handline?.dispose();

@@ -611,19 +611,25 @@ function setFallback(enabled: boolean) {
   renderNotice();
 }
 
-const daylightButton = element<HTMLButtonElement>("always-day");
-const daylightKey = "agent-office.always-day";
-try {
-  daylightButton.ariaPressed = String(localStorage.getItem(daylightKey) === "true");
-} catch { /* This window can still change its lighting. */ }
-daylightButton.addEventListener("click", () => {
-  const day = daylightButton.ariaPressed !== "true";
-  daylightButton.ariaPressed = String(day);
-  scene?.setAlwaysDay(day);
+function forestSetting(id: string, apply: (enabled: boolean) => void) {
+  const button = element<HTMLButtonElement>(id);
+  const key = `agent-office.${id}`;
   try {
-    localStorage.setItem(daylightKey, String(day));
-  } catch { /* The next window follows the local time. */ }
-});
+    button.ariaPressed = String(localStorage.getItem(key) === "true");
+  } catch { /* This window can still change its preferences. */ }
+  button.addEventListener("click", () => {
+    const enabled = button.ariaPressed !== "true";
+    button.ariaPressed = String(enabled);
+    apply(enabled);
+    try {
+      localStorage.setItem(key, String(enabled));
+    } catch { /* The next window follows the local time. */ }
+  });
+  return button;
+}
+
+const daylightButton = forestSetting("always-day", (enabled) => scene?.setAlwaysDay(enabled));
+const clearButton = forestSetting("always-clear", (enabled) => scene?.setAlwaysClear(enabled));
 
 try {
   scene = new OfficeScene(map, element("map-track"), element<HTMLCanvasElement>("floor"), element("placards"),
@@ -633,7 +639,8 @@ try {
         renderNavigation();
       }
       renderSelection();
-    }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0, daylightButton.ariaPressed === "true",
+    }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0,
+    daylightButton.ariaPressed === "true", clearButton.ariaPressed === "true",
     forestListens, ({ beside, nook, place }) => {
       const name = findSection(beside)?.room.name;
       const text = () => {
@@ -655,7 +662,7 @@ try {
 
 // The system's own setting already stops everything, and the list has nothing that moves.
 function renderStill() {
-  daylightButton.hidden = gridFallback;
+  daylightButton.hidden = clearButton.hidden = gridFallback;
   still.hidden = systemStill.matches || gridFallback;
   checkFocus();
 }
