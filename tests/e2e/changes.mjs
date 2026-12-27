@@ -403,9 +403,10 @@ export async function pushReviewDoubleClickAndOpenComparison() {
   await page.keyboard.press("Enter");
   await p.ok("browser opens only on request", () => page.evaluate(() => fake.pushes.at(-1)?.action.kind), "compare");
   assert.match(await dialog.locator("#push-status").textContent(), /Pushed the reviewed commits/);
-  await checkRemote(page, remoteView("behind", { behind: 1 }));
+  await checkRemote(page, remoteView("behind", { behind: 1, incoming: incomingReview() }));
   await p.ok("the new remote read replaces the old receipt", () => dialog.locator("#push-status").textContent(),
-    "The remote is 1 commit ahead. Integrate the remote changes first.");
+    "The remote is 1 commit ahead.");
+  assert.equal(await dialog.getByRole("button", { name: "Pull reviewed commits" }).isVisible(), true);
 }
 
 export async function pushStopsForChangedHeadRemoteAndHook() {
@@ -805,3 +806,124 @@ async function noteTheme(colorScheme) {
 
 export const changeNotesLight = () => noteTheme("light");
 export const changeNotesDark = () => noteTheme("dark");
+
+const incomingCommit = { oid: "c".repeat(40), title: "Update the far bank" };
+const incomingReview = (options = {}) => ({
+  review: 81, tip: incomingCommit.oid, commits: [incomingCommit], files: ["a.txt", "src/작업-파일.ts"],
+  blocks: [], previous: null, ...options,
+});
+
+export async function pullReviewShowsPathsAndRefreshesChanges() {
+  const p = await pushFixture({ locale: "en-US", viewport: { width: 440, height: 630 }, colorScheme: "dark" });
+  const { page } = p;
+  const dialog = await checkRemote(page, remoteView("behind", { behind: 1, incoming: incomingReview() }));
+  const button = dialog.getByRole("button", { name: "Pull reviewed commits" });
+  assert.equal(await button.isVisible(), true);
+  assert.match(await dialog.locator("#pull-commit-list").textContent(), /Update the far bank/);
+  assert.match(await dialog.locator("#pull-file-list").textContent(), /src\/작업-파일\.ts/);
+  assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+  await dialog.screenshot({ path: path.join(shots, "pull-review-dark-narrow.png") });
+  await page.evaluate((view) => {
+    fake.pushedView = view;
+    gate("push:pull");
+  }, remoteView("current", { head: incomingCommit.oid }));
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("progressbar").waitFor();
+  await p.ok("the review token was spent", () => page.evaluate(() => fake.pushes.find(({ action }) => action.kind === "pull")?.action.review), 81);
+  await page.evaluate(() => fake.release["push:pull"]());
+  await p.ok("the pull result is announced", () => dialog.locator("#push-status").textContent(), "Pulled the reviewed remote commits.");
+  await page.keyboard.press("Escape");
+  await p.ok("focus restored", p.focus, "changes-push");
+  await p.ok("the pending list shows only the unrelated file", () => page.locator("#changes-list button[data-path]").count(), 1);
+  assert.equal(await page.locator('#changes-dialog button[data-path="b.txt"]').isVisible(), true);
+}
+
+export async function pullBlockersAndDivergenceRequireSeparateReview() {
+  const p = await notesFixture({ locale: "en-US" });
+  const { page } = p;
+  let dialog = await checkRemote(page, remoteView("behind", { behind: 1, incoming: incomingReview({
+    review: null, blocks: [{ code: "pullDraft", value: "src/작업-파일.ts" }, { code: "pullEdited", value: "a.txt" }],
+  }) }));
+  assert.equal(await dialog.locator("#pull-confirm").isVisible(), false);
+  assert.match(await dialog.locator("#pull-blocks").textContent(), /Saved editor draft · src\/작업-파일\.ts/);
+  assert.match(await dialog.locator("#pull-blocks").textContent(), /Working file change · a\.txt/);
+  dialog = await checkRemote(page, remoteView("diverged", { commits: [outgoing], behind: 1,
+    incoming: incomingReview({ review: null, files: [] }) }));
+  assert.match(await dialog.locator("#push-commit-list").textContent(), /Review the fern patch/);
+  assert.match(await dialog.locator("#pull-commit-list").textContent(), /Update the far bank/);
+  await dialog.getByRole("button", { name: "Ask resident to reconcile" }).click();
+  const send = page.locator("#change-review-send");
+  const text = await page.locator("#change-review-text").inputValue();
+  assert.match(text, /suggest how to reconcile them/);
+  assert.match(text, /Review the fern patch/);
+  assert.match(text, /Update the far bank/);
+  assert.equal(await page.evaluate(() => fake.reviewSent.length), 0);
+  await send.click();
+  await p.ok("only the confirmed request was sent", () => page.evaluate(() => fake.reviewSent.length), 1);
+  assert.equal(await page.evaluate(() => fake.pushes.some(({ action }) => action.kind === "pull")), false);
+}
+
+export async function latePullReplyDoesNotReplaceANewerReview() {
+  const p = await pushFixture({ locale: "en-US" });
+  const { page } = p;
+  const dialog = await checkRemote(page, remoteView("behind", { behind: 1, incoming: incomingReview() }));
+  await page.evaluate((view) => {
+    fake.pushedView = view;
+    gate("push:pull");
+  }, remoteView("current", { head: incomingCommit.oid }));
+  await dialog.locator("#pull-confirm").click();
+  await dialog.getByRole("progressbar").waitFor();
+  await page.evaluate(() => {
+    fake.missingRooms = ["w0"];
+    document.querySelector("#refresh").click();
+  });
+  await dialog.waitFor({ state: "hidden" });
+  await page.evaluate(() => {
+    fake.missingRooms = [];
+    document.querySelector("#refresh").click();
+  });
+  await page.locator('#room-select option[value="w0"]').waitFor({ state: "attached" });
+  await show(page);
+  await page.click("#terminal-changes");
+  await checkRemote(page, remoteView("behind", { behind: 2, incoming: incomingReview({ review: 82 }) }));
+  const count = await page.evaluate(() => fake.fresh.length);
+  await page.evaluate(() => fake.release["push:pull"]());
+  await p.ok("the old result refreshed the worktree", () => page.evaluate((previous) => fake.fresh.length > previous, count));
+  await page.keyboard.press("Escape");
+  assert.match(await page.locator("#changes-remote-status").textContent(), /2 commits ahead/);
+}
+
+export async function pullRecoveryShowsBackupsAndRequiresConfirmation() {
+  const p = await pushFixture({ viewport: { width: 400, height: 570 } });
+  const { page } = p;
+  const folder = "/project/.git/mossband-pull-recovery-example";
+  const attempt = "mossband-pull-recovery-example";
+  const recovery = { previous: null, refreshed: false, retained: [
+    { folder: folder + "-kept", attempt: attempt + "-kept", files: [], problem: null },
+  ], manual: {
+    folder, attempt, files: [{ original: "src/작업-파일.ts", saved: "old/0" },
+      { original: "src/작업-파일.ts", saved: "new/src/작업-파일.ts" }],
+    problem: { code: "pullUnknown" },
+  } };
+  const dialog = await checkRemote(page, remoteView("pullRecovery", { remote: null, recovery }));
+  await dialog.getByRole("heading", { name: "받아오기 복구" }).waitFor();
+  assert.match(await dialog.locator("#push-status").textContent(), /작업트리를 확인/);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "push-status");
+  assert.match(await dialog.locator("#pull-recovery-current").innerText(), /작업-파일.ts → old\/0/);
+  assert.match(await dialog.locator("#pull-recovery-kept").innerText(), /example-kept/);
+  assert.equal(await dialog.locator("#pull-confirm").isVisible(), false);
+  const button = dialog.locator("#pull-recovery-resume");
+  assert.equal(await button.isEnabled(), false);
+  await dialog.getByRole("checkbox").focus();
+  await page.keyboard.press("Space");
+  assert.equal(await button.isEnabled(), true);
+  await page.evaluate(() => { fake.pushView = { ...fake.pushView, state: "behind", behind: 1,
+    recovery: undefined, incoming: { review: 5, tip: "a".repeat(40), commits: [], files: ["a.txt"], blocks: [] } }; });
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await dialog.locator("#pull-confirm").waitFor();
+  assert.deepEqual(await page.evaluate(() => fake.pushes.map(({ action }) => action.kind)),
+    ["check", "acknowledgePull", "check"]);
+  assert.equal(await page.evaluate(() => fake.pushes[1].action.attempt), attempt);
+}

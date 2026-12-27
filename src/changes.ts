@@ -94,7 +94,7 @@ export class WorktreeChanges {
   private readonly reviewNotes = byId<HTMLButtonElement>("changes-note-review");
   private readonly commitButton = byId<HTMLButtonElement>("changes-commit");
   private readonly commit: ChangeCommit;
-  private readonly push = new ChangePush();
+  private readonly push: ChangePush;
   private readonly noteCards = byId("changes-file-notes");
   private readonly notes = new ChangeNotesPanel(() => { this.verifyNotes(); this.render(); });
   private shown?: Shown;
@@ -103,6 +103,7 @@ export class WorktreeChanges {
   private reading = false;
   private queued = false;
   private commitRefresh = false;
+  private pullRefresh = false;
   private editorRoom?: Room;
   private rows = "";
   private patchKey = "";
@@ -114,7 +115,18 @@ export class WorktreeChanges {
 
   constructor(private readonly openFile: (room: Room, path: string, current: () => boolean) => Promise<void>,
     private readonly restoreFocus: () => void, private readonly reviewSession: (room: Room) => ReviewConnection,
-    residentMayWrite: (room: Room) => boolean) {
+    residentMayWrite: (room: Room) => boolean, afterPull: () => void) {
+    this.push = new ChangePush((room) => {
+      if (this.shown?.room.id === room.id) {
+        this.revision++;
+        this.shown.view = undefined;
+        this.picked = undefined;
+        this.pullRefresh = true;
+        this.render();
+        this.request();
+      }
+      afterPull();
+    }, (room, key, text) => this.notes.propose(key, `${room.name} · ${room.project}`, this.reviewSession(room), text));
     this.commit = new ChangeCommit((committed) => {
       if (committed) {
         this.commitRefresh = true;
@@ -190,6 +202,7 @@ export class WorktreeChanges {
     this.commit.close(true);
     this.push.detach();
     this.notes.close();
+    this.pullRefresh = false;
     this.picked = undefined;
     this.revision++;
     this.queued = false;
@@ -244,9 +257,10 @@ export class WorktreeChanges {
     this.verify();
     const shown = this.shown;
     if (this.reading || !shown || document.hidden) return;
-    if (this.covered() && !this.commitRefresh) return this.later();
+    if (this.covered() && !this.commitRefresh && !this.pullRefresh) return this.later();
     const afterCommit = this.commitRefresh;
     this.commitRefresh = false;
+    this.pullRefresh = false;
     this.reading = true;
     this.queued = false;
     const revision = this.revision;

@@ -282,7 +282,7 @@
 #commit-effect-details ul { padding-inline-start: 24px; }
 #commit-receipt { color: var(--changes-added); font-weight: 650; }
 #commit-remaining { color: var(--changes-muted); }
-:is(#commit-confirm, #commit-next, #commit-push, #push-confirm):not(:disabled) {
+:is(#commit-confirm, #commit-next, #commit-push, #push-confirm, #pull-confirm):not(:disabled) {
   background: var(--changes-selection);
   border-color: var(--changes-focus);
   font-weight: 650;
@@ -300,12 +300,26 @@
 }
 #push-destination dt { color: var(--changes-muted); }
 #push-destination dd { margin: 0; overflow-wrap: anywhere; }
-#push-commits summary { cursor: pointer; }
-:is(#push-commit-list, #changes-remote-list) { padding-inline-start: 25px; margin-block: 5px 0; overflow-wrap: anywhere; }
-:is(#push-commit-list, #changes-remote-list) li { padding: 4px 0; }
-:is(#push-commit-list, #changes-remote-list) code { color: var(--changes-muted); }
-#push-hook { color: var(--changes-muted); font-size: .875rem; }
+#changes-push-dialog summary { cursor: pointer; }
+:is(#push-commit-list, #pull-commit-list, #pull-file-list, #pull-blocks, #changes-remote-list) {
+  padding-inline-start: 25px;
+  margin-block: 5px 0;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+:is(#push-commit-list, #pull-commit-list, #pull-file-list, #pull-blocks, #changes-remote-list) li { padding: 4px 0; }
+:is(#push-commit-list, #pull-commit-list, #changes-remote-list) code { color: var(--changes-muted); }
+#push-hook, #pull-method { color: var(--changes-muted); font-size: .875rem; }
+#pull-blocked-title { font-size: .875rem; margin: 0; }
+#pull-blocks { color: var(--changes-removed); }
 #push-progress { width: 100%; accent-color: var(--changes-focus); }
+#pull-recovery { overflow-wrap: anywhere; unicode-bidi: plaintext; }
+#pull-recovery-title { font-size: .875rem; margin: 0; }
+#pull-recovery-reason:empty { display: none; }
+#pull-recovery :is(p, ul) { margin: .5rem 0; }
+#pull-recovery ul { padding-inline-start: 1.25rem; }
+#pull-recovery-manual label { display: flex; align-items: baseline; gap: .5rem; }
+#pull-recovery-resume { margin-block-start: .5rem; }
 #push-problem { color: var(--changes-removed); white-space: pre-wrap; unicode-bidi: plaintext; overflow-wrap: anywhere; }
 
 @media (max-width: 660px) {

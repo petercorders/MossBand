@@ -273,6 +273,9 @@ const changes = new WorktreeChanges(async (room, path, current) => {
 }, (room) => terminal.review(room), (room) => {
   const state = snapshot?.rooms.find(({ id }) => id === room.id)?.state ?? room.state;
   return state === "running" || state === "unknown";
+}, () => {
+  fresh = true;
+  void update();
 });
 watchDisplay(element<HTMLButtonElement>("large-text"), () => terminal.displayChanged());
 

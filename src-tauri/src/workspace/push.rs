@@ -1,6 +1,7 @@
 //! Remote reads happen after a click. The reviewed object ID and destination stay in Rust;
 //! the webview can only spend the confirmation it was shown, once.
 mod process;
+pub mod pull;
 mod remote;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,8 @@ const PUSH: Duration = Duration::from_secs(15 * 60);
 pub enum Action {
     Check { pending: Option<Pending> },
     Push { review: u32 },
+    Pull { review: u32 },
+    AcknowledgePull { attempt: String },
     Compare,
     Cancel,
 }
@@ -51,6 +54,7 @@ pub struct Pending {
 pub enum Answer {
     Checked { view: View },
     Pushed { view: View, tracking_warning: bool },
+    Pulled { view: View },
     Done,
 }
 
@@ -72,6 +76,7 @@ enum State {
     Ahead,
     Behind,
     Diverged,
+    PullRecovery,
 }
 
 #[derive(Serialize)]
@@ -84,6 +89,12 @@ pub struct View {
     remote: Option<ShownTarget>,
     commits: Vec<Commit>,
     behind: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incoming: Option<pull::Preview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<pull::Recovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check_problem: Option<Fault>,
     review: Option<u32>,
     observed: Option<bool>,
     unresolved: bool,
@@ -168,26 +179,41 @@ pub struct Pushes {
 struct Operations {
     active: HashMap<String, Arc<Job>>,
     reviews: HashMap<String, (u32, Snapshot)>,
+    pulls: HashMap<String, (u32, Snapshot, pull::Plan)>,
     compare: HashMap<String, (String, Url)>,
     sequence: u32,
 }
 
 impl Pushes {
+    #[cfg(test)]
     pub fn dispatch(
         &self,
         workspace: &Workspace,
         id: &str,
         action: Action,
     ) -> Result<Answer, Fault> {
+        self.dispatch_with(workspace, id, action, |_, _| {
+            Ok((pull::Local::default(), ()))
+        })
+    }
+
+    pub fn dispatch_with<G>(
+        &self,
+        workspace: &Workspace,
+        id: &str,
+        action: Action,
+        protect: impl Fn(&Worktree, bool) -> Result<(pull::Local, G), Fault>,
+    ) -> Result<Answer, Fault> {
         // A second click gets no second operation, including checks and browser launches.
-        let (job, review) = {
+        let (job, review, pull_review) = {
             let mut state = self.state.lock().map_err(|_| Code::System)?;
             if state.active.contains_key(id) {
                 return Err(Code::PushBusy.into());
             }
             let review = match action {
-                Action::Check { .. } => {
+                Action::Check { .. } | Action::AcknowledgePull { .. } => {
                     state.reviews.remove(id);
+                    state.pulls.remove(id);
                     None
                 }
                 Action::Push { review } => {
@@ -199,22 +225,61 @@ impl Pushes {
                 }
                 _ => None,
             };
+            let pull_review = if let Action::Pull { review } = action {
+                let (found, snapshot, plan) = state.pulls.remove(id).ok_or(Code::PullChanged)?;
+                if found != review {
+                    return Err(Code::PullChanged.into());
+                }
+                Some((snapshot, plan))
+            } else {
+                None
+            };
             let job = Arc::new(Job::default());
             state.active.insert(id.to_owned(), job.clone());
-            (job, review)
+            (job, review, pull_review)
         };
         let lease = Operation { pushes: self, id };
         let tree = workspace.resolve(id).map_err(|_| Code::WorktreeChanged)?;
         let journal = Journal::new(workspace, &tree)?;
         let answer = match action {
             Action::Check { pending } => {
+                let recovery =
+                    pull::previous(&tree, workspace.data(), &job, || protect(&tree, true))?;
+                if recovery.manual.is_some() {
+                    let mut view = View::new(
+                        State::PullRecovery,
+                        None,
+                        head(&job, &tree.path).ok().flatten(),
+                    );
+                    view.recovery = Some(recovery);
+                    return Ok(Answer::Checked { view });
+                }
                 let mut stored = journal.pending()?;
                 if let Some(pending) =
                     pending.filter(|entry| !stored.iter().any(|old| old.target == entry.target))
                 {
                     stored.push(pending);
                 }
-                let (mut view, snapshot) = inspect(&tree, &job, &stored)?;
+                let (mut view, snapshot) = match inspect(&tree, &job, &stored) {
+                    Ok(result) => result,
+                    Err(error) if recovery.visible() && !job.canceled() => {
+                        let mut view = View::new(
+                            State::PullRecovery,
+                            None,
+                            head(&job, &tree.path).ok().flatten(),
+                        );
+                        view.recovery = Some(recovery);
+                        view.check_problem = Some(error);
+                        return Ok(Answer::Checked { view });
+                    }
+                    Err(error) => return Err(error),
+                };
+                if recovery.visible() {
+                    view.recovery = Some(recovery);
+                }
+                let incoming = pull::inspect(&tree, &job, snapshot.as_ref(), &view, || {
+                    protect(&tree, false).map(|(local, _)| local)
+                })?;
                 if view.observed.is_some() {
                     if let Some(target) = &view.remote {
                         journal.store(&target.key, None)?;
@@ -238,13 +303,21 @@ impl Pushes {
                 if job.canceled() {
                     return Err(Code::PushCanceled.into());
                 }
-                if let Some(snapshot) =
-                    snapshot.filter(|_| matches!(view.state, State::Ahead | State::NewBranch))
-                {
-                    state.sequence = state.sequence.wrapping_add(1);
-                    let key = state.sequence;
-                    view.review = Some(key);
-                    state.reviews.insert(id.to_owned(), (key, snapshot));
+                if let Some(snapshot) = snapshot {
+                    if matches!(view.state, State::Ahead | State::NewBranch) {
+                        state.sequence = state.sequence.wrapping_add(1);
+                        let key = state.sequence;
+                        view.review = Some(key);
+                        state.reviews.insert(id.to_owned(), (key, snapshot));
+                    } else if let Some((mut preview, plan)) = incoming {
+                        if let Some(plan) = plan {
+                            state.sequence = state.sequence.wrapping_add(1);
+                            let key = state.sequence;
+                            preview.review = Some(key);
+                            state.pulls.insert(id.to_owned(), (key, snapshot, plan));
+                        }
+                        view.incoming = Some(preview);
+                    }
                 }
                 Answer::Checked { view }
             }
@@ -272,6 +345,19 @@ impl Pushes {
                     view,
                     tracking_warning,
                 }
+            }
+            Action::Pull { .. } => {
+                let (snapshot, plan) = pull_review.ok_or(Code::PullChanged)?;
+                let mut view =
+                    pull::apply(&tree, workspace.data(), &job, &snapshot, &plan, || {
+                        protect(&tree, true)
+                    })?;
+                view.unresolved = !journal.pending()?.is_empty();
+                Answer::Pulled { view }
+            }
+            Action::AcknowledgePull { attempt } => {
+                pull::acknowledge(&tree, workspace.data(), &job, &attempt)?;
+                Answer::Done
             }
             Action::Compare => {
                 let (_, url) = self
@@ -305,6 +391,7 @@ impl Pushes {
             }
             // Invalidate even if the check has just returned. Never spend a dismissed review.
             state.reviews.remove(id);
+            state.pulls.remove(id);
         }
     }
 
@@ -314,6 +401,7 @@ impl Pushes {
                 job.cancel();
             }
             state.reviews.clear();
+            state.pulls.clear();
         }
     }
 }
@@ -348,6 +436,9 @@ impl View {
             remote: None,
             commits: Vec::new(),
             behind: 0,
+            incoming: None,
+            recovery: None,
+            check_problem: None,
             review: None,
             observed: None,
             unresolved: false,

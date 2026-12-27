@@ -99,7 +99,9 @@ async fn editor_operation<T: Send + 'static>(
 ) -> Result<T, Fault> {
     tauri::async_runtime::spawn_blocking(move || {
         let office = app.state::<Office>();
-        let tree = workspace(&app)?.resolve(&worktree_id)?;
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
+        let _pull = workspace::push::pull::share(&tree, workspace.data())?;
         operation(&office, editor::Root::worktree(&tree))
     })
     .await
@@ -282,6 +284,7 @@ impl Office {
     ) -> Result<Opened, Fault> {
         #[cfg(target_os = "macos")]
         let verified = tree.clone();
+        let _pull = workspace::push::pull::share(&tree, workspace.data())?;
         let start = {
             let mut terminals = self.terminal()?;
             // Unregister checks these same reservations before changing the project list.
@@ -376,6 +379,7 @@ impl Office {
 
     fn removal(&self, workspace: &Workspace, id: &str) -> Result<workspace::Removal, Fault> {
         let tree = workspace.resolve(id)?;
+        let _pull = workspace::push::pull::share(&tree, workspace.data())?;
         let mut removal = workspace.removal(&tree)?;
         let session = self.terminal()?.keeps(&tree);
         let held = session.into_iter().chain(self.edits(workspace, &tree));
@@ -393,6 +397,7 @@ impl Office {
     ) -> Result<bool, Fault> {
         let tree = workspace.resolve(id)?;
         let _no_session = self.terminal()?.begin_removal(&tree)?;
+        let _pull = workspace::push::pull::share(&tree, workspace.data())?;
         if let Some(reason) = self.edits(workspace, &tree).into_iter().next() {
             return Err(reason);
         }
@@ -460,6 +465,7 @@ async fn editor_recovery_open(
         let tree = workspace.resolve(&worktree_id)?;
         let office = app.state::<Office>();
         let data = workspace.data();
+        let _pull = workspace::push::pull::share(&tree, data)?;
         let source = office.editor.preview_recovery(data, &id)?;
         office.drafts.open_recovery(
             data,
@@ -676,6 +682,7 @@ async fn worktree_commit(
         if matches!(action, Action::Cancel { .. } | Action::Progress { .. }) {
             return commit::dispatch(&tree, workspace.data(), action);
         }
+        let _pull = workspace::push::pull::share(&tree, workspace.data())?;
         let unsaved = app.state::<Office>().has_project_edits(tree.project_id())?;
         if unsaved && !matches!(action, Action::Status) {
             return Err(Code::WorktreeUnsaved.into());
@@ -727,7 +734,52 @@ async fn worktree_push(
         } else {
             None
         };
-        let result = office.pushes.dispatch(&workspace, &worktree_id, action);
+        let result = office
+            .pushes
+            .dispatch_with(&workspace, &worktree_id, action, |tree, reserve| {
+                let (resident, reservation) = {
+                    let mut terminals = office.terminal()?;
+                    let resident = terminals.keeps(tree).is_some();
+                    let reservation = if reserve && !resident {
+                        Some(terminals.begin_removal(tree)?)
+                    } else {
+                        None
+                    };
+                    (resident, reservation)
+                };
+                let buffers = {
+                    let unsaved = office.unsaved.lock().map_err(|_| Code::PullEditorUnknown)?;
+                    let files = office
+                        .unsaved_files
+                        .lock()
+                        .map_err(|_| Code::PullEditorUnknown)?;
+                    if unsaved.as_deref() == Some(tree.project_id()) {
+                        let files = files
+                            .as_ref()
+                            .filter(|files| files.project_id == tree.project_id())
+                            .ok_or(Code::PullEditorUnknown)?;
+                        match &files.worktree_id {
+                            Some(id) if id != &tree.id => Vec::new(),
+                            Some(_) if !files.files.is_empty() => files.files.clone(),
+                            _ => return Err(Code::PullEditorUnknown.into()),
+                        }
+                    } else {
+                        Vec::new()
+                    }
+                };
+                let drafts = office
+                    .drafts
+                    .of_checkout(workspace.data(), &tree.checkout()?)
+                    .map_err(|_| Code::PullEditorUnknown)?;
+                Ok((
+                    workspace::push::pull::Local {
+                        buffers,
+                        drafts,
+                        resident,
+                    },
+                    reservation,
+                ))
+            });
         if matches!(result, Ok(Answer::Pushed { .. })) {
             if let Some(resident) = resident {
                 resident.note(forest_news::Kind::Pushed);
@@ -1287,6 +1339,13 @@ fn is_first(app: &tauri::AppHandle) -> bool {
 
 fn main() {
     use workspace::changes::commit;
+    use workspace::push::pull;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|flag| flag == pull::HELPER_FLAG)
+    {
+        return pull::run_helper();
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|flag| flag == commit::HELPER_FLAG)

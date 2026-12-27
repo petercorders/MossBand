@@ -106,6 +106,14 @@ impl HookTrace {
 }
 
 impl Job {
+    pub fn seal<T>(&self, launch: impl FnOnce() -> Result<T, Code>) -> Result<T, Code> {
+        let active = self.0.lock().map_err(|_| Code::System)?;
+        if active.canceled {
+            return Err(Code::PushCanceled);
+        }
+        launch()
+    }
+
     pub fn cancel(&self) {
         let mut active = self.0.lock().unwrap_or_else(|error| error.into_inner());
         active.canceled = true;
@@ -187,7 +195,7 @@ impl Job {
             .env_remove("SSH_AUTH_SOCK");
         // Trace goes to a datagram socket, so neither raw Git arguments nor nested Git
         // messages are written to disk or mixed with a hook's stdout and stderr.
-        let mut trace = trace_hook.then(HookTrace::bind).and_then(Result::ok);
+        let trace = trace_hook.then(HookTrace::bind).and_then(Result::ok);
         if let Some(trace) = &trace {
             command.env("GIT_TRACE2_EVENT", trace.target());
         }
@@ -198,6 +206,24 @@ impl Job {
                 command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
             }
         }
+        self.run_command(command, timeout, input, trace)
+    }
+
+    pub fn read_prepared(&self, mut command: Command, timeout: Duration) -> Result<Output, Code> {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        self.run_command(command, timeout, None, None)
+    }
+
+    fn run_command(
+        &self,
+        mut command: Command,
+        timeout: Duration,
+        input: Option<Vec<u8>>,
+        mut trace: Option<HookTrace>,
+    ) -> Result<Output, Code> {
         // A session with no controlling terminal makes prompts non-interactive. The session
         // leader is also the process group we signal, including Git's transport and hooks.
         unsafe {
