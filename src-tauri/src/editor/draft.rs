@@ -1,8 +1,8 @@
 //! Unsaved editing buffers. This store has no part in exchanging or archiving a saved file.
 
 use super::{
-    directory, identity, line_separator, read, recovery, validate_text, Document, Root, DIRECTORY,
-    MAX_BYTES,
+    directory, identity, line_separator, read, recovery, validate_text, Document, RecoveryVersion,
+    Root, DIRECTORY, MAX_BYTES,
 };
 use crate::fault::{Code, Fault};
 use crate::workspace::{Room, Workspace};
@@ -121,6 +121,7 @@ impl Envelope {
             revision: self.checksum.clone(),
             original: self.record.target.original.clone(),
             expired: now().saturating_sub(self.record.written) >= FRESH_SECONDS,
+            written: self.record.written,
         }
     }
 }
@@ -131,6 +132,7 @@ pub struct Offer {
     revision: String,
     original: PathBuf,
     expired: bool,
+    written: u64,
 }
 
 #[derive(Default, Serialize)]
@@ -360,6 +362,58 @@ impl Drafts {
             cleanup_warning,
             draft_text: None,
         })
+    }
+
+    pub fn open_recovery(
+        &self,
+        data: &Path,
+        root: Root<'_>,
+        source: RecoveryVersion,
+        version: &str,
+        discard: Option<Stamp>,
+    ) -> Result<(String, Opened), Fault> {
+        let record = source.record.ok_or(Code::RecoveryUnavailable)?;
+        let (path, disk, matches_checkout) = record.target(root)?;
+        if !matches_checkout {
+            return Err(Code::WorktreeChanged.into());
+        }
+        if disk.version != version {
+            return Err(Code::FileChanged.into());
+        }
+        if disk.line_separator.is_none() || source.document.line_separator.is_none() {
+            return Err(Code::MixedLineEndings.into());
+        }
+        let (target, root) = Target::for_file(root, path).map_err(unavailable)?;
+        let mut state = self.state()?;
+        let id = target.id();
+        if let Some(store) = Store::open(data, false, Some(root))? {
+            if let Some(existing) = store.read(&id)? {
+                let can_discard =
+                    discard
+                        .zip(state.active.as_ref())
+                        .is_some_and(|(stamp, active)| {
+                            stamp.ticket == active.ticket && active.owns(&id, &existing.checksum)
+                        });
+                if !can_discard {
+                    return Err(Code::RecoveryDraftExists.into());
+                }
+            }
+        }
+        if let Some(stamp) = discard {
+            state.discard(data, stamp)?;
+        }
+        let ticket = state.activate(target, root, &disk.version, None);
+        Ok((
+            path.to_owned(),
+            Opened {
+                disk,
+                ticket,
+                offer: None,
+                unavailable: false,
+                cleanup_warning: false,
+                draft_text: Some(source.document.text),
+            },
+        ))
     }
 
     pub fn write(&self, data: &Path, stamp: Stamp, version: &str, text: &str) -> Result<(), Fault> {

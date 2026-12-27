@@ -171,7 +171,7 @@ export async function editorLanguageStale() {
             path: "plain.txt", text: "def plain(): pass", revision: "r1", base: "1", expired: false };
         });
         await page.click("#editor-drafts");
-        await page.getByRole("button", { name: "/x/0/plain.txt", exact: true }).click();
+        await page.locator(".editor-draft-list").getByRole("button", { name: /\/x\/0\/plain\.txt$/ }).click();
         await page.click("#editor-draft-resume");
         await p.ok("recovered draft", () => p.content.innerText(), "def plain(): pass");
       } else {

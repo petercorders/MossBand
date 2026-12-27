@@ -56,12 +56,43 @@ pub struct Listing {
     limited: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
     text: String,
     pub version: String,
     line_separator: Option<&'static str>,
+}
+
+#[derive(Debug)]
+pub struct RecoveryVersion {
+    document: Document,
+    record: Option<recovery::Record>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryPreview {
+    text: String,
+    line_separator: Option<&'static str>,
+    disk: Option<Document>,
+    matches_checkout: bool,
+}
+
+impl RecoveryVersion {
+    pub fn compare(self, root: Option<Root<'_>>) -> RecoveryPreview {
+        let current = root
+            .zip(self.record.as_ref())
+            .and_then(|(root, record)| record.target(root).ok());
+        let (disk, matches_checkout) =
+            current.map_or((None, false), |(_, disk, matches)| (Some(disk), matches));
+        RecoveryPreview {
+            text: self.document.text,
+            line_separator: self.document.line_separator,
+            disk,
+            matches_checkout,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -485,12 +516,13 @@ impl Editor {
         Store::remove_protected(data, id)
     }
 
-    pub fn preview_recovery(&self, data: &Path, id: &str) -> Result<String, Fault> {
+    pub fn preview_recovery(&self, data: &Path, id: &str) -> Result<RecoveryVersion, Fault> {
         let _saving = self
             .saving
             .lock()
             .map_err(|_| Fault::from(Code::RecoveryUnavailable))?;
-        Store::preview_protected(data, id)
+        let (document, record) = Store::preview(data, id)?;
+        Ok(RecoveryVersion { document, record })
     }
 }
 
@@ -558,6 +590,7 @@ impl Prepared {
         original: &Snapshot,
         baseline: &str,
         text: &str,
+        checkout: Option<&str>,
     ) -> Result<Self, Fault> {
         let staged = local.as_ref().unwrap_or(&backup);
         #[cfg(test)]
@@ -581,6 +614,7 @@ impl Prepared {
             id,
             fingerprint.clone(),
             Some(identity(&original.metadata)),
+            checkout,
         )?;
         Ok(Self {
             backup,
@@ -627,6 +661,7 @@ fn save_inner(
     let original_fingerprint = fingerprint(&original)?;
     let folder = directory(root, "")?;
     let original_path = root.path.join(path);
+    let checkout = root.worktree.map(Worktree::checkout).transpose()?;
     let recovery_store = |fallback| Store::for_save(&Store::location(data, fallback), &folder);
     let prepare = |fallback| {
         let store = recovery_store(fallback)?;
@@ -646,6 +681,7 @@ fn save_inner(
             &original,
             &original_fingerprint,
             text,
+            checkout.as_deref(),
         )?;
         Ok((prepared, protect))
     };
@@ -733,7 +769,14 @@ fn save_inner(
                 } else {
                     (id, replacement_fingerprint.clone())
                 };
-                backup.record(&original_path, saved, installed_id, prepared, None)?;
+                backup.record(
+                    &original_path,
+                    saved,
+                    installed_id,
+                    prepared,
+                    None,
+                    checkout.as_deref(),
+                )?;
                 backup.keep();
                 Ok(())
             };
@@ -1968,7 +2011,10 @@ mod review4_interrupted {
         assert_eq!(history[0]["interrupted"], true);
         let path = Path::new(history[0]["path"].as_str().unwrap());
         let id = history[0]["remove"].as_str().unwrap();
-        assert_eq!(editor.preview_recovery(&app, id).unwrap(), ENTERED);
+        assert_eq!(
+            editor.preview_recovery(&app, id).unwrap().document.text,
+            ENTERED
+        );
         assert!(!app.join("editor-drafts").exists());
 
         let root = Root::fixture(&checkout);
@@ -2000,7 +2046,10 @@ mod review4_interrupted {
             fs::read_to_string(checkout.join("first.txt")).unwrap(),
             "original on disk"
         );
-        assert_eq!(editor.preview_recovery(&app, id).unwrap(), ENTERED);
+        assert_eq!(
+            editor.preview_recovery(&app, id).unwrap().document.text,
+            ENTERED
+        );
         editor.remove_recovery(&app, id).unwrap();
         assert!(!path.exists());
         assert_eq!(
@@ -2010,6 +2059,101 @@ mod review4_interrupted {
         assert!(!entries(&editor, &app)
             .iter()
             .any(|entry| entry["interrupted"] == true));
+    }
+
+    #[test]
+    fn opening_a_recovery_checks_the_compared_file_before_switching_buffers() {
+        let run = fixture();
+        let base = run.path().canonicalize().unwrap();
+        let checkout = base.join("checkout");
+        let original = checkout.join("first.txt");
+        let data = base.join("app");
+        let root = Root::fixture(&checkout);
+        crash(&base, "before-swap");
+
+        let editor = Editor::default();
+        let history = entries(&editor, &data);
+        let id = history[0]["preview"].as_str().unwrap();
+        assert!(history[0]["created"].as_u64().is_some());
+        let source = || editor.preview_recovery(&data, id).unwrap();
+        let preview = source().compare(Some(root));
+        assert!(preview.matches_checkout);
+        let compared_version = preview.disk.unwrap().version;
+        let drafts = draft::Drafts::default();
+        fs::write(&original, "external edit").unwrap();
+        assert_eq!(
+            drafts
+                .open_recovery(&data, root, source(), &compared_version, None)
+                .err()
+                .unwrap()
+                .code,
+            Code::FileChanged
+        );
+        let version = read(root, "first.txt").unwrap().version;
+        let (path, opened) = drafts
+            .open_recovery(&data, root, source(), &version, None)
+            .unwrap();
+        assert_eq!(path, "first.txt");
+        let opened = serde_json::to_value(opened).unwrap();
+        assert_eq!(opened["draftText"], ENTERED);
+        assert_eq!(fs::read_to_string(&original).unwrap(), "external edit");
+        let stamp = serde_json::from_value(serde_json::json!({
+            "ticket": opened["ticket"],
+            "sequence": 1
+        }))
+        .unwrap();
+        drafts
+            .write(&data, stamp, &version, "another draft")
+            .unwrap();
+        assert_eq!(
+            drafts
+                .open_recovery(&data, root, source(), &version, None)
+                .err()
+                .unwrap()
+                .code,
+            Code::RecoveryDraftExists
+        );
+        assert_eq!(fs::read_to_string(&original).unwrap(), "external edit");
+
+        fs::rename(&original, checkout.join("before.txt")).unwrap();
+        fs::write(&original, "new file at the same path").unwrap();
+        assert!(!source().compare(Some(root)).matches_checkout);
+        assert_eq!(
+            drafts
+                .open_recovery(&data, root, source(), &version, None)
+                .err()
+                .unwrap()
+                .code,
+            Code::WorktreeChanged
+        );
+    }
+
+    #[test]
+    fn completed_recovery_can_be_compared_but_does_not_get_a_delete_action() {
+        let run = fixture();
+        let base = run.path().canonicalize().unwrap();
+        let checkout = base.join("checkout");
+        let data = base.join("app");
+        let root = Root::fixture(&checkout);
+        let editor = Editor::default();
+        let version = read(root, "first.txt").unwrap().version;
+        editor
+            .save(&data, root, "first.txt", &version, ENTERED)
+            .unwrap();
+        let history = entries(&editor, &data);
+        let id = history[0]["preview"].as_str().unwrap();
+        assert!(history[0]["remove"].is_null());
+        let compared = editor
+            .preview_recovery(&data, id)
+            .unwrap()
+            .compare(Some(root));
+        assert!(compared.matches_checkout);
+        assert_eq!(compared.text, "original on disk");
+        assert_eq!(compared.disk.unwrap().text, ENTERED);
+        assert_eq!(
+            editor.remove_recovery(&data, id).unwrap_err().code,
+            Code::FileChanged
+        );
     }
 
     #[test]
@@ -2038,12 +2182,18 @@ mod review4_interrupted {
                 "after-write" | "before-swap" => {
                     assert_eq!(disk, "original on disk");
                     let id = history[0]["remove"].as_str().unwrap();
-                    assert_eq!(editor.preview_recovery(&data, id).unwrap(), ENTERED);
+                    assert_eq!(
+                        editor.preview_recovery(&data, id).unwrap().document.text,
+                        ENTERED
+                    );
                 }
                 "after-rollback" => {
                     assert_eq!(disk, "external edit");
                     let id = history[0]["remove"].as_str().unwrap();
-                    assert_eq!(editor.preview_recovery(&data, id).unwrap(), ENTERED);
+                    assert_eq!(
+                        editor.preview_recovery(&data, id).unwrap().document.text,
+                        ENTERED
+                    );
                 }
                 "before-rollback" => {
                     assert_eq!(disk, ENTERED);

@@ -8,13 +8,13 @@ import { loadEditorLanguage } from "./editor-language";
 import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
 import { errorText, isFault, type Fault, type Recovery, type RecoveryHistory, type Room, type Said } from "./model";
-import { t } from "./text";
+import { language as locale, t } from "./text";
 import "./editor.css";
 
 interface Entry { name: string; directory: boolean }
 interface Listing { entries: Entry[]; limited: boolean }
 interface DiskDocument { text: string; version: string; lineSeparator: string | null }
-interface DraftOffer { id: string; revision: string; original: string; expired: boolean }
+interface DraftOffer { id: string; revision: string; original: string; expired: boolean; written?: number }
 interface DraftList {
   entries: DraftOffer[];
   unreadable: boolean;
@@ -22,6 +22,13 @@ interface DraftList {
   discardIncomplete?: boolean;
 }
 interface DraftPreview { disk: DiskDocument | null; conflict: boolean; text: string }
+interface RecoveryPreview {
+  text: string;
+  lineSeparator: string | null;
+  disk: DiskDocument | null;
+  matchesCheckout: boolean;
+}
+interface RecoverySelection { id: string; room?: Room; preview?: RecoveryPreview; error?: Said; firstChangedLine?: number }
 interface Opened { disk: DiskDocument; ticket: number; offer: DraftOffer | null; unavailable: boolean; cleanupWarning: boolean; draftText: string | null }
 interface Resumed { opened: Opened; room: Room; path: string }
 interface Saved { version: string; draftWarning: boolean; durabilityWarning?: boolean; recoveryWarning?: boolean }
@@ -95,7 +102,7 @@ const editorMarkup = `
     <p id="editor-status" role="status"></p>
     <p id="editor-recovery-note" role="status" hidden></p>
     <button id="editor-drafts" type="button" data-t="editorDrafts"></button>
-    <button id="editor-recovery" type="button" data-t="editorRecovery" hidden></button>
+    <button id="editor-recovery" type="button" data-t="editorRecovery"></button>
     <button id="editor-check" type="button" data-t="editorCheck"></button>
   </footer>
   <div class="visually-hidden" role="log" data-t-label="news"></div>`;
@@ -108,6 +115,84 @@ function dialog(className: string, label: string, markup: string) {
   fill(element);
   document.body.append(element);
   return element;
+}
+
+function fileName(path: string | null) {
+  return path?.split("/").at(-1) || t.editorHistoryUnknownFile;
+}
+
+function containingFolder(path: string | null) {
+  if (!path) return "";
+  const slash = path.lastIndexOf("/");
+  return slash < 0 ? "" : path.slice(0, slash) || "/";
+}
+
+function historyMeta(reason: string, seconds?: number | null) {
+  const kind = document.createElement("span");
+  kind.textContent = reason;
+  const time = document.createElement("time");
+  const date = new Date((seconds ?? 0) * 1000);
+  if (seconds && Number.isFinite(date.getTime())) {
+    time.dateTime = date.toISOString();
+    const formatter = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" });
+    time.textContent = formatter.format(date);
+  } else {
+    time.textContent = t.editorHistoryUnknownTime;
+  }
+  return [kind, time];
+}
+
+function recoveryReason({ original, path, removed, interrupted, changed }: Recovery) {
+  return !original ? t.editorRecoveryUnknown
+    : removed ? t.editorRecoveryPruned
+    : !path ? t.editorRecoveryExceeded(original)
+    : interrupted ? t.editorRecoveryInterrupted
+    : changed ? t.editorRecoverySeparate : t.editorRecoveryPrevious;
+}
+
+function historyRow(original: string | null, reason: string, seconds?: number | null) {
+  const row = document.createElement("li");
+  row.className = "editor-history-row";
+  const title = document.createElement("strong");
+  title.textContent = fileName(original);
+  const path = document.createElement("p");
+  path.className = "editor-history-path";
+  path.textContent = containingFolder(original);
+  path.title = original ?? "";
+  path.hidden = !path.textContent;
+  const details = document.createElement("div");
+  details.className = "editor-history-meta";
+  details.append(...historyMeta(reason, seconds));
+  const actions = document.createElement("div");
+  actions.className = "editor-history-actions";
+  row.append(title, path, details, actions);
+  return { row, actions };
+}
+
+function historyAction(label: string, item: string, action: () => void) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.setAttribute("aria-label", `${label} · ${item}`);
+  button.addEventListener("click", action);
+  return button;
+}
+
+// Mark the differing range while keeping the full text selectable on either side.
+function compareRecovery(disk: string, recovery: string, fields: NodeListOf<HTMLPreElement>) {
+  const lines = [disk, recovery].map((text) => text.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? []);
+  const [left, right] = lines;
+  const shared = Math.min(left.length, right.length);
+  let start = 0;
+  while (start < shared && left[start] === right[start]) start++;
+  let end = 0;
+  while (end < shared - start && left[left.length - 1 - end] === right[right.length - 1 - end]) end++;
+  lines.forEach((one, index) => {
+    const mark = document.createElement("mark");
+    mark.textContent = one.slice(start, one.length - end).join("");
+    fields[index].replaceChildren(one.slice(0, start).join(""), mark, one.slice(one.length - end).join(""));
+  });
+  return start + 1;
 }
 
 // Whatever went wrong, the open text is still there.
@@ -153,22 +238,64 @@ export class WorktreeEditor {
       <textarea id="editor-copy-text" data-t-label="editorCopyText" readonly autofocus></textarea>
       <div class="editor-actions"><button data-t="close"></button></div>
     </form>`);
-  private readonly recoveryDialog = dialog("editor-prompt", "editor-recovery-title", `
+  private readonly recoveryDialog = dialog("editor-prompt editor-history editor-recovery-history", "editor-recovery-title", `
     <form method="dialog">
-      <h2 id="editor-recovery-title" data-t="editorRecovery"></h2>
-      <p data-t="editorRecoveryHelp"></p>
-      <p role="status"></p>
-      <textarea data-t-label="editorRecoveryPaths" readonly autofocus></textarea>
-      <ul class="editor-draft-list"></ul>
-      <textarea id="editor-recovery-text" data-t-label="editorRecoveryContents" readonly hidden></textarea>
+      <header class="editor-history-header">
+        <h2 id="editor-recovery-title" data-t="editorRecovery"></h2>
+        <div class="editor-actions">
+          <button type="button" class="editor-history-back" data-t="editorRecoveryBack"></button>
+          <button data-t="close" autofocus></button>
+        </div>
+      </header>
+      <p class="editor-history-notice" role="status" hidden></p>
+      <p class="editor-history-feedback" role="status" hidden></p>
+      <div class="editor-history-body">
+        <ul class="editor-history-list" data-t-label="editorRecovery"></ul>
+        <section class="editor-history-detail" aria-labelledby="editor-recovery-file">
+          <h3 id="editor-recovery-file" tabindex="-1"></h3>
+          <p class="editor-history-path"></p>
+          <div class="editor-history-meta editor-recovery-context" hidden></div>
+          <p class="editor-history-comparison" role="status"></p>
+          <div class="editor-draft-compare" hidden>
+            <div>
+              <span id="editor-recovery-disk-label" data-t="editorDraftDisk"></span>
+              <pre id="editor-recovery-disk" aria-labelledby="editor-recovery-disk-label" tabindex="0"></pre>
+            </div>
+            <div>
+              <span id="editor-recovery-text-label" data-t="editorRecoveryContents"></span>
+              <pre id="editor-recovery-text" aria-labelledby="editor-recovery-text-label" tabindex="0"></pre>
+            </div>
+          </div>
+          <div class="editor-history-load">
+            <p></p>
+            <button type="button" id="editor-recovery-load" class="editor-primary" data-t="editorRecoveryLoad" hidden></button>
+          </div>
+        </section>
+      </div>
+    </form>`);
+  private readonly recoveryDelete = dialog("editor-prompt", "editor-recovery-delete-title", `
+    <form method="dialog">
+      <h2 id="editor-recovery-delete-title" data-t="editorRecoveryConfirm"></h2>
+      <p></p>
+      <div class="editor-actions">
+        <button value="cancel" data-t="cancel" autofocus></button>
+        <button value="delete" data-t="editorRecoveryRemove"></button>
+      </div>
+    </form>`);
+  private readonly recoveryPath = dialog("editor-prompt", "editor-recovery-path-title", `
+    <form method="dialog">
+      <h2 id="editor-recovery-path-title" data-t="editorRecoveryCopy"></h2>
+      <input type="text" data-t-label="editorRecoveryCopy" readonly autofocus>
       <div class="editor-actions"><button data-t="close"></button></div>
     </form>`);
-  private readonly draftsDialog = dialog("editor-prompt", "editor-drafts-title", `
+  private readonly draftsDialog = dialog("editor-prompt editor-history editor-draft-history", "editor-drafts-title", `
     <form method="dialog">
-      <h2 id="editor-drafts-title" data-t="editorDrafts"></h2>
-      <p role="status"></p>
-      <ul class="editor-draft-list"></ul>
-      <div class="editor-actions"><button data-t="close" autofocus></button></div>
+      <header class="editor-history-header">
+        <h2 id="editor-drafts-title" data-t="editorDrafts"></h2>
+        <button data-t="close" autofocus></button>
+      </header>
+      <p class="editor-history-notice" role="status"></p>
+      <ul class="editor-history-list editor-draft-list" data-t-label="editorDrafts"></ul>
     </form>`);
   private readonly draftDialog = dialog("editor-prompt editor-draft-review", "editor-draft-title", `
     <form method="dialog">
@@ -226,11 +353,13 @@ export class WorktreeEditor {
   private recoveryFault?: Fault | null;
   private recoveryProblem?: Said;
   private recoveryRemoving = false;
-  private recoveryPreview?: string;
-  private recoveryPreviewRequest = 0;
-  private recoveryButtons = "";
+  private recoverySelection?: RecoverySelection;
+  private recoveryDeleteId?: string;
+  private recoveryRows = "";
+  private recoveryLoading = false;
 
-  constructor(private readonly restoreFocus: (room: Room) => void, private readonly draftsChanged: () => void) {
+  constructor(private readonly restoreFocus: (room: Room) => void, private readonly draftsChanged: () => void,
+    private readonly rooms: () => Room[]) {
     onLanguage(() => this.relabel());
     this.get("editor-close").addEventListener("click", () => void this.leave());
     this.dialog.addEventListener("cancel", (event) => {
@@ -262,7 +391,31 @@ export class WorktreeEditor {
     });
     this.get("editor-drafts").addEventListener("click", () => void this.openDrafts());
     this.recoveryDialog.addEventListener("close", () => {
-      if (!this.recoveryDialog.open) this.clearRecoveryPreview();
+      if (!this.recoveryDialog.open) {
+        this.recoverySelection = undefined;
+        for (const field of this.recoveryDialog.querySelectorAll("pre")) field.replaceChildren();
+      }
+    });
+    this.recoveryDialog.addEventListener("submit", (event) => {
+      if (this.recoveryLoading) event.preventDefault();
+    });
+    this.recoveryDialog.addEventListener("cancel", (event) => {
+      if (this.recoveryLoading) event.preventDefault();
+    });
+    this.recoveryDelete.addEventListener("close", () => {
+      const id = this.recoveryDeleteId;
+      this.recoveryDeleteId = undefined;
+      if (id && this.recoveryDelete.returnValue === "delete") void this.removeRecovery(id);
+    });
+    this.recoveryPath.addEventListener("close", () => {
+      this.recoveryPath.querySelector("input")!.value = "";
+    });
+    this.recoveryDialog.querySelector("#editor-recovery-load")!.addEventListener("click", () => void this.loadRecovery());
+    this.recoveryDialog.querySelector(".editor-history-back")!.addEventListener("click", () => {
+      const id = this.recoverySelection?.id;
+      this.recoverySelection = undefined;
+      this.renderRecoveries();
+      this.recoveryDialog.querySelector<HTMLElement>(`button[data-preview="${CSS.escape(id ?? "")}"]`)?.focus();
     });
     this.draftDialog.querySelector("#editor-draft-resume")!.addEventListener("click", () => void this.resumeDraft());
     this.draftDialog.querySelector("#editor-draft-discard")!.addEventListener("click", () => void this.discardDraft());
@@ -331,24 +484,28 @@ export class WorktreeEditor {
   private renderDraftList() {
     const list = this.draftList;
     const status = this.draftsDialog.querySelector("p")!;
-    const message = this.draftListMessage?.() ?? (list?.unreadable ? t.editorDraftSomeUnreadable
-      : !list ? t.editorReadingDraft : list.entries.length ? "" : t.editorDraftNone);
-    status.textContent = [list?.discardIncomplete ? t.editorDraftDiscardIncomplete : "", message].filter(Boolean).join(" ");
+    const message = this.draftListMessage?.() ?? (!list ? t.editorReadingDraft
+      : list.entries.length || list.damaged?.length || list.unreadable ? "" : t.editorDraftNone);
+    status.textContent = [list?.discardIncomplete ? t.editorDraftDiscardIncomplete : "",
+      list?.unreadable ? t.editorDraftSomeUnreadable : "", message].filter(Boolean).join(" ");
     status.hidden = !status.textContent;
     const entries = this.draftsDialog.querySelector("ul")!;
     const focus = entries.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.id : undefined;
     entries.replaceChildren(...(list?.entries ?? []).map((offer) => {
-      const row = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
+      const { row, actions } = historyRow(offer.original, offer.expired ? t.editorDraftOlder : t.editorDraftText, offer.written);
+      const button = historyAction(t.editorDraftReview, offer.original, () => void this.reviewDraft(offer));
       button.dataset.id = offer.id;
-      button.textContent = offer.expired ? t.editorDraftOlder(offer.original) : offer.original;
-      button.addEventListener("click", () => void this.reviewDraft(offer));
-      row.append(button);
+      actions.append(button);
       return row;
     }), ...(list?.damaged ?? []).map(({ original, archive }) => {
-      const row = document.createElement("li");
-      row.textContent = t.editorDraftDamaged(original, archive);
+      const { row, actions } = historyRow(original, t.editorDraftUnreadable);
+      if (archive) {
+        const location = document.createElement("p");
+        location.className = "editor-history-path";
+        location.textContent = archive;
+        row.insertBefore(location, actions);
+        actions.append(historyAction(t.editorRecoveryCopy, archive, () => void this.copyRecoveryPath(archive)));
+      }
       return row;
     }));
     if (focus) (entries.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`) ?? this.draftsDialog.querySelector<HTMLElement>("[autofocus]"))?.focus({ preventScroll: true });
@@ -450,61 +607,193 @@ export class WorktreeEditor {
   showRecoveries(recoveries: Recovery[], fault?: Fault | null) {
     this.recoveries = recoveries;
     this.recoveryFault = fault;
+    if (this.recoverySelection && !recoveries.some(({ preview }) => preview === this.recoverySelection?.id)) {
+      this.recoverySelection = undefined;
+      if (this.recoveryDialog.querySelector(".editor-history-detail")!.contains(document.activeElement)) {
+        this.recoveryDialog.querySelector<HTMLElement>("[autofocus]")!.focus();
+      }
+    }
     if (this.room || this.recoveryDialog.open) this.renderRecoveries();
   }
 
   openRecoveries() {
-    this.clearRecoveryPreview();
+    if (this.recoveryDialog.open || this.transitioning || this.saving) return;
+    this.recoverySelection = undefined;
     this.recoveryProblem = undefined;
     this.renderRecoveries();
     this.openPrompt(this.recoveryDialog);
   }
 
-  private clearRecoveryPreview() {
-    this.recoveryPreviewRequest++;
-    this.recoveryPreview = undefined;
-    const field = this.recoveryDialog.querySelector<HTMLTextAreaElement>("#editor-recovery-text")!;
-    field.value = "";
-    field.hidden = true;
-  }
-
   private async previewRecovery(record: Recovery) {
-    if (!record.remove) return;
-    this.clearRecoveryPreview();
-    const request = this.recoveryPreviewRequest;
-    this.recoveryPreview = record.remove;
+    if (!record.preview || this.recoveryLoading) return;
+    const rooms = this.rooms()
+      .filter(({ id }) => id !== this.room?.id)
+      .sort((a, b) => b.path.length - a.path.length);
+    const candidates = [...(this.room ? [this.room] : []), ...rooms]
+      .filter(({ path }) => record.original?.startsWith(`${path}/`));
+    const selection: RecoverySelection = { id: record.preview };
+    this.recoverySelection = selection;
     this.recoveryProblem = undefined;
     this.renderRecoveries();
+    this.recoveryDialog.querySelector<HTMLElement>("#editor-recovery-file")!.focus();
     try {
-      const text = await invoke<string>("editor_recovery_preview", { id: record.remove });
-      if (!this.recoveryDialog.open || this.recoveryPreviewRequest !== request) return;
-      const field = this.recoveryDialog.querySelector<HTMLTextAreaElement>("#editor-recovery-text")!;
-      field.value = text;
-      field.hidden = false;
-      field.focus();
+      for (const room of candidates.length ? candidates : [undefined]) {
+        const preview = await invoke<RecoveryPreview>("editor_recovery_preview", { id: record.preview, worktreeId: room?.id });
+        if (!this.recoveryDialog.open || this.recoverySelection !== selection) return;
+        if (!selection.preview || preview.matchesCheckout || (!selection.preview.disk && preview.disk)) {
+          selection.preview = preview;
+          selection.room = room;
+        }
+        if (preview.matchesCheckout) break;
+      }
     } catch (error) {
-      if (!this.recoveryDialog.open || this.recoveryPreviewRequest !== request) return;
-      this.recoveryProblem = () => errorText(error);
-      this.renderRecoveries();
+      if (!this.recoveryDialog.open || this.recoverySelection !== selection) return;
+      selection.error = () => errorText(error);
     }
+    this.renderRecoveryPreview();
   }
 
-  private async removeRecovery(record: Recovery) {
-    if (this.recoveryRemoving || !record.remove || !record.path ||
-        !window.confirm(t.editorRecoveryConfirm(record.path))) return;
+  private confirmRecoveryRemoval(record: Recovery) {
+    if (!record.remove || !record.path || this.recoveryRemoving || this.recoveryLoading) return;
+    this.recoveryDeleteId = record.remove;
+    this.recoveryDelete.returnValue = "";
+    this.recoveryDelete.querySelector("p")!.textContent = [record.original, record.path].filter(Boolean).join("\n");
+    this.openPrompt(this.recoveryDelete);
+  }
+
+  private async removeRecovery(id: string) {
+    if (this.recoveryRemoving || !this.recoveryDialog.open) return;
+    if (!this.recoveries.some(({ remove }) => remove === id)) {
+      this.recoveryProblem = () => t.editorRecoveryGone;
+      this.renderRecoveries();
+      return;
+    }
+    const before = this.recoveries;
     this.recoveryRemoving = true;
     this.recoveryProblem = undefined;
     try {
-      const { entries, fault } = await invoke<RecoveryHistory>("editor_recovery", { remove: record.remove });
-      this.showRecoveries(entries, fault);
+      const { entries, fault } = await invoke<RecoveryHistory>("editor_recovery", { remove: id });
+      if (this.recoveries === before) this.showRecoveries(entries, fault);
+      else this.showRecoveries(this.recoveries.filter(({ remove }) => remove !== id), this.recoveryFault);
       this.draftsChanged();
-      this.recoveryDialog.querySelector("textarea")!.focus();
+      this.recoveryProblem = () => t.editorRecoveryDeleted;
     } catch (error) {
       this.recoveryProblem = () => errorText(error);
+      this.draftsChanged();
     } finally {
       this.recoveryRemoving = false;
       this.renderRecoveries();
     }
+  }
+
+  private async copyRecoveryPath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      if (this.recoveryDialog.open) {
+        this.recoveryProblem = () => t.editorRecoveryCopied;
+        this.renderRecoveries();
+      }
+    } catch {
+      if (!this.recoveryDialog.open && !this.draftsDialog.open) return;
+      const input = this.recoveryPath.querySelector("input")!;
+      input.value = path;
+      this.openPrompt(this.recoveryPath);
+      input.select();
+    }
+  }
+
+  private async loadRecovery() {
+    const selection = this.recoverySelection;
+    const preview = selection?.preview;
+    const room = selection?.room;
+    if (!selection || !preview?.disk?.lineSeparator || !preview.lineSeparator || !preview.matchesCheckout || !room
+      || (this.room && this.room.id !== room.id) || this.recoveryLoading || this.recoveryRemoving || this.transitioning || this.saving) return;
+    this.transitioning = this.recoveryLoading = true;
+    this.lockEditor();
+    this.renderRecoveryPreview();
+    try {
+      const buffer = this.buffer;
+      const previousVersion = buffer?.version;
+      const choice = this.needsChoice ? await this.confirmLeave((path) => t.leaveOpen(path, t.editorRecoveryContents)) : "go";
+      if (choice === "cancel") return;
+      if (this.recoverySelection !== selection) {
+        this.recoveryProblem = () => t.editorRecoveryGone;
+        return;
+      }
+      const discard = choice === "discard" ? this.stamp(this.buffer!) : undefined;
+      const sameFile = buffer && this.room?.id === room.id && this.recoveries.some(({ preview, original }) =>
+        preview === selection.id && original === `${room.path}/${buffer.path}`);
+      const version = sameFile && buffer.version !== previousVersion ? buffer.version : preview.disk.version;
+      const [path, opened] = await invoke<[string, Opened]>("editor_recovery_open", {
+        id: selection.id, worktreeId: room.id, version, discard,
+      });
+      this.recoveryDialog.close();
+      if (!this.room) this.open(room);
+      this.install(path, opened, true);
+      this.draftsChanged();
+    } catch (error) {
+      this.recoveryProblem = () => errorText(error);
+    } finally {
+      this.transitioning = this.recoveryLoading = false;
+      this.lockEditor();
+      if (this.recoveryDialog.open) {
+        this.renderRecoveries();
+        this.recoveryDialog.querySelector<HTMLElement>("#editor-recovery-file")!.focus();
+      }
+    }
+  }
+
+  private renderRecoveryPreview() {
+    const pane = this.recoveryDialog.querySelector<HTMLElement>(".editor-history-detail")!;
+    const selection = this.recoverySelection;
+    const record = selection && this.recoveries.find(({ preview }) => preview === selection.id);
+    const preview = selection?.preview;
+    const title = pane.querySelector("h3")!;
+    const path = pane.querySelector<HTMLElement>(".editor-history-path")!;
+    const meta = pane.querySelector<HTMLElement>(".editor-history-meta")!;
+    const status = pane.querySelector<HTMLElement>("[role=status]")!;
+    const compare = pane.querySelector<HTMLElement>(".editor-draft-compare")!;
+    const fields = compare.querySelectorAll("pre");
+    const load = pane.querySelector<HTMLButtonElement>("button")!;
+    const hint = pane.querySelector<HTMLElement>(".editor-history-load p")!;
+    pane.hidden = !this.recoveries.length;
+    this.recoveryDialog.toggleAttribute("data-selected", !!record);
+    title.textContent = record ? fileName(record.original) : t.editorRecoverySelect;
+    path.textContent = containingFolder(record?.original ?? null);
+    path.title = record?.original ?? "";
+    path.hidden = !path.textContent;
+    meta.hidden = !record;
+    if (record) meta.replaceChildren(...historyMeta(recoveryReason(record), record.created));
+    compare.hidden = !preview;
+    load.hidden = hint.hidden = !preview;
+    if (!selection || !preview) {
+      status.textContent = selection ? selection.error?.() ?? t.editorRecoveryReading : "";
+      for (const field of fields) field.replaceChildren();
+      return;
+    }
+    const disk = preview.disk;
+    fields[0].parentElement!.hidden = !disk;
+    compare.classList.toggle("editor-compare-single", !disk);
+    let difference = disk ? t.editorRecoverySame : "";
+    if (fields[0].textContent !== (disk?.text ?? "") || fields[1].textContent !== preview.text) {
+      if (disk && disk.text !== preview.text) selection.firstChangedLine = compareRecovery(disk.text, preview.text, fields);
+      else {
+        fields[0].textContent = disk?.text ?? "";
+        fields[1].textContent = preview.text;
+      }
+      for (const field of fields) field.scrollTop = 0;
+    }
+    if (disk && disk.text !== preview.text) {
+      difference = disk.text.replace(/\r\n?/g, "\n") === preview.text.replace(/\r\n?/g, "\n")
+        ? t.editorRecoveryLineEndings : t.editorRecoveryDifferences(selection.firstChangedLine ?? 1);
+    }
+    status.textContent = difference;
+    const blocked = !disk ? t.editorRecoveryMissing
+      : !preview.matchesCheckout ? t.editorRecoveryTargetChanged
+      : this.room && this.room.id !== selection.room?.id ? t.editorRecoveryOtherWorktree
+      : !disk.lineSeparator || !preview.lineSeparator ? t.faults.mixedLineEndings : "";
+    hint.textContent = this.recoveryLoading ? t.editorRecoveryLoading : blocked || t.editorRecoverySaveToApply;
+    load.disabled = !!blocked || this.recoveryRemoving || this.recoveryLoading;
   }
 
   private renderRecoveries() {
@@ -515,42 +804,61 @@ export class WorktreeEditor {
       : changed ? t.editorRecoveryChanged(changed) : "";
     if (note.textContent !== message) note.textContent = message;
     note.hidden = !message;
-    const button = this.get("editor-recovery");
-    if (!this.recoveries.length && document.activeElement === button) this.get("editor-close").focus();
-    button.hidden = !this.recoveries.length;
-    const text = this.recoveryDialog.querySelector("textarea")!;
-    const paths = this.recoveries.map(({ original, path, changed, interrupted, unreadable, removed, removedPath }) => {
-      if (!original) return `${t.editorRecoveryUnknown}\n${path ?? ""}`;
-      if (removed) return [t.editorRecoveryRemoved(original), removedPath].filter(Boolean).join("\n");
-      const kind = unreadable ? t.editorRecoveryUnreadable
-        : interrupted ? t.editorRecoveryInterrupted
-        : changed ? t.editorRecoverySeparate : t.editorRecoveryPrevious;
-      return path === null ? t.editorRecoveryExceeded(original) : t.editorRecoveryEntry(kind, original, path);
-    }).join("\n\n");
-    if (text.value !== paths) text.value = paths;
-    const status = this.recoveryDialog.querySelector("[role=status]")!;
-    status.textContent = this.recoveryProblem?.() ?? (this.recoveryFault ? errorText(this.recoveryFault) : "");
-    const removals = this.recoveries.filter(({ remove }) => remove);
-    if (this.recoveryPreview && !removals.some(({ remove }) => remove === this.recoveryPreview)) {
-      this.clearRecoveryPreview();
+    const status = this.recoveryDialog.querySelector<HTMLElement>(".editor-history-notice")!;
+    status.textContent = this.recoveryFault ? errorText(this.recoveryFault)
+      : this.recoveries.length ? "" : t.editorRecoveryNone;
+    status.hidden = !status.textContent;
+    const feedback = this.recoveryDialog.querySelector<HTMLElement>(".editor-history-feedback")!;
+    feedback.textContent = this.recoveryProblem?.() ?? "";
+    feedback.hidden = !feedback.textContent;
+    this.renderRecoveryPreview();
+    const list = this.recoveryDialog.querySelector("ul")!;
+    const key = JSON.stringify([locale, this.recoveries]);
+    if (this.recoveryRows !== key) {
+      this.recoveryRows = key;
+      const focus = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.id : undefined;
+      list.replaceChildren(...[...this.recoveries].sort((a, b) => (b.created ?? 0) - (a.created ?? 0)).map((record) => {
+        const { original, path, preview, remove, created } = record;
+        const { row, actions } = historyRow(original, recoveryReason(record), created);
+        const item = [original, path].filter(Boolean).join(" · ");
+        if (record.unreadable) {
+          const warning = document.createElement("p");
+          warning.textContent = t.editorRecoveryUnreadable;
+          row.insertBefore(warning, actions);
+        }
+        if (path && this.recoveries.some((entry) => entry !== record && entry.original === original && entry.created === created)) {
+          const location = document.createElement("p");
+          location.className = "editor-history-path";
+          location.textContent = path;
+          row.insertBefore(location, actions);
+        }
+        if (preview) {
+          const button = historyAction(t.editorRecoveryPreview, item, () => void this.previewRecovery(record));
+          button.dataset.id = `view:${preview}`;
+          button.dataset.preview = preview;
+          actions.append(button);
+        }
+        if (path) {
+          const button = historyAction(t.editorRecoveryCopy, item, () => void this.copyRecoveryPath(path));
+          button.dataset.id = `copy:${path}`;
+          actions.append(button);
+        }
+        if (path && remove) {
+          const button = historyAction(t.editorRecoveryRemove, item, () => this.confirmRecoveryRemoval(record));
+          button.dataset.id = `delete:${remove}`;
+          button.dataset.remove = remove;
+          actions.append(button);
+        }
+        return row;
+      }));
+      if (focus) (list.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`) ?? this.recoveryDialog.querySelector<HTMLElement>("[autofocus]"))?.focus();
     }
-    const key = JSON.stringify([t.editorRecoveryPreview, t.editorRecoveryRemove, removals]);
-    if (this.recoveryButtons === key) return;
-    this.recoveryButtons = key;
-    this.recoveryDialog.querySelector("ul")!.replaceChildren(...removals.map((record) => {
-      const item = document.createElement("li");
-      const preview = document.createElement("button");
-      preview.type = "button";
-      preview.textContent = `${t.editorRecoveryPreview} · ${record.path}`;
-      preview.addEventListener("click", () => void this.previewRecovery(record));
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = t.editorRecoveryRemove;
-      button.setAttribute("aria-label", `${t.editorRecoveryRemove} · ${record.path}`);
-      button.addEventListener("click", () => void this.removeRecovery(record));
-      item.append(preview, button);
-      return item;
-    }));
+    for (const button of list.querySelectorAll<HTMLButtonElement>("button[data-preview]")) {
+      button.setAttribute("aria-current", String(button.dataset.preview === this.recoverySelection?.id));
+    }
+    for (const button of list.querySelectorAll<HTMLButtonElement>("button[data-remove]")) {
+      button.disabled = this.recoveryRemoving;
+    }
   }
 
   verify(worktreeIds: ReadonlySet<string>) {
@@ -725,7 +1033,7 @@ export class WorktreeEditor {
     }
   }
 
-  private install(path: string, { disk, ticket, offer, unavailable, cleanupWarning, draftText }: Opened) {
+  private install(path: string, { disk, ticket, offer, unavailable, cleanupWarning, draftText }: Opened, recovery = false) {
     this.clearDraftTimer();
     this.buffer?.view.destroy();
     const separator = draftText === null ? disk.lineSeparator
@@ -754,13 +1062,14 @@ export class WorktreeEditor {
     this.buffer = {
       path, version: disk.version, baseline: draftText === null ? view.state.doc : Text.of(disk.text.split(/\r\n?|\n/)),
       baselineSeparator: disk.lineSeparator, view, editable, offer, ticket, sequence: 0, draftFloor: 0,
-      checkpoint: view.state.doc, hasDraft: draftText !== null,
+      checkpoint: recovery && draftText !== disk.text ? undefined : view.state.doc, hasDraft: !recovery && draftText !== null,
       draftWarning: cleanupWarning ? () => t.editorDraftCleanup : unavailable ? () => t.editorDraftExistingUnreadable : undefined,
     };
-    this.info = draftText === null ? undefined : () => t.editorDraftContinued;
+    this.info = recovery ? () => t.editorRecoveryOpened : draftText === null ? undefined : () => t.editorDraftContinued;
     this.conflict = undefined;
     this.renderList();
     view.focus();
+    if (recovery) this.queueDraft();
     void this.applyLanguage(this.buffer);
   }
 

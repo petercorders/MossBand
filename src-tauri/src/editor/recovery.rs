@@ -19,7 +19,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Mutex, MutexGuard, PoisonError,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const FOLDER: &str = "editor-recovery";
@@ -47,6 +47,8 @@ pub struct Recovery {
     removed_path: Option<PathBuf>,
     removed: bool,
     remove: Option<String>,
+    preview: Option<String>,
+    created: Option<u64>,
     changed: bool,
     interrupted: bool,
     unreadable: bool,
@@ -63,13 +65,15 @@ pub struct History {
 }
 
 impl Recovery {
-    fn removed(record: Record, path: PathBuf) -> Self {
+    fn removed(record: Record, path: PathBuf, created: Option<u64>) -> Self {
         Self {
             original: Some(record.original),
             path: None,
             removed_path: Some(path),
             removed: true,
             remove: None,
+            preview: None,
+            created,
             changed: true,
             interrupted: false,
             unreadable: false,
@@ -77,8 +81,8 @@ impl Recovery {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-struct Record {
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct Record {
     original: PathBuf,
     fingerprint: String,
     replacement: (u64, u64),
@@ -86,6 +90,34 @@ struct Record {
     /// Exchange stages start with the replacement and normally end with this inode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original_identity: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<String>,
+}
+
+impl Record {
+    pub(super) fn target(&self, root: Root<'_>) -> Result<(&str, super::Document, bool), Fault> {
+        let path = self
+            .original
+            .strip_prefix(root.path)
+            .ok()
+            .and_then(Path::to_str)
+            .filter(|path| !path.is_empty())
+            .ok_or(Code::WorktreeChanged)?;
+        let (parent, name) = super::file_target(root, path)?;
+        let current = snapshot(&parent, name, OFlags::RDONLY)?;
+        // Older records can prove that the original or the installed replacement
+        // is still present at this path.
+        let matches = match &self.checkout {
+            Some(checkout) => root
+                .worktree
+                .is_some_and(|tree| tree.checkout().is_ok_and(|known| known == *checkout)),
+            None => {
+                let current = identity(&current.metadata);
+                self.original_identity == Some(current) || self.replacement == current
+            }
+        };
+        Ok((path, current.document, matches))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -377,15 +409,23 @@ impl Store {
         Ok(history)
     }
 
-    fn with_protected<T>(
+    fn with_entry<T>(
         data: &Path,
         id: &str,
-        action: impl FnOnce(&File, bool) -> Result<T, Fault>,
+        deleting: bool,
+        action: impl FnOnce(&File, Option<Record>) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         let path = Self::read(data)?
             .entries
             .into_iter()
-            .find(|entry| entry.remove.as_deref() == Some(id))
+            .find(|entry| {
+                let key = if deleting {
+                    &entry.remove
+                } else {
+                    &entry.preview
+                };
+                key.as_deref() == Some(id)
+            })
             .and_then(|entry| entry.path)
             .ok_or(Code::FileChanged)?;
         let folder = path.parent().ok_or(Code::RecoveryUnavailable)?;
@@ -394,18 +434,19 @@ impl Store {
         let record = read_record(&dir).ok().flatten();
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
             || protected_id(&dir, &stat)? != id
-            || record
-                .as_ref()
-                .is_some_and(|record| !prepared(record, &stat))
+            || deleting
+                && record
+                    .as_ref()
+                    .is_some_and(|record| !prepared(record, &stat))
         {
             return Err(Code::FileChanged.into());
         }
-        action(&dir, record.is_some())
+        action(&dir, record)
     }
 
     pub fn remove_protected(data: &Path, id: &str) -> Result<(), Fault> {
-        Self::with_protected(data, id, |dir, interrupted| {
-            if interrupted {
+        Self::with_entry(data, id, true, |dir, record| {
+            if record.is_some() {
                 fs::unlinkat(dir, RECORD, AtFlags::empty())?;
             }
             fs::unlinkat(dir, PREVIOUS, AtFlags::empty())?;
@@ -414,13 +455,16 @@ impl Store {
         })
     }
 
-    pub fn preview_protected(data: &Path, id: &str) -> Result<String, Fault> {
-        Self::with_protected(data, id, |dir, _| {
+    pub(super) fn preview(
+        data: &Path,
+        id: &str,
+    ) -> Result<(super::Document, Option<Record>), Fault> {
+        Self::with_entry(data, id, false, |dir, record| {
             let file = snapshot(dir, PREVIOUS, OFlags::RDONLY)?;
             if protected_id(dir, &fs::statat(dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)?)? != id {
                 return Err(Code::FileChanged.into());
             }
-            Ok(file.document.text)
+            Ok((file.document, record))
         })
     }
 
@@ -477,6 +521,10 @@ impl Store {
         let mut count = 0;
         let mut history = History::default();
         for (created, name, dir) in entries {
+            let created_at = created
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|time| time.as_secs());
             let record = read_record(&dir);
             let Ok(label) = name.to_str() else { continue };
             let transient = label.starts_with(TRANSIENT);
@@ -513,12 +561,15 @@ impl Store {
                             .and_then(|file| fingerprint(&file))
                             .map(|value| value != record.prepared)
                     });
+                    let id = protected_id(&dir, stat)?;
                     history.entries.push(Recovery {
                         original: record.map(|record| record.original),
                         path: Some(path),
                         removed_path: None,
                         removed: false,
-                        remove: Some(protected_id(&dir, stat)?),
+                        preview: Some(id.clone()),
+                        remove: Some(id),
+                        created: created_at,
                         changed: matches!(checked, Some(Ok(true))),
                         interrupted,
                         unreadable: matches!(checked, Some(Err(_))),
@@ -539,7 +590,9 @@ impl Store {
                 } else {
                     count += 1;
                     if report {
-                        history.entries.push(Recovery::removed(record, path));
+                        history
+                            .entries
+                            .push(Recovery::removed(record, path, created_at));
                     }
                 }
                 continue;
@@ -567,6 +620,8 @@ impl Store {
                     removed_path: None,
                     removed: false,
                     remove: None,
+                    preview: Some(protected_id(&dir, &stat)?),
+                    created: created_at,
                     changed,
                     interrupted: false,
                     unreadable,
@@ -594,9 +649,11 @@ impl Store {
                                 } else {
                                     self.path.join(format!("{SAVE}{former}"))
                                 };
-                            history
-                                .entries
-                                .push(Recovery::removed(record, former.join(PREVIOUS)));
+                            history.entries.push(Recovery::removed(
+                                record,
+                                former.join(PREVIOUS),
+                                None,
+                            ));
                         }
                     }
                     Err(error) => return Err(error.into()),
@@ -789,6 +846,7 @@ impl Stage {
         replacement: (u64, u64),
         prepared: String,
         original_identity: Option<(u64, u64)>,
+        checkout: Option<&str>,
     ) -> Result<(), Fault> {
         let record = Record {
             original: original.into(),
@@ -796,6 +854,7 @@ impl Stage {
             replacement,
             prepared,
             original_identity,
+            checkout: checkout.map(str::to_owned),
         };
         let bytes = serde_json::to_vec(&record)
             .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;

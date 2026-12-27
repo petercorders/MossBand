@@ -99,6 +99,7 @@ pub enum Code {
     RecoveryTooLarge,
     RecoveryProtectionFull,
     RecoveryInterruptedUnkept,
+    RecoveryDraftExists,
     DraftUnavailable,
     DraftNewer,
     DraftChanged,
