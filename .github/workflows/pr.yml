@@ -14,11 +14,15 @@ concurrency:
 jobs:
   linked-issue:
     name: Linked issue
+    permissions:
+      issues: read
     runs-on: macos-15
     timeout-minutes: 5
     steps:
       - name: Check the PR description
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
           import json, os, re, sys, urllib.error, urllib.request
@@ -35,14 +39,29 @@ jobs:
           numbers = re.findall(r"(?im)^\s*Fixes[ \t]+#([1-9][0-9]*)\b", body)
           for number in dict.fromkeys(numbers):
               url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/issues/{number}"
-              request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+              request = urllib.request.Request(url, headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+              })
               try:
                   with urllib.request.urlopen(request, timeout=15) as result:
                       issue = json.load(result)
               except urllib.error.HTTPError as error:
                   if error.code in {404, 410}:
                       continue
-                  raise
+                  if error.code == 429 or (error.code == 403 and (
+                      error.headers.get("X-RateLimit-Remaining") == "0" or error.headers.get("Retry-After")
+                  )):
+                      sys.exit("GitHub API rate limit reached. Retry the linked issue check later.")
+                  if error.code == 403:
+                      sys.exit("GitHub API refused the linked issue check (HTTP 403). Check token access or retry later if rate limited.")
+                  if 500 <= error.code < 600:
+                      sys.exit(f"GitHub API is temporarily unavailable (HTTP {error.code}). Retry the linked issue check later.")
+                  sys.exit(f"GitHub API could not verify the linked issue (HTTP {error.code}).")
+              except (urllib.error.URLError, TimeoutError, ValueError):
+                  sys.exit("GitHub API could not return the linked issue. Retry the check later.")
+              if not isinstance(issue, dict) or str(issue.get("number")) != number:
+                  sys.exit("GitHub API returned an unexpected linked issue response. Retry the check later.")
               if "pull_request" not in issue:
                   print(f"Linked issue #{number}.")
                   sys.exit(0)

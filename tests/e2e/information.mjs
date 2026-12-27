@@ -169,3 +169,29 @@ export async function daylightSettingInInformation() {
     assert(notifications.includes("notifications.json"), `${locale} lists the local notification settings`);
   }
 }
+
+export async function releaseNoticesShowLicenseChoiceAndStandardMit() {
+  for (const locale of ["ko-KR", "en-US"]) {
+    const p = await start(locale);
+    const { page } = p;
+    await page.click("#information");
+    await page.click("#information-notices");
+    const select = page.locator("#notice-entry");
+    await p.ok("component choices loaded", () => select.isEnabled());
+    const choose = async (name) => {
+      const option = page.locator("#notice-available option").filter({ hasText: name });
+      await select.selectOption(await option.getAttribute("value"));
+    };
+    await choose("cargo · dispatch2 ·");
+    const chosen = await page.locator("#notice-license").textContent();
+    assert.match(chosen, locale === "ko-KR" ? /사용 라이선스 Apache-2.0/ : /License used: Apache-2.0/);
+    assert.match(chosen, /Zlib OR Apache-2.0 OR MIT/);
+    assert.equal(await page.locator("#notice-missing").textContent(), "");
+    await choose("cargo · objc2 ·");
+    assert.equal(await page.locator("#notice-license").textContent(), "MIT");
+    assert.match(await page.locator("#notice-missing").textContent(), /SPDX/);
+    const texts = await page.locator("#notice-contents").textContent();
+    assert.match(texts, /Copyright \(c\) <year> <copyright holders>/);
+    assert.match(texts, /## Apple SDKs/);
+  }
+}

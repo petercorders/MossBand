@@ -116,18 +116,17 @@ codesign --verify --strict --deep "$app"
 codesign -d --verbose=4 "$app" 2>&1 | grep -E '^CodeDirectory .*flags=.*[(,]runtime[),]' >/dev/null
 done_step
 
+begin 'artifact privacy audit'
+node scripts/release/audit-artifact.mjs dist "$app"
+done_step
+
 if [ "$mode" = adhoc ]; then
   begin 'local smoke-test app'
-  node scripts/release/audit-artifact.mjs "$app"
   ditto "$app" "$out/Mossband.app"
   done_step
   echo "Ad-hoc app: $out/Mossband.app"
   exit 0
 fi
-
-begin 'artifact privacy audit'
-node scripts/release/audit-artifact.mjs dist "$app"
-done_step
 
 begin notarization
 submit="$build/Mossband-submit.zip"

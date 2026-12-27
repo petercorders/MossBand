@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { noticeInputs } from "../scripts/notices.mjs";
+import { licenseSelection, noticeInputs } from "../scripts/notices.mjs";
 
 const json = (name) => JSON.parse(fs.readFileSync(new URL(name, import.meta.url), "utf8"));
 const { entries, inputs } = json("../scripts/notices-index.json");
@@ -104,6 +104,42 @@ test("an entry with missing evidence does not silently acquire a license", () =>
   for (const entry of entries) {
     if (entry.license && !entry.documents.length) assert(entry.missing.length, entry.name);
     for (const id of entry.missing) assert(entry.license.includes(id), entry.name);
+    assert.equal(Boolean(entry.selectedLicense), Boolean(entry.license && !entry.missing.length), entry.name);
+  }
+});
+
+test("license choices select a complete alternative and require every term joined by AND", () => {
+  const spdx = (file) => ({ full: fs.readFileSync(new URL("../scripts/notice-sources/" + file, import.meta.url), "utf8") });
+  const mit = spdx("SPDX-MIT.txt");
+  const apache = spdx("Apache-LICENSE-2.0.txt");
+  const mpl = spdx("Mozilla-MPL-2.0.txt");
+  assert.deepEqual(licenseSelection("Apache-2.0 OR MIT", [mit]), { selectedLicense: "MIT", missing: [] });
+  assert.deepEqual(licenseSelection("Apache-2.0/MIT", [mit]), { selectedLicense: "MIT", missing: [] });
+  assert.deepEqual(licenseSelection("Apache-2.0 AND MIT", [mit]), { selectedLicense: null, missing: ["Apache-2.0"] });
+  assert.deepEqual(licenseSelection("(Apache-2.0 OR MIT) AND MPL-2.0", [mit, mpl]), {
+    selectedLicense: "MIT AND MPL-2.0", missing: [],
+  });
+  assert.deepEqual(licenseSelection("Apache-2.0 OR MIT AND MPL-2.0", [apache, mit]), {
+    selectedLicense: "Apache-2.0", missing: [],
+  });
+  assert.deepEqual(licenseSelection("Apache-2.0 WITH LLVM-exception", [apache]), {
+    selectedLicense: null, missing: ["Apache-2.0 WITH LLVM-exception"],
+  });
+});
+
+test("the MIT-only objc2 crates retain the upstream SDK notice with the standard SPDX text", () => {
+  const sources = new URL("../scripts/notice-sources/", import.meta.url);
+  const sdk = createHash("sha256").update(fs.readFileSync(new URL("objc2-LICENSE.md", sources))).digest("hex");
+  const mit = createHash("sha256").update(fs.readFileSync(new URL("SPDX-MIT.txt", sources))).digest("hex");
+  const crates = entries.filter(({ standardMit }) => standardMit);
+  assert.deepEqual(crates.map(({ name }) => name).sort(), ["block2", "objc2", "objc2-encode", "objc2-foundation"]);
+  for (const { documents, sources, selectedLicense, missing } of crates) {
+    assert.equal(selectedLicense, "MIT");
+    assert.deepEqual(missing, []);
+    assert(documents.some(({ id }) => id === mit));
+    assert(documents.some(({ id }) => id === sdk));
+    assert(sources.some((url) => url.startsWith("https://raw.githubusercontent.com/madsmtm/objc2/")));
+    assert(sources.some((url) => url.endsWith("/text/MIT.txt")));
   }
 });
 

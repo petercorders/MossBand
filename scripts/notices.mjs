@@ -6,12 +6,16 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { emailAddresses } from "./release/email-addresses.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const output = "src/third-party-notices.json";
 const index = "scripts/notices-index.json";
 const sourceFolder = "scripts/notice-sources";
 const sourceIndex = sourceFolder + "/index.json";
+const emailNotices = sourceFolder + "/email-notices.json";
+const standardMit = sourceFolder + "/SPDX-MIT.txt";
+const spdxMitUrl = "https://github.com/spdx/license-list-data/blob/v3.26.0/text/MIT.txt";
 const originalIcons = new Set(["src-tauri/icons/icon.png", "src-tauri/icons/icon.icns"]);
 const targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 const read = (file) => fs.readFileSync(path.join(root, file));
@@ -38,6 +42,7 @@ export function noticeInputs() {
   const files = [
     "package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
     "src-tauri/tauri.conf.json", "vite.config.ts", "scripts/notices.mjs",
+    "scripts/release/email-addresses.mjs", standardMit,
     "LICENSE", "src-tauri/icons/mossband.svg", sourceIndex, ...new Set(originals), ...assets(),
   ];
   return Object.fromEntries(files.sort().map((file) => [file, digest(read(file))]));
@@ -45,7 +50,7 @@ export function noticeInputs() {
 
 function upstreamEvidence() {
   const checked = new Map();
-  for (const { revision, packages, evidence } of json(sourceIndex)) {
+  for (const { repository, revision, packages, evidence } of json(sourceIndex)) {
     const originals = evidence.flatMap(({ file, sha256 }) => {
       if (!file) return [];
       const bytes = read(sourceFolder + "/" + file);
@@ -53,7 +58,7 @@ function upstreamEvidence() {
       return [{ name: file, full: bytes.toString("utf8") }];
     });
     const sources = evidence.map(({ url }) => url);
-    for (const { name, version } of packages) checked.set(name + "@" + version, { revision, originals, sources });
+    for (const { name, version } of packages) checked.set(name + "@" + version, { repository, revision, originals, sources });
   }
   return checked;
 }
@@ -183,10 +188,54 @@ const signatures = {
   "Zlib": /this software is provided .as.is.+?origin of this software.+?altered source versions/is,
 };
 
-function missingTexts(license, docs) {
-  if (!license) return [];
-  const ids = [...new Set(license.split(/\s+(?:OR|AND)\s+|[()/]/).map((id) => id.trim()).filter(Boolean))];
-  return ids.filter((id) => !docs.some(({ full }) => Object.hasOwn(signatures, id) && signatures[id].test(full)));
+export function licenseSelection(expression, docs) {
+  if (!expression) return { selectedLicense: null, missing: [] };
+  // Legacy Cargo manifests spell a choice with / (the predecessor of SPDX OR).
+  const tokens = expression.split(/(\s+(?:AND|OR)\s+|[()/])/)
+    .map((token) => token.trim()).filter(Boolean).map((token) => token === "/" ? "OR" : token);
+  let offset = 0;
+  const invalid = () => new Error("Invalid license expression: " + expression);
+  const hasText = (id) => Object.hasOwn(signatures, id) && docs.some(({ full }) => signatures[id].test(full));
+
+  function term() {
+    const token = tokens[offset++];
+    if (token === "(") {
+      const choice = alternatives();
+      if (tokens[offset++] !== ")") throw invalid();
+      return choice;
+    }
+    if (!token || token === "AND" || token === "OR" ||
+        !/^[\w.+-]+(?: WITH [\w.+-]+)?$/.test(token)) throw invalid();
+    const required = token.includes(" WITH ") ? [token.split(" WITH ")[0], token] : [token];
+    return { selected: token, missing: required.filter((id) => !hasText(id)) };
+  }
+
+  function conjunction() {
+    let choice = term();
+    while (tokens[offset] === "AND") {
+      offset++;
+      const next = term();
+      choice = {
+        selected: choice.selected + " AND " + next.selected,
+        missing: [...new Set([...choice.missing, ...next.missing])],
+      };
+    }
+    return choice;
+  }
+
+  function alternatives() {
+    let choice = conjunction();
+    while (tokens[offset] === "OR") {
+      offset++;
+      const next = conjunction();
+      if (next.missing.length < choice.missing.length) choice = next;
+    }
+    return choice;
+  }
+
+  const { selected, missing } = alternatives();
+  if (offset !== tokens.length) throw invalid();
+  return { selectedLicense: missing.length ? null : selected, missing };
 }
 
 function generate() {
@@ -202,12 +251,18 @@ function generate() {
       const license = typeof pkg.license === "string" ? pkg.license : null;
       const source = upstream(pkg, checked);
       const docs = [...documents(pkg), ...(source?.originals ?? [])];
-      const missing = missingTexts(license, docs);
       const sources = [...(source?.sources ?? [])];
+      const usesStandardMit = source?.repository === "https://github.com/madsmtm/objc2" &&
+        license === "MIT" && !docs.some(({ full }) => signatures.MIT.test(full));
+      if (usesStandardMit) {
+        docs.push({ name: "SPDX-MIT.txt", full: read(standardMit).toString("utf8") });
+        sources.push(spdxMitUrl);
+      }
       if (kind === "cargo" && license?.includes("MPL-2.0")) {
         sources.push(`https://crates.io/crates/${name}/${version}`);
       }
-      return { kind, name, version, license, missing, sources, documents: docs.map(({ name, full }) => {
+      return { kind, name, version, license, ...licenseSelection(license, docs),
+        ...(usesStandardMit ? { standardMit: true } : {}), sources, documents: docs.map(({ name, full }) => {
         const id = digest(full);
         texts[id] = full;
         return { name, id };
@@ -215,12 +270,13 @@ function generate() {
     });
   for (const name of assets()) {
     const kind = /\.(?:otf|ttf|ttc|woff2?)$/i.test(name) ? "font" : "image";
-    const entry = { kind, name, version: config().version, license: null, missing: [], sources: [], documents: [] };
+    const entry = { kind, name, version: config().version, license: null, selectedLicense: null, missing: [], sources: [], documents: [] };
     if (originalIcons.has(name)) {
       const full = read("LICENSE").toString("utf8");
       const id = digest(full);
       texts[id] = full;
       entry.license = "MIT";
+      entry.selectedLicense = "MIT";
       entry.sources = ["https://github.com/petercorders/MossBand/blob/main/src-tauri/icons/mossband.svg"];
       entry.documents.push({ name: "LICENSE", id });
     }
@@ -246,12 +302,18 @@ function main(mode) {
     const notices = generate();
     const payload = JSON.stringify(notices) + "\n";
     const updated = JSON.stringify({ inputs, outputSha256: digest(payload), entries: notices.entries }, null, 2) + "\n";
+    // Snapshot the unchanged third-party texts so the release audit reads only reviewed inputs.
+    const thirdPartyIds = new Set(notices.entries.filter(({ kind }) => kind === "npm" || kind === "cargo")
+      .flatMap(({ documents }) => documents.map(({ id }) => id)));
+    const originals = JSON.stringify(Object.fromEntries(Object.entries(notices.texts)
+      .filter(([id, text]) => thirdPartyIds.has(id) && emailAddresses(text).length).sort()), null, 2) + "\n";
     if (mode === undefined) {
       fs.writeFileSync(path.join(root, index), updated);
+      fs.writeFileSync(path.join(root, emailNotices), originals);
       for (const { kind, name, version, license, missing } of notices.entries) {
         if (!license || missing.length) console.log(kind, name, version, missing.join(", ") || "unverified");
       }
-    } else if (read(index).toString("utf8") !== updated) {
+    } else if (read(index).toString("utf8") !== updated || read(emailNotices).toString("utf8") !== originals) {
       throw new Error("Notices have changed. Run node scripts/notices.mjs");
     }
     if (mode !== "--check") fs.writeFileSync(path.join(root, output), payload);

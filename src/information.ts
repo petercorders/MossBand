@@ -94,8 +94,11 @@ async function showPreview() {
 function showLicense() {
   const entry = notices?.entries[Number(entries.value)];
   if (!entry || !notices) return;
-  license.textContent = entry.license ?? t.noticesUnknown;
-  missing.textContent = entry.missing.length ? t.noticesMissing(entry.missing.join(", ")) : "";
+  license.textContent = entry.selectedLicense && entry.selectedLicense !== entry.license
+    ? t.noticesSelected(entry.selectedLicense, entry.license ?? "")
+    : entry.license ?? t.noticesUnknown;
+  missing.textContent = entry.missing.length ? t.noticesMissing(entry.missing.join(", "))
+    : "standardMit" in entry && entry.standardMit ? t.noticesStandardMit : "";
   const texts = notices.texts as Record<string, string>;
   licenseText.textContent = [...entry.sources, ...entry.documents.map(({ name, id }) => name + "\n\n" + texts[id])].join("\n\n");
   licenseText.hidden = !licenseText.textContent;
@@ -115,11 +118,11 @@ async function showNotices() {
     if (!notices) notices = await import("./third-party-notices.json");
     if (!dialog.open || opened !== generation) return;
     if (!entries.options.length) {
-      for (const [index, { kind, name, version, license, missing, documents }] of notices.entries.entries()) {
+      for (const [index, { kind, name, version, selectedLicense, documents }] of notices.entries.entries()) {
         const option = document.createElement("option");
         option.value = String(index);
         option.textContent = [kind, name, version].join(" · ");
-        const group = license && !missing.length && documents.length ? available : unverified;
+        const group = selectedLicense && documents.length ? available : unverified;
         group.append(option);
       }
       labelGroups();

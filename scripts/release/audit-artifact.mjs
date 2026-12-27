@@ -1,9 +1,21 @@
 // Run on the uncompressed frontend as well as the signed app. Tauri embeds and
 // compresses the frontend, so a scan of the Mach-O alone cannot inspect that input.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { emailAddresses, emailMatches } from "./email-addresses.mjs";
 
-const email = /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?\.)+[A-Z]{2,63}(?![A-Z0-9_+.@-])/i;
+const originals = JSON.parse(fs.readFileSync(new URL("../notice-sources/email-notices.json", import.meta.url), "utf8"));
+const { entries } = JSON.parse(fs.readFileSync(new URL("../notices-index.json", import.meta.url), "utf8"));
+const documentIds = new Set(entries.filter(({ kind }) => kind === "npm" || kind === "cargo")
+  .flatMap(({ documents }) => documents.map(({ id }) => id)));
+const allowed = new Set();
+for (const [id, original] of Object.entries(originals)) {
+  if (!documentIds.has(id) || createHash("sha256").update(original).digest("hex") !== id) {
+    throw new Error("An email notice does not match its indexed original");
+  }
+  for (const address of emailAddresses(original)) allowed.add(address);
+}
 const userPath = /(?:\/Users\/|\/home\/|[A-Z]:\\Users\\)[^/\\\s"'<>]+/i;
 const ownHome = process.env.HOME;
 let failed = false;
@@ -12,34 +24,51 @@ function hasUserPath(content) {
   return userPath.test(content) || Boolean(ownHome && ownHome !== "/" && content.includes(ownHome + "/"));
 }
 
-function inspect(candidate, content, entryName) {
-  for (const [kind, matches] of [
-    ["email address", email.test(content)],
-    ["user home path", hasUserPath(content)],
-  ]) {
+function inspect(candidate, email, home, entryName = false) {
+  for (const [kind, matches] of [["email address", email], ["user home path", home]]) {
     if (!matches) continue;
     const name = path.basename(candidate);
-    const label = entryName || email.test(name) || hasUserPath(name) ? "an artifact entry" : name;
+    const label = entryName || emailAddresses(name).length || hasUserPath(name) ? "an artifact entry" : name;
     console.error(`Potential ${kind} in ${label}`);
     failed = true;
   }
 }
 
+function auditFile(candidate, bytes) {
+  const shifted = bytes.subarray(1);
+  const bigEndian = (buffer) => Buffer.from(buffer.subarray(0, buffer.length & ~1)).swap16().toString("utf16le");
+  // The offsets locate the ASCII byte of each matching character in its encoding.
+  const views = [
+    [bytes.toString("latin1"), 0, 1],
+    [bytes.toString("utf16le"), 0, 2],
+    [bigEndian(bytes), 1, 2],
+    [shifted.toString("utf16le"), 1, 2],
+    [bigEndian(shifted), 2, 2],
+  ];
+  const hits = views.flatMap(([content, offset, stride]) => Array.from(emailMatches(content), (match) => {
+    const start = match.index * stride + offset;
+    return { address: match[0], stride, start, end: start + (match[0].length - 1) * stride };
+  }));
+  // A differently aligned UTF-16 view can see a truncated copy of the same address.
+  // Judge the complete match when two views found email text in the same bytes.
+  hits.sort((a, b) => a.stride - b.stride || a.start - b.start || b.end - a.end);
+  const ends = [-1, -1, -1];
+  const unapproved = hits.some(({ address, stride, end }) => {
+    if (end <= ends[stride]) return false;
+    ends[stride] = end;
+    return !allowed.has(address);
+  });
+  inspect(candidate, unapproved, hasUserPath(bytes.toString("utf8")) || views.some(([content]) => hasUserPath(content)));
+}
+
 function scan(candidate) {
   const stat = fs.lstatSync(candidate);
-  inspect(candidate, path.basename(candidate), true);
+  const name = path.basename(candidate);
+  inspect(candidate, emailAddresses(name).some((address) => !allowed.has(address)), hasUserPath(name), true);
   if (stat.isDirectory()) {
     for (const name of fs.readdirSync(candidate)) scan(path.join(candidate, name));
   } else if (stat.isFile()) {
-    const bytes = fs.readFileSync(candidate);
-    inspect(candidate, bytes.toString("utf8"), false);
-    // Plists or string tables can hold either byte order, even at odd offsets.
-    inspect(candidate, bytes.toString("utf16le"), false);
-    const bigEndian = Buffer.from(bytes.subarray(0, bytes.length & ~1)).swap16();
-    inspect(candidate, bigEndian.toString("utf16le"), false);
-    const shifted = bytes.subarray(1);
-    inspect(candidate, shifted.toString("utf16le"), false);
-    inspect(candidate, Buffer.from(shifted.subarray(0, shifted.length & ~1)).swap16().toString("utf16le"), false);
+    auditFile(candidate, fs.readFileSync(candidate));
   } else {
     console.error("Unexpected link or special file in release artifact");
     failed = true;
