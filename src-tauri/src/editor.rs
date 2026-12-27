@@ -1965,6 +1965,22 @@ mod tests {
 }
 
 #[cfg(test)]
+fn kill_test_process() -> ! {
+    // SIGKILL can arrive after kill returns. Unwinding would clean up the very files
+    // a sudden process exit is supposed to leave behind.
+    let sent = unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    assert_eq!(
+        sent,
+        0,
+        "sending SIGKILL: {}",
+        std::io::Error::last_os_error()
+    );
+    loop {
+        std::thread::park();
+    }
+}
+
+#[cfg(test)]
 mod review4_interrupted {
     use super::*;
     use std::{fs, os::unix::process::ExitStatusExt, process::Command, time::SystemTime};
@@ -1974,8 +1990,7 @@ mod review4_interrupted {
 
     fn kill_at(phase: &str) {
         if std::env::var(PHASE).as_deref() == Ok(phase) {
-            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
-            panic!("kill should not return");
+            kill_test_process();
         }
     }
 

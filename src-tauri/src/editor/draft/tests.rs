@@ -868,8 +868,7 @@ fn review4_unreadable_draft_allows_new_checkpoints() {
                 )
                 .unwrap();
         }
-        unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
-        panic!("kill should not return");
+        super::super::kill_test_process();
     }
     let lab = Lab::new();
     let opened = lab.open();
