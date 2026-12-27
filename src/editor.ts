@@ -61,6 +61,7 @@ const unsupported = /[\u0000-\u0008\u000b\u000e-\u001f\u007f-\u009f]/u;
 
 interface Buffer {
   path: string;
+  panel: HTMLElement;
   version: string;
   baseline: Text;
   baselineSeparator: string | null;
@@ -139,7 +140,7 @@ const editorMarkup = `
           <button id="editor-reload" type="button" data-t="editorReload"></button>
         </div>
       </div>
-      <div id="editor-content" role="tabpanel" hidden></div>
+      <div id="editor-content" hidden></div>
       <p id="editor-empty" data-t="editorEmpty"></p>
     </section>
   </div>
@@ -1131,7 +1132,7 @@ export class WorktreeEditor {
         tab.type = "button";
         tab.id = `editor-tab-${buffer.ticket}`;
         tab.setAttribute("role", "tab");
-        tab.setAttribute("aria-controls", this.content.id);
+        tab.setAttribute("aria-controls", buffer.panel.id);
         tab.innerHTML = '<span class="editor-tab-state" aria-hidden="true"></span><span class="editor-tab-name"></span><span class="editor-tab-folder"></span>';
         tab.addEventListener("click", (event) => this.switchTab(buffer, event.detail !== 0));
         const close = document.createElement("button");
@@ -1167,7 +1168,6 @@ export class WorktreeEditor {
       close.setAttribute("aria-label", t.editorTabClose(buffer.path));
       close.title = t.editorTabClose(buffer.path);
       close.tabIndex = active ? 0 : -1;
-      if (active) this.content.setAttribute("aria-labelledby", tab.id);
     }
     this.renderTabOverflow();
   }
@@ -1431,8 +1431,14 @@ export class WorktreeEditor {
         this.render();
       }),
     ] });
+    const panel = document.createElement("div");
+    panel.id = `editor-panel-${ticket}`;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", `editor-tab-${ticket}`);
+    panel.hidden = true;
+    this.content.append(panel);
     const buffer: Buffer = {
-      path, version: disk.version, baseline: draftText === null ? state.doc : Text.of(disk.text.split(/\r\n?|\n/)),
+      path, panel, version: disk.version, baseline: draftText === null ? state.doc : Text.of(disk.text.split(/\r\n?|\n/)),
       baselineSeparator: disk.lineSeparator, state, editable, writeBlocked, offer, ticket, sequence: 0, draftFloor: 0,
       checkpoint: recovery && draftText !== disk.text ? undefined : state.doc, hasDraft: !recovery && draftText !== null,
       draftWarning: cleanupWarning ? () => t.editorDraftCleanup : unavailable ? () => t.editorDraftExistingUnreadable : undefined,
@@ -1444,6 +1450,7 @@ export class WorktreeEditor {
     if (replaced) void draft({ kind: "closeEditor", ticket: replaced.ticket }).catch(() => {});
     this.info = undefined;
     this.activate(buffer, true);
+    replaced?.panel.remove();
     if (recovery) void this.checkpointDraft(buffer);
     return buffer;
   }
@@ -1464,8 +1471,9 @@ export class WorktreeEditor {
       this.detach();
       this.buffer = buffer;
       this.content.hidden = false;
+      buffer.panel.hidden = false;
       buffer.state = buffer.state.update({ effects: this.editorEffects(buffer) }).state;
-      const view = this.view = new EditorView({ parent: this.content, state: buffer.state });
+      const view = this.view = new EditorView({ parent: buffer.panel, state: buffer.state });
       const scroll = buffer.scroll;
       if (scroll) view.requestMeasure({
         read: () => scroll,
@@ -1497,6 +1505,7 @@ export class WorktreeEditor {
       // Complete the final checkpoint, then the detached tab needs no timers or editor view.
       void this.checkpointDraft(this.buffer);
       this.view.destroy();
+      this.buffer.panel.hidden = true;
     }
     this.view = this.buffer = undefined;
     this.composing = false;
@@ -1850,6 +1859,7 @@ export class WorktreeEditor {
       buffer.draftPaused = true;
       if (this.buffer === buffer) this.detach();
       this.tabs.delete(buffer.path);
+      buffer.panel.remove();
       this.render();
       await draft({ kind: "closeEditor", ticket: buffer.ticket }).catch(() => {});
       closed = true;

@@ -161,9 +161,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.editor-tab-name { flex-shrink: 0; max-width: 100%; }
-.editor-tab-folder:not([hidden]) { font-size: 0.9em; color: var(--code-gutter-ink); }
-.editor-tab button:has(.editor-tab-folder:not([hidden])) .editor-tab-name { max-width: 58%; }
+.editor-tab-name { min-width: 0; max-width: 150px; }
+.editor-tab-folder:not([hidden]) { max-width: 104px; font-size: 0.9em; color: var(--code-gutter-ink); }
 .editor-tab[data-preview] .editor-tab-name { font-style: italic; }
 .editor-tab[data-dirty] .editor-tab-state, .editor-tab[data-conflict] .editor-tab-state {
   flex: 0 0 7px;
@@ -188,6 +187,7 @@
 #editor-prompt-text { white-space: pre-wrap; max-height: min(240px, 40vh); overflow: auto; }
 #editor-content { flex: 1; min-height: 0; padding-top: 10px; }
 #editor-content:empty { flex: none; padding-top: 0; }
+#editor-content > [role="tabpanel"] { height: 100%; }
 #editor-empty { margin: auto; padding: 16px; color: var(--code-gutter-ink); font-size: 0.875rem; }
 .editor .cm-editor { height: 100%; font-size: 0.8125rem; }
 .editor .cm-editor.cm-focused { outline: 2px solid var(--code-focus); outline-offset: -2px; }

@@ -915,6 +915,9 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   await page.getByRole("button", { name: "shared.txt", exact: true }).click();
   await p.ok("second tab", path, "notes/shared.txt");
   assert.deepEqual(await page.locator(".editor-tab-folder").allTextContents(), ["Root folder", "notes"]);
+  const tabIds = await page.getByRole("tab").evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("aria-controls")));
+  assert.equal(new Set(tabIds).size, 2);
+  assert.equal(await page.getByRole("tabpanel").getAttribute("id"), tabIds[1]);
   await page.keyboard.insertText("Second edit ");
   await page.getByRole("button", { name: "shared.txt", exact: true }).click();
   assert.equal(await page.getByRole("tab").count(), 2, "reopening the same path reuses the tab");

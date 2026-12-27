@@ -330,9 +330,7 @@ impl Office {
                     .and_then(Option::as_ref)
                     .filter(|edits| edits.project_id == tree.project_id())
                 {
-                    Some(edits) if edits.worktree_id.as_ref().is_some_and(|id| id != &tree.id) => {
-                        ()
-                    }
+                    Some(edits) if edits.worktree_id.as_ref().is_some_and(|id| id != &tree.id) => {}
                     Some(edits) if !edits.files.is_empty() => {
                         found.push(Fault::said(Code::WorktreeUnsaved, edits.files.join(", ")));
                     }
