@@ -78,6 +78,7 @@ export interface Warning {
 
 // What src-tauri/src/workspace.rs says about a damaged project list.
 export interface Damage {
+  missing?: boolean;
   // Names this damage and this backup. Restoring is refused when either is another by then.
   stamp: string;
   backup: { saved: number; projects: { name: string; path: string }[] } | null;

@@ -257,28 +257,38 @@ watchDisplay(element<HTMLButtonElement>("large-text"), () => terminal.displayCha
 
 const quit = new QuitGuard(
   () => invoke<EndingSession[]>("quit_check"),
-  (ids) => invoke<boolean>("quit_approve", { ids }),
+  (ids) => invoke<boolean | null>("quit_approve", { ids }),
 );
 
 // The only listener: each one closes the window by itself unless it prevents that. This one always
 // does and closes it here, to take the agreement back if the window stays.
 if (isTauri()) {
   let closing = false;
-  getCurrentWindow().onCloseRequested(async (event) => {
+  const appWindow = getCurrentWindow();
+  void appWindow.listen("quit-expired", () => {
+    const prompt = document.querySelector("#editor-prompt-title")?.closest("dialog");
+    if (closing && prompt?.open) prompt.dispatchEvent(new Event("cancel", { cancelable: true }));
+    quit.expire();
+    eventMessage = () => t.closeExpired;
+    renderNotice();
+  }).catch(() => {});
+  appWindow.onCloseRequested(async (event) => {
     event.preventDefault();
     if (closing) return;
     closing = true;
+    let destroyed = false;
     try {
       if (!await (editor ? editor.beforeQuit(() => quit.confirm()) : quit.confirm())) return;
       try {
         await invoke("quit_destroy");
+        destroyed = true;
       } catch {
         await editor?.cancelQuitDiscard();
-        await invoke("quit_cancel");
         eventMessage = () => t.closeFailed;
         renderNotice();
       }
     } finally {
+      if (!destroyed) await invoke("quit_cancel").catch(() => {});
       closing = false;
     }
   }).catch(() => {
@@ -958,14 +968,14 @@ async function refreshWorkspace() {
       } catch (error) {
         if (queuedRefresh) continue;
         // "No answer" already says to refresh, and refreshing neither makes this version newer nor mends a file.
-        problem = () => isFault(error) && !["noAnswer", "projectsNewer", "projectsDamaged"].includes(error.code) ? `${errorText(error)} ${t.tryRefresh}` : errorText(error);
+        problem = () => isFault(error) && !["noAnswer", "projectsNewer", "projectsDamaged", "projectsMissing"].includes(error.code) ? `${errorText(error)} ${t.tryRefresh}` : errorText(error);
         workspaceState = "failed";
         renderConnection();
         if (!snapshot) renderWithoutSnapshot();
         const [drafts, saved, damaged] = await Promise.allSettled([
           invoke<{ entries: unknown[]; unreadable: boolean; discardIncomplete?: boolean }>("editor_draft", { action: { kind: "list" } }),
           invoke<RecoveryHistory>("editor_recovery"),
-          isFault(error) && error.code === "projectsDamaged" ? invoke<Damage | null>("projects_damage") : undefined,
+          isFault(error) && ["projectsDamaged", "projectsMissing"].includes(error.code) ? invoke<Damage | null>("projects_damage") : undefined,
         ]);
         if (queuedRefresh) continue;
         damage = damaged.status === "fulfilled" && damaged.value || undefined;
@@ -1128,7 +1138,7 @@ const restore = new RestoreQuestion(update, (kept) => {
   problem = damage = undefined;
   restore.show();
   fresh = true;
-  eventMessage = () => t.restored(kept);
+  eventMessage = () => kept === null ? t.restoredMissing : t.restored(kept);
   renderNotice();
 }, () => {
   // Closing gave the focus back already, unless the button that asked is gone.

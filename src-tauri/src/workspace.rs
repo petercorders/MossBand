@@ -505,6 +505,7 @@ pub struct Snapshot {
 /// A damaged project list as the window shows it, with the backup it could go back to.
 #[derive(Serialize)]
 pub struct Damage {
+    pub missing: bool,
     pub stamp: String,
     pub backup: Option<Backup>,
     pub skipped: usize,
@@ -610,6 +611,7 @@ impl Workspace {
         let damage = record_file::damage::<Project>(&self.registry())
             .map_err(|error| Fault::said(Code::ProjectsUnreadable, error))?;
         Ok(damage.map(|damage| Damage {
+            missing: damage.bytes.is_none(),
             stamp: damage.stamp,
             skipped: damage.skipped,
             backup: damage.backup.map(|backup| Backup {
@@ -629,12 +631,15 @@ impl Workspace {
         }))
     }
 
-    /// Puts the backup that `stamp` names in the place of the damaged list, and answers where that is
-    /// kept.
-    pub fn restore(&self, stamp: &str) -> Result<PathBuf, Fault> {
+    /// Puts the backup that `stamp` names back, optionally returning the preserved damaged file.
+    pub fn restore(&self, stamp: &str) -> Result<Option<PathBuf>, Fault> {
         let _lock = self.lock("projects.lock")?;
         record_file::restore::<Project>(&self.registry(), stamp)
             .map_err(|error| Fault::said(Code::Storage, error))?
+            .map(|restored| match restored {
+                record_file::Restored::Missing => None,
+                record_file::Restored::Damaged(kept) => Some(kept),
+            })
             .ok_or(Code::ProjectsChanged.into())
     }
 
@@ -736,6 +741,10 @@ impl Workspace {
     }
 
     fn store(&self, projects: Vec<Project>) -> Result<(), Fault> {
+        if projects.is_empty() {
+            return record_file::clear_list::<Project>(&self.registry())
+                .map_err(|error| not_changed(Code::Storage, error));
+        }
         record_file::store(&self.registry(), &projects)
             .map_err(|error| not_changed(Code::Storage, error))?;
         self.keep();
@@ -758,6 +767,9 @@ impl Workspace {
 
     pub fn snapshot(&self, fresh: bool) -> Result<Snapshot, Fault> {
         let record = self.record()?;
+        if record.missing && self.damage()?.is_some() {
+            return Err(Code::ProjectsMissing.into());
+        }
         let newer = record.newer().then(|| Code::ProjectsNewer.into());
         let projects = record.content;
         self.known
@@ -1121,6 +1133,16 @@ fn git_paths(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), Fault> {
 }
 
 fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Fault> {
+    git_output(cwd, args, timeout, None, false)
+}
+
+fn git_output(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    input: Option<Vec<u8>>,
+    strict: bool,
+) -> Result<Vec<u8>, Fault> {
     let mut command = Command::new(GIT);
     command
         .current_dir(cwd)
@@ -1128,7 +1150,11 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Fault> {
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (key, _) in std::env::vars_os().filter(|(key, _)| {
@@ -1150,6 +1176,10 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Fault> {
         });
         receive
     };
+    let sent = input.map(|input| {
+        let mut stdin = child.stdin.take().expect("piped Git stdin");
+        thread::spawn(move || std::io::Write::write_all(&mut stdin, &input))
+    });
     let output = read(Box::new(child.stdout.take().expect("piped Git stdout")));
     let error = read(Box::new(child.stderr.take().expect("piped Git stderr")));
     let deadline = std::time::Instant::now() + timeout;
@@ -1170,10 +1200,17 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Fault> {
             .and_then(Result::ok)
             .ok_or(Code::GitUnreadable)
     };
-    if !status.success() {
-        let bytes = receive(error)?;
+    let bytes = if strict || !status.success() {
+        receive(error)?
+    } else {
+        Vec::new()
+    };
+    if !status.success() || !bytes.is_empty() {
         let said = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
         return Err(Fault::said(Code::GitFailed, said.trim()));
+    }
+    if sent.is_some_and(|sent| !matches!(sent.join(), Ok(Ok(())))) {
+        return Err(Code::GitUnreadable.into());
     }
     let bytes = receive(output)?;
     if bytes.len() as u64 > MAX_OUTPUT {
@@ -1786,7 +1823,7 @@ pub mod tests {
         let registry = fixture.data.join("projects.json");
         fs::write(&registry, b"[damaged").unwrap();
         let shown = workspace.damage().unwrap().unwrap();
-        let kept = workspace.restore(&shown.stamp).unwrap();
+        let kept = workspace.restore(&shown.stamp).unwrap().unwrap();
         assert_eq!(fs::read(kept).unwrap(), b"[damaged");
         let shown = shown.backup.unwrap().projects.into_iter();
         let names: Vec<_> = shown.map(|one| one.name).collect();
@@ -1916,7 +1953,7 @@ pub mod tests {
         assert_eq!(fs::read(&registry).unwrap(), b"[damaged");
         assert!(published::names(&fixture.data, "projects-damaged-").is_empty());
 
-        let kept = workspace.restore(&shown.stamp).unwrap();
+        let kept = workspace.restore(&shown.stamp).unwrap().unwrap();
         assert_eq!(fs::read(&kept).unwrap(), b"[damaged");
         assert!(kept.starts_with(&fixture.data));
         // The same app shows them, the one that is gone with its reason.
@@ -1933,6 +1970,70 @@ pub mod tests {
         // A second answer to the same question finds nothing to restore.
         let again = workspace.restore(&shown.stamp).unwrap_err();
         assert_eq!(again, Code::ProjectsChanged.into());
+    }
+
+    #[test]
+    fn missing_project_list_offers_a_backup_and_never_replaces_a_new_list() {
+        let fixture = Fixture::new(true);
+        let workspace = fixture.workspace();
+        assert_eq!(workspace.snapshot(false).unwrap().project_count, 0);
+        fixture.register();
+        let registry = fixture.data.join("projects.json");
+        let saved = fs::read(&registry).unwrap();
+        fs::remove_file(&registry).unwrap();
+        workspace.back_up();
+        assert!(workspace.snapshot(false).is_err());
+        let shown = workspace.damage().unwrap().unwrap();
+        assert_eq!(shown.backup.unwrap().projects.len(), 1);
+
+        fs::write(&registry, b"[]").unwrap();
+        assert_eq!(
+            workspace.restore(&shown.stamp).unwrap_err().code,
+            Code::ProjectsChanged
+        );
+        assert_eq!(fs::read(&registry).unwrap(), b"[]");
+        fs::remove_file(&registry).unwrap();
+        workspace.restore(&shown.stamp).unwrap();
+        assert_eq!(fs::read(&registry).unwrap(), saved);
+    }
+
+    #[test]
+    fn removing_the_last_project_keeps_old_backups_without_offering_them_on_loss() {
+        let fixture = Fixture::new(true);
+        let project = fixture.register();
+        let registry = fixture.data.join("projects.json");
+        let workspace = fixture.workspace();
+        let before = saved(&fixture);
+        workspace.unregister(&project.project_id, false).unwrap();
+        fs::remove_file(registry).unwrap();
+        assert_eq!(workspace.snapshot(false).unwrap().project_count, 0);
+        assert!(workspace.damage().unwrap().is_none());
+        assert_eq!(
+            saved(&fixture)
+                .into_iter()
+                .filter(|(_, bytes)| bytes != b"[]")
+                .collect::<Vec<_>>(),
+            before
+        );
+    }
+
+    #[test]
+    fn failure_to_record_an_empty_backup_keeps_the_last_project_registered() {
+        let fixture = Fixture::new(true);
+        let project = fixture.register();
+        let workspace = fixture.workspace();
+        let registry = fixture.data.join("projects.json");
+        let before = fs::read(&registry).unwrap();
+        // The backup sequence has no free number for the empty list.
+        fs::write(
+            fixture
+                .data
+                .join(format!("projects-saved-{}.json", u64::MAX)),
+            &before,
+        )
+        .unwrap();
+        assert!(workspace.unregister(&project.project_id, false).is_err());
+        assert_eq!(fs::read(registry).unwrap(), before);
     }
 
     #[test]

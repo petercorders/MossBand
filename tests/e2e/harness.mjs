@@ -106,7 +106,10 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     fake.damages = 0;
     fake.restores = [];
     fake.restoreErrors = [];
-    window.damageList = (damage) => { fake.damage = damage; fake.lost = damage && { code: "projectsDamaged", detail: "EOF while parsing" }; };
+    window.damageList = (damage) => {
+      fake.damage = damage;
+      fake.lost = damage && (damage.missing ? { code: "projectsMissing" } : { code: "projectsDamaged", detail: "EOF while parsing" });
+    };
     if (damage) damageList(damage);
     // Holds the next answers of one command for one worktree until it is released.
     window.gate = (name) => { fake.held[name] = new Promise((ok) => { fake.release[name] = () => { delete fake.held[name]; ok(); }; }); };
@@ -118,6 +121,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     const callbacks = [];
     const closing = [];
     const choosing = [];
+    const expiring = [];
     const display = [];
     const nudges = [];
     // What the menu bar does when a language is chosen there.
@@ -127,6 +131,10 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       for (const id of display) callbacks[id]({ event: "display-preferences", id, payload: reduced });
     };
     window.requestClose = () => { for (const id of closing) callbacks[id]({ event: "tauri://close-requested", id, payload: null }); return closing.length; };
+    window.expireQuit = () => {
+      fake.quitExpired = true;
+      for (const id of expiring) callbacks[id]({ event: "quit-expired", id, payload: null });
+    };
     window.clickNudge = (target) => {
       fake.nudgeOpen = { target };
       for (const id of nudges) callbacks[id]({ event: "nudge-open", id, payload: null });
@@ -137,6 +145,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       invoke: async (cmd, args) => {
         if (cmd === "plugin:event|listen") {
           if (args.event === "tauri://close-requested") closing.push(args.handler);
+          if (args.event === "quit-expired") expiring.push(args.handler);
           if (args.event === "language") choosing.push(args.handler);
           if (args.event === "display-preferences") display.push(args.handler);
           if (args.event === "nudge-open") nudges.push(args.handler);
@@ -183,13 +192,15 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         }
         if (cmd === "quit_unsaved") { fake.unsaved.push(args.projectId); return null; }
         if (cmd === "quit_approve") {
+          if (fake.quitExpired) return null;
+          if (args.ids === null) { fake.shuttingDown = true; return true; }
           if (fake.unreadable) throw "lost";
           if (args.ids.length && fake.holdApprove) await fake.holdApprove;
           const approved = fake.shuttingDown || fake.ending.every(({ id }) => args.ids.includes(id));
           if (approved) { fake.agreed = args.ids; fake.shuttingDown = true; }
           return approved;
         }
-        if (cmd === "quit_cancel") { fake.shuttingDown = false; return null; }
+        if (cmd === "quit_cancel") { fake.shuttingDown = fake.quitExpired = false; return null; }
         if (cmd === "readiness") {
           fake.checks_ready++;
           const answer = structuredClone(fake.readiness);
@@ -233,8 +244,9 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           await fake.held["restore"];
           if (fake.restoreErrors.length) throw fake.restoreErrors.shift();
           if (!fake.damage?.backup || fake.damage.stamp !== args.stamp) throw { code: "projectsChanged" };
+          const missing = fake.damage.missing;
           damageList(null);
-          return "/app/projects-damaged-x/projects.json";
+          return missing ? null : "/app/projects-damaged-x/projects.json";
         }
         if (cmd === "editor_list") return fake.listing ?? { entries: [{ name: "readme.txt", directory: false }], limited: false };
         const version = (id = args.worktreeId) => fake.versions[id] ?? "1";
@@ -374,7 +386,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           fake.added.push(added);
           return added;
         }
-        const removal = (id) => structuredClone({ branch: "b" + id.slice(1), commit: "abcdef0123456789".repeat(3).slice(0, 40), blocks: [], ignored: [], stamp: "s1", ...fake.removals[id] });
+        const removal = (id) => structuredClone({ branch: "b" + id.slice(1), commit: "abcdef0123456789".repeat(3).slice(0, 40), blocks: [], ignored: [], commits: [], stamp: "s1", ...fake.removals[id] });
         if (cmd === "worktree_removal") {
           const answer = removal(args.worktreeId);
           const error = fake.lookErrors.shift();

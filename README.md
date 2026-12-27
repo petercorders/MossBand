@@ -133,6 +133,8 @@ open src-tauri/target/release/bundle/macos/Mossband.app
 
 Press <kbd>⌘1</kbd> to go back to the forest or <kbd>⌘2</kbd> to open the selected resident’s session. The **Larger text** button (Aa) enlarges the interface, and **Pause motion** (❚❚) stops forest movement. Choose English or Korean from **Mossband › Language** in the menu bar.
 
+Before removing a finished worktree, review any commits found only in that worktree’s HEAD reflog. Create branches at the commits you want to keep. Removal requires a fresh confirmation if the list changes. If `projects.json` is missing and the latest usable backup contains projects, **Check backup…** offers to restore it. When a second Mossband process starts during a quit request, it waits for the decision. If the decision is still pending after 15 seconds, Mossband cancels that quit request and brings the existing window forward.
+
 ## Development
 
 ```sh
