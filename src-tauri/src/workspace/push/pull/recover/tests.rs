@@ -150,12 +150,12 @@ fn retention_removes_only_expired_owned_unchanged_archives() {
     fs::create_dir(&foreign).unwrap();
     fs::copy(recent.join(JOURNAL), foreign.join(JOURNAL)).unwrap();
 
-    // This also tests the production check for an open external descriptor.
+    // A held file, or a probe that cannot inspect it, must keep the archive.
     #[cfg(target_os = "macos")]
-    let unused = |path: &Path| closed_archive(path);
-    #[cfg(not(target_os = "macos"))]
-    let unused = |path: &Path| path != open;
-    let noted = collect(&common, &data, "", now, unused);
+    assert!(!closed_archive(&open));
+
+    // Supply known probe results to test retention even when lsof cannot inspect the archives.
+    let noted = collect(&common, &data, "", now, |path| path != open);
     assert!(!expired.exists());
     for path in [&recent, &changed, &open, &unknown, &foreign] {
         assert!(path.exists(), "{}", path.display());

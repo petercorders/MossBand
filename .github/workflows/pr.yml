@@ -1,19 +1,23 @@
 name: Pull request
 
 on:
+  push:
+    branches: [main]
   pull_request:
+    # Metadata edits can change the linked issue, and the required check needs fresh job results.
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: pr-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linked-issue:
     name: Linked issue
+    if: github.event_name == 'pull_request'
     permissions:
       issues: read
     runs-on: macos-15
@@ -118,6 +122,9 @@ jobs:
       - run: npm run build
       - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        env:
+          CODEX_HOME: ${{ runner.temp }}/mossband-codex
+          GIT_CONFIG_GLOBAL: /dev/null
 
   result:
     name: PR checks passed
@@ -126,12 +133,18 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 5
     env:
+      EVENT_NAME: ${{ github.event_name }}
       ISSUE_RESULT: ${{ needs.linked-issue.result }}
       FRONTEND_RESULT: ${{ needs.frontend.result }}
       RUST_RESULT: ${{ needs.rust.result }}
     steps:
-      - name: Require every check to succeed
+      - name: Check required job results
         run: |
-          for result in "$ISSUE_RESULT" "$FRONTEND_RESULT" "$RUST_RESULT"; do
-            test "$result" = success || exit 1
-          done
+          case "$EVENT_NAME:$ISSUE_RESULT" in
+            pull_request:success|push:skipped) ;;
+            *) echo "Unexpected linked issue result for $EVENT_NAME: $ISSUE_RESULT" >&2; exit 1 ;;
+          esac
+          if [ "$FRONTEND_RESULT" != success ] || [ "$RUST_RESULT" != success ]; then
+            echo "Required checks did not succeed (frontend: $FRONTEND_RESULT, Rust: $RUST_RESULT)" >&2
+            exit 1
+          fi
