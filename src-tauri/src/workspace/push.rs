@@ -416,7 +416,7 @@ fn network_fault(output: Output, target: &Target, checking: bool) -> Fault {
         "could not read password",
         "terminal prompts disabled",
         "credential prompting has been disabled",
-        "permission denied (publickey",
+        "permission denied (",
         "host key verification failed",
         "remote host identification has changed",
         "returned error: 401",

@@ -312,7 +312,8 @@ export class ChangePush {
   private render() {
     const record = this.checkout?.status;
     const last = record?.view;
-    const label = last ? [last.remote && `${last.remote.name}/${last.remote.branch} · `, this.description(last)].filter(Boolean).join("") : t.pushUnchecked;
+    const label = last ? [last.remote && `${last.remote.name}/${last.remote.branch} · `, this.description(last)].filter(Boolean).join("")
+      : record ? t.pushUnchecked : "";
     const summary = id("changes-remote-status");
     const summaryText = record?.pending && !last?.unresolved ? t.faults.pushUnknown : label;
     if (summary.textContent !== summaryText) summary.textContent = summaryText;

@@ -320,7 +320,7 @@ export class ChangeCommit {
     view.indexWarning = undefined;
     this.renderChoices(view);
     this.render();
-    this.choices.querySelector<HTMLInputElement>("input:not(:disabled)")?.focus();
+    (this.choices.querySelector<HTMLInputElement>("input:not(:disabled)") ?? this.closeButton).focus();
   }
 
   private label(file: Pick) {
@@ -437,7 +437,8 @@ export class ChangeCommit {
     element("commit-risk").textContent = this.residentMayWrite(view.room) ? t.commitResident : "";
     element("commit-receipt").textContent = view.receipt ? t.commitCreated(view.receipt.slice(0, 12)) : "";
     element("commit-receipt").title = view.receipt ?? "";
-    element("commit-remaining").textContent = view.remaining ? t.commitRemaining(view.remaining.files.length, view.remaining.partial)
+    element("commit-remaining").textContent = view.remaining
+      ? (view.remaining.partial ? t.commitRemainingPartial : t.commitRemaining)(view.remaining.files.length)
       : view.remainingProblem ? t.commitRemainingFailed : done ? t.commitReadingRemaining : "";
     const activity = view.busy === "commit" ? t.commitWriting : view.busy ? t.commitChecking : "";
     element("commit-status").textContent = activity || (!valid && view.draft.message.trim() ? t.faults.commitMessage : "");

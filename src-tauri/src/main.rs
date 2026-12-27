@@ -1000,6 +1000,7 @@ impl Office {
 
     fn finish_exit(&self, event: &RunEvent) {
         if matches!(event, RunEvent::Exit) {
+            self.pushes.stop();
             self.stop_terminals();
         }
     }
@@ -1183,6 +1184,9 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                window.state::<Office>().pushes.stop();
+            }
             if matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed) {
                 window.state::<Office>().find.stop();
             }
@@ -1191,7 +1195,6 @@ fn main() {
                 nudge::wake();
             }
             if matches!(event, WindowEvent::Destroyed) {
-                window.state::<Office>().pushes.stop();
                 if let Ok(data) = window.app_handle().path().app_data_dir() {
                     window.state::<Office>().drafts.window_closed(&data);
                 }
@@ -1297,9 +1300,6 @@ fn main() {
     #[cfg(target_os = "macos")]
     nudge::start(app.handle());
     app.run(|app, event| {
-        if matches!(event, RunEvent::Exit) {
-            app.state::<Office>().pushes.stop();
-        }
         app.state::<Office>().finish_exit(&event);
         #[cfg(target_os = "macos")]
         if matches!(event, RunEvent::Exit) {

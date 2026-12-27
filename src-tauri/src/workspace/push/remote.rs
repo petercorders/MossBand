@@ -174,7 +174,8 @@ impl Config {
         redact.add(push);
         let mut hash = Sha256::new();
         let address = display_address(push);
-        for part in [name, &reference, &address] {
+        let endpoint = endpoint_identity(push);
+        for part in [name, &reference, &endpoint] {
             hash.update(part);
             hash.update([0]);
         }
@@ -318,6 +319,20 @@ fn display_address(address: &str) -> String {
     if let Some((host, path)) = split_scp(address) {
         let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
         return format!("{host}:{path}");
+    }
+    address.to_owned()
+}
+
+fn endpoint_identity(address: &str) -> String {
+    // HTTP login changes don't move the repository. The query can affect routing, and
+    // a different SSH user can have a different relative repository path.
+    if address.starts_with("http://") || address.starts_with("https://") {
+        if let Ok(mut url) = Url::parse(address) {
+            let _ = url.set_password(None);
+            let _ = url.set_username("");
+            url.set_fragment(None);
+            return url.into();
+        }
     }
     address.to_owned()
 }

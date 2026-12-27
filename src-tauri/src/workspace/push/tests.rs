@@ -421,6 +421,35 @@ fn login_redaction_keeps_matching_owner_and_branch_names_visible() {
     );
     assert_eq!(target.redact.label(&target.branch), "fixture-owner/topic");
     assert!(!target.redact.text(url).contains("private-fixture-password"));
+    lab.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://other-login@example.test/fixture-owner/repo.git",
+    ]);
+    let config = Config::read(&job, &lab.tree.path).unwrap();
+    let Destination::Ready(second) = config
+        .destination(&job, &lab.tree.path, "fixture-owner/topic")
+        .unwrap()
+    else {
+        panic!("expected a remote")
+    };
+    assert_eq!(target.key, second.key);
+    lab.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://other-login@example.test/fixture-owner/repo.git?route=other",
+    ]);
+    let config = Config::read(&job, &lab.tree.path).unwrap();
+    let Destination::Ready(third) = config
+        .destination(&job, &lab.tree.path, "fixture-owner/topic")
+        .unwrap()
+    else {
+        panic!("expected a remote")
+    };
+    assert_eq!(third.display, target.display);
+    assert_ne!(target.key, third.key);
 }
 
 fn wait<T>(operation: impl Fn() -> Option<T>) -> T {
