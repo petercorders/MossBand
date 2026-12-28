@@ -424,10 +424,11 @@ impl Office {
             .terminal()
             .map(|mut terminals| terminals.forget_worktree(&tree));
         Ok(conversations
-            .and_then(|known| {
-                known
-                    .forget(workspace.data(), &tree.checkout()?)
-                    .map_err(Fault::from)
+            .and_then(|(codex, claude)| {
+                let key = tree.checkout()?;
+                let codex = codex.forget(workspace.data(), &key).map_err(Fault::from);
+                let claude = claude.forget(workspace.data(), &key);
+                codex.and(claude)
             })
             .is_ok())
     }
@@ -916,11 +917,10 @@ async fn conversation_offer(
             return Err(Code::AgentSelection.into());
         }
         let check = terminals.conversation_check(&tree);
+        let claude = terminals.claude_records();
         drop(terminals);
         Ok(match check {
-            Ok(_) if chosen == Agent::ClaudeCode => {
-                claude_conversation::Record::new(workspace.data(), &tree)?.offer()
-            }
+            Ok(_) if chosen == Agent::ClaudeCode => claude.record(workspace.data(), &tree)?.offer(),
             Ok(conversations) => conversations.offer(
                 workspace.data(),
                 &tree.checkout()?,

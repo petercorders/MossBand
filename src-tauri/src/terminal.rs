@@ -36,6 +36,7 @@ const MISSING_ENDED_LIMIT: usize = 16;
 pub struct Terminals {
     conversations: Conversations,
     claude_claims: claude_conversation::Claims,
+    claude_records: claude_conversation::Store,
     next_id: u32,
     sessions: HashMap<String, Session>,
     retired: Vec<(Option<Worktree>, thread::JoinHandle<()>)>,
@@ -124,6 +125,7 @@ pub struct Start {
     resume: bool,
     conversations: Conversations,
     claude_claims: claude_conversation::Claims,
+    claude_records: claude_conversation::Store,
     _done: mpsc::Sender<()>,
 }
 
@@ -167,7 +169,7 @@ impl Start {
     }
 
     fn prepare_claude(&self, data: &Path, paths: &[PathBuf]) -> Result<Prepared, Fault> {
-        let record = claude_conversation::Record::new(data, &self.tree)?;
+        let record = self.claude_records.record(data, &self.tree)?;
         let mut claims = self.claude_claims.for_terminal();
         let mut command = agent::claude_command(paths)?;
         if self.resume {
@@ -444,7 +446,10 @@ impl Terminals {
 
     /// Lets go of the ended sessions of a worktree that was removed. Its conversation is on disk, so
     /// the caller releases the terminal lock before forgetting that.
-    pub fn forget_worktree(&mut self, tree: &Worktree) -> Conversations {
+    pub fn forget_worktree(
+        &mut self,
+        tree: &Worktree,
+    ) -> (Conversations, claude_conversation::Store) {
         let ids: Vec<_> = self
             .sessions
             .iter()
@@ -454,7 +459,11 @@ impl Terminals {
         for id in ids {
             self.remove(&id);
         }
-        self.conversations.clone()
+        (self.conversations.clone(), self.claude_records())
+    }
+
+    pub fn claude_records(&self) -> claude_conversation::Store {
+        self.claude_records.clone()
     }
 
     pub fn check_room(&mut self, room: &mut crate::workspace::Room) {
@@ -664,6 +673,7 @@ impl Terminals {
             resume,
             conversations: self.conversations.clone(),
             claude_claims: self.claude_claims.clone(),
+            claude_records: self.claude_records(),
             _done: send,
         })))
     }

@@ -129,6 +129,49 @@ impl ConversationReplay {
 }
 
 #[test]
+fn a_shell_cd_does_not_lose_the_admitted_checkout() {
+    let trace: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/claude-cwd-2.1.358.json")).unwrap();
+    assert_eq!(trace["cli_version"], "2.1.358");
+    let mut case = ConversationReplay::new(false);
+    for incoming in trace["trace"].as_array().unwrap() {
+        let mut row = incoming.clone();
+        let id = if row["generation"] == "first" {
+            FORKED
+        } else {
+            OTHER
+        };
+        row["session_id"] = json!(id);
+        row["cwd"] = if row["folder"] == "src" {
+            json!(case.path.join("src"))
+        } else {
+            json!(case.path)
+        };
+        let event = row["hook_event_name"].as_str().unwrap().to_owned();
+        case.replay.event(row);
+        if event == "Stop" {
+            assert_eq!(case.saved().as_deref(), Some(id));
+        }
+        if event == "SessionStart" {
+            assert_eq!(case.replay.tracker.session.as_deref(), Some(id));
+        }
+    }
+    for name in ["before-clear", "after-clear"] {
+        let observed = &trace["fork_starts"][name];
+        assert_eq!(observed["folder"], "root");
+        assert_eq!(observed["response_marker"], true);
+        let mut case = ConversationReplay::new(true);
+        case.event(
+            observed["hook_event_name"].as_str().unwrap(),
+            FORKED,
+            json!({"source":observed["source"], "seconds_since_last_response":1}),
+        );
+        assert_eq!(case.replay.tracker.session.as_deref(), Some(FORKED));
+        assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+    }
+}
+
+#[test]
 fn fork_accepts_only_its_pinned_generation_and_follows_a_paired_clear() {
     let mut case = ConversationReplay::new(true);
     case.event(
