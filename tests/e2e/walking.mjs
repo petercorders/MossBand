@@ -19,25 +19,25 @@ async function start(options) {
   }, id);
   const x = (id) => page.evaluate((id) => document.querySelector(`.resident[data-desk=${id}]`).getBoundingClientRect().x, id);
   const title = () => page.locator("#robot-title").textContent();
-  // Read in one frame: how far the tail is from the middle of the resident it is about.
-  const tail = (id) => page.evaluate((id) => new Promise((ok) => requestAnimationFrame(() => {
+  // Read in one evaluation: how far the tail is from the middle of the resident it is about.
+  const tail = (id) => page.evaluate((id) => {
     const card = document.querySelector("#robot-bubble");
     const to = document.querySelector(`.resident[data-desk=${id}]`).getBoundingClientRect();
     const from = card.getBoundingClientRect();
     const side = card.dataset.side === "left" || card.dataset.side === "right";
-    ok({
+    return {
       at: to.x,
       off: card.hidden ? null : Math.abs(side
         ? from.top + parseFloat(card.style.getPropertyValue("--tail-y")) - (to.top + to.height / 2)
         : from.left + parseFloat(card.style.getPropertyValue("--tail-x")) - (to.left + to.width / 2)),
-    });
-  })), id);
+    };
+  }, id);
   return Object.assign(p, { hit, x, title, tail });
 }
 
 // Its process ends, and it walks to the log with the card following.
 export async function walkingEnded() {
-  const p = await start();
+  const p = await start({ controlledTime: "paused" });
   const { page } = p;
   await page.evaluate(() => { fake.attach = null; fake.sessions.w0 = { id: 20, state: "running", queue: ["PTY w0"], input: "" }; });
   await page.locator(".worksite[data-desk=w0]").click();
@@ -51,9 +51,11 @@ export async function walkingEnded() {
   await p.ok("hit on the way", () => p.hit("w0"));
   assert.equal((await p.see(0)).log, false, "still walking");
   assert.equal(await p.title(), "이끼");
+  await page.clock.runFor(16);
   const first = await p.tail("w0");
   assert(first.off !== null && first.off < 2, JSON.stringify(first));
   await p.ok("walked on", async () => Math.abs(await p.x("w0") - first.at) > 20);
+  await page.clock.runFor(16);
   const later = await p.tail("w0");
   assert(later.off !== null && later.off < 2, JSON.stringify(later));
   await page.click("#robot-open");
@@ -65,7 +67,7 @@ export async function walkingEnded() {
 
 // A resident who is hauling is hit where they are, and opens their own session and files.
 export async function walkingCarrier() {
-  const p = await start();
+  const p = await start({ controlledTime: "paused" });
   const { page } = p;
   await page.evaluate(() => {
     fake.attach = null;
@@ -106,7 +108,7 @@ export async function walkingRested() {
 export async function restingDrawsOnlyWhatMoves() {
   for (const reducedMotion of ["no-preference", "reduce"]) {
     // Residents with unknown sessions can go fishing or walking. Measure a single sitter.
-    const p = await open({ names: ["이끼"], forestSeed: 7, reducedMotion });
+    const p = await open({ controlledTime: "paused", names: ["이끼"], forestSeed: 7, reducedMotion });
     const { page } = p;
     await page.evaluate(() => {
       window.draws = 0;
@@ -117,18 +119,18 @@ export async function restingDrawsOnlyWhatMoves() {
     await p.until(0, (seen) => seen.log);
     const drawn = () => page.evaluate(() => window.draws);
     if (reducedMotion === "reduce") {
-      await page.waitForTimeout(300);
+      await page.clock.runFor(300);
       const before = await drawn();
-      await page.waitForTimeout(2500);
+      await page.clock.runFor(2500);
       assert.equal(await drawn(), before);
       return;
     }
     // Sits down while it is drawn, then the last picture stays for a while.
     let last = await drawn();
     let quiet = 0;
-    for (const end = Date.now() + 20_000; quiet < 6;) {
-      assert(Date.now() < end, "the picture never rests");
-      await page.waitForTimeout(150);
+    for (let elapsed = 0; quiet < 6; elapsed += 150) {
+      assert(elapsed < 20_000, "the picture never rests");
+      await page.clock.runFor(150);
       const now = await drawn();
       quiet = now === last && (await p.see(0)).log ? quiet + 1 : 0;
       last = now;
@@ -338,7 +340,7 @@ export async function newWorkKeepsSeatsForOlderVersions() {
 // Both new kinds of work move while their sessions run, and stand still as soon as the user stops the forest.
 export async function newWorkMovesAndStops() {
   const seats = ["gather", "cook"].map((kind, i) => ({ id: `w${i}`, project: "숲", kind, site: i, seat: 0 }));
-  const { page, ok, wait, see } = await open({ names: ["이끼", "물레"], seats, forestSeed: 7 });
+  const { page, ok, wait, see } = await open({ controlledTime: "paused", names: ["이끼", "물레"], seats, forestSeed: 7 });
   await page.addStyleTag({ content: "#placards { visibility: hidden !important; }" });
   const box = await page.locator("#floor").boundingBox();
   const spots = [[0.38, 0.66], [0.76, 0.97]].map(([left, right]) => ({
@@ -348,9 +350,9 @@ export async function newWorkMovesAndStops() {
   const before = await pictures();
   await ok("both are at work", async () => (await pictures()).map((picture, i) => picture !== before[i]), [true, true]);
   await page.click("#still");
-  await page.waitForTimeout(300);
+  await page.clock.runFor(300);
   const still = await pictures();
-  await page.waitForTimeout(900);
+  await page.clock.runFor(900);
   assert.deepEqual((await pictures()).map((picture, i) => picture === still[i]), [true, true]);
   // The tools are put down for a raised hand.
   await wait(1, "permission");

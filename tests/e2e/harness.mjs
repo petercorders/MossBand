@@ -7,6 +7,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const dist = process.env.MOSSBAND_DIST ?? path.join(root, "dist");
@@ -783,6 +784,9 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });
   await page.evaluate(() => { fake.found = true; });
+  // Scenes that wait for animation can advance the browser clock while polling their assertions.
+  const paused = controlledTime === "paused";
+  if (paused) await pauseClock(page, forestTime);
   const p = {
     page,
     set: (i, r) => page.evaluate(([i, r]) => { fake.reports[i] = r; }, [i, r]),
@@ -799,6 +803,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     focus: () => page.evaluate(() => { const a = document.activeElement; return a.id || a.dataset.caller || a.className || a.tagName; }),
     count: () => page.evaluate(() => document.querySelector("#attention").hidden ? null : document.querySelector("#attention-toggle").textContent),
     ok: async (what, test, want = true, ms = 6000) => {
+      if (paused) {
+        let got;
+        await advanceUntil(page, async () => isDeepStrictEqual(got = await test(), want), ms, () => `${what}: ${JSON.stringify(got)}`);
+        return;
+      }
       const end = Date.now() + ms;
       for (;;) {
         const got = await test();
@@ -807,6 +816,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       }
     },
     until: async (i, want, ms = 15000) => {
+      if (paused) {
+        let seen;
+        await advanceUntil(page, async () => want(seen = await p.see(i)), ms, () => JSON.stringify(seen));
+        return seen;
+      }
       const end = Date.now() + ms;
       for (;;) {
         const s = await p.see(i);
@@ -820,11 +834,10 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   return p;
 }
 
-export async function pauseClock(page) {
+export async function pauseClock(page, time = new Date("2026-07-26T12:00:00Z")) {
   // Anchor the clock explicitly so the transport delay cannot make the pause time past.
-  const noon = new Date("2026-07-26T12:00:00Z");
-  await page.clock.setSystemTime(noon);
-  await page.clock.pauseAt(new Date(noon.getTime() + 1000));
+  await page.clock.setSystemTime(time);
+  await page.clock.pauseAt(new Date(time.getTime() + 1000));
 }
 
 export async function advanceUntil(page, predicate, ms, description) {
@@ -832,7 +845,7 @@ export async function advanceUntil(page, predicate, ms, description) {
     if (await predicate()) return;
     await page.clock.runFor(Math.min(100, ms - elapsed));
   }
-  assert(await predicate(), description);
+  if (!await predicate()) assert.fail(typeof description === "function" ? description() : description);
 }
 
 // A forest where nothing has been started yet, so that every session is one the scenario starts.
