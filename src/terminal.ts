@@ -370,7 +370,7 @@ export class WorktreeTerminal {
     const selection = this.selection;
     const session = this.visibleSession();
     if (!selection || !desk || desk.id !== selection.room.id || session?.agent !== "claude-code") return;
-    if (desk.taskObservation?.sessionId === session.id) {
+    if (!session.drained && desk.taskObservation?.sessionId === session.id) {
       session.taskUnconfirmed = desk.taskObservation.unconfirmed;
     }
     selection.desk = desk;
@@ -434,7 +434,7 @@ export class WorktreeTerminal {
       ? (selection.checking || selection.choosing ? t.worktreeChecking : claude ? t.claudeStarting : t.codexStarting)
       : selection.taskUncertain ? taskUnknown(selection.choice?.agent ?? undefined)
       : selection.error?.() || session?.error?.()
-        || state && [state, session.taskUnconfirmed && t.claudeTaskUnknown, session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
+        || state && [state, session.taskUnconfirmed && (session.state === "exited" ? t.claudeTaskUnknown : t.claudeTaskStillUnconfirmed), session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
         || (selection.choice?.agent === null ? t.chooseAgent : "")
         || choice || (claude ? t.claudeReady : t.codexReady);
   }
@@ -644,7 +644,10 @@ export class WorktreeTerminal {
   private accept(room: Room, opened: Opened) {
     const previous = this.sessions.get(room.id);
     const session = previous?.id === opened.id ? previous : this.newSession(room, opened);
-    if (!session.drained) session.state = opened.state;
+    if (!session.drained) {
+      session.state = opened.state;
+      if (opened.state === "exited") session.taskUnconfirmed = opened.taskUnconfirmed;
+    }
     session.unavailable = false;
     // The last change may not have arrived.
     const { cols, rows } = session.terminal;
@@ -804,6 +807,7 @@ export class WorktreeTerminal {
       if (bytes[0] & 1) {
         session.error = undefined;
         session.failed = !!(bytes[0] & 8);
+        if (session.agent === "claude-code") session.taskUnconfirmed = !!(bytes[0] & 16);
         this.finish(session);
       } else if (output.length) {
         if (session.position < session.sent) {

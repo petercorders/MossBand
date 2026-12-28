@@ -61,13 +61,11 @@ struct Session {
     missing_since: Option<Instant>,
     /// Started to go on with an earlier conversation.
     resumed: bool,
-    claude_started: bool,
-    claude_task_received: bool,
     review: review::Review,
     assignment: Option<assignment::AssignedWork>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Idle,
@@ -337,14 +335,33 @@ impl Session {
                 && self.resumed
                 && match self.agent {
                     Agent::Codex => !self.pty.output.progress().0,
-                    Agent::ClaudeCode => !self.claude_started,
+                    Agent::ClaudeCode => !self
+                        .claude_activity
+                        .as_ref()
+                        .is_some_and(claude_activity::Activity::started),
                 },
-            task_unconfirmed: self.agent == Agent::ClaudeCode
-                && self
-                    .assignment
-                    .as_ref()
-                    .is_some_and(assignment::AssignedWork::pending),
+            task_unconfirmed: self.claude_task_unconfirmed(&self.claude_task_status(), state),
         }
+    }
+
+    fn claude_task_status(&self) -> claude_activity::TaskStatus {
+        self.claude_activity.as_ref().map_or(
+            claude_activity::TaskStatus {
+                unconfirmed: true,
+                ..Default::default()
+            },
+            claude_activity::Activity::task_status,
+        )
+    }
+
+    fn claude_task_unconfirmed(&self, task: &claude_activity::TaskStatus, state: Status) -> bool {
+        self.agent == Agent::ClaudeCode
+            && !task.received
+            && (task.unconfirmed || matches!(state, Status::Exited))
+            && self
+                .assignment
+                .as_ref()
+                .is_some_and(assignment::AssignedWork::pending)
     }
 
     /// Notes work that no hook has told about, once `patience` has passed since it began.
@@ -359,10 +376,12 @@ impl Session {
     }
 
     fn finish_hooks(&mut self) {
-        if let Some(activity) = self.claude_activity.take() {
-            self.claude_started = activity.started();
-            self.claude_task_received = activity.task_status().0;
-            self.finishing = Some(activity.finish());
+        if let Some(hooks) = self
+            .claude_activity
+            .as_mut()
+            .and_then(claude_activity::Activity::finish)
+        {
+            self.finishing = Some(hooks);
         }
         let worked = self.pty.output.progress().1.is_some();
         let follower = self.follower.take();
@@ -401,7 +420,7 @@ impl Terminals {
     fn retire(&mut self, mut session: Session) {
         self.retired.retain(|(_, worker)| !worker.is_finished());
         let tree = (session.activity.is_some()
-            || session.claude_activity.is_some()
+            || (session.claude_activity.is_some() && session.finishing.is_none())
             || session.follower.is_some()
             || session
                 .finishing
@@ -737,8 +756,6 @@ impl Terminals {
             follower: prepared.follower.take(),
             missing_since: None,
             resumed: start.resume,
-            claude_started: false,
-            claude_task_received: false,
             review: review::Review::default(),
             assignment: prepared.assignment.take(),
         };
@@ -761,13 +778,10 @@ impl Terminals {
             .iter_mut()
             .map(|(id, session)| {
                 session.follow(HOOK_TAKES);
+                let claude_task = session.claude_task_status();
                 let assigned_work = session.assignment.as_mut().and_then(|assignment| {
                     let accepted = if session.agent == Agent::ClaudeCode {
-                        let (received, active) = session.claude_activity.as_ref().map_or(
-                            (session.claude_task_received, false),
-                            claude_activity::Activity::task_status,
-                        );
-                        assignment.observe_claude(received, active)
+                        assignment.observe_claude(claude_task.received, claude_task.active)
                     } else {
                         let activity = session.activity.as_ref();
                         let report = activity.and_then(Activity::report);
@@ -780,7 +794,8 @@ impl Terminals {
                     assignment.summary().map(str::to_owned)
                 });
                 // Codex cannot take back its last status when it is killed.
-                let running = matches!(session.opened().state, Status::Running);
+                let state = session.opened().state;
+                let running = matches!(state, Status::Running);
                 let (report, waiting, ended_wait) = if session.agent == Agent::ClaudeCode {
                     session
                         .claude_activity
@@ -799,12 +814,11 @@ impl Terminals {
                     report: report.filter(|_| running || session.agent == Agent::Codex),
                     waiting: waiting.filter(|_| running),
                     ended_wait,
-                    assigned_work: assigned_work.filter(|_| running),
-                    task_unconfirmed: session.agent == Agent::ClaudeCode
-                        && session
-                            .assignment
-                            .as_ref()
-                            .is_some_and(assignment::AssignedWork::pending),
+                    assigned_work: assigned_work.filter(|_| {
+                        running
+                            && (session.agent == Agent::Codex || report == Some(Report::Working))
+                    }),
+                    task_unconfirmed: session.claude_task_unconfirmed(&claude_task, state),
                 };
                 (id.clone(), condition)
             })
@@ -857,7 +871,7 @@ impl Terminals {
     /// What the window needs next: flags, the position to ask from after this, and the output.
     /// Flag 1 says the session ended and this was all, flag 2 that no window ever had some output
     /// before this, flag 4 that some is missing here, and flag 8 that an earlier conversation
-    /// could not be opened.
+    /// could not be opened, and flag 16 that an ended Claude task's receipt is unknown.
     pub fn read(
         &mut self,
         worktree_id: &str,
@@ -888,13 +902,34 @@ impl Terminals {
             };
             return Err(Fault::said(code, error));
         }
-        let failed = ended && session.opened().failed;
+        let opened = ended.then(|| session.opened());
+        // Poll again rather than losing an observation already queued when Claude exited.
+        let drained = session.agent != Agent::ClaudeCode
+            || session
+                .finishing
+                .as_ref()
+                .is_none_or(|hooks| hooks.is_finished());
+        let ended = ended && drained;
+        let failed = ended && opened.is_some_and(|opened| opened.failed);
+        let (task_unconfirmed, accepted) = if ended && session.agent == Agent::ClaudeCode {
+            let task = session.claude_task_status();
+            let unconfirmed = session.claude_task_unconfirmed(&task, Status::Exited);
+            let accepted = session
+                .assignment
+                .as_mut()
+                .and_then(|assignment| assignment.observe_claude(task.received, false));
+            (unconfirmed, accepted)
+        } else {
+            (false, None)
+        };
+        self.accepted_tasks.extend(accepted);
         let mut packet = Vec::with_capacity(9 + taken.bytes.len());
         packet.push(
             u8::from(ended)
                 | u8::from(taken.skipped) << 1
                 | u8::from(taken.cut) << 2
-                | u8::from(failed) << 3,
+                | u8::from(failed) << 3
+                | u8::from(task_unconfirmed) << 4,
         );
         packet.extend(taken.next.to_le_bytes());
         packet.extend(taken.bytes);
@@ -1282,7 +1317,12 @@ test "$CODEX_HOME" = fixture
         else {
             panic!("expected a new resume attempt");
         };
-        let mut prepared = start.prepare_claude(workspace.data(), &[bin]);
+        let draft = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "text": "preserved task", "agent": "claude-code",
+            "created": 0, "name": "fixture", "stage": "starting"
+        }))
+        .unwrap();
+        let mut prepared = start.prepare_claude_for_task(workspace.data(), &[bin], Some(&draft));
         let newer = claude_conversation::new_id().unwrap();
         record.remember(newer).unwrap();
         assert_eq!(
@@ -1306,6 +1346,8 @@ test "$CODEX_HOME" = fixture
             from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
             if packet[0] & 1 != 0 {
                 assert_ne!(packet[0] & 8, 0);
+                assert_ne!(packet[0] & 16, 0);
+                assert!(terminals.take_accepted_tasks().is_empty());
                 break;
             }
             assert!(Instant::now() < deadline);
