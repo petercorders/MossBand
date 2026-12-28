@@ -47,7 +47,7 @@ const performanceTests = new Map([
   ["workDrawsOnlyWhatMoves", "measures real rendering throughput on a local Mac"],
 ]);
 assert([...performanceTests.keys()].every((name) => names.includes(name)), "Unknown performance scenario");
-const shardCount = 4;
+const shardCount = 2;
 const shards = Array.from({ length: shardCount }, (_, shard) => names.filter((_, index) => index % shardCount === shard));
 assert(shards.every((group) => group.length > 0), "Empty screen-test shard");
 assert.deepEqual(shards.flat().sort(), names.slice().sort(), "Screen-test shards must cover every scenario exactly once");
