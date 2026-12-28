@@ -537,6 +537,15 @@ pub struct Workspace {
     known: Known,
 }
 
+pub(crate) struct TryFileLock(File);
+
+impl Drop for TryFileLock {
+    fn drop(&mut self) {
+        // A child between fork and exec can still have a copy of this descriptor.
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 impl Workspace {
     pub fn new(data: PathBuf, known: Known) -> Self {
         Self { data, known }
@@ -760,6 +769,15 @@ impl Workspace {
     }
 
     pub(crate) fn lock(&self, name: &str) -> Result<File, Fault> {
+        self.lock_with(name, rustix::fs::FlockOperation::LockExclusive)
+    }
+
+    pub(crate) fn try_lock(&self, name: &str) -> Result<TryFileLock, Fault> {
+        self.lock_with(name, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .map(TryFileLock)
+    }
+
+    fn lock_with(&self, name: &str, operation: rustix::fs::FlockOperation) -> Result<File, Fault> {
         fs::create_dir_all(&self.data).map_err(storage_error)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -768,8 +786,7 @@ impl Workspace {
             .truncate(false)
             .open(self.data.join(name))
             .map_err(storage_error)?;
-        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(storage_error)?;
+        rustix::fs::flock(&lock, operation).map_err(storage_error)?;
         Ok(lock)
     }
 
@@ -1266,6 +1283,18 @@ pub mod tests {
     use crate::editor;
     use crate::record_file::published;
     use std::sync::Barrier;
+
+    #[test]
+    fn nonblocking_lock_releases_even_while_a_duplicate_descriptor_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(dir.path().to_owned(), Known::default());
+        let lock = workspace.try_lock("record.lock").unwrap();
+        let duplicate = lock.0.try_clone().unwrap();
+        assert!(workspace.try_lock("record.lock").is_err());
+        drop(lock);
+        assert!(workspace.try_lock("record.lock").is_ok());
+        drop(duplicate);
+    }
 
     pub struct Fixture {
         pub dir: tempfile::TempDir,

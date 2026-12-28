@@ -277,10 +277,9 @@ impl Observation {
     }
 
     fn remember(&self, signal: &Signal) {
-        if self.at_checkout(signal) {
-            if let Some(id) = Thread::parse(&signal.session) {
-                let _ = self.record.remember(id);
-            }
+        if let Some(id) = Thread::parse(&signal.session) {
+            // The generation is already admitted. A shell cd does not change its ownership.
+            let _ = self.record.remember(id);
         }
     }
 }
@@ -652,16 +651,47 @@ impl Tracker {
         None
     }
 
+    fn view(&self) -> View {
+        View {
+            started: self.started,
+            state: self.state,
+            quiet_since: if self.waiting.is_none()
+                && self.tools.is_empty()
+                && self.children.is_empty()
+            {
+                self.last
+            } else {
+                None
+            },
+            waiting: self.waiting,
+            ended_wait: self.ended_wait,
+        }
+    }
+
+    #[cfg(test)]
+    fn snapshot(&self, now: Instant) -> (Option<Report>, Option<Waiting>, Option<u64>) {
+        self.view().snapshot(now)
+    }
+}
+
+// The listener owns the tracker and processes hooks in socket order. Readers share only this
+// presentation state, so a slow checkout or record write never holds the UI's mutex.
+struct View {
+    started: bool,
+    state: State,
+    quiet_since: Option<Instant>,
+    waiting: Option<Wait>,
+    ended_wait: Option<u64>,
+}
+
+impl View {
     fn snapshot(&self, now: Instant) -> (Option<Report>, Option<Waiting>, Option<u64>) {
         let report = match self.state {
             State::Unknown => None,
             State::Working
-                if self.waiting.is_none()
-                    && self.tools.is_empty()
-                    && self.children.is_empty()
-                    && self
-                        .last
-                        .is_some_and(|last| now.saturating_duration_since(last) >= QUIET) =>
+                if self
+                    .quiet_since
+                    .is_some_and(|last| now.saturating_duration_since(last) >= QUIET) =>
             {
                 Some(Report::Quiet)
             }
@@ -679,7 +709,7 @@ impl Tracker {
 }
 
 pub struct Activity {
-    tracker: Arc<Mutex<Tracker>>,
+    view: Arc<Mutex<View>>,
     ending: Arc<AtomicBool>,
     listener: Option<thread::JoinHandle<()>>,
 }
@@ -719,11 +749,12 @@ impl Activity {
             serde_json::to_vec(&serde_json::json!({ "hooks": hooks }))?,
         )?;
 
-        let tracker = Arc::new(Mutex::new(Tracker {
+        let mut tracker = Tracker {
             observation: Some(observation),
             ..Tracker::default()
-        }));
-        let shared = tracker.clone();
+        };
+        let view = Arc::new(Mutex::new(tracker.view()));
+        let shared = view.clone();
         let ending = Arc::new(AtomicBool::new(false));
         let stop = ending.clone();
         let listener = thread::Builder::new()
@@ -740,9 +771,6 @@ impl Activity {
                         break;
                     }
                     let received = socket.recv(&mut bytes);
-                    let Ok(mut tracker) = shared.lock() else {
-                        break;
-                    };
                     let now = Instant::now();
                     let before = tracker.waiting.map(|wait| wait.number);
                     let note = match received {
@@ -769,12 +797,17 @@ impl Activity {
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         _ => {
                             tracker.lost();
+                            if let Ok(mut view) = shared.lock() {
+                                *view = tracker.view();
+                            }
                             break;
                         }
                     };
                     let finished = tracker.tick(now);
                     let changed = before != tracker.waiting.map(|wait| wait.number);
-                    drop(tracker);
+                    if let Ok(mut view) = shared.lock() {
+                        *view = tracker.view();
+                    }
                     if let (Some(news), Some(note)) = (&news, note) {
                         news.note(note);
                     }
@@ -794,14 +827,14 @@ impl Activity {
         command.arg("--settings");
         command.arg(settings);
         Ok(Self {
-            tracker,
+            view,
             ending,
             listener: Some(listener),
         })
     }
 
     pub fn started(&self) -> bool {
-        self.tracker.lock().is_ok_and(|tracker| tracker.started)
+        self.view.lock().is_ok_and(|view| view.started)
     }
 
     pub fn finish(mut self) -> thread::JoinHandle<()> {
@@ -810,9 +843,9 @@ impl Activity {
     }
 
     pub fn snapshot(&self) -> (Option<Report>, Option<Waiting>, Option<u64>) {
-        self.tracker.lock().map_or((None, None, None), |tracker| {
-            tracker.snapshot(Instant::now())
-        })
+        self.view
+            .lock()
+            .map_or((None, None, None), |view| view.snapshot(Instant::now()))
     }
 }
 

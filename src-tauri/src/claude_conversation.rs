@@ -15,6 +15,8 @@ use std::{
 };
 
 const FILE: &str = "claude-conversations.json";
+const LOCK: &str = "claude-conversations.lock";
+const HISTORY_LIMIT: usize = 32;
 
 pub fn new_id() -> io::Result<Thread> {
     let mut bytes = [0_u8; 16];
@@ -47,39 +49,88 @@ pub struct Record {
     checkout: String,
     folder: Option<u64>,
     tree: Worktree,
+    store: Store,
 }
 
-impl Record {
-    pub fn new(data: &Path, tree: &Worktree) -> Result<Self, Fault> {
+#[derive(Clone, Default)]
+pub struct Store(Arc<Mutex<BTreeMap<String, Change>>>);
+
+#[derive(Clone, Copy)]
+enum Change {
+    Remember(Thread),
+    Unsure,
+}
+
+impl Store {
+    pub fn record(&self, data: &Path, tree: &Worktree) -> Result<Record, Fault> {
         tree.verify()?;
-        Ok(Self {
+        Ok(Record {
             data: data.to_owned(),
             checkout: tree.checkout()?,
             folder: tree.path.to_str().map(conversation::number),
             tree: tree.clone(),
+            store: self.clone(),
         })
     }
 
-    fn read(&self) -> Result<Records, Fault> {
-        let record = record_file::read::<Records>(&self.data.join(FILE))
-            .map_err(|_| Code::ConversationUnsure)?;
-        if record.newer() {
-            return Err(Code::ConversationUnsure.into());
+    // Like the Codex record, explicit worktree removal also drops the remembered conversation.
+    pub fn forget(&self, data: &Path, checkout: &str) -> Result<(), Fault> {
+        let mut pending = self.0.lock().map_err(|_| Code::ConversationNotSaved)?;
+        pending.remove(checkout);
+        if !read(data)?.checkouts.contains_key(checkout) {
+            return Ok(());
         }
-        Ok(record.content)
+        let _lock = Workspace::new(data.to_owned(), Default::default()).try_lock(LOCK)?;
+        let mut records = read(data)?;
+        if records.checkouts.remove(checkout).is_some() {
+            write(data, &records)?;
+        }
+        Ok(())
+    }
+}
+
+fn read(data: &Path) -> Result<Records, Fault> {
+    let record =
+        record_file::read::<Records>(&data.join(FILE)).map_err(|_| Code::ConversationUnsure)?;
+    if record.newer() {
+        return Err(Code::ConversationUnsure.into());
+    }
+    Ok(record.content)
+}
+
+fn write(data: &Path, records: &Records) -> Result<(), Fault> {
+    record_file::store(&data.join(FILE), records)
+        .map_err(|error| Fault::said(Code::ConversationNotSaved, error))
+}
+
+impl Record {
+    #[cfg(test)]
+    pub fn new(data: &Path, tree: &Worktree) -> Result<Self, Fault> {
+        Store::default().record(data, tree)
     }
 
     pub fn offer(&self) -> Offer {
         match self.last() {
             Ok(Some(_)) => Offer::Ready,
             Ok(None) => Offer::None,
+            Err(fault) if fault.code == Code::ConversationNotSaved => Offer::Unwritten,
             Err(_) => Offer::Unsure,
         }
     }
 
     pub fn last(&self) -> Result<Option<Thread>, Fault> {
         self.tree.verify()?;
-        let records = self.read()?;
+        let mut pending = self
+            .store
+            .0
+            .lock()
+            .map_err(|_| Code::ConversationNotSaved)?;
+        if let Some(&change) = pending.get(&self.checkout) {
+            self.update(change)
+                .map_err(|_| Code::ConversationNotSaved)?;
+            pending.remove(&self.checkout);
+        }
+        let records = read(&self.data)?;
         let Some(checkout) = records.checkouts.get(&self.checkout) else {
             if self.folder.is_some()
                 && records
@@ -100,51 +151,66 @@ impl Record {
 
     pub fn knows(&self, id: Thread) -> bool {
         self.tree.verify().is_ok()
-            && self
-                .read()
-                .is_ok_and(|records| records.owns(&self.checkout, id))
+            && read(&self.data).is_ok_and(|records| records.owns(&self.checkout, id))
     }
 
     pub fn unsure(&self) -> Result<(), Fault> {
-        self.update(|checkout, _| checkout.last.take().is_some())
+        self.publish(Change::Unsure)
     }
 
     pub fn remember(&self, id: Thread) -> Result<(), Fault> {
-        self.update(|checkout, owned_elsewhere| {
-            if owned_elsewhere(id) || (checkout.last == Some(id) && checkout.folder == self.folder)
-            {
-                return false;
-            }
-            if !checkout.known.contains(&id) {
-                checkout.known.push(id);
-            }
-            checkout.last = Some(id);
-            checkout.folder = self.folder;
-            true
-        })
+        self.publish(Change::Remember(id))
     }
 
-    fn update(
-        &self,
-        change: impl FnOnce(&mut Checkout, &dyn Fn(Thread) -> bool) -> bool,
-    ) -> Result<(), Fault> {
+    fn publish(&self, change: Change) -> Result<(), Fault> {
+        let mut pending = self
+            .store
+            .0
+            .lock()
+            .map_err(|_| Code::ConversationNotSaved)?;
+        pending.insert(self.checkout.clone(), change);
+        self.update(change)?;
+        pending.remove(&self.checkout);
+        Ok(())
+    }
+
+    fn update(&self, change: Change) -> Result<(), Fault> {
         let workspace = Workspace::new(self.data.clone(), Default::default());
-        let _lock = workspace.lock("claude-conversations.lock")?;
+        let _lock = workspace.try_lock(LOCK)?;
         self.tree.verify()?;
-        let mut records = self.read()?;
+        let mut records = read(&self.data)?;
         let mut checkout = records.checkouts.remove(&self.checkout).unwrap_or_default();
-        let owned_elsewhere = |id| {
-            records
-                .checkouts
-                .values()
-                .any(|entry| entry.known.contains(&id))
-        };
-        if !change(&mut checkout, &owned_elsewhere) {
-            return Ok(());
+        match change {
+            Change::Unsure => {
+                if checkout.last.take().is_none() {
+                    return Ok(());
+                }
+            }
+            Change::Remember(id) => {
+                if records
+                    .checkouts
+                    .values()
+                    .any(|entry| entry.known.contains(&id))
+                {
+                    return Err(Code::ConversationUnsure.into());
+                }
+                if checkout.last == Some(id)
+                    && checkout.folder == self.folder
+                    && checkout.known.len() <= HISTORY_LIMIT
+                {
+                    return Ok(());
+                }
+                checkout.known.retain(|old| *old != id);
+                checkout.known.push(id);
+                checkout
+                    .known
+                    .drain(..checkout.known.len().saturating_sub(HISTORY_LIMIT));
+                checkout.last = Some(id);
+                checkout.folder = self.folder;
+            }
         }
         records.checkouts.insert(self.checkout.clone(), checkout);
-        record_file::store(&self.data.join(FILE), &records)
-            .map_err(|error| Fault::said(Code::ConversationNotSaved, error))
+        write(&self.data, &records)
     }
 }
 
@@ -273,17 +339,75 @@ mod tests {
         let room = fixture.register();
         let workspace = fixture.workspace();
         let tree = workspace.resolve(&room.id).unwrap();
-        let record = Record::new(workspace.data(), &tree).unwrap();
         let path = workspace.data().join(FILE);
         for bytes in [
             r#"{"checkouts":"broken"}"#,
             r#"{"format":99,"checkouts":{}}"#,
         ] {
+            let record = Record::new(workspace.data(), &tree).unwrap();
             std::fs::write(&path, bytes).unwrap();
             assert!(matches!(record.offer(), Offer::Unsure));
             assert!(record.remember(new_id().unwrap()).is_err());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn a_failed_save_withholds_resume_and_retries_the_latest_observation() {
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let store = Store::default();
+        let record = store.record(workspace.data(), &tree).unwrap();
+        let previous = new_id().unwrap();
+        record.remember(previous).unwrap();
+        let held = workspace.try_lock(LOCK).unwrap();
+        let latest = new_id().unwrap();
+        assert!(record.remember(new_id().unwrap()).is_err());
+        assert!(record.remember(latest).is_err());
+        let reopened = store.record(workspace.data(), &tree).unwrap();
+        assert!(matches!(reopened.offer(), Offer::Unwritten));
+        assert_eq!(
+            reopened.last().unwrap_err().code,
+            Code::ConversationNotSaved
+        );
+        assert_eq!(
+            Record::new(workspace.data(), &tree)
+                .unwrap()
+                .last()
+                .unwrap(),
+            Some(previous)
+        );
+        drop(held);
+        assert!(matches!(reopened.offer(), Offer::Ready));
+        assert_eq!(reopened.last().unwrap(), Some(latest));
+    }
+
+    #[test]
+    fn history_keeps_recent_ids_and_explicit_removal_forgets_the_checkout() {
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let store = Store::default();
+        let record = store.record(workspace.data(), &tree).unwrap();
+        let ids: Vec<_> = (0..HISTORY_LIMIT + 2).map(|_| new_id().unwrap()).collect();
+        for &id in &ids {
+            record.remember(id).unwrap();
+        }
+        assert!(!record.knows(ids[0]));
+        assert!(!record.knows(ids[1]));
+        assert_eq!(record.last().unwrap(), ids.last().copied());
+        record.remember(ids[2]).unwrap();
+        record.remember(new_id().unwrap()).unwrap();
+        assert!(record.knows(ids[2]));
+        assert!(!record.knows(ids[3]));
+        store
+            .forget(workspace.data(), &tree.checkout().unwrap())
+            .unwrap();
+        assert!(matches!(record.offer(), Offer::None));
+        assert!(!record.knows(ids[2]));
     }
 
     #[test]
