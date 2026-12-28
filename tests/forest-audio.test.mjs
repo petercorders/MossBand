@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { defaultForestAudio, forestSoundClock, readForestAudio, workSounds } from "../src/forest-audio.ts";
 import { ForestSynth } from "../src/forest-synth.ts";
 import { nextWorkPicture, workSoundCue } from "../src/motion.ts";
+import { workKinds } from "../src/seats.ts";
 
 test("sound starts off and accepts only a saved boolean and a finite volume", () => {
   for (const value of [null, "broken", "{}", "null", "false"]) assert.deepEqual(readForestAudio(value), defaultForestAudio);
@@ -24,7 +25,7 @@ test("the forest sounds a work contact once as the motion crosses it", () => {
   assert.equal(workSoundCue("haul", 0, 0, 3.12, 3.20, 0), "wood");
   assert.equal(workSoundCue("chop", 0, 1.22, 1.17, 1.24, 0), undefined);
   assert.equal(workSoundCue("chop", 0, 0, 0.10, 1.24, 0), undefined);
-  for (const [site, kind] of ["chop", "water", "fish", "cook", "gather", "haul"].entries()) {
+  for (const [site, kind] of workKinds.entries()) {
     for (let seat = 0; seat < 4; seat++) {
       const index = site * 4 + seat;
       let sounded = false;

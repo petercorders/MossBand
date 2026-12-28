@@ -5,7 +5,7 @@ import { benchSpot, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, logB
 import { Ground } from "../src/ground.ts";
 import { room, talkReach, Wanderer } from "../src/wanderer.ts";
 
-const kinds = ["chop", "haul", "water", "fish", "gather", "cook"];
+const { workKinds: kinds } = await import("../src/seats.ts");
 const gap = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const forest = (...sites) => sites.flatMap((kind, site) => [0, 1, 2, 3].map((seat) => workSlot({ kind, site, seat })));
 const worker = ({ origin, worker }) => ({ x: origin + worker.x, z: worker.z });

@@ -97,8 +97,25 @@ export async function offscreen() {
   await p.page.evaluate(() => { document.querySelector("#floor").style.transform = ""; }); await p.ok("again", async () => (await drawn(300)) > 0);
 }
 export async function reduced() {
-  const p = await open({ reducedMotion: "reduce" }); await p.page.waitForTimeout(600); await p.wait(1, "permission", 65); await p.wait(3, "question", 5); await p.until(3, (s) => s.mark === "답변 필요");
-  await p.wait(9, "permission", 5); await p.until(9, (s) => s.mark === "승인 필요"); await p.wait(0, "permission", 5); await p.until(0, (s) => s.mark === "승인 필요"); await p.page.waitForTimeout(400); const a = await p.page.locator("#stage").screenshot(); await p.page.waitForTimeout(1500); const b = await p.page.locator("#stage").screenshot(); assert(a.equals(b), "moved"); await p.shot("wave-5-reduced");
+  const p = await open({ reducedMotion: "reduce", seats: [
+    { id: "w0", project: "숲", kind: "chop", site: 0, seat: 0 },
+    { id: "w8", project: "숲", kind: "chop", site: 0, seat: 1 },
+    { id: "w3", project: "숲", kind: "fish", site: 1, seat: 0 },
+  ] });
+  await p.page.waitForTimeout(600);
+  await p.wait(1, "permission", 65);
+  await p.wait(3, "question", 5);
+  await p.until(3, (s) => !s.hidden && s.mark === "답변 필요");
+  await p.wait(8, "permission", 5);
+  await p.until(8, (s) => !s.hidden && s.mark === "승인 필요");
+  await p.wait(0, "permission", 5);
+  await p.until(0, (s) => !s.hidden && s.mark === "승인 필요");
+  await p.page.waitForTimeout(400);
+  const stage = p.page.locator("#stage");
+  const before = await stage.screenshot();
+  await p.page.waitForTimeout(1500);
+  assert(before.equals(await stage.screenshot()), "moved");
+  await p.shot("wave-5-reduced");
 }
 export async function motion() {
   const p = await open(); await p.page.waitForTimeout(600); for (const i of [0, 3, 6, 9]) await p.wait(i, i % 2 ? "question" : "permission", i * 60); await p.until(3, (s) => s.mark === "답변 필요"); await p.page.waitForTimeout(300);

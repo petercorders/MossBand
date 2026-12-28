@@ -7,6 +7,7 @@ export const bridgeX = -0.35;
 export const benchSpot = { x: 2.15, z: 6.46, height: 0.49, length: 2.03 };
 export const logBench = { x: 0, z: 0.03, height: 0.53, length: 5.1 };
 export const treeBench = { x: 0, z: -6.01, height: 0.355, length: 2.24 };
+export const basketStumpHeight = 0.43;
 export const siteCenter = { x: 0, z: -3.33 };
 // Residents stop at the corner of the patch, so that they do not hide the flowers they look at.
 export const waysideFlowers = { x: 3.30, z: -0.91, stopX: 2.95, stopZ: -0.30, lookX: 3.50, lookZ: -0.71 };
@@ -21,6 +22,8 @@ export const workSites = {
   chop: { worker: [2.86, 0], target: [1.93, 0.42] },
   haul: { worker: [3.02, 0], target: [0.98, 0] },
   water: { worker: [2.36, 0], target: [1.05, 0] },
+  mushroom: { worker: [2.48, 0], target: [1.56, -0.27] },
+  basket: { worker: [2.44, 0], target: [1.55, 0.36] },
 } as const satisfies Partial<Record<WorkKind, { worker: Point; target: Point }>>;
 
 // Distances from the middle of the site. The berry bushes stand around the residents, who come in between
@@ -101,6 +104,12 @@ export function workSlot({ kind, site, seat }: Seat) {
 // Where a way in from the side does not follow the resident's own row, `entry` is the row it follows.
 export type WorkSlot = ReturnType<typeof workSlot> & { entry?: number };
 
+export type BasketSeat = "mat" | "stump";
+
+export function basketSeat({ kind, seat }: WorkSlot): BasketSeat | undefined {
+  if (kind === "basket") return seat === 1 || seat === 2 ? "mat" : "stump";
+}
+
 export function wateringFlower({ target }: WorkSlot) {
   const z = target.z * 0.7 + siteCenter.z * 0.3;
   const nearRow = target.z > siteCenter.z;
@@ -177,6 +186,7 @@ export interface Step {
   // How far down on the seat. The step before is right in front of it.
   sit?: number;
   ledge?: boolean;
+  basketSeat?: BasketSeat;
 }
 
 export interface Place {
@@ -190,12 +200,16 @@ export interface Place {
 
 const onTrail = (x: number): Step => ({ x, z: walkZ(x), trail: true });
 
-export function workPlace({ origin, lane, worker, target, index, entry = worker.z }: WorkSlot): Place {
-  return {
+export function workPlace(slot: WorkSlot): Place {
+  const { origin, lane, worker, target, index, entry = worker.z } = slot;
+  const place: Place = {
     key: `work/${index}`, kind: "work", face: Math.atan2(target.x - worker.x, target.z - worker.z),
     approach: [onTrail(origin + lane), { x: origin + lane, z: entry }, { x: origin + worker.x, z: entry },
       ...entry === worker.z ? [] : [{ x: origin + worker.x, z: worker.z }]],
   };
+  const seat = basketSeat(slot);
+  if (seat) place.approach.push({ ...place.approach.at(-1)!, sit: 1, basketSeat: seat });
+  return place;
 }
 
 export function logPlace(site: number, bench: number): Place {

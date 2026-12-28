@@ -183,7 +183,11 @@ export async function loweredRaces() {
 }
 
 export async function stoppedMovement() {
-  const p = await start();
+  const p = await start({ seats: [
+    { id: "w0", project: "숲", kind: "mushroom", site: 0, seat: 0 },
+    { id: "w6", project: "숲", kind: "mushroom", site: 0, seat: 1 },
+    { id: "w3", project: "숲", kind: "fish", site: 1, seat: 0 },
+  ] });
   const { page } = p;
   const still = page.locator("#still");
   const moves = async () => { const a = await p.stage(); await page.waitForTimeout(700); return !a.equals(await p.stage()); };
