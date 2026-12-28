@@ -16,7 +16,7 @@ jobs:
   chromium:
     name: Chromium
     runs-on: ${{ github.event_name == 'schedule' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 30 }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 45 || 30 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,9 +42,16 @@ jobs:
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/mossband-browsers"
           export MOSSBAND_SHOTS="$RUNNER_TEMP/mossband-screens"
           npm install --prefix "$MOSSBAND_PLAYWRIGHT" --no-save --no-package-lock playwright-core@1.66.1
-          node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --no-shell chromium
+          if [ "$RUNNER_OS" = Linux ] && [ "$SHARD" = 1 ]; then
+            export MOSSBAND_TRIAL_HEADLESS_SHELL=1
+            node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --only-shell chromium
+          else
+            node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --no-shell chromium
+          fi
           if [ "$RUNNER_OS" = macOS ]; then
             node tests/e2e/run.mjs
           else
-            node tests/e2e/run.mjs displayKorean displayEnglish languageFitsLonger projectsNarrow
+            if [ "$SHARD" = 2 ]; then export MOSSBAND_TRIAL_WEBGL_ONLY=1; fi
+            if [ "$SHARD" = 3 ]; then export MOSSBAND_TRIAL_VIEW_CAPTURE=1; fi
+            node tests/e2e/run.mjs strollYield strollPastimes weatherPictures wildlifeYieldsToWait
           fi

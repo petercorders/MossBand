@@ -21,10 +21,11 @@ export async function launch({ reportRenderer = false } = {}) {
   fs.mkdirSync(shots, { recursive: true });
   const software = process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1";
   browser = await chromium.launch({
-    channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
+    channel: process.env.MOSSBAND_CHROMIUM || process.env.MOSSBAND_TRIAL_HEADLESS_SHELL ? undefined : "chromium",
     executablePath: process.env.MOSSBAND_CHROMIUM,
     args: software
-      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+      ? ["--use-gl=angle", process.env.MOSSBAND_TRIAL_WEBGL_ONLY ? "--use-angle=swiftshader-webgl" : "--use-angle=swiftshader",
+          "--enable-unsafe-swiftshader"]
       : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
   });
   if (process.platform === "linux") {
@@ -86,9 +87,18 @@ export async function launch({ reportRenderer = false } = {}) {
 const korean = ["이끼", "물레", "여울", "고사리", "바위", "개울", "솔잎", "버섯", "안개", "도토리", "나루", "이슬"];
 
 export async function capture(page, options) {
-  if (process.platform === "linux" && process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1") {
-    // Drain queued WebGL work before Chromium captures the compositor's surface.
-    await page.evaluate(() => document.querySelector("#floor[data-season]")?.getContext("webgl2")?.finish());
+  if (process.env.MOSSBAND_TRIAL_VIEW_CAPTURE && options?.path) {
+    const session = await page.context().newCDPSession(page);
+    try {
+      const { data } = await session.send("Page.captureScreenshot", { format: "png", fromSurface: false });
+      const png = Buffer.from(data, "base64");
+      const viewport = page.viewportSize();
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [viewport.width, viewport.height]);
+      fs.writeFileSync(options.path, png);
+      return png;
+    } finally {
+      await session.detach();
+    }
   }
   return page.screenshot(options);
 }
