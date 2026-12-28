@@ -71,6 +71,7 @@ pub enum Report {
     Working,
     Done,
     Interrupted,
+    Error,
     /// The turn never ended, but nothing was heard for too long.
     Quiet,
     /// A tool of this kind is in use, or was a moment ago.

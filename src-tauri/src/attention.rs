@@ -23,6 +23,7 @@ static WAITS: AtomicU64 = AtomicU64::new(0);
 pub enum Kind {
     Permission,
     Question,
+    Confirmation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -41,8 +42,20 @@ pub struct Waiting {
     seconds: u64,
 }
 
-#[cfg(test)]
 impl Waiting {
+    pub fn next_number() -> u64 {
+        WAITS.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub fn new(number: u64, kind: Kind, seconds: u64) -> Self {
+        Self {
+            number,
+            kind,
+            seconds,
+        }
+    }
+
+    #[cfg(test)]
     pub fn number(self) -> u64 {
         self.number
     }
@@ -220,12 +233,13 @@ impl Attention {
             _ => {
                 if let Some(news) = &self.news {
                     use crate::forest_news::Kind as News;
-                    news.note(match kind {
-                        Kind::Permission => News::Permission,
-                        Kind::Question => News::Question,
-                    });
+                    match kind {
+                        Kind::Permission => news.note(News::Permission),
+                        Kind::Question => news.note(News::Question),
+                        Kind::Confirmation => {}
+                    }
                 }
-                (WAITS.fetch_add(1, Ordering::Relaxed) + 1, kind, now)
+                (Waiting::next_number(), kind, now)
             }
         });
         if let Some((number, ..)) = before {

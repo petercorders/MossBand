@@ -365,6 +365,13 @@ export class WorktreeTerminal {
       && (!session || (session.state === "exited" && session.drained));
   }
 
+  refreshActivity(desk?: Desk) {
+    const selection = this.selection;
+    if (!selection || !desk || desk.id !== selection.room.id || this.visibleSession()?.agent !== "claude-code") return;
+    selection.desk = desk;
+    this.render();
+  }
+
   private render() {
     const selection = this.selection;
     if (!selection) return;
@@ -407,7 +414,9 @@ export class WorktreeTerminal {
       : offer === "unwritten" ? t.faults.conversationNotSaved
       : offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure) : "";
     const state = session && (session.agent === "claude-code" ? {
-      running: t.claudeRunning,
+      running: selection.desk.activityMessage
+        ? `Claude Code · ${selection.desk.activityMessage}`
+        : t.claudeRunning,
       exited: session.drained ? t.claudeExited : t.claudeDraining,
       unknown: t.claudeUnknown,
     }[session.state] : {

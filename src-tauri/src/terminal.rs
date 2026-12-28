@@ -4,7 +4,7 @@ use crate::{
     activity::{Activity, Report},
     agent::{self, Agent},
     attention::Waiting,
-    codex,
+    claude_activity, codex,
     conversation::{self, Conversations, Follower, LookupError, Offer, Thread},
     fault::{Code, Fault},
     forest_news::{self, Reporter},
@@ -53,6 +53,7 @@ struct Session {
     pty: Pty,
     // Absent when its socket could not be opened. The session runs all the same.
     activity: Option<Activity>,
+    claude_activity: Option<claude_activity::Activity>,
     finishing: Option<thread::JoinHandle<()>>,
     follower: Option<Follower>,
     missing_since: Option<Instant>,
@@ -127,6 +128,7 @@ pub struct Prepared {
     assignment: Option<assignment::AssignedWork>,
     command: Option<CommandBuilder>,
     activity: Option<Activity>,
+    claude_activity: Option<claude_activity::Activity>,
     follower: Option<Follower>,
     thread: Option<Thread>,
 }
@@ -145,7 +147,7 @@ impl Start {
             if self.resume || instruction.is_some() {
                 return Err(Code::CodexOnlyAction.into());
             }
-            return Self::prepare_claude(&agent::paths(self.agent));
+            return Self::prepare_claude(&agent::paths(self.agent), self.news.clone());
         }
         let home = codex::home();
         let mut prepared = self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
@@ -161,11 +163,14 @@ impl Start {
         Ok(prepared)
     }
 
-    fn prepare_claude(paths: &[PathBuf]) -> Result<Prepared, Fault> {
+    fn prepare_claude(paths: &[PathBuf], news: Option<Reporter>) -> Result<Prepared, Fault> {
+        let mut command = agent::claude_command(paths)?;
+        let claude_activity = claude_activity::Activity::attach(&mut command, news).ok();
         Ok(Prepared {
-            command: Some(agent::claude_command(paths)?),
+            command: Some(command),
             assignment: None,
             activity: None,
+            claude_activity,
             follower: None,
             thread: None,
         })
@@ -244,6 +249,7 @@ impl Start {
             assignment: None,
             command: Some(command),
             activity,
+            claude_activity: None,
             follower,
             thread,
         })
@@ -294,6 +300,7 @@ impl Session {
     }
 
     fn finish_hooks(&mut self) {
+        self.claude_activity.take();
         let worked = self.pty.output.progress().1.is_some();
         let follower = self.follower.take();
         if let Some(activity) = self.activity.take() {
@@ -652,6 +659,7 @@ impl Terminals {
             pty,
             tree: start.tree.clone(),
             activity: prepared.activity.take(),
+            claude_activity: prepared.claude_activity.take(),
             finishing: None,
             follower: prepared.follower.take(),
             missing_since: None,
@@ -689,10 +697,22 @@ impl Terminals {
                 });
                 // Codex cannot take back its last status when it is killed.
                 let running = matches!(session.opened().state, Status::Running);
-                let (waiting, ended_wait) = session.pty.output.wait_status();
+                let (report, waiting, ended_wait) = if session.agent == Agent::ClaudeCode {
+                    session
+                        .claude_activity
+                        .as_ref()
+                        .map_or((None, None, None), claude_activity::Activity::snapshot)
+                } else {
+                    let (waiting, ended_wait) = session.pty.output.wait_status();
+                    (
+                        session.activity.as_ref().and_then(Activity::report),
+                        waiting,
+                        ended_wait,
+                    )
+                };
                 let condition = Condition {
                     session_id: session.id,
-                    report: session.activity.as_ref().and_then(Activity::report),
+                    report: report.filter(|_| running || session.agent == Agent::Codex),
                     waiting: waiting.filter(|_| running),
                     ended_wait,
                     assigned_work: assigned_work.filter(|_| running),
@@ -714,8 +734,15 @@ impl Terminals {
             .values_mut()
             .filter_map(|session| {
                 let Opened { id, state, .. } = session.opened();
-                let waiting =
-                    matches!(state, Status::Running) && session.pty.output.waiting().is_some();
+                let waiting = matches!(state, Status::Running)
+                    && if session.agent == Agent::ClaudeCode {
+                        session
+                            .claude_activity
+                            .as_ref()
+                            .is_some_and(|activity| activity.snapshot().1.is_some())
+                    } else {
+                        session.pty.output.waiting().is_some()
+                    };
                 (!matches!(state, Status::Exited)).then_some(Ending { id, state, waiting })
             })
             .collect()
@@ -1111,7 +1138,7 @@ test "$CODEX_HOME" = fixture
                 .code,
             Code::ConversationChecking
         );
-        let mut prepared = Start::prepare_claude(&[bin]);
+        let mut prepared = Start::prepare_claude(&[bin], None);
         let opened = terminals.finish_start(&start, &mut prepared).unwrap();
         assert_eq!(opened.agent, Agent::ClaudeCode);
         terminals.write(&room.id, opened.id, b"cwd\nosc\n").unwrap();
