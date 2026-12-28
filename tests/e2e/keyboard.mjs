@@ -274,3 +274,106 @@ export async function keyboardShortcutEmpty() {
   await page.keyboard.press("Meta+1");
   assert.equal(await p.focus(), "map");
 }
+
+const ringShown = (page) => page.evaluate(() => getComputedStyle(document.querySelector(".map-view"), "::after").content !== "none");
+async function tabToForest(page) {
+  await page.focus("#room-select");
+  for (let i = 0; i < 12 && await page.evaluate(() => document.activeElement.id) !== "map"; i++) await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "map");
+}
+
+// Read from the pictures: the ring lies over the forest on all four sides, and one of its two lines
+// stands out from whatever the forest shows beside it.
+export async function keyboardRingStandsOut() {
+  for (const [name, time] of [["day", "2026-07-26T12:00:00Z"], ["night", "2026-07-26T00:00:00Z"], ["snow", "2026-01-10T10:38:00Z"]]) {
+    const { page, shot } = await open({ forestTime: new Date(time), timezoneId: "UTC", reducedMotion: "reduce" });
+    // At each place along the four sides: the two lines of the ring, and the forest beside them.
+    const edges = async () => {
+      const picture = (await page.locator(".map-view").screenshot()).toString("base64");
+      return page.evaluate(async (picture) => {
+        const image = await createImageBitmap(new Blob([Uint8Array.from(atob(picture), (one) => one.charCodeAt(0))]));
+        const { width, height } = image;
+        const ink = new OffscreenCanvas(width, height).getContext("2d");
+        ink.drawImage(image, 0, 0);
+        const at = (x, y) => [...ink.getImageData(Math.floor(x), Math.floor(y), 1, 1).data].slice(0, 3);
+        return Array.from({ length: 40 }, (_, i) => (i + 0.5) / 40).flatMap((share) => {
+          const [x, y] = [8 + share * (width - 16), 8 + share * (height - 16)];
+          const deep = [1, 4, 7];
+          return [deep.map((d) => at(x, d)), deep.map((d) => at(x, height - 1 - d)),
+            deep.map((d) => at(d, y)), deep.map((d) => at(width - 1 - d, y))];
+        });
+      }, picture);
+    };
+    await tabToForest(page);
+    const ring = await edges();
+    await shot(`forest-ring-${name}`);
+    const luminance = (color) => color.reduce((sum, channel, i) => {
+      const t = channel / 255;
+      return sum + [0.2126, 0.7152, 0.0722][i] * (t <= 0.04045 ? t / 12.92 : ((t + 0.055) / 1.055) ** 2.4);
+    }, 0);
+    const contrast = (a, b) => {
+      const [high, low] = [luminance(a), luminance(b)].sort((a, b) => b - a);
+      return (high + 0.05) / (low + 0.05);
+    };
+    for (const [i, [outer, inner, beside]] of ring.entries()) {
+      assert.deepEqual([outer, inner], ring[0].slice(0, 2), `${name}: the ring is whole at ${i}`);
+      assert(contrast(outer, inner) >= 7, `${name}: the two lines differ`);
+      const best = Math.max(contrast(outer, beside), contrast(inner, beside));
+      assert(best >= 3, `${name}: contrast ${best} at ${i}`);
+    }
+  }
+}
+
+export async function keyboardRingLeavesWithTheFirstStep() {
+  const p = await open({ names: ["이끼", "물레"], forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC" });
+  const { page } = p;
+  const place = () => page.locator("#self-sign").evaluate((sign) => sign.style.transform);
+  await p.ok("the user's resident is there", () => page.locator("#self-sign").isVisible());
+  assert.equal(await ringShown(page), false);
+  await tabToForest(page);
+  assert.equal(await ringShown(page), true, "the keyboard came to the forest");
+  await page.keyboard.press("Shift");
+  assert.equal(await ringShown(page), true, "only walking hides it");
+  const from = await place();
+  await page.keyboard.down("ArrowRight");
+  assert.equal(await ringShown(page), false, "the first step hides it");
+  await p.ok("walks", async () => await place() !== from);
+  await page.keyboard.up("ArrowRight");
+  // Any frame with the ring counts, also a single one.
+  const flashes = await page.evaluate(async () => {
+    let shown = 0;
+    const map = document.querySelector("#map");
+    const view = document.querySelector(".map-view");
+    for (const end = performance.now() + 1200; performance.now() < end;) {
+      await new Promise(requestAnimationFrame);
+      if (getComputedStyle(view, "::after").content !== "none") shown++;
+    }
+    // Another app came to the front and went again.
+    map.dispatchEvent(new FocusEvent("blur"));
+    map.dispatchEvent(new FocusEvent("focus"));
+    if (getComputedStyle(view, "::after").content !== "none") shown++;
+    return shown;
+  });
+  assert.equal(flashes, 0, "it stays away after the walk");
+  // A sign keeps its own ring, and the way back is an entry from the keyboard again.
+  await page.keyboard.press("Tab");
+  assert.equal(await ringShown(page), false);
+  assert.equal(await page.evaluate(() => {
+    const { outlineStyle, outlineWidth, outlineColor } = getComputedStyle(document.activeElement);
+    return `${document.activeElement.className} ${outlineStyle} ${outlineWidth} ${outlineColor}`;
+  }), "desk worksite solid 3px rgb(40, 122, 99)");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await p.focus(), "map");
+  assert.equal(await ringShown(page), true, "the keyboard came back");
+  // A click takes it away too, and does not bring it.
+  const box = await page.locator("#floor").boundingBox();
+  const click = () => page.mouse.click(box.x + 0.3 * box.width, box.y + 0.93 * box.height);
+  await click();
+  assert.equal(await ringShown(page), false, "a click hides it");
+  await page.focus("#room-select");
+  await click();
+  assert.equal(await p.focus(), "map");
+  assert.equal(await ringShown(page), false, "a click does not show it");
+  await tabToForest(page);
+  assert.equal(await ringShown(page), true, "after clicks the keyboard still shows it");
+}

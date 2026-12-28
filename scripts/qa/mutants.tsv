@@ -783,3 +783,10 @@ hidden	src/office.ts	      this.takeNap(frameInterval / 2 + early - (performance
 commons	src/motion.ts	return !goal && frames[leg].place	return frames[leg].place	쉼터에서 불린 주민이 길을 늦게 찾음
 daylight	src/forest.ts	const texture = new T.DataTexture(pixels, size, size);	const canvas = document.createElement("canvas"); canvas.width = canvas.height = size; canvas.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(pixels), size), 0, 0); const texture = new T.CanvasTexture(canvas);	반투명 캔버스로 등불 빛을 올림
 terminal	src/style.css	background-color: #15251d; overflow: hidden;	background-color: #15251d;	터미널 아래에 빈 스크롤 막대가 남음
+keyboard	src/style.css	inset: 0;\n  z-index: 1;\n  border: 3px solid #12291f;	inset: 0;\n  z-index: -1;\n  border: 3px solid #12291f;	숲 테두리가 그림 뒤로 감
+keyboard	src/style.css	outline: 3px solid #fffdf4;	outline: 3px solid #287a63;	숲 테두리가 한 가지 어두운 색뿐임
+keyboard	src/style.css	.village-map:focus-visible:not([data-ring-seen]) .map-view::after	.village-map:focus-visible .map-view::after	걸어도 숲 테두리가 남음
+keyboard	src/walk-keys.ts	      map.toggleAttribute("data-ring-seen", true);\n	      map.toggleAttribute("data-ring-seen", !!direction());\n      setTimeout(() => map.removeAttribute("data-ring-seen"), 300);\n	걸은 뒤 숲 테두리가 다시 나타남
+keyboard	src/walk-keys.ts	if (document.activeElement !== map) map.removeAttribute("data-ring-seen");	map.removeAttribute("data-ring-seen");	다른 앱에 다녀오면 숲 테두리가 다시 나타남
+keyboard	src/walk-keys.ts	map.addEventListener("blur", () => { if (document.activeElement !== map) map.removeAttribute("data-ring-seen"); });		키보드로 다시 들어와도 숲 테두리가 없음
+keyboard	src/walk-keys.ts	if (document.activeElement === map) map.toggleAttribute("data-ring-seen", true);		눌러도 숲 테두리가 남음
