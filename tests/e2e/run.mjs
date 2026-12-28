@@ -47,7 +47,7 @@ const performanceTests = new Map([
   ["workDrawsOnlyWhatMoves", "measures real rendering throughput on a local Mac"],
 ]);
 assert([...performanceTests.keys()].every((name) => names.includes(name)), "Unknown performance scenario");
-const shardCount = 2;
+const shardCount = 4;
 const shards = Array.from({ length: shardCount }, (_, shard) => names.filter((_, index) => index % shardCount === shard));
 assert(shards.every((group) => group.length > 0), "Empty screen-test shard");
 assert.deepEqual(shards.flat().sort(), names.slice().sort(), "Screen-test shards must cover every scenario exactly once");
@@ -55,6 +55,10 @@ assert.deepEqual(shards.flat().sort(), names.slice().sort(), "Screen-test shards
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === "--check-shards") {
   console.log(`${names.length} screen scenarios across ${shards.map((group) => group.length).join(" + ")} jobs`);
+  process.exit(0);
+}
+if (args.length === 1 && args[0] === "--shard-matrix") {
+  console.log(JSON.stringify(shards.map((_, index) => index + 1)));
   process.exit(0);
 }
 let selected = args.length ? args : names;
@@ -68,11 +72,6 @@ if (args[0] === "--shard" || hosted) {
   selected = shards[shard - 1];
   console.log(`Screen-test shard ${shard}/${shardCount} (${selected.length} scenarios)`);
 }
-if (hosted) selected = selected.filter((name) => {
-  const reason = performanceTests.get(name);
-  if (reason) console.log(`SKIP ${name} (performance): ${reason}`);
-  return !reason;
-});
 assert(selected.length > 0, "No screen scenarios selected");
 for (const name of selected) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 const jobs = Number(process.env.MOSSBAND_E2E_JOBS ?? 3);
@@ -82,9 +81,10 @@ async function run(names, jobs) {
   const left = [...names];
   await Promise.all(Array.from({ length: Math.min(jobs, left.length) }, async () => {
     for (let name; (name = left.shift());) {
+      const began = performance.now();
       try {
         await alone(all[name]);
-        console.log("ok  ", name);
+        console.log("ok  ", name, `(${((performance.now() - began) / 1000).toFixed(2)}s)`);
       } catch (error) {
         failed++;
         console.log("FAIL", name, error.stack);

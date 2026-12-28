@@ -97,37 +97,39 @@ jobs:
       - if: matrix.check == 'Build'
         run: npm run build
 
-  screen-1:
-    name: Screen tests (1 of 2)
-    uses: ./.github/workflows/screen-shard.yml
-    with:
-      shard: 1
-
-  screen-2:
-    name: Screen tests (2 of 2)
-    uses: ./.github/workflows/screen-shard.yml
-    with:
-      shard: 2
-
-  screens:
-    name: Screen tests
-    if: ${{ always() }}
-    needs: [screen-1, screen-2]
+  screen-plan:
+    name: Screen test plan
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    env:
-      SCREEN_1: ${{ needs.screen-1.result }}
-      SCREEN_2: ${{ needs.screen-2.result }}
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
-      - name: Check all macOS screen jobs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - id: plan
         run: |
-          if [ "$SCREEN_1" != success ] || [ "$SCREEN_2" != success ]; then
-            echo "Screen jobs did not all succeed (1: $SCREEN_1, 2: $SCREEN_2)" >&2
-            exit 1
-          fi
+          node tests/e2e/run.mjs --check-shards
+          shards=$(node tests/e2e/run.mjs --shard-matrix)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+  screen-shards:
+    name: Screen tests (${{ matrix.shard }})
+    needs: screen-plan
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.screen-plan.outputs.shards) }}
+    uses: ./.github/workflows/screen-shard.yml
+    with:
+      shard: ${{ matrix.shard }}
 
   rust:
     name: Rust tests
+    if: false # Temporary Linux-only trial.
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -160,14 +162,15 @@ jobs:
   result:
     name: PR checks passed
     if: ${{ always() }}
-    needs: [linked-issue, frontend, screens, rust]
+    needs: [linked-issue, frontend, screen-plan, screen-shards, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       EVENT_NAME: ${{ github.event_name }}
       ISSUE_RESULT: ${{ needs.linked-issue.result }}
       FRONTEND_RESULT: ${{ needs.frontend.result }}
-      SCREEN_RESULT: ${{ needs.screens.result }}
+      SCREEN_PLAN_RESULT: ${{ needs.screen-plan.result }}
+      SCREEN_RESULT: ${{ needs.screen-shards.result }}
       RUST_RESULT: ${{ needs.rust.result }}
     steps:
       - name: Check required job results
@@ -176,7 +179,7 @@ jobs:
             pull_request:success|push:skipped) ;;
             *) echo "Unexpected linked issue result for $EVENT_NAME: $ISSUE_RESULT" >&2; exit 1 ;;
           esac
-          if [ "$FRONTEND_RESULT" != success ] || [ "$SCREEN_RESULT" != success ] || [ "$RUST_RESULT" != success ]; then
-            echo "Required checks did not succeed (frontend: $FRONTEND_RESULT, screens: $SCREEN_RESULT, Rust: $RUST_RESULT)" >&2
+          if [ "$FRONTEND_RESULT" != success ] || [ "$SCREEN_PLAN_RESULT" != success ] || [ "$SCREEN_RESULT" != success ] || [ "$RUST_RESULT" != success ]; then
+            echo "Required checks did not succeed (frontend: $FRONTEND_RESULT, screen plan: $SCREEN_PLAN_RESULT, screens: $SCREEN_RESULT, Rust: $RUST_RESULT)" >&2
             exit 1
           fi

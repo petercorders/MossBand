@@ -14,7 +14,7 @@ const dist = process.env.MOSSBAND_DIST ?? path.join(root, "dist");
 export const shots = process.env.MOSSBAND_SHOTS ?? path.join(root, "src-tauri/target/qa/e2e");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 
-let server, url, browser;
+let server, url, browser, macIdentity;
 export async function launch({ reportRenderer = false } = {}) {
   const { chromium } = createRequire(path.join(process.env.MOSSBAND_PLAYWRIGHT ?? root, "/"))("playwright-core");
   fs.mkdirSync(shots, { recursive: true });
@@ -26,6 +26,19 @@ export async function launch({ reportRenderer = false } = {}) {
       ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
       : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
   });
+  if (process.platform === "linux") {
+    const version = browser.version();
+    const major = version.split(".")[0];
+    macIdentity = {
+      userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
+      platform: "MacIntel",
+      userAgentMetadata: {
+        brands: [{ brand: "Chromium", version: major }],
+        fullVersionList: [{ brand: "Chromium", version }],
+        platform: "macOS", platformVersion: "10.15.7", architecture: "x86", bitness: "64", model: "", mobile: false,
+      },
+    };
+  }
   server = http.createServer((request, response) => {
     const file = path.join(dist, request.url === "/" ? "index.html" : request.url);
     if (!fs.existsSync(file)) return response.writeHead(404).end();
@@ -105,11 +118,16 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
-  if (process.env.MOSSBAND_E2E_CPU_RATE) {
-    const rate = Number(process.env.MOSSBAND_E2E_CPU_RATE);
-    if (!Number.isFinite(rate) || rate < 1) throw new Error("MOSSBAND_E2E_CPU_RATE must be at least 1");
+  const cpuRate = process.env.MOSSBAND_E2E_CPU_RATE;
+  if (macIdentity || cpuRate) {
     const session = await context.newCDPSession(page);
-    await session.send("Emulation.setCPUThrottlingRate", { rate });
+    // Set the Mac key map before the app, CodeMirror and xterm read the browser identity.
+    if (macIdentity) await session.send("Emulation.setUserAgentOverride", macIdentity);
+    if (cpuRate) {
+      const rate = Number(cpuRate);
+      if (!Number.isFinite(rate) || rate < 1) throw new Error("MOSSBAND_E2E_CPU_RATE must be at least 1");
+      await session.send("Emulation.setCPUThrottlingRate", { rate });
+    }
   }
   if (controlledTime) await page.clock.install({ time: forestTime ?? new Date("2026-07-26T12:00:00Z") });
   else if (forestTime) await page.clock.setFixedTime(forestTime);
@@ -128,7 +146,6 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
   await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]) => {
-    Object.defineProperty(navigator, "platform", { value: "MacIntel" });
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const fake = window.fake = {
       reduceTransparency,
@@ -796,6 +813,17 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   const ready = storageLost || damage ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });
+  if (macIdentity) {
+    assert.deepEqual(await page.evaluate(() => ({
+      userAgent: navigator.userAgent,
+      platform: navigator.platform,
+      clientPlatform: navigator.userAgentData?.platform,
+    })), {
+      userAgent: macIdentity.userAgent,
+      platform: macIdentity.platform,
+      clientPlatform: macIdentity.userAgentMetadata.platform,
+    }, "Chromium must expose the Mac identity to the page");
+  }
   await page.evaluate(() => { fake.found = true; });
   // Scenes that wait for animation can advance the browser clock while polling their assertions.
   const paused = controlledTime === "paused";
