@@ -158,14 +158,16 @@ export async function sessionClaudeActivityFitsTheShortBubble() {
   await page.locator('#waiting-list [data-desk=w0]').click();
   await page.click("#robot-open");
   await page.getByRole("button", { name: "Start Claude Code" }).click();
-  await ok("short bubble shows the complete Claude activity line", () => page.evaluate(() => {
+  const layout = () => page.evaluate(() => {
     const details = document.querySelector("#robot-details").getBoundingClientRect();
     const task = document.querySelector("#robot-task-text");
     const box = task.getBoundingClientRect();
-    return document.querySelector("#robot-bubble").hasAttribute("data-short") &&
-      task.textContent === "Activity status is unavailable." && box.height > 0 &&
-      box.top >= details.top && box.bottom <= details.bottom + 1;
-  }));
+    const short = document.querySelector("#robot-bubble").hasAttribute("data-short");
+    const complete = box.height > 0 && box.top >= details.top && box.bottom <= details.bottom + 1;
+    return { short, text: task.textContent, complete };
+  });
+  await ok("short bubble shows the complete Claude activity line", layout,
+    { short: true, text: "Activity status is unavailable.", complete: true });
 }
 
 export async function sessionBrowse() {

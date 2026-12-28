@@ -710,6 +710,9 @@ kbd {
     grid-template-rows: 58px var(--forest-row, minmax(235px, 49fr)) var(--terminal-row, minmax(225px, 51fr));
   }
   :root:not([data-large-text]) body:has(#terminal-panel:not([hidden])):has(#waiting:not([hidden])) {
+    grid-template-rows: 58px var(--forest-row, minmax(260px, 55fr)) var(--terminal-row, minmax(200px, 45fr));
+  }
+  :root:not([data-large-text]) body:has(#terminal-panel:not([hidden])):has(#waiting:not([hidden])):has(#attention:not([hidden])) {
     grid-template-rows: 58px var(--forest-row, minmax(275px, 58fr)) var(--terminal-row, minmax(185px, 42fr));
   }
   #terminal-panel { border-inline-start: 0; border-top: 1px solid #5a7162; }

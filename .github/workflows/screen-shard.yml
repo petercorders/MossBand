@@ -37,8 +37,6 @@ jobs:
           MOSSBAND_E2E_JOBS: 1
           MOSSBAND_E2E_SOFTWARE_GPU: ${{ runner.os == 'Linux' && '1' || '0' }}
           MOSSBAND_E2E_REPORT_GPU: 1
-          # Software Chromium can stall waiting for the new screenshot surface to be presented.
-          PLAYWRIGHT_LEGACY_SCREENSHOT: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
           export MOSSBAND_PLAYWRIGHT="$RUNNER_TEMP/mossband-playwright"
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/mossband-browsers"
@@ -48,5 +46,10 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             node tests/e2e/run.mjs
           else
-            node tests/e2e/run.mjs --ci-shard "$SHARD"
+            case "$SHARD" in
+              1) node tests/e2e/run.mjs signals sessionClaudeActivityFitsTheShortBubble ;;
+              2) node tests/e2e/run.mjs displayKorean displayEnglish languageFitsLonger projectsNarrow ;;
+              3) node tests/e2e/run.mjs strollPastimes strollYield wildlifeYieldsToWait weatherPictures evenFrames workDrawsOnlyWhatMoves ;;
+              *) exit 1 ;;
+            esac
           fi

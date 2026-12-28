@@ -20,11 +20,13 @@ export async function launch({ reportRenderer = false } = {}) {
   const { chromium } = createRequire(path.join(process.env.MOSSBAND_PLAYWRIGHT ?? root, "/"))("playwright-core");
   fs.mkdirSync(shots, { recursive: true });
   const software = process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1";
+  // Use SwiftShader for WebGL without putting Chromium's compositor on the same ANGLE driver.
+  const softwareAngle = process.platform === "linux" ? "swiftshader-webgl" : "swiftshader";
   browser = await chromium.launch({
     channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
     executablePath: process.env.MOSSBAND_CHROMIUM,
     args: software
-      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+      ? ["--use-gl=angle", `--use-angle=${softwareAngle}`, "--enable-unsafe-swiftshader"]
       : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
   });
   if (process.platform === "linux") {
