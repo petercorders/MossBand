@@ -716,7 +716,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
               if (fake.taskRetryError) throw fake.taskRetryError;
             }
             one = fake.sessions[id] = { id: ++fake.nextId, state: "running", agent: args.expectedAgent, queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
-            if (args.expectedAgent === "claude-code" && args.assignment) one.taskUnconfirmed = true;
+            if (args.expectedAgent === "claude-code" && args.assignment) one.taskUnconfirmed = false;
             // It is started before it fails.
             if (args.resume && fake.failsToResume) {
               one.queue = [args.expectedAgent === "claude-code"

@@ -21,7 +21,12 @@ export async function claudeFirstTaskWaitsForReceipt() {
   await p.ok("approval names the selected tool", () => page.locator("#terminal-start").textContent(), "Claude Code에 일 맡기기");
   await page.click("#terminal-start");
   await p.has("SESSION w0");
-  await p.ok("receipt unknown", async () => (await page.locator("#terminal-status").textContent()).includes("Claude Code에 글이 도착했는지 확인할 수 없습니다"));
+  const status = () => page.locator("#terminal-status").textContent();
+  await p.ok("terminal is running", async () => (await status()).includes("Claude Code 실행 중"));
+  assert.doesNotMatch(await status(), /글이 도착했는지|다시 맡길지/);
+  await page.evaluate(() => { fake.sessions.w0.taskUnconfirmed = true; });
+  await p.ok("unconfirmed receipt points to the terminal", async () => (await status()).includes("글이 도착했는지 아직 확인하지 못했습니다"));
+  assert.doesNotMatch(await status(), /다시 맡길지/);
   assert.deepEqual(await page.evaluate(() => fake.assignments.map(({ instruction }) => instruction.text)), [task]);
   assert.equal(await page.evaluate(() => fake.writes.length), 0);
   await page.evaluate(({text}) => {
@@ -31,6 +36,9 @@ export async function claudeFirstTaskWaitsForReceipt() {
   }, { text: task });
   await p.look(0);
   await p.ok("resident shows assigned text after receipt", () => page.locator("#robot-task-text").textContent(), task.split("\n")[0]);
+  assert.doesNotMatch(await status(), /글이 도착했는지|활동 상태를 확인할 수 없습니다/);
+  await page.evaluate(() => { fake.reports[0] = "done"; delete fake.assignedWork.w0; });
+  await p.ok("the resident replaces the task with its resting status", () => page.locator("#robot-task-text").textContent(), "응답을 마치고 대기 중");
 }
 
 async function create(p, name, text) {

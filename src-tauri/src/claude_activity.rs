@@ -26,6 +26,7 @@ use std::{
 pub const HOOK_FLAG: &str = "--mossband-claude-hook";
 const SETTLE: Duration = Duration::from_secs(3);
 const QUIET: Duration = Duration::from_secs(3 * 60);
+const TASK_SIGNAL_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 const INPUT_LIMIT: u64 = 512 * 1024;
 const PACKET_LIMIT: usize = 1024;
@@ -357,7 +358,12 @@ struct Tracker {
     waiting: Option<Wait>,
     ended_wait: Option<u64>,
     receipt: Option<Receipt>,
+    task_started: Option<Instant>,
     task_received: bool,
+    task_missing_response: bool,
+    task_turn_over: bool,
+    task_first_display: Option<u64>,
+    task_stop_before_display: bool,
 }
 
 enum Receipt {
@@ -390,7 +396,12 @@ impl Default for Tracker {
             waiting: None,
             ended_wait: None,
             receipt: None,
+            task_started: None,
             task_received: false,
+            task_missing_response: false,
+            task_turn_over: false,
+            task_first_display: None,
+            task_stop_before_display: false,
         }
     }
 }
@@ -458,16 +469,26 @@ impl Tracker {
         self.background_stop = false;
         self.turn_started = false;
         self.final_display = None;
+        self.task_stop_before_display = false;
     }
 
-    fn lost(&mut self) {
+    fn reset_activity(&mut self) {
         self.reset_turn(State::Unknown);
         self.children.clear();
         self.display_stamp = 0;
         self.transition = None;
-        if self.started {
-            self.receipt = None;
-        }
+    }
+
+    fn lost(&mut self) {
+        self.reset_activity();
+        self.receipt = None;
+    }
+
+    fn matches_task(&self, signal: &Signal) -> bool {
+        matches!(
+            &self.receipt,
+            Some(Receipt::Response(id)) if signal.prompt_id.as_ref() == Some(id)
+        )
     }
 
     fn apply(&mut self, packet: Packet, now: Instant) -> Option<forest_news::Kind> {
@@ -481,7 +502,7 @@ impl Tracker {
                 && self.session.is_none()
                 && self.admit(&signal)
             {
-                self.lost();
+                self.reset_activity();
                 self.resolved_dialog = false;
                 self.pending_dialog = true;
                 self.session = Some(signal.session);
@@ -507,16 +528,23 @@ impl Tracker {
         // A display is delivered in parallel with the tool hooks. It can prove that
         // work continued, but it must not reorder the tool and resolution events.
         if signal.event == Event::MessageDisplay {
-            if !signal.child && packet.stamp > self.stamp.max(self.display_stamp) {
+            let stopped_task_display =
+                self.task_stop_before_display && signal.response && self.matches_task(&signal);
+            if !signal.child
+                && packet.stamp > self.display_stamp
+                && (packet.stamp > self.stamp || stopped_task_display)
+            {
                 self.display_stamp = packet.stamp;
-                if signal.response
-                    && matches!(
-                        &self.receipt,
-                        Some(Receipt::Response(id)) if signal.prompt_id.as_ref() == Some(id)
-                    )
-                {
+                if signal.response && self.matches_task(&signal) {
                     self.task_received = true;
+                    self.task_first_display.get_or_insert(packet.stamp);
+                    if stopped_task_display {
+                        // This is the first final display for the prompt that just stopped.
+                        self.task_stop_before_display = false;
+                        return None;
+                    }
                 }
+                self.task_stop_before_display = false;
                 if matches!(self.receipt, Some(Receipt::FirstPrompt)) {
                     self.receipt = None;
                 }
@@ -545,6 +573,7 @@ impl Tracker {
             }
             self.last = Some(now);
             self.settle = None;
+            self.task_stop_before_display = false;
             self.background_stop = false;
             let kind = if self.children.is_empty() && !signal.child && self.tools.len() == 1 {
                 let (id, question) = self.tools.iter().next().expect("one tool");
@@ -572,12 +601,22 @@ impl Tracker {
         if signal.event == Event::Notification {
             if signal.dialog == Some(Dialog::Idle)
                 && !signal.child
+                && self.waiting.is_none()
+                && self.tools.is_empty()
+                && matches!(&self.receipt, Some(Receipt::Response(id)) if signal.prompt_id.as_ref() == Some(id))
+            {
+                // A rejected submit can become idle without ever sending a Stop.
+                self.task_missing_response = true;
+            }
+            if signal.dialog == Some(Dialog::Idle)
+                && !signal.child
                 && self.background_stop
                 && self.tools.is_empty()
                 && self.waiting.is_none()
             {
                 self.background_stop = false;
                 self.state = State::Resting;
+                self.task_turn_over = true;
                 return Some(forest_news::Kind::Finished);
             }
             return None;
@@ -589,6 +628,7 @@ impl Tracker {
                     self.children.insert(id);
                     self.pending_dialog = true;
                     self.settle = None;
+                    self.task_stop_before_display = false;
                     self.background_stop = false;
                     self.last = Some(now);
                 } else {
@@ -625,6 +665,7 @@ impl Tracker {
 
         self.last = Some(now);
         self.background_stop = false;
+        self.task_stop_before_display = false;
         match signal.event {
             Event::UserPromptSubmit => {
                 self.receipt = match self.receipt.take() {
@@ -640,8 +681,13 @@ impl Tracker {
             Event::PreToolUse => {
                 self.settle = None;
                 self.state = State::Working;
-                if let Some(id) = signal.tool.filter(|_| self.tools.len() < ITEM_LIMIT) {
-                    self.tools.insert(id, signal.question);
+                if let Some(id) = signal
+                    .tool
+                    .as_ref()
+                    .filter(|_| self.tools.len() < ITEM_LIMIT)
+                {
+                    self.task_received |= self.matches_task(&signal);
+                    self.tools.insert(id.clone(), signal.question);
                     self.pending_dialog = true;
                 } else {
                     self.lost();
@@ -676,7 +722,10 @@ impl Tracker {
             }
             Event::Stop => {
                 if !self.task_received {
-                    self.receipt = None;
+                    self.task_missing_response = true;
+                    if matches!(self.receipt, Some(Receipt::FirstPrompt)) {
+                        self.receipt = None;
+                    }
                 }
                 if self
                     .final_display
@@ -686,14 +735,22 @@ impl Tracker {
                         observation.remember(&signal);
                     }
                 }
-                let resting = self.state == State::Resting;
+                let previous = self.state;
                 let can_observe_idle = self.tools.is_empty() && self.waiting.is_none();
+                let first_task_stop = self.turn_started && self.matches_task(&signal);
+                let first_task_display =
+                    first_task_stop && self.task_first_display == Some(self.display_stamp);
                 self.reset_turn(State::Unknown);
                 match signal.background {
-                    Some(_) if self.display_stamp > packet.stamp => self.state = State::Working,
-                    Some(_) if resting => self.state = State::Resting,
+                    Some(_) if self.display_stamp > packet.stamp && !first_task_display => {
+                        self.state = State::Working;
+                    }
+                    Some(_) if previous == State::Resting => self.state = State::Resting,
                     Some(0) => {
+                        self.state = previous;
                         self.settle = Some(now + SETTLE);
+                        self.task_stop_before_display =
+                            first_task_stop && self.task_first_display.is_none();
                     }
                     Some(_) => {
                         self.state = State::Working;
@@ -730,31 +787,32 @@ impl Tracker {
         if self.settle.is_some_and(|settle| now >= settle) {
             self.settle = None;
             self.state = State::Resting;
+            self.task_turn_over = true;
             return Some(forest_news::Kind::Finished);
         }
         None
     }
 
     fn view(&self) -> View {
+        let engaged = self.waiting.is_some() || !self.tools.is_empty() || !self.children.is_empty();
         View {
             started: self.started,
             state: self.state,
-            quiet_since: if self.waiting.is_none()
-                && self.tools.is_empty()
-                && self.children.is_empty()
-            {
-                self.last
-            } else {
-                None
-            },
+            quiet_since: if engaged { None } else { self.last },
             waiting: self.waiting,
             ended_wait: self.ended_wait,
             task_received: self.task_received,
-            task_active: matches!(self.receipt, Some(Receipt::Response(_)))
-                && !matches!(
-                    self.state,
-                    State::Resting | State::Error | State::Interrupted
-                ),
+            task_active: !self.task_turn_over && matches!(self.receipt, Some(Receipt::Response(_))),
+            task_no_proof: self.task_started.is_some()
+                && (self.task_missing_response || self.receipt.is_none()),
+            task_deadline: self.task_started.filter(|_| !engaged).map(|started| {
+                let wait = if matches!(self.receipt, Some(Receipt::Response(_))) {
+                    QUIET
+                } else {
+                    TASK_SIGNAL_WAIT
+                };
+                self.last.unwrap_or(started) + wait
+            }),
         }
     }
 
@@ -774,9 +832,28 @@ struct View {
     ended_wait: Option<u64>,
     task_received: bool,
     task_active: bool,
+    task_no_proof: bool,
+    task_deadline: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct TaskStatus {
+    pub received: bool,
+    pub active: bool,
+    pub unconfirmed: bool,
 }
 
 impl View {
+    fn task_status(&self, now: Instant) -> TaskStatus {
+        TaskStatus {
+            received: self.task_received,
+            active: self.task_active && self.snapshot(now).0 == Some(Report::Working),
+            unconfirmed: !self.task_received
+                && (self.task_no_proof
+                    || self.task_deadline.is_some_and(|deadline| now >= deadline)),
+        }
+    }
+
     fn snapshot(&self, now: Instant) -> (Option<Report>, Option<Waiting>, Option<u64>) {
         let report = match self.state {
             State::Unknown => None,
@@ -861,6 +938,7 @@ impl Activity {
 
         let mut tracker = Tracker {
             observation: Some(observation),
+            task_started: expected.as_ref().map(|_| Instant::now()),
             receipt: expected.map(|_| Receipt::FirstPrompt),
             ..Tracker::default()
         };
@@ -948,15 +1026,19 @@ impl Activity {
         self.view.lock().is_ok_and(|view| view.started)
     }
 
-    pub fn task_status(&self) -> (bool, bool) {
-        self.view.lock().map_or((false, false), |view| {
-            (view.task_received, view.task_active)
-        })
+    pub fn task_status(&self) -> TaskStatus {
+        self.view.lock().map_or(
+            TaskStatus {
+                unconfirmed: true,
+                ..TaskStatus::default()
+            },
+            |view| view.task_status(Instant::now()),
+        )
     }
 
-    pub fn finish(mut self) -> thread::JoinHandle<()> {
+    pub fn finish(&mut self) -> Option<thread::JoinHandle<()>> {
         self.ending.store(true, Ordering::Release);
-        self.listener.take().expect("one Claude listener")
+        self.listener.take()
     }
 
     pub fn snapshot(&self) -> (Option<Report>, Option<Waiting>, Option<u64>) {

@@ -61,6 +61,169 @@ fn assignment_receipt_requires_the_exact_first_prompt_and_its_own_response() {
     }
 }
 
+const TASK_PROMPT: &str = "c1711500-bafd-40fc-a200-1269707f5294";
+
+fn task_replay() -> Replay {
+    let mut replay = Replay::new();
+    replay.tracker.task_started = Some(replay.base);
+    replay.tracker.receipt = Some(Receipt::FirstPrompt);
+    replay
+}
+
+fn begin_task(replay: &mut Replay) {
+    replay.event(json!({"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}));
+    replay.at += 1;
+    let hook: Hook = serde_json::from_value(json!({"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"fixture","prompt_id":TASK_PROMPT})).unwrap();
+    let signal = hook.signal_for(Some(&task_fingerprint("fixture"))).unwrap();
+    replay.tracker.apply(
+        Packet {
+            stamp: replay.at + 1,
+            signal: Some(signal),
+        },
+        replay.now(),
+    );
+}
+
+#[test]
+fn tool_first_proves_receipt_through_long_work_and_clears_when_resting() {
+    let mut replay = task_replay();
+    begin_task(&mut replay);
+    assert!(!replay.task().unconfirmed);
+    for (session, prompt, child) in [
+        ("foreign", TASK_PROMPT, false),
+        ("s1", ORIGINAL, false),
+        ("s1", TASK_PROMPT, true),
+    ] {
+        let mut row = json!({"hook_event_name":"PreToolUse","session_id":session,"tool_name":"Bash","tool_use_id":"wrong","prompt_id":prompt});
+        if child {
+            row["agent_transcript_path"] = json!("fixture");
+        }
+        replay.event(row);
+        assert!(!replay.task().received);
+    }
+    replay.event(json!({"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_use_id":"right","prompt_id":TASK_PROMPT}));
+    assert!(replay.task().received && replay.task().active);
+    replay.tick(HOURS);
+    assert!(!replay.task().unconfirmed);
+    assert!(replay.task().active);
+    replay.event(json!({"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Bash","tool_use_id":"right","prompt_id":TASK_PROMPT}));
+    replay.event(json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":TASK_PROMPT}));
+    replay.event(json!({"hook_event_name":"Stop","session_id":"s1","background_tasks":[],"prompt_id":TASK_PROMPT}));
+    replay.tick(2_999);
+    assert_eq!(replay.state(), Some(Report::Working));
+    assert!(replay.task().active);
+    assert_finished(&replay, 0);
+    replay.tick(1);
+    assert_eq!(replay.state(), Some(Report::Done));
+    assert!(replay.task().received && !replay.task().active);
+    assert_finished(&replay, 1);
+    replay.event(root("MessageDisplay"));
+    assert_eq!(replay.state(), Some(Report::Working));
+    assert!(!replay.task().active);
+}
+
+#[test]
+fn task_is_only_unconfirmed_after_a_decision() {
+    for event in [
+        "idle_prompt",
+        "StopFailure",
+        "Interrupt",
+        "loss",
+        "SessionEnd",
+    ] {
+        let mut replay = task_replay();
+        begin_task(&mut replay);
+        assert!(!replay.task().unconfirmed, "{event}");
+        match event {
+            "idle_prompt" => {
+                replay.tick(60_000);
+                assert!(!replay.task().unconfirmed);
+                replay.event(json!({"hook_event_name":"Notification","session_id":"s1","notification_type":"idle_prompt","prompt_id":TASK_PROMPT}));
+            }
+            "loss" => {
+                replay.tracker.apply(
+                    Packet {
+                        stamp: replay.at + 2,
+                        signal: None,
+                    },
+                    replay.now(),
+                );
+                assert_eq!(replay.state(), None);
+            }
+            _ => replay.event(root(event)),
+        }
+        assert!(
+            !replay.task().received && replay.task().unconfirmed,
+            "{event}"
+        );
+    }
+}
+
+#[test]
+fn missing_hooks_time_out_but_a_late_first_response_still_confirms() {
+    let mut replay = task_replay();
+    replay.tick(29_999);
+    assert!(!replay.task().unconfirmed);
+    replay.tick(1);
+    assert!(replay.task().unconfirmed);
+    begin_task(&mut replay);
+    assert!(!replay.task().unconfirmed);
+    replay.tick(179_999);
+    assert!(!replay.task().unconfirmed);
+    replay.tick(1);
+    assert!(replay.task().unconfirmed);
+    replay.event(json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":TASK_PROMPT}));
+    assert!(replay.task().received && !replay.task().unconfirmed);
+}
+
+#[test]
+fn a_late_matching_response_can_confirm_after_stop_without_redisplaying_the_task() {
+    let mut replay = task_replay();
+    begin_task(&mut replay);
+    replay.event(json!({"hook_event_name":"Stop","session_id":"s1","background_tasks":[],"prompt_id":TASK_PROMPT}));
+    replay.tick(3_000);
+    assert!(replay.task().unconfirmed);
+    assert_eq!(replay.state(), Some(Report::Done));
+    replay.event(json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":TASK_PROMPT}));
+    assert!(replay.task().received && !replay.task().unconfirmed && !replay.task().active);
+    assert_eq!(replay.state(), Some(Report::Done));
+}
+
+#[test]
+fn the_first_final_display_and_stop_can_arrive_in_either_order() {
+    for (display_first, older_stamp) in [(true, false), (false, false), (false, true)] {
+        let mut replay = task_replay();
+        begin_task(&mut replay);
+        replay.event(json!({"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_use_id":"tool","prompt_id":TASK_PROMPT}));
+        replay.event(json!({"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Bash","tool_use_id":"tool","prompt_id":TASK_PROMPT}));
+        let stop = json!({"hook_event_name":"Stop","session_id":"s1","background_tasks":[],"prompt_id":TASK_PROMPT});
+        let display = json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":TASK_PROMPT});
+        if display_first {
+            replay.event(display);
+            replay.at += 1;
+            replay.packet(stop, replay.tracker.display_stamp - 1);
+            replay.tick(2_999);
+        } else {
+            replay.event(stop);
+            if older_stamp {
+                replay.at += 1;
+                replay.packet(display, replay.tracker.stamp - 1);
+            } else {
+                replay.event(display);
+            }
+            replay.tick(2_998);
+        }
+        assert!(replay.tracker.task_first_display.is_some());
+        assert_eq!(replay.state(), Some(Report::Working));
+        assert!(replay.task().active);
+        assert_finished(&replay, 0);
+        replay.tick(1);
+        assert_eq!(replay.state(), Some(Report::Done));
+        assert!(!replay.task().active);
+        assert_finished(&replay, 1);
+    }
+}
+
 struct Replay {
     tracker: Tracker,
     base: Instant,
@@ -121,6 +284,14 @@ impl Replay {
         self.tracker
             .snapshot(self.base + Duration::from_millis(self.at))
             .0
+    }
+
+    fn now(&self) -> Instant {
+        self.base + Duration::from_millis(self.at)
+    }
+
+    fn task(&self) -> TaskStatus {
+        self.tracker.view().task_status(self.now())
     }
 
     fn wait(&self) -> Option<Kind> {
@@ -396,7 +567,7 @@ fn real_stop_settles_at_three_seconds_without_idle_and_new_processing_works() {
         replay.event(row);
     }
     replay.tick(2_999);
-    assert_ne!(replay.state(), Some(Report::Done));
+    assert_eq!(replay.state(), Some(Report::Working));
     assert_finished(&replay, 0);
     replay.tick(1);
     assert_eq!(replay.state(), Some(Report::Done));
@@ -863,7 +1034,7 @@ fn wire_payload_keeps_only_event_metadata() {
 fn launch_settings_are_private_and_observe_without_overriding_user_settings() {
     let mut command = CommandBuilder::new("/bin/false");
     let mut case = ConversationReplay::new(false);
-    let activity = Activity::attach(
+    let mut activity = Activity::attach(
         &mut command,
         None,
         case.replay.tracker.observation.take().unwrap(),
@@ -887,7 +1058,7 @@ fn launch_settings_are_private_and_observe_without_overriding_user_settings() {
         settings["hooks"]["Notification"][0]["hooks"][0]["timeout"],
         1
     );
-    activity.finish().join().unwrap();
+    activity.finish().unwrap().join().unwrap();
 }
 
 #[test]

@@ -947,13 +947,20 @@ async fn conversation_offer(
 
 #[tauri::command]
 fn terminal_read(
+    app: tauri::AppHandle,
     office: State<Office>,
     worktree_id: String,
     id: u32,
     from: u64,
     hidden: bool,
 ) -> Result<Response, Fault> {
-    office.terminal()?.read(&worktree_id, id, from, hidden)
+    let (output, accepted) = {
+        let mut terminals = office.terminal()?;
+        let output = terminals.read(&worktree_id, id, from, hidden)?;
+        (output, terminals.take_accepted_tasks())
+    };
+    save_task_receipts(app, accepted);
+    Ok(output)
 }
 
 #[tauri::command]
@@ -965,6 +972,11 @@ fn terminal_activity(
         let mut terminals = office.terminal()?;
         (terminals.activity(), terminals.take_accepted_tasks())
     };
+    save_task_receipts(app, accepted);
+    Ok(conditions)
+}
+
+fn save_task_receipts(app: tauri::AppHandle, accepted: Vec<String>) {
     if !accepted.is_empty() {
         tauri::async_runtime::spawn_blocking(move || -> Result<(), Fault> {
             let workspace = workspace(&app)?;
@@ -976,7 +988,6 @@ fn terminal_activity(
             Ok(())
         });
     }
-    Ok(conditions)
 }
 
 #[tauri::command]
