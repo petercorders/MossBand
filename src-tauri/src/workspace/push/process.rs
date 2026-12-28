@@ -16,7 +16,7 @@ use std::{
 const LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
-pub(super) struct Job(Mutex<Active>);
+pub(super) struct Job(Mutex<Active>, #[cfg(test)] Option<std::path::PathBuf>);
 
 #[derive(Default)]
 struct Active {
@@ -106,6 +106,11 @@ impl HookTrace {
 }
 
 impl Job {
+    #[cfg(test)]
+    pub(super) fn with_git(path: std::path::PathBuf) -> Self {
+        Self(Mutex::default(), Some(path))
+    }
+
     pub fn seal<T>(&self, launch: impl FnOnce() -> Result<T, Code>) -> Result<T, Code> {
         let active = self.0.lock().map_err(|_| Code::System)?;
         if active.canceled {
@@ -149,7 +154,15 @@ impl Job {
         trace_hook: bool,
         config: &[(String, String)],
     ) -> Result<Output, Code> {
-        let mut command = Command::new(GIT);
+        #[cfg(not(test))]
+        let executable = GIT;
+        #[cfg(test)]
+        let executable = self
+            .1
+            .clone()
+            .or_else(|| std::env::var_os("MOSSBAND_TEST_REMOTE_GIT").map(Into::into))
+            .unwrap_or_else(|| GIT.into());
+        let mut command = Command::new(executable);
         command
             .current_dir(cwd)
             .args([

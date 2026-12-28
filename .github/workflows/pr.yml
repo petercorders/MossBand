@@ -1,22 +1,26 @@
 name: Pull request
 
 on:
+  push:
+    branches: [main]
   pull_request:
+    # Metadata edits can change the linked issue, and the required check needs fresh job results.
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: pr-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linked-issue:
     name: Linked issue
+    if: github.event_name == 'pull_request'
     permissions:
       issues: read
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check the PR description
@@ -70,68 +74,123 @@ jobs:
 
   frontend:
     name: ${{ matrix.check }}
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        check: [Type check, Build, Node tests, Screen tests]
+        check: [Type check, Build, Node tests]
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - run: npm ci
       - if: matrix.check == 'Type check'
         run: npm run typecheck
       - if: matrix.check == 'Node tests'
-        run: node --test tests/*.test.mjs
-      - if: matrix.check == 'Build' || matrix.check == 'Screen tests'
-        run: npm run build
-      - if: matrix.check == 'Screen tests'
-        name: Run Chromium scenarios
-        env:
-          MOSSBAND_E2E_JOBS: 2
-          MOSSBAND_E2E_SOFTWARE_GPU: 1
         run: |
-          export MOSSBAND_PLAYWRIGHT="$RUNNER_TEMP/mossband-playwright"
-          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/mossband-browsers"
-          export MOSSBAND_SHOTS="$RUNNER_TEMP/mossband-screens"
-          npm install --prefix "$MOSSBAND_PLAYWRIGHT" --no-save --no-package-lock playwright-core@1.66.1
-          node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install chromium
-          node tests/e2e/run.mjs
+          node --test tests/*.test.mjs
+          node tests/e2e/run.mjs --check-shards
+      - if: matrix.check == 'Build'
+        run: npm run build
+
+  screen-1:
+    name: Screen tests (1 of 4)
+    uses: ./.github/workflows/screen-shard.yml
+    with:
+      shard: 1
+
+  screen-2:
+    name: Screen tests (2 of 4)
+    uses: ./.github/workflows/screen-shard.yml
+    with:
+      shard: 2
+
+  screen-3:
+    name: Screen tests (3 of 4)
+    uses: ./.github/workflows/screen-shard.yml
+    with:
+      shard: 3
+
+  screen-4:
+    name: Screen tests (4 of 4)
+    uses: ./.github/workflows/screen-shard.yml
+    with:
+      shard: 4
+
+  screens:
+    name: Screen tests
+    if: ${{ always() }}
+    needs: [screen-1, screen-2, screen-3, screen-4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      SCREEN_1: ${{ needs.screen-1.result }}
+      SCREEN_2: ${{ needs.screen-2.result }}
+      SCREEN_3: ${{ needs.screen-3.result }}
+      SCREEN_4: ${{ needs.screen-4.result }}
+    steps:
+      - name: Check all macOS screen jobs
+        run: |
+          if [ "$SCREEN_1" != success ] || [ "$SCREEN_2" != success ] || [ "$SCREEN_3" != success ] || [ "$SCREEN_4" != success ]; then
+            echo "Screen jobs did not all succeed (1: $SCREEN_1, 2: $SCREEN_2, 3: $SCREEN_3, 4: $SCREEN_4)" >&2
+            exit 1
+          fi
 
   rust:
     name: Rust tests
     runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - run: npm ci
       - run: npm run build
       - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Test with Apple Git
+        run: |
+          /usr/bin/git --version
+          cargo test --locked --manifest-path src-tauri/Cargo.toml -- --show-output
+        env:
+          CODEX_HOME: ${{ runner.temp }}/mossband-codex
+          GIT_CONFIG_GLOBAL: /dev/null
+      - name: Test remote operations with the runner's bundled Git
+        run: |
+          # The Apple Git run checks compatibility. This run must exercise the remote operations themselves.
+          export MOSSBAND_TEST_REMOTE_GIT="$(command -v git)"
+          "$MOSSBAND_TEST_REMOTE_GIT" --version
+          cargo test --locked --manifest-path src-tauri/Cargo.toml workspace::push::tests:: -- --show-output
+        env:
+          CODEX_HOME: ${{ runner.temp }}/mossband-codex
+          GIT_CONFIG_GLOBAL: /dev/null
 
   result:
     name: PR checks passed
     if: ${{ always() }}
-    needs: [linked-issue, frontend, rust]
-    runs-on: macos-15
+    needs: [linked-issue, frontend, screens, rust]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
+      EVENT_NAME: ${{ github.event_name }}
       ISSUE_RESULT: ${{ needs.linked-issue.result }}
       FRONTEND_RESULT: ${{ needs.frontend.result }}
+      SCREEN_RESULT: ${{ needs.screens.result }}
       RUST_RESULT: ${{ needs.rust.result }}
     steps:
-      - name: Require every check to succeed
+      - name: Check required job results
         run: |
-          for result in "$ISSUE_RESULT" "$FRONTEND_RESULT" "$RUST_RESULT"; do
-            test "$result" = success || exit 1
-          done
+          case "$EVENT_NAME:$ISSUE_RESULT" in
+            pull_request:success|push:skipped) ;;
+            *) echo "Unexpected linked issue result for $EVENT_NAME: $ISSUE_RESULT" >&2; exit 1 ;;
+          esac
+          if [ "$FRONTEND_RESULT" != success ] || [ "$SCREEN_RESULT" != success ] || [ "$RUST_RESULT" != success ]; then
+            echo "Required checks did not succeed (frontend: $FRONTEND_RESULT, screens: $SCREEN_RESULT, Rust: $RUST_RESULT)" >&2
+            exit 1
+          fi

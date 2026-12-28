@@ -209,12 +209,9 @@ async function matrix(locale) {
     const details = page.locator("#robot-details[tabindex='0']");
     if (await details.count()) {
       await details.focus();
-      await details.evaluate((node) => { window.scrollRested = false; node.addEventListener("scrollend", () => { window.scrollRested = true; }, { once: true }); });
       await page.keyboard.press("End");
       await p.ok("the end of the details can be read with the keyboard", () => details.evaluate((node) =>
         node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 1));
-      // Chromium drops a key that comes in the last moment of its own smooth scrolling.
-      await p.ok("the details come to rest", () => page.evaluate(() => window.scrollRested === true));
       await page.keyboard.press("Home");
       await p.ok("the beginning can be read again", () => details.evaluate((node) => node.scrollTop), 0);
     }

@@ -100,19 +100,13 @@ export function cargoMetadata(target) {
   let result = spawnSync("cargo", args, cargoOptions);
   if (result.status !== 0 &&
       offlineCacheMiss.test(result.stderr ?? "")) {
-    const download = spawnSync("cargo", [
-      "fetch", ...manifest, ...targets.flatMap((platform) => ["--target", platform]),
-    ], cargoOptions);
-    if (download.error) throw download.error;
-    if (download.status !== 0) {
-      const reason = download.stderr.trim();
-      if (!offlineCargoNote.test(reason) && !cargoNetworkCause.test(reason)) {
-        throw new Error(reason);
-      }
+    // A cross-target fetch can leave packages that metadata needs out of the cache.
+    result = spawnSync("cargo", args.filter((arg) => arg !== "--offline"), cargoOptions);
+    const reason = (result.stderr ?? "").trim();
+    if (result.status !== 0 && (offlineCargoNote.test(reason) || cargoNetworkCause.test(reason))) {
       console.error("Cargo could not download the locked packages for the open-source notices, so check your network connection and run the build again.");
       process.exit(1);
     }
-    result = spawnSync("cargo", args, cargoOptions);
   }
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr.trim());

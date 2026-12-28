@@ -12,6 +12,59 @@ use std::{
     time::Instant,
 };
 
+fn require_remote_pin() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let supported = *SUPPORTED.get_or_init(|| {
+        let fixture = Fixture::new(false);
+        fixture_git(
+            &fixture.repo,
+            &["remote", "add", "origin", "https://example.test/repo"],
+        );
+        remote::supports_url_reset(&Job::default(), &fixture.repo, "origin").unwrap()
+    });
+    if !supported {
+        assert!(
+            std::env::var_os("MOSSBAND_TEST_REMOTE_GIT").is_none(),
+            "the selected Git lacks URL resets"
+        );
+        super::super::tests::skipped("remote URL resets (Git 2.46)");
+    }
+    supported
+}
+
+#[test]
+fn legacy_git_cannot_review_or_change_a_remote() {
+    let fixture = Fixture::new(true);
+    let fake = fixture.dir.path().join("legacy-git");
+    fs::write(
+        &fake,
+        r#"#!/bin/sh
+# Git before 2.46 keeps the configured URLs when an empty value is appended.
+case " $* " in
+  *' remote get-url '* )
+    if [ "${GIT_CONFIG_COUNT:-0}" -gt 0 ]; then
+      printf 'retained-url\nnew-url\n'
+      exit 0
+    fi ;;
+  *' ls-remote '*|*' fetch '*|*' push '*) exit 99 ;;
+esac
+exec /usr/bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    fixture_git(
+        &fixture.repo,
+        &["remote", "add", "origin", "https://example.test/repo"],
+    );
+    let workspace = fixture.workspace();
+    let room = fixture.register();
+    let tree = workspace.resolve(&room.id).unwrap();
+    let job = Job::with_git(fake);
+    assert!(matches!(inspect(&tree, &job, &[]), Err(error) if error.code == Code::PushGitVersion));
+    assert!(!remote::supports_url_reset(&job, &tree.path, "origin").unwrap());
+}
+
 struct Lab {
     fixture: Fixture,
     workspace: Workspace,
@@ -135,6 +188,9 @@ impl Lab {
 
 #[test]
 fn new_remote_branch_uploads_one_reviewed_ref_and_unlocks_removal() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.commit("topic subject");
     lab.git(&["tag", "-am", "tag subject", "never-send"]);
@@ -191,6 +247,9 @@ fn new_remote_branch_uploads_one_reviewed_ref_and_unlocks_removal() {
 
 #[test]
 fn ahead_current_behind_and_diverged_are_measured_on_the_remote() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.seed_topic();
     assert!(lab.check().state == State::Current);
@@ -233,6 +292,9 @@ fn missing_remote_and_detached_head_have_no_review() {
 
 #[test]
 fn review_stops_when_head_branch_or_config_changes() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.commit("review this");
     let check = lab.check();
@@ -250,6 +312,9 @@ fn review_stops_when_head_branch_or_config_changes() {
 
 #[test]
 fn remote_advance_after_review_blocks_the_push() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.seed_topic();
     lab.commit("ours");
@@ -266,6 +331,9 @@ fn remote_advance_after_review_blocks_the_push() {
 
 #[test]
 fn new_branch_review_identifies_changes_to_other_advertised_branches() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.commit("new topic");
     let review = lab.check();
@@ -280,6 +348,9 @@ fn new_branch_review_identifies_changes_to_other_advertised_branches() {
 
 #[test]
 fn recursive_push_configuration_is_shown_and_explicit_no_takes_precedence() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.git(&["config", "submodule.recurse", ""]);
     assert!(lab.check().review.is_some());
@@ -294,6 +365,9 @@ fn recursive_push_configuration_is_shown_and_explicit_no_takes_precedence() {
 
 #[test]
 fn the_git_command_keeps_the_reviewed_endpoint_even_if_config_is_replaced() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.seed_topic();
     let head = lab.tip().unwrap();
@@ -331,6 +405,9 @@ fn the_git_command_keeps_the_reviewed_endpoint_even_if_config_is_replaced() {
 
 #[test]
 fn select_remote_and_branch_and_reject_ambiguous_addresses() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.git(&["remote", "add", "other", lab.bare.to_str().unwrap()]);
     lab.git(&["config", "branch.topic.remote", "origin"]);
@@ -381,6 +458,9 @@ fn select_remote_and_branch_and_reject_ambiguous_addresses() {
 
 #[test]
 fn hook_runs_with_reviewed_oid_and_failure_output_is_safe() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.commit("new");
     let review = lab.check();
@@ -408,6 +488,9 @@ fn hook_runs_with_reviewed_oid_and_failure_output_is_safe() {
 
 #[test]
 fn hook_failure_is_seen_after_large_output_and_the_lfs_alias_resolves() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.commit("large hook output");
     lab.git(&[
@@ -451,6 +534,9 @@ fn hook_failure_is_seen_after_large_output_and_the_lfs_alias_resolves() {
 
 #[test]
 fn a_pending_result_is_kept_for_its_original_destination() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.commit("our commit");
     let first = lab.check();
@@ -475,6 +561,9 @@ fn a_pending_result_is_kept_for_its_original_destination() {
 
 #[test]
 fn login_redaction_keeps_matching_owner_and_branch_names_visible() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(false);
     let url = "https://fixture-owner:private-fixture-password@example.test/fixture-owner/repo.git";
     lab.git(&["remote", "set-url", "origin", url]);
@@ -550,6 +639,9 @@ impl Drop for TestPids {
 
 #[test]
 fn cancel_kills_hook_and_child_and_parallel_confirmation_is_rejected() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.commit("new");
     let review = lab.check();
@@ -593,6 +685,9 @@ fn cancel_kills_hook_and_child_and_parallel_confirmation_is_rejected() {
 
 #[test]
 fn lost_response_is_reconciled_by_an_explicit_read_without_another_push() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.commit("new");
     let check = lab.check();
@@ -636,6 +731,9 @@ fn lost_response_is_reconciled_by_an_explicit_read_without_another_push() {
 
 #[test]
 fn credentials_are_hidden_and_http_authentication_returns_without_prompting() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(false);
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = server.local_addr().unwrap();
@@ -769,6 +867,9 @@ impl Lab {
 
 #[test]
 fn fast_forward_matches_git_pull_in_a_linked_checkout() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     let old = head(&Job::default(), &lab.tree.path).unwrap().unwrap();
     let peer = lab.fixture.dir.path().join("terminal");
@@ -886,6 +987,9 @@ fn fast_forward_matches_git_pull_in_a_linked_checkout() {
 
 #[test]
 fn pull_protects_paths_and_makes_changed_reviews_spendable_only_once() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.update_remote(|cwd| {
         fs::write(cwd.join("readme.txt"), "new readme").unwrap();
@@ -930,6 +1034,9 @@ fn pull_protects_paths_and_makes_changed_reviews_spendable_only_once() {
 
 #[test]
 fn pull_rechecks_the_remote_and_never_moves_a_branch_in_two_worktrees() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.update_remote(|cwd| fs::write(cwd.join("first"), "first").unwrap());
     let view = lab.check();
@@ -954,6 +1061,9 @@ fn pull_rechecks_the_remote_and_never_moves_a_branch_in_two_worktrees() {
 
 #[test]
 fn diverged_titles_and_repository_code_never_authorize_a_fast_forward() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.update_remote(|cwd| fs::write(cwd.join("a"), "remote").unwrap());
     let hook = "post-merge";
@@ -978,6 +1088,9 @@ fn diverged_titles_and_repository_code_never_authorize_a_fast_forward() {
 
 #[test]
 fn a_published_pull_keeps_open_original_inodes_past_worktree_removal() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.update_remote(|cwd| fs::write(cwd.join("readme.txt"), "remote replacement").unwrap());
     let mut external = fs::OpenOptions::new()
@@ -1020,6 +1133,9 @@ fn a_published_pull_keeps_open_original_inodes_past_worktree_removal() {
 
 #[test]
 fn a_directory_replacement_rolls_back_when_an_untracked_empty_directory_is_inside_it() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.update_remote(|cwd| {
         fs::create_dir(cwd.join("shape")).unwrap();
@@ -1091,6 +1207,9 @@ fn crashed_pull(lab: &Lab, point: &str) -> (String, String, Vec<u8>) {
 
 #[test]
 fn killed_pull_helper_recovers_each_durable_phase() {
+    if !require_remote_pin() {
+        return;
+    }
     for point in [
         "recorded",
         "old-moved",
@@ -1179,6 +1298,9 @@ fn killed_pull_helper_recovers_each_durable_phase() {
 
 #[test]
 fn killed_helper_completes_without_overwriting_an_independently_fetched_tracking_ref() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     lab.git(&["config", "core.logAllRefUpdates", "false"]);
     let (old, tip, _) = crashed_pull(&lab, "ref-committed");
@@ -1204,6 +1326,9 @@ fn killed_helper_completes_without_overwriting_an_independently_fetched_tracking
 
 #[test]
 fn an_ambiguous_pull_preserves_later_writes_and_foreign_index_lock() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     let original = fs::read(lab.tree.path.join("readme.txt")).unwrap();
     let (old, _, _) = crashed_pull(&lab, "old-moved");
@@ -1262,6 +1387,9 @@ fn an_ambiguous_pull_preserves_later_writes_and_foreign_index_lock() {
 
 #[test]
 fn terminal_pull_after_interruption_requires_acknowledgement_and_can_resume() {
+    if !require_remote_pin() {
+        return;
+    }
     let lab = Lab::new(true);
     let (_, tip, _) = crashed_pull(&lab, "recorded");
     lab.git(&["pull", "--ff-only", "origin", "topic"]);

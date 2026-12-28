@@ -318,7 +318,7 @@ fn setup(
         }
     }
     if !local(job, cwd, &["rev-parse", "--shared-index-path"])?.is_empty()
-        || local(job, cwd, &["rev-parse", "--show-ref-format"])? != b"files\n"
+        || !crate::workspace::files_refs(|args| local(job, cwd, args))?
         || !local(job, cwd, &["ls-files", "--unmerged", "-z"])?.is_empty()
     {
         return Ok(Some(Code::PullUnsupported.into()));

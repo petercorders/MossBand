@@ -1,4 +1,5 @@
 // Runs every scenario, or the ones named as arguments.
+import assert from "node:assert/strict";
 import * as access from "./access.mjs";
 import * as assignment from "./assignment.mjs";
 import * as attention from "./attention.mjs";
@@ -20,7 +21,7 @@ import * as lowered from "./lowered.mjs";
 import * as many from "./many.mjs";
 import * as narrow from "./narrow.mjs";
 import * as nudge from "./nudge.mjs";
-import { alone, close } from "./harness.mjs";
+import { alone, close, launch } from "./harness.mjs";
 import * as output from "./output.mjs";
 import * as projects from "./projects.mjs";
 import * as quit from "./quit.mjs";
@@ -40,21 +41,63 @@ import * as workRoles from "./work-roles.mjs";
 import * as weather from "./weather.mjs";
 
 const all = { ...access, ...assignment, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorFind, ...editorLanguages, ...forestAudio, ...forestNews, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...season, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
-const names = process.argv.slice(2);
-for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
-let failed = 0;
-const left = [...(names.length ? names : Object.keys(all))];
-// A few at a time: each holds a 3D view, and some scenarios measure what happens within a second.
-await Promise.all(Array.from({ length: Number(process.env.MOSSBAND_E2E_JOBS ?? 3) }, async () => {
-  for (let name; (name = left.shift());) {
-    try {
-      await alone(all[name]);
-      console.log("ok  ", name);
-    } catch (error) {
-      failed++;
-      console.log("FAIL", name, error.stack);
-    }
+const names = Object.keys(all);
+const performanceTests = new Map([
+  ["evenFrames", "requires a stable display cadence to sample enough real animation frames"],
+  ["workDrawsOnlyWhatMoves", "measures real rendering throughput on a local Mac"],
+]);
+assert([...performanceTests.keys()].every((name) => names.includes(name)), "Unknown performance scenario");
+const shardCount = 4;
+const shards = Array.from({ length: shardCount }, (_, shard) => names.filter((_, index) => index % shardCount === shard));
+assert(shards.every((group) => group.length > 0), "Empty screen-test shard");
+assert.deepEqual(shards.flat().sort(), names.slice().sort(), "Screen-test shards must cover every scenario exactly once");
+
+const args = process.argv.slice(2);
+if (args.length === 1 && args[0] === "--check-shards") {
+  console.log(`${names.length} screen scenarios across ${shards.map((group) => group.length).join(" + ")} jobs`);
+  process.exit(0);
+}
+let selected = args.length ? args : names;
+const hosted = args[0] === "--ci-shard";
+if (args.length === 1 && args[0] === "--performance") selected = [...performanceTests.keys()];
+if (args[0] === "--shard" || hosted) {
+  const shard = Number(args[1]);
+  if (args.length !== 2 || !Number.isInteger(shard) || shard < 1 || shard > shardCount) {
+    throw new Error(`Use ${args[0]} with a job number from 1 to ${shardCount}`);
   }
-}));
-await close();
+  selected = shards[shard - 1];
+  console.log(`Screen-test shard ${shard}/${shardCount} (${selected.length} scenarios)`);
+}
+if (hosted) selected = selected.filter((name) => {
+  const reason = performanceTests.get(name);
+  if (reason) console.log(`SKIP ${name} (performance): ${reason}`);
+  return !reason;
+});
+assert(selected.length > 0, "No screen scenarios selected");
+for (const name of selected) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
+const jobs = Number(process.env.MOSSBAND_E2E_JOBS ?? 3);
+assert(Number.isInteger(jobs) && jobs > 0, "MOSSBAND_E2E_JOBS must be a positive integer");
+let failed = 0;
+async function run(names, jobs) {
+  const left = [...names];
+  await Promise.all(Array.from({ length: Math.min(jobs, left.length) }, async () => {
+    for (let name; (name = left.shift());) {
+      try {
+        await alone(all[name]);
+        console.log("ok  ", name);
+      } catch (error) {
+        failed++;
+        console.log("FAIL", name, error.stack);
+      }
+    }
+  }));
+}
+try {
+  await launch({ reportRenderer: hosted || process.env.MOSSBAND_E2E_REPORT_GPU === "1" });
+  await run(selected.filter((name) => !performanceTests.has(name)), jobs);
+  // Wall-clock measurements need the browser to themselves.
+  await run(selected.filter((name) => performanceTests.has(name)), 1);
+} finally {
+  await close();
+}
 if (failed) process.exitCode = 1;

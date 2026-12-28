@@ -25,7 +25,7 @@ cargo check --locked --manifest-path src-tauri/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-화면 시험은 빌드한 화면을 가짜 백엔드와 함께 Chromium에서 돌립니다. `playwright-core`는 의존성에 넣지 않았으므로 설치된 폴더를 알려 줍니다. 그 버전이 찾는 Chromium이 설치되어 있지 않거나 다른 브라우저를 쓰려면 `MOSSBAND_CHROMIUM`에 실행 파일을 지정합니다.
+화면 시험은 빌드한 화면을 가짜 백엔드와 함께 Chromium에서 돌립니다. `playwright-core`는 의존성에 넣지 않았으므로 설치된 폴더를 알려 줍니다. `node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --no-shell chromium`으로 전체 Chromium을 설치합니다. 다른 Chromium을 쓰려면 `MOSSBAND_CHROMIUM`에 실행 파일을 지정합니다.
 
 ```sh
 npm run build
@@ -35,6 +35,8 @@ MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
 ```
 
 화면 시험은 따로 정하지 않으면 한국어 화면을 엽니다. 영어 흐름과 두 언어의 배치는 `language` 시나리오가 봅니다.
+
+GitHub Actions의 화면 시험은 ANGLE Metal을 요청하고 워커별 렌더러와 빈 숲을 다시 그릴 때의 FPS를 기록합니다. 실제 프레임 속도를 재는 두 성능 시험은 전체 로컬 실행과 `scripts/release/macos.sh release`에서 실행합니다. 성능 시험만 확인하려면 같은 Chromium 설정으로 `node tests/e2e/run.mjs --performance`를 실행합니다.
 
 시나리오가 실패하면 그때의 화면과 상태가 `src-tauri/target/qa/e2e`(또는 `MOSSBAND_SHOTS`)에 `failed-<이름>.png`와 `failed-<이름>.json`으로 남습니다. 가끔만 실패하는 시험은 다시 돌리기 전에 이것부터 봅니다.
 

@@ -28,7 +28,7 @@ async function start(options) {
 export async function loweredHand() {
   const p = await start({ reducedMotion: "reduce" });
   const { page } = p;
-  await p.wait(3, "permission", 70);
+  await p.wait(3, "permission", 70, false, true);
   await p.ok("raised", p.mark(3), "승인 필요");
   await p.choose("w3");
   assert.equal(await lower(p).textContent(), "10분 내리기");
@@ -64,9 +64,11 @@ export async function loweredHand() {
   await page.waitForTimeout(300);
   assert.equal((await p.see(3)).mark, undefined);
   // After ten minutes it comes back once. The second time it stays down.
-  await p.wait(3, "permission", 668, true);
-  await page.waitForTimeout(300);
+  await p.wait(3, "permission", 669, true, true);
+  await p.ok("confirmed wait is one second short", async () =>
+    (await page.locator(".caller-reason").textContent()).includes("11분째"));
   assert.equal((await p.see(3)).mark, undefined);
+  await p.wait(3, "permission", 670, true, true);
   await p.ok("back", p.mark(3), "승인 필요");
   await p.choose("w3");
   assert.equal(await lower(p).textContent(), "계속 내리기");

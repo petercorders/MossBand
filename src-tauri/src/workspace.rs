@@ -1141,6 +1141,25 @@ fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Fault> {
     git_output(cwd, args, timeout, None, false)
 }
 
+fn files_refs(mut git: impl FnMut(&[&str]) -> Result<Vec<u8>, Fault>) -> Result<bool, Fault> {
+    match git(&["rev-parse", "--show-ref-format"])?.as_slice() {
+        b"files\n" => Ok(true),
+        // Older rev-parse echoes unknown options. Check the repository's own
+        // config before permitting an operation that needs loose refs or reflogs.
+        b"--show-ref-format\n" => Ok(git(&["config", "--local", "--null", "--list"])?
+            .split(|&byte| byte == 0)
+            .all(|entry| {
+                let key = entry
+                    .split(|&byte| byte == b'\n')
+                    .next()
+                    .unwrap_or_default();
+                !key.eq_ignore_ascii_case(b"extensions.refstorage")
+                    || entry.eq_ignore_ascii_case(b"extensions.refstorage\nfiles")
+            })),
+        _ => Ok(false),
+    }
+}
+
 fn git_output(
     cwd: &Path,
     args: &[&str],
@@ -1416,22 +1435,74 @@ pub mod tests {
         );
     }
 
+    pub fn skipped(feature: &str) {
+        eprintln!(
+            "SKIP {}: installed Git does not support {feature}",
+            thread::current().name().unwrap_or("Git test")
+        );
+    }
+
+    fn supports_option(command: &[&str], option: &str) -> bool {
+        let output = Command::new(GIT)
+            .env("LC_ALL", "C")
+            .args(command)
+            .arg("-h")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(129));
+        String::from_utf8_lossy(&output.stdout).contains(option)
+            || String::from_utf8_lossy(&output.stderr).contains(option)
+    }
+
+    #[test]
+    fn legacy_rev_parse_requires_file_refs_in_repository_config() {
+        for (config, expected) in [
+            (&b"core.repositoryformatversion\n0\0"[..], true),
+            (&b"extensions.refstorage\nfiles\0"[..], true),
+            (&b"extensions.refstorage\nreftable\0"[..], false),
+            (&b"extensions.refstorage\0"[..], false),
+        ] {
+            let fixture = Fixture::new(false);
+            let old_git = fixture.dir.path().join("legacy-git");
+            fs::write(&old_git, b"case \"$1\" in rev-parse) printf '%s\\n' \"$2\" ;; config) cat legacy-config ;; *) exit 1 ;; esac\n").unwrap();
+            fs::write(fixture.repo.join("legacy-config"), config).unwrap();
+            let can_use_files = files_refs(|args| {
+                let output = Command::new("/bin/sh")
+                    .arg(&old_git)
+                    .args(args)
+                    .current_dir(&fixture.repo)
+                    .output()?;
+                assert!(output.status.success());
+                Ok(output.stdout)
+            });
+            assert_eq!(can_use_files.unwrap(), expected);
+        }
+    }
+
     #[test]
     fn registers_valid_git_projects_and_restores_existing_linked_worktrees() {
+        registers_linked_worktree(&[]);
+    }
+
+    #[test]
+    fn registers_a_linked_worktree_with_relative_paths() {
+        if !supports_option(&["worktree", "add"], "relative-paths") {
+            skipped("relative worktrees (Git 2.48)");
+            return;
+        }
+        registers_linked_worktree(&["--relative-paths"]);
+    }
+
+    fn registers_linked_worktree(options: &[&str]) {
         let f = Fixture::new(true);
         let sibling = f.repo.with_file_name("existing linked");
-        fixture_git(
-            &f.repo,
-            &[
-                "worktree",
-                "add",
-                "--detach",
-                "--relative-paths",
-                "--",
-                sibling.to_str().unwrap(),
-                "HEAD",
-            ],
-        );
+        let args = [
+            &["worktree", "add", "--detach"][..],
+            options,
+            &["--", sibling.to_str().unwrap(), "HEAD"],
+        ]
+        .concat();
+        fixture_git(&f.repo, &args);
         let workspace = f.workspace();
         assert!(workspace.register(f.repo.parent().unwrap()).is_err());
         assert_eq!(workspace.snapshot(false).unwrap().project_count, 0);
@@ -2464,6 +2535,10 @@ pub mod tests {
 
     #[test]
     fn a_branch_kept_in_a_reftable_is_seen() {
+        if !supports_option(&["init"], "ref-format") {
+            skipped("reftable repositories (Git 2.45)");
+            return;
+        }
         let f = Fixture::new(false);
         let repo = f.dir.path().join("tables");
         fixture_git(
