@@ -534,10 +534,16 @@
         <label for="create-name" data-t="createName"></label>
         <input id="create-name" type="text" maxlength="64" required
           pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" autocomplete="off" spellcheck="false">
+        <label id="create-agent-choice" hidden><span data-t="sessionAgent"></span>
+          <select id="create-agent">
+            <option value="codex" data-t="codexName"></option>
+            <option value="claude-code" data-t="claudeName"></option>
+          </select>
+        </label>
         <label id="create-instruction-label" for="create-instruction" data-t="taskOptional"></label>
         <textarea id="create-instruction" class="task-input" rows="3" spellcheck="false" autocomplete="off"
           aria-describedby="create-task-help create-error"></textarea>
-        <p id="create-task-help" class="task-detail" data-t="taskPrivacy"></p>
+        <p id="create-task-help" class="task-detail"></p>
         <p id="create-error" role="status"></p>
         <div class="create-actions">
           <button id="create-cancel" type="button" data-t="cancel"></button>

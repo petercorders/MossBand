@@ -97,7 +97,9 @@ For Codex, if Mossband can identify the previous conversation for that worktree,
 
 Press <kbd>⌘F</kbd> or click the magnifying glass to search by name, branch, or project. The results include worktrees where Codex hasn’t started. To create one, choose **Add a spot** in the forest or **New worktree** in a session. Enter a branch name and confirm its starting branch and commit.
 
-When you add a spot, you can give its resident a first task at the same time.
+When both Codex and Claude Code are ready, **Session tool** defaults to Codex and lets you choose Claude Code. With one ready tool, Mossband selects it for you. Mossband saves the choice for the new worktree even when you leave **Task** empty.
+
+Add a first task to open the selected tool as soon as the worktree and its choice are saved. If startup fails, open the new spot’s session panel to load the saved text for that tool. If Mossband cannot confirm creation or delivery, check the spots and **Saved tasks** in **Information** before trying again.
 
 In a crowded or narrow window, selected, focused, and waiting residents get priority for nameplates. Hover or use the keyboard to read a shortened name in full. The number beside the magnifying glass shows how many nameplates are hidden. Search still finds them by their full names.
 

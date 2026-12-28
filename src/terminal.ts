@@ -57,6 +57,7 @@ interface Session extends Opened {
 
 interface AgentChoice {
   agent: Agent | null;
+  pendingAgent?: Agent;
   claudeAvailable: boolean;
 }
 
@@ -435,7 +436,9 @@ export class WorktreeTerminal {
       : selection.taskUncertain ? taskUnknown(selection.choice?.agent ?? undefined)
       : selection.error?.() || session?.error?.()
         || state && [state, session.taskUnconfirmed && (session.state === "exited" ? t.claudeTaskUnknown : t.claudeTaskStillUnconfirmed), session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
-        || (selection.choice?.agent === null ? t.chooseAgent : "")
+        || (selection.choice?.pendingAgent
+          ? t.agentCreationPending(selection.choice.pendingAgent === "claude-code" ? t.claudeName : t.codexName)
+          : selection.choice?.agent === null ? t.chooseAgent : "")
         || choice || (claude ? t.claudeReady : t.codexReady);
   }
 

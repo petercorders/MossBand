@@ -78,8 +78,8 @@ body:has(#terminal-panel:not([hidden])) .robot-task[data-assigned] #robot-task-t
     color-scheme: dark;
   }
   #create-form .task-detail { color: #c3d0c7; }
-  #create-dialog #create-form input, #create-form .task-input {
-    background: #17261e;
+  #create-dialog #create-form :is(input, select), #create-form .task-input {
+    background-color: #17261e;
     color: inherit;
     border-color: #738579;
   }
