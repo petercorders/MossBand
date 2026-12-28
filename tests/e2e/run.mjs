@@ -12,6 +12,7 @@ import * as editorFind from "./editor-find.mjs";
 import * as editorLanguages from "./editor-languages.mjs";
 import * as forestAudio from "./forest-audio.mjs";
 import * as forestNews from "./forest-news.mjs";
+import * as forestNotebook from "./forest-notebook.mjs";
 import * as hidden from "./hidden.mjs";
 import * as information from "./information.mjs";
 import * as keyboard from "./keyboard.mjs";
@@ -40,7 +41,7 @@ import * as wildlife from "./wildlife.mjs";
 import * as workRoles from "./work-roles.mjs";
 import * as weather from "./weather.mjs";
 
-const all = { ...access, ...assignment, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorFind, ...editorLanguages, ...forestAudio, ...forestNews, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...season, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
+const all = { ...access, ...assignment, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorFind, ...editorLanguages, ...forestAudio, ...forestNews, ...forestNotebook, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...season, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
 const names = Object.keys(all);
 const performanceTests = new Map([
   ["evenFrames", "requires a stable display cadence to sample enough real animation frames"],
