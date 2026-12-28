@@ -640,10 +640,13 @@ impl Tracker {
                 if let Some(id) = signal.scope {
                     if self.children.remove(&id) {
                         self.last = Some(now);
+                        if self.waiting.is_none()
+                            && self.tools.is_empty()
+                            && self.children.is_empty()
+                        {
+                            self.pending_dialog = false;
+                        }
                     }
-                }
-                if self.waiting.is_none() {
-                    self.pending_dialog = false;
                 }
                 return None;
             }

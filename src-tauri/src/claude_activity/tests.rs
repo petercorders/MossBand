@@ -1081,3 +1081,13 @@ fn an_api_failure_and_an_interrupt_clear_completion_with_distinct_reports() {
         assert_finished(&replay, 0);
     }
 }
+
+#[test]
+fn a_child_exit_does_not_hide_an_open_root_permission() {
+    let mut replay = start();
+    replay.event(json!({"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"child"}));
+    replay.event(json!({"hook_event_name":"PreToolUse","session_id":"s1","tool_use_id":"root"}));
+    replay.event(json!({"hook_event_name":"SubagentStop","session_id":"s1","agent_id":"child"}));
+    replay.event(wait_signal());
+    assert_eq!(replay.wait(), Some(Kind::Permission));
+}
