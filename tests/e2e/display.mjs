@@ -143,17 +143,6 @@ async function inspect(page, where, { controls = [], labels = [], boundaries = [
     }
     return [...new Set(failures)];
   }, { controls, labels, boundaries, backdrop });
-  if (problems.length) console.log("DIAG DISPLAY", await page.evaluate(() => {
-    const selectors = ["body", ".topbar", ".office", "#terminal-panel", ".terminal-header", "#terminal-task",
-      "#terminal-toolbar", "#terminal-start", "#terminal-create", "#terminal-files", "#terminal-close"];
-    return { scrollY, viewport: [innerWidth, innerHeight], boxes: selectors.map((selector) => {
-      const node = document.querySelector(selector);
-      if (!node) return [selector];
-      const { y, height } = node.getBoundingClientRect();
-      const style = getComputedStyle(node);
-      return [selector, y, height, node.scrollTop, node.scrollHeight, style.gridTemplateRows, style.overflowY];
-    }) };
-  }));
   assert.deepEqual(problems, [], where);
 }
 

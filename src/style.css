@@ -695,6 +695,10 @@ kbd {
   .floor-footer { grid-template-columns: 1fr auto; }
   .legend { gap: 5px 7px; }
 }
+@media (720px <= width <= 760px) {
+  .connection > :is(#register, #projects) { flex: none; white-space: nowrap; }
+  #connection { min-width: 0; overflow-wrap: anywhere; }
+}
 @container (max-width: 760px) {
   /* The legend would need more rows, and the forest would get shorter. */
   .tip-walk { display: none; }
@@ -710,7 +714,7 @@ kbd {
     grid-template-rows: 58px var(--forest-row, minmax(235px, 49fr)) var(--terminal-row, minmax(225px, 51fr));
   }
   :root:not([data-large-text]) body:has(#terminal-panel:not([hidden])):has(#waiting:not([hidden])) {
-    grid-template-rows: 58px var(--forest-row, minmax(260px, 55fr)) var(--terminal-row, minmax(200px, 45fr));
+    grid-template-rows: 58px var(--forest-row, minmax(275px, 58fr)) var(--terminal-row, minmax(185px, 42fr));
   }
   #terminal-panel { border-inline-start: 0; border-top: 1px solid #5a7162; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar { padding-block: 6px; }

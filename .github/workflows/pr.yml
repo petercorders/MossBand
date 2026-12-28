@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-checks-diagnostic-${{ github.run_id }}
+  group: pr-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -113,7 +113,7 @@ jobs:
       - id: plan
         run: |
           node tests/e2e/run.mjs --check-shards
-          shards='[1]' # Temporary browser diagnostics.
+          shards='[1,2,3]' # Temporary verification of the Linux fixes.
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
   screen-shards:

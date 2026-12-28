@@ -46,6 +46,10 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             node tests/e2e/run.mjs
           else
-            export LIBGL_ALWAYS_SOFTWARE=1 MOSSBAND_TRIAL_MESA=1
-            xvfb-run -a node tests/e2e/run.mjs displayKorean displayEnglish languageFitsLonger projectsNarrow hiddenWaits quitLateStay snowWeatherAndWaiting strollPastimes strollSit strollView strollYield offscreen restEndsAtOnce wildlifeYieldsToWait weatherPictures evenFrames workDrawsOnlyWhatMoves
+            case "$SHARD" in
+              1) node tests/e2e/run.mjs displayKorean displayEnglish languageFitsLonger projectsNarrow quitLateStay ;;
+              2) node tests/e2e/run.mjs hiddenWaits restEndsAtOnce snowWeatherAndWaiting offscreen evenFrames workDrawsOnlyWhatMoves ;;
+              3) node tests/e2e/run.mjs strollSit strollYield strollPastimes wildlifeYieldsToWait weatherPictures strollView ;;
+              *) exit 1 ;;
+            esac
           fi

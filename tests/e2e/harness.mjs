@@ -23,11 +23,8 @@ export async function launch({ reportRenderer = false } = {}) {
   browser = await chromium.launch({
     channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
     executablePath: process.env.MOSSBAND_CHROMIUM,
-    args: process.env.MOSSBAND_TRIAL_MESA === "1"
-      ? ["--use-gl=angle", "--use-angle=gl", "--enable-gpu", "--ozone-platform=x11"]
-      : software
-      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader",
-          ...process.env.MOSSBAND_TRIAL_SOFTWARE_COMPOSITOR === "1" ? ["--disable-gpu-compositing"] : []]
+    args: software
+      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
       : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
   });
   if (process.platform === "linux") {
@@ -87,6 +84,14 @@ export async function launch({ reportRenderer = false } = {}) {
   });
 }
 const korean = ["이끼", "물레", "여울", "고사리", "바위", "개울", "솔잎", "버섯", "안개", "도토리", "나루", "이슬"];
+
+export async function capture(page, options) {
+  if (process.platform === "linux" && process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1") {
+    // Drain queued WebGL work before Chromium captures the compositor's surface.
+    await page.evaluate(() => document.querySelector("#floor[data-season]")?.getContext("webgl2")?.finish());
+  }
+  return page.screenshot(options);
+}
 
 // A browser keeps only so many 3D views alive and drops the oldest, so a scenario holds one page at
 // a time: opening the next one closes it, and so does ending the scenario.
@@ -903,7 +908,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         await page.waitForTimeout(100);
       }
     },
-    shot: (name) => page.screenshot({ path: path.join(shots, `${name}.png`) }),
+    shot: (name) => capture(page, { path: path.join(shots, `${name}.png`) }),
   };
   return p;
 }

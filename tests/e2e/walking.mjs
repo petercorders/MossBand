@@ -202,10 +202,15 @@ export async function offscreenWorkStopsDrawing() {
 // The float lies still for seconds, and the picture with it. Whatever happens then starts at that moment
 // and from the place where everybody is, not from when the picture came to rest.
 export async function restEndsAtOnce() {
-  const p = await open({ ...quietNoon, names: ["이끼"], seats: [{ id: "w0", project: "숲", kind: "fish", site: 1, seat: 0 }] });
+  const p = await open({ ...quietNoon, controlledTime: "paused", names: ["이끼"], seats: [{ id: "w0", project: "숲", kind: "fish", site: 1, seat: 0 }] });
   const { page } = p;
   await countDraws(page);
   await page.evaluate(() => {
+    const clear = WebGL2RenderingContext.prototype.clear;
+    WebGL2RenderingContext.prototype.clear = function (...args) {
+      window.firstDrawAt ??= performance.now();
+      return clear.apply(this, args);
+    };
     const place = (node) => { const { e, f } = new DOMMatrix(getComputedStyle(node).transform); return [e + document.querySelector("#map").scrollLeft, f]; };
     window.steps = [];
     // What everybody has gone from one picture to the next.
@@ -221,27 +226,33 @@ export async function restEndsAtOnce() {
     watch(document.querySelector("#self-sign"), "self");
     watch(document.querySelector(".resident"), "resident");
   });
-  const rests = (ms) => p.ok("rests", () => page.evaluate(async (ms) => {
-    const before = window.draws;
-    await new Promise((ok) => setTimeout(ok, ms));
-    return window.draws === before;
-  }, ms), true, 14_000);
+  const draws = () => page.evaluate(() => window.draws);
+  const rests = async () => {
+    for (let elapsed = 0; elapsed < 14_000; elapsed += 500) {
+      const before = await draws();
+      await page.clock.runFor(500);
+      if (await draws() === before) return;
+    }
+    assert.fail("the picture never rests");
+  };
   await page.focus("#map");
-  await rests(500);
-  const took = await page.evaluate(async () => {
+  await rests();
+  const began = await page.evaluate(() => {
     steps.length = 0;
-    const [from, began] = [window.draws, performance.now()];
+    window.firstDrawAt = null;
+    const began = performance.now();
     document.querySelector("#map").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", code: "ArrowRight", bubbles: true, cancelable: true }));
-    while (window.draws === from && performance.now() - began < 2000) await new Promise((ok) => setTimeout(ok, 2));
-    return performance.now() - began;
+    return began;
   });
-  assert(took < 120, `${took} ms until the first picture`);
+  await page.clock.runFor(120);
+  const took = await page.evaluate((began) => firstDrawAt === null ? null : firstDrawAt - began, began);
+  assert(took !== null && took < 120, took === null ? "no picture within 120 ms" : `${took} ms until the first picture`);
   await p.ok("walks", () => page.evaluate(() => steps.filter(([name]) => name === "self").length > 6));
   await page.evaluate(() => document.querySelector("#map").dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", code: "ArrowRight", bubbles: true })));
   const walked = await page.evaluate(() => steps.filter(([name]) => name === "self").map(([, step]) => step));
   assert(Math.max(...walked) < 22, `steps of ${walked.map(Math.round)}`);
   // A finished answer sends the resident off the same way.
-  await rests(500);
+  await rests();
   await page.evaluate(() => { steps.length = 0; fake.reports[0] = "done"; });
   await p.ok("sets off", () => page.evaluate(() => steps.filter(([name]) => name === "resident").length > 12));
   const left = await page.evaluate(() => steps.filter(([name]) => name === "resident").map(([, step]) => step));
