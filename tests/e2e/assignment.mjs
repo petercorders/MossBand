@@ -6,6 +6,33 @@ const task = `- 첫 줄 🌿 '작업' "말" $(literal) && |
 a	b
 `;
 
+export async function claudeFirstTaskWaitsForReceipt() {
+  const p = await forest();
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.readiness.claudeCode = { state: "ready", detail: "2.1.358 (Claude Code)" };
+    fake.agentChoices.w0 = "claude-code";
+  });
+  await p.show(0);
+  await page.fill("#terminal-instruction", " /help");
+  assert.equal(await page.locator("#terminal-start").isDisabled(), true);
+  assert.match(await page.locator("#terminal-task-error").textContent(), /명령/);
+  await page.fill("#terminal-instruction", task);
+  await p.ok("approval names the selected tool", () => page.locator("#terminal-start").textContent(), "Claude Code에 일 맡기기");
+  await page.click("#terminal-start");
+  await p.has("SESSION w0");
+  await p.ok("receipt unknown", async () => (await page.locator("#terminal-status").textContent()).includes("Claude Code에 글이 도착했는지 확인할 수 없습니다"));
+  assert.deepEqual(await page.evaluate(() => fake.assignments.map(({ instruction }) => instruction.text)), [task]);
+  assert.equal(await page.evaluate(() => fake.writes.length), 0);
+  await page.evaluate(({text}) => {
+    fake.sessions.w0.taskUnconfirmed = false;
+    fake.assignedWork.w0 = text.trim().split("\n")[0];
+    fake.reports[0] = "working";
+  }, { text: task });
+  await p.look(0);
+  await p.ok("resident shows assigned text after receipt", () => page.locator("#robot-task-text").textContent(), task.split("\n")[0]);
+}
+
 async function create(p, name, text) {
   const { page } = p;
   await page.click("#add-desk");

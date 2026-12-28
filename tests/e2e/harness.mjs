@@ -650,6 +650,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             const wait = fake.waits[i];
             if (i >= names.length && !wait && !fake.assignedWork[id]) return [];
             return [[id, { sessionId: sessionId(id, i), report: fake.reports[i], assignedWork: fake.assignedWork[id],
+              taskUnconfirmed: fake.sessions[id]?.taskUnconfirmed,
               waiting: wait && { number: wait[3], kind: wait[0], seconds: wait[2] === null
                 ? wait[1] : Math.floor(wait[1] + (performance.now() - wait[2]) / 1000) } }]];
           }));
@@ -711,10 +712,11 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
               fake.assignments.push({ worktreeId: id, resume: args.resume, instruction });
               fake.taskDrafts = fake.taskDrafts.filter((draft) => draft.id !== instruction.replaces);
               const stage = fake.taskRetryError && replaced?.stage !== "uncertain" ? "failed" : "uncertain";
-              fake.taskDrafts.push({ ...instruction, name: names[Number(id.slice(1))] ?? id, checkout, stage });
+              fake.taskDrafts.push({ ...instruction, name: names[Number(id.slice(1))] ?? id, checkout, stage, agent: args.expectedAgent });
               if (fake.taskRetryError) throw fake.taskRetryError;
             }
             one = fake.sessions[id] = { id: ++fake.nextId, state: "running", agent: args.expectedAgent, queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
+            if (args.expectedAgent === "claude-code" && args.assignment) one.taskUnconfirmed = true;
             // It is started before it fails.
             if (args.resume && fake.failsToResume) {
               one.queue = [args.expectedAgent === "claude-code"

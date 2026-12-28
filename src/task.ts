@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { newNoteId } from "./changes-notes";
 import { errorText, isFault } from "./model";
 import { t } from "./text";
+import type { Agent } from "./model";
 import "./task.css";
 
 export type DraftStage = "creating" | "ready" | "starting" | "failed" | "creationUnknown" | "uncertain";
@@ -11,6 +12,7 @@ export interface AssignmentDraft {
   name: string;
   checkout: string | null;
   stage: DraftStage;
+  agent?: Agent;
 }
 
 export function instruction(text: string, replaces?: string) {
@@ -31,10 +33,11 @@ export function writingTask(input: HTMLTextAreaElement, changed: () => void) {
   return () => composing || settling;
 }
 
-export function taskIssue(text: string) {
+export function taskIssue(text: string, agent: Agent = "codex") {
   if (!text.trim()) return "";
   if (text.length > 32 * 1024 || new TextEncoder().encode(text).length > 32 * 1024) return t.faults.taskTooLarge;
-  if (text.startsWith("!")) return t.faults.taskShellEscape;
+  if (agent === "codex" && text.startsWith("!")) return t.faults.taskShellEscape;
+  if (agent === "claude-code" && text.trimStart().startsWith("/")) return t.faults.taskSlashCommand;
   if (/[\x00\r]/u.test(text)) return t.faults.taskInvalid;
   return "";
 }
@@ -47,14 +50,18 @@ export function taskDrafts() {
   return invoke<AssignmentDraft[]>("task_drafts");
 }
 
-export function draftStage(stage: DraftStage) {
+export function taskUnknown(agent?: Agent) {
+  return agent === "claude-code" ? t.claudeTaskUnknown : t.taskUnknown;
+}
+
+export function draftStage(stage: DraftStage, agent?: Agent) {
   switch (stage) {
     case "failed": return t.taskFailed;
     case "ready": return t.taskRetained;
     case "creating":
     case "starting": return t.taskInProgress;
     case "creationUnknown": return t.taskCreationInterrupted;
-    case "uncertain": return t.taskUnknown;
+    case "uncertain": return taskUnknown(agent);
   }
 }
 
@@ -76,7 +83,7 @@ export async function showTaskDrafts(root: HTMLElement, status: HTMLElement, cur
     text.rows = 2;
     label.textContent = draft.name;
     label.append(text);
-    state.textContent = draftStage(draft.stage);
+    state.textContent = draftStage(draft.stage, draft.agent);
     discard.type = "button";
     discard.textContent = t.taskDiscard;
     discard.setAttribute("aria-label", t.taskDiscardNamed(draft.name));

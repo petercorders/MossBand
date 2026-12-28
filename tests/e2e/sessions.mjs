@@ -26,7 +26,7 @@ export async function chooseClaudeForOneWorktree() {
   await p.ok("Claude launch", () => start.textContent(), "Claude Code 시작");
   await idleHasNoAgent(p);
   assert.equal(await page.locator("#terminal-resume").isVisible(), false);
-  assert.equal(await page.locator("#terminal-task").isVisible(), false);
+  assert.equal(await page.locator("#terminal-task").isVisible(), true);
   await page.click("#terminal-close");
   await p.show(0);
   await p.ok("saved choice", () => chooser.inputValue(), "claude-code");

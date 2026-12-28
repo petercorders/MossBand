@@ -1,6 +1,7 @@
 //! Keeps instructions that the user confirmed before Git or Codex can change anything.
 
 use crate::{
+    agent::Agent,
     blocking,
     conversation::Thread,
     fault::{Code, Fault},
@@ -56,6 +57,8 @@ pub enum Stage {
 pub struct Draft {
     pub id: String,
     pub text: String,
+    #[serde(default)]
+    pub agent: Agent,
     created: u64,
     name: String,
     worktree: Option<String>,
@@ -87,13 +90,15 @@ impl Office {
         previous_id: Option<u32>,
         resume: bool,
         size: (u16, u16),
+        expected: Option<Agent>,
     ) -> Result<Opened, Fault> {
-        if crate::agent::selected(workspace, &tree)? != Some(crate::agent::Agent::Codex) {
-            return Err(Code::CodexOnlyAction.into());
+        let agent = expected.unwrap_or_default();
+        if crate::agent::selected(workspace, &tree)? != Some(agent) {
+            return Err(Code::AgentSelection.into());
         }
         let draft = self
             .assignments()?
-            .start(workspace.data(), assignment, &tree)?;
+            .start_for(workspace.data(), assignment, &tree, agent)?;
         let result = self.start_terminal(
             workspace,
             tree,
@@ -101,7 +106,7 @@ impl Office {
             resume,
             size,
             Some(&draft),
-            Some(crate::agent::Agent::Codex),
+            Some(agent),
         );
         let stage = match &result {
             Ok(_) => Stage::Uncertain,
@@ -166,6 +171,7 @@ pub(super) async fn task_create(
                 None,
                 false,
                 (80, 24),
+                Some(Agent::Codex),
             )
         })();
         Ok(CreatedAssignment { room, launch })
@@ -206,12 +212,24 @@ pub fn now() -> u64 {
 }
 
 pub fn validate(text: &str) -> Result<(), Fault> {
+    validate_for(text, Agent::Codex)
+}
+
+pub fn initial_argument(command: &mut portable_pty::CommandBuilder, text: &str) {
+    command.arg("--");
+    command.arg(text);
+}
+
+pub fn validate_for(text: &str, agent: Agent) -> Result<(), Fault> {
     if text.len() > MAX_BYTES {
         return Err(Code::TaskTooLarge.into());
     }
     // The TUI interprets a leading bang as a shell command, even in a positional prompt.
-    if text.starts_with('!') {
+    if agent == Agent::Codex && text.starts_with('!') {
         return Err(Code::TaskShellEscape.into());
+    }
+    if agent == Agent::ClaudeCode && text.trim_start().starts_with('/') {
+        return Err(Code::TaskSlashCommand.into());
     }
     // Codex's TUI normalizes CR to LF, and exec cannot accept NUL.
     if text.trim().is_empty() || text.contains(['\0', '\r']) {
@@ -244,6 +262,7 @@ impl Assignments {
         let draft = Draft {
             id: attempt.to_string(),
             text: input.text,
+            agent: Agent::Codex,
             created: now(),
             name: branch,
             worktree: None,
@@ -276,21 +295,33 @@ impl Assignments {
         write(data, &draft)
     }
 
-    pub fn start(
+    #[cfg(test)]
+    fn start(
         &mut self,
         data: &Path,
         assignment: Assignment,
         tree: &Worktree,
     ) -> Result<Draft, Fault> {
+        self.start_for(data, assignment, tree, Agent::Codex)
+    }
+
+    fn start_for(
+        &mut self,
+        data: &Path,
+        assignment: Assignment,
+        tree: &Worktree,
+        agent: Agent,
+    ) -> Result<Draft, Fault> {
         let draft = match assignment {
             Assignment::New(input) => {
                 let attempt = id(&input.id)?;
-                validate(&input.text)?;
+                validate_for(&input.text, agent)?;
                 let source = input.replaces.as_deref().map(id).transpose()?;
                 let earlier_delivery_unknown = if let Some(source) = source {
                     let prior = read(data, source)?.ok_or(Code::TaskUnavailable)?;
                     if self.busy.contains(&source)
                         || self.accepted.contains(&source)
+                        || prior.agent != agent
                         || !prior.can_recover_at(tree)?
                     {
                         return Err(Code::TaskUnavailable.into());
@@ -303,6 +334,7 @@ impl Assignments {
                 let mut draft = Draft {
                     id: attempt.to_string(),
                     text: input.text,
+                    agent,
                     created: now(),
                     name: tree.branch.clone().unwrap_or_else(|| {
                         tree.path
@@ -330,13 +362,14 @@ impl Assignments {
                 let mut draft = read(data, attempt)?.ok_or(Code::TaskUnavailable)?;
                 let checkout = tree.checkout()?;
                 if self.busy.contains(&attempt)
+                    || draft.agent != agent
                     || draft.stage != Stage::Ready
                     || draft.checkout.as_deref() != Some(checkout.as_str())
                     || draft.worktree.as_deref() != Some(tree.id.as_str())
                 {
                     return Err(Code::TaskUnavailable.into());
                 }
-                validate(&draft.text)?;
+                validate_for(&draft.text, agent)?;
                 draft.stage = Stage::Starting;
                 write(data, &draft)?;
                 draft
@@ -528,6 +561,7 @@ fn retire(data: &Path, attempt: Thread) -> Result<(), Fault> {
             &Draft {
                 id: attempt.to_string(),
                 text: String::new(),
+                agent: Agent::Codex,
                 created: 0,
                 name: String::new(),
                 worktree: None,
@@ -574,6 +608,73 @@ mod tests {
         );
         assert!(validate("- keep ! and shell characters literally").is_ok());
         assert!(validate(TASK).is_ok());
+    }
+
+    #[test]
+    fn an_approved_claude_task_can_only_be_recovered_for_claude() {
+        let fixture = crate::workspace::tests::Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let data = workspace.data();
+        let mut tasks = Assignments::default();
+        let initial = tasks
+            .start_for(
+                data,
+                Assignment::New(instruction()),
+                &tree,
+                Agent::ClaudeCode,
+            )
+            .unwrap();
+        let original = initial.id.clone();
+        tasks.finish(data, initial, Stage::Uncertain).unwrap();
+        let mut retry = instruction();
+        retry.id = crate::claude_conversation::new_id().unwrap().to_string();
+        retry.replaces = Some(original.clone());
+        assert_eq!(
+            tasks
+                .start_for(data, Assignment::New(retry), &tree, Agent::Codex)
+                .err()
+                .unwrap()
+                .code,
+            Code::TaskUnavailable
+        );
+        let saved = tasks.list(data).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, original);
+        assert_eq!(saved[0].agent, Agent::ClaudeCode);
+    }
+
+    #[test]
+    fn a_claude_attempt_cannot_be_delivered_twice_after_reopening() {
+        let fixture = crate::workspace::tests::Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let data = workspace.data();
+        let mut tasks = Assignments::default();
+        tasks
+            .start_for(
+                data,
+                Assignment::New(instruction()),
+                &tree,
+                Agent::ClaudeCode,
+            )
+            .unwrap();
+        // Reopen after a crash between reserving the attempt and confirming delivery.
+        let mut reopened = Assignments::default();
+        assert!(reopened
+            .start_for(
+                data,
+                Assignment::New(instruction()),
+                &tree,
+                Agent::ClaudeCode
+            )
+            .is_err());
+        let saved = reopened.list(data).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].stage, Stage::Uncertain);
+        assert_eq!(saved[0].text, TASK);
     }
 
     #[test]
