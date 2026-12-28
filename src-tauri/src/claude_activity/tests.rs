@@ -1,6 +1,66 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[test]
+fn a_missed_first_submit_cannot_be_replaced_by_a_later_submit() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("s");
+    assert!(claim_first_prompt(&socket));
+    assert!(!claim_first_prompt(&socket));
+}
+
+#[test]
+fn assignment_receipt_requires_the_exact_first_prompt_and_its_own_response() {
+    const PROMPT: &str = "c1711500-bafd-40fc-a200-1269707f5294";
+    const OTHER_PROMPT: &str = "d07380cb-fdc6-4d23-9806-8406a42439a9";
+    let text = "-- fixture receipt\nsecond line";
+    let fingerprint = task_fingerprint(text);
+    for (submit, display, extra_submit, expected) in [
+        (Some(text), PROMPT, false, true),
+        (Some(text), OTHER_PROMPT, false, false),
+        (Some("different"), PROMPT, false, false),
+        (None, PROMPT, false, false),
+        (Some(text), PROMPT, true, false),
+    ] {
+        let mut replay = Replay::new();
+        replay.tracker.receipt = Some(Receipt::FirstPrompt);
+        replay
+            .event(json!({"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}));
+        let mut send = |row: Value| {
+            let hook: Hook = serde_json::from_value(row).unwrap();
+            replay.at += 1;
+            let signal = hook.signal_for(Some(&fingerprint)).unwrap();
+            let wire = serde_json::to_string(&signal).unwrap();
+            assert!(!wire.contains("fixture receipt"));
+            assert!(!wire.contains(&fingerprint));
+            replay.tracker.apply(
+                Packet {
+                    stamp: replay.at + 1,
+                    signal: Some(signal),
+                },
+                replay.base + Duration::from_millis(replay.at),
+            );
+        };
+        if let Some(prompt) = submit {
+            send(
+                json!({"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":prompt,"prompt_id":PROMPT}),
+            );
+        }
+        if extra_submit {
+            send(
+                json!({"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":text,"prompt_id":OTHER_PROMPT}),
+            );
+        }
+        send(
+            json!({"hook_event_name":"MessageDisplay","session_id":"foreign","final":true,"prompt_id":display}),
+        );
+        assert!(!replay.tracker.task_received);
+        let row = json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":display});
+        replay.event(row);
+        assert_eq!(replay.tracker.task_received, expected);
+    }
+}
+
 struct Replay {
     tracker: Tracker,
     base: Instant,

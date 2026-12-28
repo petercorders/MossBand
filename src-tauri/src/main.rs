@@ -301,8 +301,8 @@ impl Office {
             if expected_agent.is_some_and(|expected| expected != chosen) {
                 return Err(Code::AgentSelection.into());
             }
-            if chosen != Agent::Codex && instruction.is_some() {
-                return Err(Code::CodexOnlyAction.into());
+            if instruction.is_some_and(|draft| draft.agent != chosen) {
+                return Err(Code::AgentSelection.into());
             }
             match terminals.begin_start(tree, previous_id, resume, cols, rows, chosen)? {
                 StartCheck::Existing(opened) => {
@@ -872,16 +872,15 @@ async fn terminal_start(
         let tree = workspace.resolve(&worktree_id)?;
         let office = worker.state::<Office>();
         match assignment {
-            Some(assignment) if expected_agent != Some(Agent::ClaudeCode) => office
-                .start_assignment(
-                    &workspace,
-                    tree,
-                    assignment,
-                    previous_id,
-                    resume,
-                    (cols, rows),
-                ),
-            Some(_) => Err(Code::CodexOnlyAction.into()),
+            Some(assignment) => office.start_assignment(
+                &workspace,
+                tree,
+                assignment,
+                previous_id,
+                resume,
+                (cols, rows),
+                expected_agent,
+            ),
             None => office.start_terminal(
                 &workspace,
                 tree,

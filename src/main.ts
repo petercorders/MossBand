@@ -516,7 +516,7 @@ function placeBubble(): SignBox | undefined {
   const work = activityUnknown
     ? { text: t.activityUnknown, hint: "" }
     : describeActivity(activity.activity(section.room.id), section.desk.state);
-  const assigned = section.room.agent !== "claude-code" && section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
+  const assigned = section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
   robotTask.hidden = !started;
   const waiting = activity.waiting(section.room.id);
   robotTask.toggleAttribute("data-waiting", !!waiting);
@@ -896,6 +896,7 @@ function condition({ id, state, agent }: Room) {
   const activityUnknown = claude && !waiting && !known;
   return {
     activityUnknown,
+    taskObservation: activity.taskObservation(id),
     activityMessage: claude
       ? waiting ? describeWait(waiting.kind).reason : known ? describeActivity(report, state).text : undefined
       : undefined,

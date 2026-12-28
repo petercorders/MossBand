@@ -8,11 +8,13 @@ use crate::{
 };
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
     io::{self, Read},
     os::unix::{fs::PermissionsExt, net::UnixDatagram},
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -94,6 +96,9 @@ struct Signal {
     background: Option<usize>,
     folder: Option<u64>,
     response: bool,
+    prompt_id: Option<String>,
+    #[serde(default)]
+    assignment_matches: bool,
 }
 
 #[derive(Deserialize)]
@@ -112,9 +117,26 @@ struct Hook {
     seconds_since_last_response: Option<f64>,
     #[serde(rename = "final")]
     final_message: Option<bool>,
+    prompt: Option<String>,
+    prompt_id: Option<String>,
 }
 
 impl Hook {
+    fn signal_for(self, expected: Option<&str>) -> Option<Signal> {
+        let matches = self.hook_event_name == Event::UserPromptSubmit
+            && expected.is_some_and(|expected| {
+                self.prompt
+                    .as_deref()
+                    .is_some_and(|text| task_fingerprint(text) == expected)
+            });
+        let mut signal = self.signal()?;
+        signal.assignment_matches = matches;
+        if expected.is_none() {
+            signal.prompt_id = None;
+        }
+        Some(signal)
+    }
+
     fn signal(self) -> Option<Signal> {
         let id = |id: &str| {
             !id.is_empty()
@@ -152,6 +174,10 @@ impl Hook {
             folder: self.cwd.as_deref().map(conversation::number),
             response: self.final_message == Some(true)
                 || self.seconds_since_last_response.is_some(),
+            prompt_id: self
+                .prompt_id
+                .filter(|value| Thread::parse(value).is_some()),
+            assignment_matches: false,
         })
     }
 }
@@ -173,7 +199,7 @@ fn timestamp() -> u64 {
     (time.tv_sec as u64).saturating_mul(1_000_000_000) + time.tv_nsec as u64
 }
 
-fn read_hook() -> Option<Signal> {
+fn read_hook(expected: Option<&str>) -> Option<Signal> {
     let mut input = Vec::new();
     let started = Instant::now();
     let stdin = io::stdin();
@@ -198,7 +224,16 @@ fn read_hook() -> Option<Signal> {
             return None;
         }
     }
-    serde_json::from_slice::<Hook>(&input).ok()?.signal()
+    serde_json::from_slice::<Hook>(&input)
+        .ok()?
+        .signal_for(expected)
+}
+
+pub fn task_fingerprint(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub fn run_hook() {
@@ -206,10 +241,17 @@ pub fn run_hook() {
     let Some(socket_path) = std::env::args_os().nth(2) else {
         return;
     };
-    let packet = Packet {
-        stamp,
-        signal: read_hook(),
-    };
+    let expected = std::env::args().nth(3);
+    // Claim the first submit before writing to the socket. A dropped packet must not
+    // let a later, identical manual prompt stand in for the positional argument.
+    let first = expected.is_some()
+        && std::env::args().nth(4).as_deref() == Some("submit")
+        && claim_first_prompt(Path::new(&socket_path));
+    let mut signal = read_hook(expected.as_deref());
+    if let Some(signal) = &mut signal {
+        signal.assignment_matches &= first;
+    }
+    let packet = Packet { stamp, signal };
     let Ok(bytes) = serde_json::to_vec(&packet) else {
         return;
     };
@@ -219,6 +261,14 @@ pub fn run_hook() {
     if socket.set_nonblocking(true).is_ok() {
         let _ = socket.send_to(&bytes, socket_path);
     }
+}
+
+fn claim_first_prompt(socket: &Path) -> bool {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(socket.with_file_name("first-prompt"))
+        .is_ok()
 }
 
 #[derive(Clone, Copy)]
@@ -306,6 +356,13 @@ struct Tracker {
     wait_tool: Option<String>,
     waiting: Option<Wait>,
     ended_wait: Option<u64>,
+    receipt: Option<Receipt>,
+    task_received: bool,
+}
+
+enum Receipt {
+    FirstPrompt,
+    Response(String),
 }
 
 impl Default for Tracker {
@@ -332,6 +389,8 @@ impl Default for Tracker {
             wait_tool: None,
             waiting: None,
             ended_wait: None,
+            receipt: None,
+            task_received: false,
         }
     }
 }
@@ -406,6 +465,9 @@ impl Tracker {
         self.children.clear();
         self.display_stamp = 0;
         self.transition = None;
+        if self.started {
+            self.receipt = None;
+        }
     }
 
     fn apply(&mut self, packet: Packet, now: Instant) -> Option<forest_news::Kind> {
@@ -447,6 +509,17 @@ impl Tracker {
         if signal.event == Event::MessageDisplay {
             if !signal.child && packet.stamp > self.stamp.max(self.display_stamp) {
                 self.display_stamp = packet.stamp;
+                if signal.response
+                    && matches!(
+                        &self.receipt,
+                        Some(Receipt::Response(id)) if signal.prompt_id.as_ref() == Some(id)
+                    )
+                {
+                    self.task_received = true;
+                }
+                if matches!(self.receipt, Some(Receipt::FirstPrompt)) {
+                    self.receipt = None;
+                }
                 if signal.response && self.turn_started {
                     self.final_display = Some(packet.stamp);
                 }
@@ -554,6 +627,12 @@ impl Tracker {
         self.background_stop = false;
         match signal.event {
             Event::UserPromptSubmit => {
+                self.receipt = match self.receipt.take() {
+                    Some(Receipt::FirstPrompt) if signal.assignment_matches => {
+                        signal.prompt_id.map(Receipt::Response)
+                    }
+                    _ => None,
+                };
                 self.reset_turn(State::Working);
                 self.turn_started = true;
                 self.pending_dialog = !self.resolved_dialog;
@@ -596,6 +675,9 @@ impl Tracker {
                 }
             }
             Event::Stop => {
+                if !self.task_received {
+                    self.receipt = None;
+                }
                 if self
                     .final_display
                     .is_some_and(|display| display <= packet.stamp)
@@ -621,10 +703,12 @@ impl Tracker {
                 }
             }
             Event::StopFailure => {
+                self.receipt = None;
                 self.reset_turn(State::Error);
                 return Some(forest_news::Kind::Error);
             }
             Event::Interrupt => {
+                self.receipt = None;
                 self.reset_turn(State::Interrupted);
                 return Some(forest_news::Kind::Interrupted);
             }
@@ -665,6 +749,12 @@ impl Tracker {
             },
             waiting: self.waiting,
             ended_wait: self.ended_wait,
+            task_received: self.task_received,
+            task_active: matches!(self.receipt, Some(Receipt::Response(_)))
+                && !matches!(
+                    self.state,
+                    State::Resting | State::Error | State::Interrupted
+                ),
         }
     }
 
@@ -682,6 +772,8 @@ struct View {
     quiet_since: Option<Instant>,
     waiting: Option<Wait>,
     ended_wait: Option<u64>,
+    task_received: bool,
+    task_active: bool,
 }
 
 impl View {
@@ -715,10 +807,20 @@ pub struct Activity {
 }
 
 impl Activity {
+    #[cfg(test)]
     pub fn attach(
         command: &mut CommandBuilder,
         news: Option<Reporter>,
         observation: Observation,
+    ) -> io::Result<Self> {
+        Self::attach_for_task(command, news, observation, None)
+    }
+
+    pub fn attach_for_task(
+        command: &mut CommandBuilder,
+        news: Option<Reporter>,
+        observation: Observation,
+        expected: Option<String>,
     ) -> io::Result<Self> {
         let folder = tempfile::Builder::new()
             .prefix("mossband-claude-")
@@ -729,15 +831,23 @@ impl Activity {
         socket.set_read_timeout(Some(POLL))?;
         let settings = folder.path().join("settings.json");
         let helper = std::env::current_exe()?;
-        let hook = [
+        let mut hook = vec![
             shell_word(helper.as_os_str())?,
             HOOK_FLAG.into(),
             shell_word(socket_path.as_os_str())?,
-        ]
-        .join(" ");
+        ];
+        if let Some(expected) = &expected {
+            hook.push(expected.clone());
+        }
+        let hook = hook.join(" ");
         let hooks: serde_json::Map<_, _> = Event::HOOKS
             .iter()
             .map(|&event| {
+                let hook = if expected.is_some() && event == "UserPromptSubmit" {
+                    format!("{hook} submit")
+                } else {
+                    hook.clone()
+                };
                 (
                     event.to_owned(),
                     serde_json::json!([{"hooks":[{"type":"command","command":hook,"timeout":1}]}]),
@@ -751,6 +861,7 @@ impl Activity {
 
         let mut tracker = Tracker {
             observation: Some(observation),
+            receipt: expected.map(|_| Receipt::FirstPrompt),
             ..Tracker::default()
         };
         let view = Arc::new(Mutex::new(tracker.view()));
@@ -835,6 +946,12 @@ impl Activity {
 
     pub fn started(&self) -> bool {
         self.view.lock().is_ok_and(|view| view.started)
+    }
+
+    pub fn task_status(&self) -> (bool, bool) {
+        self.view.lock().map_or((false, false), |view| {
+            (view.task_received, view.task_active)
+        })
     }
 
     pub fn finish(mut self) -> thread::JoinHandle<()> {

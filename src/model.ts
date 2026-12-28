@@ -25,6 +25,7 @@ export interface Desk {
   agent?: string;
   activityUnknown?: boolean;
   activityMessage?: string;
+  taskObservation?: { sessionId: number; unconfirmed: boolean };
   state: SessionState;
   // The process ended, or it runs on after its answer was finished.
   resting: boolean;

@@ -17,6 +17,28 @@ struct Check {
     seen: Instant,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_claude_receipt_is_consumed_once() {
+        let draft: Draft = serde_json::from_value(serde_json::json!({
+            "id":"fixture", "text":"first task", "stage":"uncertain",
+            "created":0, "name":"fixture", "agent":"claude-code",
+        }))
+        .unwrap();
+        let mut work = AssignedWork::new(&draft, None);
+        assert_eq!(work.observe_claude(false, true), None);
+        assert!(work.pending());
+        assert_eq!(work.summary(), None);
+        assert_eq!(work.observe_claude(true, true).as_deref(), Some("fixture"));
+        assert_eq!(work.summary(), Some("first task"));
+        assert_eq!(work.observe_claude(true, false), None);
+        assert_eq!(work.summary(), None);
+    }
+}
+
 pub(super) struct AssignedWork {
     id: String,
     text: Option<String>,
@@ -152,5 +174,18 @@ impl AssignedWork {
 
     pub(super) fn summary(&self) -> Option<&str> {
         self.visible.then_some(self.summary.as_str())
+    }
+
+    pub(super) fn observe_claude(&mut self, received: bool, active: bool) -> Option<String> {
+        self.visible = received && active;
+        if received {
+            self.text.take().map(|_| self.id.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.text.is_some()
     }
 }

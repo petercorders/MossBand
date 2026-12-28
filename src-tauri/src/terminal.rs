@@ -62,6 +62,7 @@ struct Session {
     /// Started to go on with an earlier conversation.
     resumed: bool,
     claude_started: bool,
+    claude_task_received: bool,
     review: review::Review,
     assignment: Option<assignment::AssignedWork>,
 }
@@ -88,6 +89,7 @@ pub struct Opened {
     sent: u64,
     /// The CLI ended with an error before the earlier conversation was open.
     failed: bool,
+    task_unconfirmed: bool,
 }
 
 /// What the window may know about a session: fixed names and a number of seconds.
@@ -100,6 +102,7 @@ pub struct Condition {
     waiting: Option<Waiting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assigned_work: Option<String>,
+    task_unconfirmed: bool,
     ended_wait: Option<u64>,
 }
 
@@ -149,10 +152,7 @@ impl Start {
         instruction: Option<&crate::task::Draft>,
     ) -> Result<Prepared, Fault> {
         if self.agent == Agent::ClaudeCode {
-            if instruction.is_some() {
-                return Err(Code::CodexOnlyAction.into());
-            }
-            return self.prepare_claude(data, &agent::paths(self.agent));
+            return self.prepare_claude_for_task(data, &agent::paths(self.agent), instruction);
         }
         let home = codex::home();
         let mut prepared = self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
@@ -162,13 +162,26 @@ impl Start {
             let text = &draft.text;
             crate::task::validate(text)?;
             let command = prepared.command.as_mut().expect("prepared launcher");
-            codex::initial_prompt(command, text);
+            crate::task::initial_argument(command, text);
             prepared.assignment = Some(assignment::AssignedWork::new(draft, prepared.thread));
         }
         Ok(prepared)
     }
 
+    #[cfg(test)]
     fn prepare_claude(&self, data: &Path, paths: &[PathBuf]) -> Result<Prepared, Fault> {
+        self.prepare_claude_for_task(data, paths, None)
+    }
+
+    fn prepare_claude_for_task(
+        &self,
+        data: &Path,
+        paths: &[PathBuf],
+        instruction: Option<&crate::task::Draft>,
+    ) -> Result<Prepared, Fault> {
+        if let Some(draft) = instruction {
+            crate::task::validate_for(&draft.text, Agent::ClaudeCode)?;
+        }
         let record = self.claude_records.record(data, &self.tree)?;
         let mut claims = self.claude_claims.for_terminal();
         let mut command = agent::claude_command(paths)?;
@@ -186,17 +199,25 @@ impl Start {
         command.arg(id.to_string());
         let observation =
             claude_activity::Observation::new(record, claims, &self.tree.path, id, self.resume);
-        let claude_activity =
-            match claude_activity::Activity::attach(&mut command, self.news.clone(), observation) {
-                Ok(activity) => Some(activity),
-                Err(error) if self.resume => {
-                    return Err(Fault::said(Code::ConversationStartUnsafe, error))
-                }
-                Err(_) => None,
-            };
+        let expected = instruction.map(|draft| claude_activity::task_fingerprint(&draft.text));
+        let claude_activity = match claude_activity::Activity::attach_for_task(
+            &mut command,
+            self.news.clone(),
+            observation,
+            expected,
+        ) {
+            Ok(activity) => Some(activity),
+            Err(error) if self.resume => {
+                return Err(Fault::said(Code::ConversationStartUnsafe, error))
+            }
+            Err(_) => None,
+        };
+        if let Some(draft) = instruction {
+            crate::task::initial_argument(&mut command, &draft.text);
+        }
         Ok(Prepared {
             command: Some(command),
-            assignment: None,
+            assignment: instruction.map(|draft| assignment::AssignedWork::new(draft, None)),
             activity: None,
             claude_activity,
             follower: None,
@@ -318,6 +339,11 @@ impl Session {
                     Agent::Codex => !self.pty.output.progress().0,
                     Agent::ClaudeCode => !self.claude_started,
                 },
+            task_unconfirmed: self.agent == Agent::ClaudeCode
+                && self
+                    .assignment
+                    .as_ref()
+                    .is_some_and(assignment::AssignedWork::pending),
         }
     }
 
@@ -335,6 +361,7 @@ impl Session {
     fn finish_hooks(&mut self) {
         if let Some(activity) = self.claude_activity.take() {
             self.claude_started = activity.started();
+            self.claude_task_received = activity.task_status().0;
             self.finishing = Some(activity.finish());
         }
         let worked = self.pty.output.progress().1.is_some();
@@ -711,6 +738,7 @@ impl Terminals {
             missing_since: None,
             resumed: start.resume,
             claude_started: false,
+            claude_task_received: false,
             review: review::Review::default(),
             assignment: prepared.assignment.take(),
         };
@@ -734,10 +762,19 @@ impl Terminals {
             .map(|(id, session)| {
                 session.follow(HOOK_TAKES);
                 let assigned_work = session.assignment.as_mut().and_then(|assignment| {
-                    let activity = session.activity.as_ref();
-                    let report = activity.and_then(Activity::report);
-                    let target = activity.and_then(Activity::review_target);
-                    if let Some(accepted) = assignment.observe(&session.tree.path, target, report) {
+                    let accepted = if session.agent == Agent::ClaudeCode {
+                        let (received, active) = session.claude_activity.as_ref().map_or(
+                            (session.claude_task_received, false),
+                            claude_activity::Activity::task_status,
+                        );
+                        assignment.observe_claude(received, active)
+                    } else {
+                        let activity = session.activity.as_ref();
+                        let report = activity.and_then(Activity::report);
+                        let target = activity.and_then(Activity::review_target);
+                        assignment.observe(&session.tree.path, target, report)
+                    };
+                    if let Some(accepted) = accepted {
                         self.accepted_tasks.push(accepted);
                     }
                     assignment.summary().map(str::to_owned)
@@ -763,6 +800,11 @@ impl Terminals {
                     waiting: waiting.filter(|_| running),
                     ended_wait,
                     assigned_work: assigned_work.filter(|_| running),
+                    task_unconfirmed: session.agent == Agent::ClaudeCode
+                        && session
+                            .assignment
+                            .as_ref()
+                            .is_some_and(assignment::AssignedWork::pending),
                 };
                 (id.clone(), condition)
             })
@@ -3050,7 +3092,7 @@ mod assignment_args {
             "hooks=[]",
         ]);
         let task = "- 한글 🌿 'quotes' \"double\" $(literal) && |\nsecond\tline\n  ";
-        codex::initial_prompt(&mut command, task);
+        crate::task::initial_argument(&mut command, task);
         let expected = [
             "codex",
             "resume",
