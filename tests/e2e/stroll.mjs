@@ -203,6 +203,21 @@ export async function strollTalk() {
   assert.equal(await page.locator("#terminal-title").textContent(), "이끼");
 }
 
+export async function strollTalkToBasketWeaver() {
+  const p = await start({ names: ["이끼"], seats: [{ ...four[0], kind: "basket", seat: 1 }] });
+  const { page } = p;
+  const height = async () => (await page.locator(".resident[data-desk=w0]").boundingBox())?.height ?? 0;
+  const seated = await height();
+  assert(seated > 0);
+  await p.ground(0.66, 0.37);
+  await p.ok("can greet the basket weaver", async () => (await p.at()).sign, "↵ 이끼에게 말 걸기");
+  await page.keyboard.press("Enter");
+  await p.ok("the basket weaver answers", p.title, "이끼");
+  await p.ok("stands from the mat", async () => (await height()) > seated + 14);
+  await page.keyboard.press("Escape");
+  await p.ok("weaves on the mat again", async () => Math.abs(await height() - seated) < 4 && !(await p.see(0)).out);
+}
+
 // Whoever carries logs comes by and leaves again, while the user's resident stands and waits.
 export async function strollOffer() {
   const p = await start({ names: ["이끼"], reducedMotion: "no-preference", seats: [{ ...four[0], kind: "haul" }] });

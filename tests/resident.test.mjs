@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { Box3, Color, Group, Matrix4, Vector3 } from "three";
+import { Box3, Color, Group, Matrix4, Raycaster, Vector3 } from "three";
 
 // The model is built without a window: Vite finds "./forest" by itself, and a canvas only paints a texture.
 registerHooks({ resolve: (name, context, next) => next(/^\.\/[\w-]+$/.test(name) ? `${name}.ts` : name, context) });
@@ -10,12 +10,19 @@ globalThis.document = { createElement: () => ({ getContext: () => brush }) };
 const { batchStatic, buildCommons, buildWaysideFlowers, buildWorkArea, forestFloor } = await import("../src/forest.ts");
 const { buildCast, buildResident } = await import("../src/resident.ts");
 const { potRing, workPlace, workSlot } = await import("../src/commons.ts");
-const { armLength, fishingPose, gatheringCycle, Glance, Grove, ladle, leisurePose, nextPastimePicture, nextWavePicture, nextWorkPicture, shoulders, stirringCycle } = await import("../src/motion.ts");
+const { armLength, fishingPose, gatheringCycle, Glance, Grove, ladle, leisurePose, nextPastimePicture, nextWavePicture, nextWorkPicture, seatHeight, shoulders, stirringCycle } = await import("../src/motion.ts");
+const { mushroomCap } = await import("../src/craft-shapes.ts");
 const { buildSelf } = await import("../src/self.ts");
 const { Ground } = await import("../src/ground.ts");
 const { seasonAt } = await import("../src/forest-season.ts");
 const { workKinds } = await import("../src/seats.ts");
 const summer = seasonAt(new Date(2026, 6, 26));
+
+function workingAt(slot) {
+  const place = workPlace(slot);
+  const { x, z, sit, basketSeat } = place.approach.at(-1);
+  return { x, z, face: place.face, sit, seat: basketSeat, y: basketSeat ? seatHeight(basketSeat) : 0, action: "work" };
+}
 
 // A resident at work, and where the hands and what they hold really end up in the forest.
 function at(kind, seat) {
@@ -27,7 +34,7 @@ function at(kind, seat) {
   const arms = upper.children.filter(({ position }) => Math.abs(position.x) === shoulders.x);
   const handful = root.children.find(({ type }) => type === "Mesh");
   assert.equal(arms.length, 2);
-  const position = { ...slot.worker, y: 0, face: workPlace(slot).face, action: "work" };
+  const position = workingAt(slot);
   return {
     slot, tool, handful,
     pose(time, steady = false, waving = false) {
@@ -83,7 +90,9 @@ function drawn(kind, seat, time, { met, waving = false, steady = false, toward =
   const slot = workSlot({ kind, site: 0, seat });
   const model = buildResident(slot);
   const face = workPlace(slot).face;
-  model.pose({ ...slot.worker, y: 0, face, action: waving ? "wave" : "work", carrying: kind === "haul", lift: 1 }, time, 0, steady, waving, met);
+  const work = workingAt(slot);
+  const position = waving ? { ...work, action: "wave", y: 0, sit: 0, seat: undefined } : work;
+  model.pose({ ...position, carrying: kind === "haul", lift: 1 }, time, 0, steady, waving, met);
   model.group.updateMatrixWorld(true);
   const [, root] = model.group.children;
   const [upper] = root.children.filter(({ type }) => type === "Group");
@@ -257,8 +266,8 @@ const gripPoints = {
   gradeCaps: [[-0.28, -0.02, 0.05], [0.28, -0.02, 0.05]],
   trimWillow: [[-0.19, 0, 0], [0, 0, 0]],
   weaveBase: [[-0.21, 0, 0.045], [0, 0, 0]],
-  raiseSides: [[-0.22, -0.022, 0.05], [0, 0, 0]],
-  fitHandle: [[-0.23, -0.042, 0.045], [0, 0, 0]],
+  raiseSides: [[-0.27, -0.022, 0.05], [0, 0, 0]],
+  fitHandle: [[-0.25, -0.042, 0.045], [0, 0, 0]],
 };
 
 const movingGrips = {
@@ -299,11 +308,11 @@ test("each work role holds its tool and has room beside the other three", () => 
     const supplies = [];
     area.traverse((part) => {
       if (part.isMesh && part.getWorldPosition(new Vector3()).y > forestFloor + 0.06) {
-        supplies.push(new Box3().setFromObject(part, true));
+        supplies.push({ bounds: new Box3().setFromObject(part, true), seat: part.parent?.name });
       }
     });
     for (const steady of [true, false]) for (let time = 0; time < (steady ? 0.1 : 18); time += 0.055) {
-      const drawn = models.map(({ id, model, tool, arms, torso, head }) => {
+      const drawn = models.map(({ id, slot, model, tool, arms, torso, head }) => {
         model.pose(grove.position(id, time, steady), time, grove.workStarted(id), steady);
         model.group.updateMatrixWorld(true);
         const grips = gripPoints[id];
@@ -318,10 +327,12 @@ test("each work role holds its tool and has room beside the other three", () => 
           }
         }
         const body = [new Box3().setFromObject(torso, true), new Box3().setFromObject(head, true)];
-        for (const box of body) {
+        for (const [index, box] of body.entries()) {
           // The head and coat are rounded. Ignore empty corners of their enclosing boxes.
           const core = box.clone().expandByScalar(-0.045);
-          assert(!supplies.some((prop) => prop.intersectsBox(core)), `${id} leans into the supplies at ${time}`);
+          // The coat touches the stump while the resident sits on it.
+          assert(!supplies.some(({ bounds, seat }) => bounds.intersectsBox(core) && (index !== 0 || seat !== `basket stump ${slot.seat}`)),
+            `${id} leans into the supplies at ${time}`);
         }
         return { id, body,
           held: tool.visible ? new Box3().setFromObject(tool, true) : undefined };
@@ -432,9 +443,10 @@ test("a wait interrupts each job and returning to work restores the same tool", 
       assert(!float || (float.visible && line.visible));
       grove.update(withState({ waiting: true }), start, false);
       assert.deepEqual(neighbors(start), beforeWait, `${id} waits while the others keep working`);
-      const waiting = grove.position(id, start);
+      const up = kind === "basket" ? start + 1 : start;
+      const waiting = grove.position(id, up);
       assert.equal(waiting.action, id === "carry" ? "walk" : "wave", id);
-      model.pose(waiting, start, grove.workStarted(id), false, true);
+      model.pose(waiting, up, grove.workStarted(id), false, true);
       assert(!tool.visible, `${id} puts the tool away`);
       assert(!float || (!float.visible && !line.visible));
       assert(arms[1].rotation.z > 2, `${id} waves`);
@@ -475,6 +487,61 @@ test("a wait interrupts each job and returning to work restores the same tool", 
       }
       assert(tool.visible, `${id} brings back the same tool after resting`);
     }
+  }
+});
+
+test("basket workers sit at their work, rise to greet or wait, and sit again", () => {
+  for (const id of workRoles.basket) {
+    const { grove, crew, models } = workCrew("basket", workRoles.basket);
+    const { slot, model, tool, arms } = models.find((one) => one.id === id);
+    const position = (time) => grove.position(id, time);
+    assert.equal(position(0).seat, ["stump", "mat", "mat", "stump"][slot.seat]);
+    assert.equal(position(0).sit, 1);
+    for (const steady of [true, false]) {
+      model.pose(position(0), 1.2, 0, steady);
+      model.group.updateMatrixWorld(true);
+      const { min, max } = new Box3().setFromObject(tool, true);
+      assert(tool.visible && min.y >= forestFloor + 0.045, id);
+      if (position(0).seat === "mat") assert(max.y < forestFloor + 0.62, `${id} works just above the mat`);
+    }
+    grove.greet(id, 2, false, true);
+    assert.equal(position(2).sit, 1, `${id} starts the greeting from the seat`);
+    assert(position(2.22).sit < 1 && position(2.22).sit > 0, `${id} rises through a seated pose`);
+    assert(position(3).greeting && !position(3).sit);
+    model.pose(position(3), 3, 0, false);
+    assert(!tool.visible && arms[1].rotation.z > 2, `${id} greets with an empty hand`);
+    grove.greet(id, 3.1, false, false);
+    assert(position(3.32).sit < 1 && position(3.32).sit > 0, `${id} eases back down`);
+    assert.equal(position(4.1).action, "work");
+    grove.update(crew.map((one) => one.id === id ? { ...one, waiting: true } : one), 5, false);
+    assert.equal(position(5).sit, 1, `${id} starts the wait from the seat`);
+    assert.equal(position(6).action, "wave");
+    grove.update(crew, 6.1, true);
+    assert.equal(position(6.1).sit, 1, `${id} returns directly in reduced motion`);
+  }
+});
+
+test("the mushroom canopy leaves the rack caps and the rear work in sight", () => {
+  const { grove, models } = workCrew("mushroom", workRoles.mushroom);
+  const slots = models.map(({ slot }) => slot);
+  const clearing = new Group();
+  clearing.position.x = slots[0].origin;
+  buildWorkArea(clearing, slots, "summer");
+  clearing.updateMatrixWorld(true);
+  const shade = clearing.getObjectByName("mushroom shade tree");
+  assert(shade?.children.some(({ castShadow }) => castShadow));
+  const caps = [];
+  clearing.traverse((part) => {
+    if (part.geometry === mushroomCap) caps.push(part.getWorldPosition(new Vector3()));
+  });
+  const direction = new Vector3(5.4, 16.7, 16.25).normalize();
+  const rearTools = models.slice(2).map(({ id, model, tool }) => {
+    model.pose(grove.position(id, 1.8, true), 1.8, 0, true);
+    return tool.getWorldPosition(new Vector3());
+  });
+  assert(caps.length > 15);
+  for (const part of [...caps, ...rearTools]) {
+    assert.equal(new Raycaster(part, direction).intersectObject(shade, true).length, 0, `canopy obscures ${part.toArray()}`);
   }
 });
 

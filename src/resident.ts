@@ -175,18 +175,18 @@ const choreTools: Record<ToolLoopRole, Tool> = {
   weaveBase: {
     hands: [[-0.21, 0, 0.045], [0, 0, 0]],
     pieces: [
-      ...handBasket(0.23, 0.051),
-      ...[-0.13, -0.04, 0.06, 0.16].map((z): Piece => [reed, willowColor, [0.47, 0.021, 0.024], [0, 0.009, z]]),
+      ...handBasket(0.29, 0.083),
+      ...[-0.13, -0.04, 0.06, 0.16].map((z): Piece => [reed, willowColor, [0.54, 0.021, 0.024], [0, 0.009, z]]),
     ],
   },
   raiseSides: {
-    hands: [[-0.22, -0.022, 0.05], [0, 0, 0]],
+    hands: [[-0.27, -0.022, 0.05], [0, 0, 0]],
     pieces: [
-      ...handBasket(0.23, 0.18),
-      ...[-0.17, -0.06, 0.06, 0.17].map((x): Piece => [wick, willowColor, [0.019, 0.21, 0.019], [x, 0.063, 0.19], -0.21]),
+      ...handBasket(0.28, 0.23),
+      ...[-0.22, -0.08, 0.08, 0.22].map((x): Piece => [wick, willowColor, [0.026, 0.24, 0.026], [x, 0.06, 0.22], -0.21]),
     ],
   },
-  fitHandle: { hands: [[-0.23, -0.042, 0.045], [0, 0, 0]], pieces: handBasket(0.25, 0.22) },
+  fitHandle: { hands: [[-0.25, -0.042, 0.045], [0, 0, 0]], pieces: handBasket(0.27, 0.24) },
   saw: {
     hands: [[-0.14, 0, 0.04], [0.065, 0, 0.02]],
     pieces: [
@@ -822,6 +822,8 @@ export function buildResident(slot: WorkSlot) {
       const crouch = doing?.[4] ?? gathering?.crouch ?? position.crouch ?? 0;
       const underTree = seat === "tree";
       const dipping = seat === "creek";
+      const onMat = seat === "mat";
+      const atBasketSeat = onMat || seat === "stump";
       const knees = recline ? ease(recline * 2) : 0;
       const leanBack = recline ? ease(recline * 2 - 1) : 0;
       const bentToSit = recline ? crouched(knees) : undefined;
@@ -897,7 +899,7 @@ export function buildResident(slot: WorkSlot) {
           upper.rotation.set(lean, 0, roll * 0.1);
           const sip = chore === "taste" ? (y - 0.96) * 0.68 : 0;
           head.rotation.set(lean * 0.5 + crouch * 0.18 - sip, 0, 0);
-          tool.position.set(x, y + drop, forward + back);
+          tool.position.set(x, y + drop - (atBasketSeat ? position.y : 0), forward + back);
           tool.rotation.set(pitch, 0, roll);
           if (cropGrip) {
             const toBed = Math.max(0, 1 - Math.abs(detail - 1));
@@ -1020,30 +1022,36 @@ export function buildResident(slot: WorkSlot) {
         head.quaternion.slerp(looking.premultiply(turned.copy(upper.quaternion).conjugate()), glance.share);
         crown.position.applyQuaternion(turned.copy(head.quaternion).conjugate());
       }
-      if (waving) {
+      if (waving || position.greeting) {
         // Also on the way back to work, so nobody has to arrive before they are noticed.
-        right.rotation.set(0, 0, 2.5 + (steady ? 0 : waveSwing(time, slot.index) * 0.42));
-        right.scale.y = 1.4;
-        head.rotation.y = 0;
+        const raised = atBasketSeat ? ease((1 - sit - 0.62) / 0.38) : 1;
+        const wave = 2.5 + (steady ? 0 : waveSwing(time, slot.index) * 0.42);
+        right.rotation.set(right.rotation.x * (1 - raised), 0, T.MathUtils.lerp(right.rotation.z, wave, raised));
+        right.scale.y = T.MathUtils.lerp(right.scale.y, 1.4, raised);
+        if (waving) head.rotation.y = 0;
       }
-      let sole = 0;
+      let sole = atBasketSeat ? -Infinity : 0;
       legs.forEach(({ hip, shin }, index) => {
         const step = index ? stride : -stride;
-        const hipAngle = underTree ? -1.69 : dipping ? -1.54 : -1.48;
-        const shinAngle = underTree ? 1.27 + index * 0.10 : dipping ? 0.98 + index * 0.10 : 1.42;
+        const hipAngle = onMat ? -1.78 : underTree ? -1.69 : dipping ? -1.54 : -1.48;
+        const shinAngle = onMat ? 0.49 + index * 0.14 : underTree ? 1.27 + index * 0.10 : dipping ? 0.98 + index * 0.10 : 1.42;
         hip.rotation.x = T.MathUtils.lerp(step - stoop * 0.47, hipAngle, sit) - bent;
         shin.rotation.x = T.MathUtils.lerp(Math.max(0, -step) * 0.70 + stoop * 0.74, shinAngle, sit) +
           folded + swing * (index ? 0.38 : -0.38);
+        hip.rotation.y = onMat ? (index ? 0.48 : -0.48) * sit : 0;
+        hip.rotation.z = onMat ? (index ? 0.16 : -0.16) * sit : 0;
         if (bentToSit) {
           hip.rotation.x = T.MathUtils.lerp(-bentToSit.bent, index ? -1.91 : -1.68, leanBack);
           shin.rotation.x = T.MathUtils.lerp(bentToSit.folded, index ? 0.75 : 0.28, leanBack);
+        }
+        if (bentToSit || atBasketSeat) {
           const bootAngle = hip.rotation.x + shin.rotation.x;
           const reach = Math.sin(bootAngle) * (bootAngle > 0 ? 0.216 : -0.096);
-          // The heel or toe supports the descent, then the legs slide out over the mat.
+          // The heel or toe supports the descent as the knees fold.
           sole = Math.max(sole, thighLength * Math.cos(hip.rotation.x) + 0.375 * Math.cos(bootAngle) + reach - hip.position.y);
         }
       });
-      if (bentToSit) root.position.y = Math.max(root.position.y, forestFloor + 0.02 + sole);
+      if (bentToSit || atBasketSeat) root.position.y = Math.max(root.position.y, forestFloor + (onMat ? 0.032 : 0.02) + sole);
       const toes = 0.38 * sit + 0.46 * knees;
       feet.position.set(x + Math.sin(face) * toes, forestFloor + y + 0.03 + 0.275 * sit, z + Math.cos(face) * toes);
       return sway;

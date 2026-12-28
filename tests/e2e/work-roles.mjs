@@ -140,3 +140,29 @@ export async function craftWaitsInRainAndKeepsItsNameInBothLanguages() {
     await p.until(i, ({ mark, out }) => !mark && !out);
   }
 }
+
+export async function basketWeaversRiseAndReturnToTheirMats() {
+  const names = ["Willow", "Rowan"];
+  const project = "Grove";
+  const seats = names.map((_, i) => ({ id: `w${i}`, kind: "basket", site: 0, seat: i + 1, project }));
+  const p = await open({ seats, names, project, locale: "en-US", forestSeed: 41,
+    forestTime: new Date("2026-07-22T10:30:00Z") });
+  const { page } = p;
+  await page.locator("#forest-rain").waitFor({ state: "visible" });
+  const height = async (i) => (await page.locator(`.resident[data-desk=w${i}]`).boundingBox())?.height ?? 0;
+  const seated = await Promise.all(names.map((_, i) => height(i)));
+  assert(seated.every((value) => value > 0));
+  for (const steady of [false, true]) {
+    if (steady) await page.emulateMedia({ reducedMotion: "reduce" });
+    for (const [i, low] of seated.entries()) {
+      await p.wait(i, "permission");
+      await p.ok("stands to call in the rain", async () => {
+        const { out, mark } = await p.see(i);
+        return !out && mark === "Needs approval" && (await height(i)) > low + 14;
+      });
+      if (!steady && i === 0) await p.shot("basket-weaver-calling-in-rain");
+      await p.wait(i, null);
+      await p.ok("returns to the mat", async () => Math.abs(await height(i) - low) < 4 && !(await p.see(i)).mark);
+    }
+  }
+}

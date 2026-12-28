@@ -1,8 +1,8 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
-  benchSpot, bridgeLift, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
-  logBench, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, skyMat, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, winterFire, workSlot, type WorkSlot,
+  basketSeat, basketStumpHeight, benchSpot, bridgeLift, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
+  logBench, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, skyMat, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, winterFire, workPlace, workSlot, type WorkSlot,
 } from "./commons";
 import { seasonFor, type Season, type SeasonSample } from "./forest-season";
 import { capColors, mushroomCap, strawColor, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
@@ -423,7 +423,8 @@ export function signPosition(slot: WorkSlot, viewHeight: number, resting: boolea
     // At the chopping block, draw the label inward to leave the wayside flowers open to clicks.
     const inset = kind === "chop" ? -0.93 : kind === "gather" ? 0.20 : 0;
     const alongBench = Math.sign(worker.x) * inset;
-    return [worker.x + alongBench, forestFloor, worker.z + 0.15];
+    const ahead = basketSeat(slot) === "mat" ? 0.57 : 0.15;
+    return [worker.x + alongBench, forestFloor, worker.z + ahead];
   }
   if (kind === "fish") {
     // Give close names a little more space along the bank without moving the fishing spots.
@@ -620,7 +621,13 @@ function mushroomGrove(parent: T.Group, site: number, season: Season) {
   const y = forestFloor;
   piece(parent, clearingShape, bank, [2.85, 1, 1.87], [0, y + 0.012, z], false);
   piece(parent, clearingShape, soil, [1.78, 1, 1.46], [0, y + 0.016, z - 0.12], false);
-  groveTree(parent, -0.18, z - 0.63, 0.91, site + 53, season);
+  // A high crown shades the rack from behind, above the caps and the reach of the hands.
+  const shade = new T.Group();
+  shade.name = "mushroom shade tree";
+  shade.scale.y = 1.48;
+  shade.position.set(-0.30, y * (1 - shade.scale.y), z - 1.22);
+  parent.add(shade);
+  groveTree(shade, 0, 0, 0.92, site + 53, season);
   twig(parent, [-1.28, y + 1.01, z - 0.65], [1.31, y + 1.04, z - 0.73], 0.088, bark);
   for (let index = 0; index < 5; index++) {
     const x = (index - 2) * 0.58;
@@ -650,17 +657,29 @@ function basketClearing(parent: T.Group, site: number, season: Season) {
   const y = forestFloor;
   piece(parent, clearingShape, bank, [2.96, 1, 1.93], [0, y + 0.012, z], false);
   for (let seat = 0; seat < seatsPerSite; seat++) {
-    const { worker, target } = workSlot({ kind: "basket", site, seat });
-    const side = Math.sign(worker.x);
-    const blanket = new T.Group();
-    blanket.position.set(worker.x - side * 0.26, y, worker.z - 0.15);
-    blanket.rotation.y = side * -0.21;
-    parent.add(blanket);
-    piece(blanket, box, mat, [1.44, 0.028, 1.10], [0, 0.018, 0], false);
-    for (const line of [-0.47, -0.38, 0.38, 0.47]) {
-      piece(blanket, box, weave, [1.43, 0.008, 0.029], [0, 0.034, line], false);
+    const slot = workSlot({ kind: "basket", site, seat });
+    const { worker } = slot;
+    if (basketSeat(slot) === "stump") {
+      const stump = new T.Group();
+      stump.name = `basket stump ${seat}`;
+      parent.add(stump);
+      piece(stump, cylinder, bark, [0.31, basketStumpHeight, 0.28],
+        [worker.x, y + basketStumpHeight / 2, worker.z]);
+      piece(stump, cylinder, endgrain, [0.28, 0.021, 0.25],
+        [worker.x, y + basketStumpHeight - 0.0105, worker.z]);
+      piece(stump, cylinder, wood, [0.17, 0.009, 0.15],
+        [worker.x + 0.021, y + basketStumpHeight, worker.z - 0.024], false);
+      continue;
     }
-    if (seat >= 2) wickerBasket(parent, target.x - side * 0.43, y + 0.02, target.z - 0.16, 0.27, 0.16, false);
+    const blanket = new T.Group();
+    const { face } = workPlace(slot);
+    blanket.position.set(worker.x + Math.sin(face) * 0.40, y, worker.z + Math.cos(face) * 0.40);
+    blanket.rotation.y = face;
+    parent.add(blanket);
+    piece(blanket, box, mat, [1.16, 0.028, 1.58], [0, 0.018, 0], false);
+    for (const line of [-0.70, -0.61, 0.61, 0.70]) {
+      piece(blanket, box, weave, [1.15, 0.008, 0.029], [0, 0.034, line], false);
+    }
   }
   // Split willow fans out from the two ties, with the finished baskets facing the trail.
   for (let reed = 0; reed < 12; reed++) {

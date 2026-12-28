@@ -97,18 +97,18 @@ const capPluckedAt = 1.12, capBasketAt = 3.4;
 const gradeInspect = pose(0.05, 1.07, 0.44, 0.23, 0.11, -0.22, 0.12);
 const gradeShake = pose(-0.08, 1.02, 0.49, 0.34, 0.11, 0.20, -0.28);
 const gradeTip = pose(0.09, 0.82, 0.54, 0.55, 0.35, 0.58, 0.39);
-const trimReady = pose(0, 0.91, 0.42, 0.39, 0.32, -0.16, 0.12);
-const trimCut = pose(0.06, 0.84, 0.47, 0.48, 0.32, 0.11, -0.12, 1);
-const trimSlide = pose(-0.07, 0.86, 0.51, 0.49, 0.36, 0.13, 0.21, 0.35);
-const baseNear = pose(0, 0.66, 0.45, 0.63, 0.85, -0.12, 0.08);
-const baseThread = pose(-0.06, 0.66, 0.49, 0.69, 0.85, 0.08, -0.18, 1);
-const basePress = pose(0.05, 0.63, 0.48, 0.66, 0.88, 0.21, 0.17, 0.54);
-const sidesLow = pose(-0.05, 0.79, 0.44, 0.51, 0.50, 0.12, -0.10);
-const sidesUp = pose(0.01, 0.87, 0.49, 0.46, 0.45, 0.08, 0.30, 1);
-const sidesTuck = pose(-0.04, 0.80, 0.52, 0.56, 0.51, -0.22, -0.20, 0.35);
-const handleAlign = pose(-0.06, 0.90, 0.43, 0.36, 0.31, 0.06, -0.20);
-const handleSeat = pose(-0.04, 0.84, 0.51, 0.49, 0.38, 0.17, 0.17, 1);
-const handleCheck = pose(0.03, 1.02, 0.45, 0.22, 0.09, -0.31, 0.07, 1);
+const trimReady = pose(0, 0.64, 0.42, 0.27, 0, -0.16, 0.12);
+const trimCut = pose(0.06, 0.58, 0.47, 0.36, 0, 0.11, -0.12, 1);
+const trimSlide = pose(-0.07, 0.59, 0.49, 0.37, 0, 0.13, 0.21, 0.35);
+const baseNear = pose(0, 0.20, 0.58, 0.54, 0, -0.05, 0.04);
+const baseThread = pose(-0.025, 0.21, 0.59, 0.57, 0, 0.03, -0.07, 1);
+const basePress = pose(0.035, 0.19, 0.58, 0.57, 0, 0.08, 0.07, 0.54);
+const sidesLow = pose(-0.025, 0.30, 0.57, 0.45, 0, 0.07, -0.07);
+const sidesUp = pose(0.01, 0.33, 0.59, 0.39, 0, 0.04, 0.16, 1);
+const sidesTuck = pose(-0.025, 0.31, 0.59, 0.50, 0, -0.09, -0.10, 0.35);
+const handleAlign = pose(-0.06, 0.61, 0.45, 0.26, 0, 0.06, -0.20);
+const handleSeat = pose(-0.04, 0.55, 0.51, 0.36, 0, 0.17, 0.17, 1);
+const handleCheck = pose(0.03, 0.76, 0.46, 0.16, 0, -0.24, 0.07, 1);
 
 const actions: Record<ToolLoopRole, Action> = {
   saw: { still: sawBack, keys: [
