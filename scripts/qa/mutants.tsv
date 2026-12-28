@@ -781,3 +781,5 @@ walking	src/office.ts	this.time += Math.min(elapsed, 100 + this.nap) / 1000;	thi
 walking	src/office.ts	 && Math.abs(x - old.x) < 0.5 && Math.abs(foot - old.bottom) < 0.5) continue;	) continue;	걷는 주민을 누르는 곳이 따라가지 않음
 hidden	src/office.ts	      this.takeNap(frameInterval / 2 + early - (performance.now() - began));	      this.takeNap(frameInterval + early - (performance.now() - began));	걷는 모습이 초당 20장으로 끊김
 commons	src/motion.ts	return !goal && frames[leg].place	return frames[leg].place	쉼터에서 불린 주민이 길을 늦게 찾음
+daylight	src/forest.ts	const texture = new T.DataTexture(pixels, size, size);	const canvas = document.createElement("canvas"); canvas.width = canvas.height = size; canvas.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(pixels), size), 0, 0); const texture = new T.CanvasTexture(canvas);	반투명 캔버스로 등불 빛을 올림
+terminal	src/style.css	background-color: #15251d; overflow: hidden;	background-color: #15251d;	터미널 아래에 빈 스크롤 막대가 남음

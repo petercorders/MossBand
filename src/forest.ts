@@ -137,17 +137,23 @@ function fallenLeaf() {
 const flame = new T.MeshBasicMaterial();
 const flameTints = [new T.Color(0xff7a26), new T.Color(0xffa336), new T.Color(0xffdc7a)];
 const firelight = new T.Color(0xffa04e);
+// A canvas keeps its colors multiplied by their alpha. When WebKit divides that out again for WebGL,
+// some of the white wraps around to a dark or bright color, so the pixels are written here directly.
 export const falloff = (() => {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 48;
-  const ink = canvas.getContext("2d")!;
-  const gradient = ink.createRadialGradient(24, 24, 0, 24, 24, 24);
-  gradient.addColorStop(0, "#ffffffd9");
-  gradient.addColorStop(0.46, "#ffffff57");
-  gradient.addColorStop(1, "#ffffff00");
-  ink.fillStyle = gradient;
-  ink.fillRect(0, 0, 48, 48);
-  return new T.CanvasTexture(canvas);
+  const size = 48;
+  const center = size / 2;
+  const pixels = new Uint8Array(size * size * 4).fill(255);
+  for (let index = 0; index < size * size; index++) {
+    const from = Math.hypot(index % size + 0.5 - center, Math.floor(index / size) + 0.5 - center) / center;
+    pixels[index * 4 + 3] = Math.round(from < 0.46 ? T.MathUtils.lerp(0xd9, 0x57, from / 0.46)
+      : 0x57 * Math.max(0, 1 - (from - 0.46) / 0.54));
+  }
+  const texture = new T.DataTexture(pixels, size, size);
+  texture.magFilter = T.LinearFilter;
+  texture.minFilter = T.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
 })();
 const glow = new T.MeshBasicMaterial({
   map: falloff, blending: T.AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false, visible: false,

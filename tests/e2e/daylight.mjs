@@ -232,3 +232,29 @@ export async function daylightReturn() {
   assert.equal((await p.pictures()).at(-1), false, "the fade ends when another app comes to the front");
   assert.deepEqual(await p.tick(), []);
 }
+
+// WebKit damages the colors of a see-through canvas on its way into WebGL: white came out in bright
+// specks around the lanterns of the macOS app. Chromium does not, so this checks what is handed over.
+export async function lanternGlowKeepsItsColors() {
+  const { page } = await open({ forestTime: localTime(0), timezoneId: "UTC", reducedMotion: "reduce", names, locale: "en-US",
+    initPage: () => {
+      window.uploads = { solid: 0, seeThrough: 0, glow: [] };
+      const { texSubImage2D } = WebGL2RenderingContext.prototype;
+      WebGL2RenderingContext.prototype.texSubImage2D = function (...args) {
+        const source = args.at(-1);
+        if (source instanceof HTMLCanvasElement) {
+          const { data } = source.getContext("2d").getImageData(0, 0, source.width, source.height);
+          uploads[data.some((value, index) => index % 4 === 3 && value < 255) ? "seeThrough" : "solid"]++;
+        } else if (source instanceof Uint8Array && args[4] === 48 && args[5] === 48) uploads.glow.push([...source]);
+        return texSubImage2D.apply(this, args);
+      };
+    } });
+  await page.waitForFunction(() => document.querySelector("#placards").hasAttribute("data-lanterns") && uploads.solid);
+  const { seeThrough, glow } = await page.evaluate(() => uploads);
+  assert.equal(seeThrough, 0, "a see-through canvas became a texture");
+  assert.equal(glow.length, 1, "the glow was handed over once");
+  const alpha = (x, y) => glow[0][(y * 48 + x) * 4 + 3];
+  assert(glow[0].every((value, index) => index % 4 === 3 || value === 255), "the glow is white everywhere");
+  assert(alpha(24, 24) > 200 && alpha(24, 12) > 60 && alpha(24, 12) < 100 && alpha(0, 0) === 0,
+    `the glow fades out: ${[alpha(24, 24), alpha(24, 12), alpha(0, 0)]}`);
+}

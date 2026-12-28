@@ -646,7 +646,9 @@ kbd {
 }
 #terminal-output { flex: 1; min-height: 0; min-width: 0; overflow: hidden; margin: 0 12px 12px 16px; }
 #terminal-output .xterm { height: 100%; }
-#terminal-output .xterm-viewport { background-color: #15251d; }
+/* xterm scrolls its rows itself. With scroll bars always shown, macOS drew an empty white one here, and
+   its end stuck out below the last row. */
+#terminal-output .xterm-viewport { background-color: #15251d; overflow: hidden; }
 @media (max-width: 940px) {
   .topbar, .office-toolbar, .floor-footer, .desk-list, .attention { padding-inline: 22px; }
   .notice { left: 22px; }
