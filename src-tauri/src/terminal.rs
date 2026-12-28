@@ -4,7 +4,7 @@ use crate::{
     activity::{Activity, Report},
     agent::{self, Agent},
     attention::Waiting,
-    claude_activity, codex,
+    claude_activity, claude_conversation, codex,
     conversation::{self, Conversations, Follower, LookupError, Offer, Thread},
     fault::{Code, Fault},
     forest_news::{self, Reporter},
@@ -35,6 +35,7 @@ const MISSING_ENDED_LIMIT: usize = 16;
 #[derive(Default)]
 pub struct Terminals {
     conversations: Conversations,
+    claude_claims: claude_conversation::Claims,
     next_id: u32,
     sessions: HashMap<String, Session>,
     retired: Vec<(Option<Worktree>, thread::JoinHandle<()>)>,
@@ -59,6 +60,7 @@ struct Session {
     missing_since: Option<Instant>,
     /// Started to go on with an earlier conversation.
     resumed: bool,
+    claude_started: bool,
     review: review::Review,
     assignment: Option<assignment::AssignedWork>,
 }
@@ -83,7 +85,7 @@ pub struct Opened {
     rows: u16,
     /// The output before this was in a window already, which answered what it asked the terminal.
     sent: u64,
-    /// Codex ended before the earlier conversation was open.
+    /// The CLI ended with an error before the earlier conversation was open.
     failed: bool,
 }
 
@@ -121,6 +123,7 @@ pub struct Start {
     size: PtySize,
     resume: bool,
     conversations: Conversations,
+    claude_claims: claude_conversation::Claims,
     _done: mpsc::Sender<()>,
 }
 
@@ -144,10 +147,10 @@ impl Start {
         instruction: Option<&crate::task::Draft>,
     ) -> Result<Prepared, Fault> {
         if self.agent == Agent::ClaudeCode {
-            if self.resume || instruction.is_some() {
+            if instruction.is_some() {
                 return Err(Code::CodexOnlyAction.into());
             }
-            return Self::prepare_claude(&agent::paths(self.agent), self.news.clone());
+            return self.prepare_claude(data, &agent::paths(self.agent));
         }
         let home = codex::home();
         let mut prepared = self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
@@ -163,9 +166,32 @@ impl Start {
         Ok(prepared)
     }
 
-    fn prepare_claude(paths: &[PathBuf], news: Option<Reporter>) -> Result<Prepared, Fault> {
+    fn prepare_claude(&self, data: &Path, paths: &[PathBuf]) -> Result<Prepared, Fault> {
+        let record = claude_conversation::Record::new(data, &self.tree)?;
+        let mut claims = self.claude_claims.for_terminal();
         let mut command = agent::claude_command(paths)?;
-        let claude_activity = claude_activity::Activity::attach(&mut command, news).ok();
+        if self.resume {
+            let source = record.last()?.ok_or(Code::ConversationUnsure)?;
+            claims.take(source)?;
+            command.arg("--resume");
+            command.arg(source.to_string());
+            command.arg("--fork-session");
+        }
+        let id = claude_conversation::new_id()
+            .map_err(|error| Fault::said(Code::ConversationStartUnsafe, error))?;
+        claims.take(id)?;
+        command.arg("--session-id");
+        command.arg(id.to_string());
+        let observation =
+            claude_activity::Observation::new(record, claims, &self.tree.path, id, self.resume);
+        let claude_activity =
+            match claude_activity::Activity::attach(&mut command, self.news.clone(), observation) {
+                Ok(activity) => Some(activity),
+                Err(error) if self.resume => {
+                    return Err(Fault::said(Code::ConversationStartUnsafe, error))
+                }
+                Err(_) => None,
+            };
         Ok(Prepared {
             command: Some(command),
             assignment: None,
@@ -284,7 +310,12 @@ impl Session {
             cols: size.cols,
             rows: size.rows,
             sent: self.pty.output.sent(),
-            failed: failed && self.resumed && !self.pty.output.progress().0,
+            failed: failed
+                && self.resumed
+                && match self.agent {
+                    Agent::Codex => !self.pty.output.progress().0,
+                    Agent::ClaudeCode => !self.claude_started,
+                },
         }
     }
 
@@ -300,7 +331,10 @@ impl Session {
     }
 
     fn finish_hooks(&mut self) {
-        self.claude_activity.take();
+        if let Some(activity) = self.claude_activity.take() {
+            self.claude_started = activity.started();
+            self.finishing = Some(activity.finish());
+        }
         let worked = self.pty.output.progress().1.is_some();
         let follower = self.follower.take();
         if let Some(activity) = self.activity.take() {
@@ -338,6 +372,7 @@ impl Terminals {
     fn retire(&mut self, mut session: Session) {
         self.retired.retain(|(_, worker)| !worker.is_finished());
         let tree = (session.activity.is_some()
+            || session.claude_activity.is_some()
             || session.follower.is_some()
             || session
                 .finishing
@@ -628,6 +663,7 @@ impl Terminals {
             size,
             resume,
             conversations: self.conversations.clone(),
+            claude_claims: self.claude_claims.clone(),
             _done: send,
         })))
     }
@@ -664,6 +700,7 @@ impl Terminals {
             follower: prepared.follower.take(),
             missing_since: None,
             resumed: start.resume,
+            claude_started: false,
             review: review::Review::default(),
             assignment: prepared.assignment.take(),
         };
@@ -1138,7 +1175,7 @@ test "$CODEX_HOME" = fixture
                 .code,
             Code::ConversationChecking
         );
-        let mut prepared = Start::prepare_claude(&[bin], None);
+        let mut prepared = start.prepare_claude(workspace.data(), &[bin]);
         let opened = terminals.finish_start(&start, &mut prepared).unwrap();
         assert_eq!(opened.agent, Agent::ClaudeCode);
         terminals.write(&room.id, opened.id, b"cwd\nosc\n").unwrap();
@@ -1167,6 +1204,66 @@ test "$CODEX_HOME" = fixture
         assert!(conditions[&room.id].report.is_none());
         assert!(!workspace.data().join("conversations.json").exists());
         assert!(!workspace.data().join("conversations-in-progress").exists());
+    }
+
+    #[test]
+    fn failed_claude_resume_keeps_the_output_and_does_not_start_new() {
+        use crate::workspace::tests::Fixture;
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let bin = fixture.dir.path().join("isolated cli");
+        fs::create_dir(&bin).unwrap();
+        let executable = bin.join("claude");
+        fs::write(&executable, include_bytes!("../tests/fixtures/claude")).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let record = claude_conversation::Record::new(workspace.data(), &tree).unwrap();
+        let original = claude_conversation::new_id().unwrap();
+        record.remember(original).unwrap();
+        let mut terminals = Terminals::default();
+        let StartCheck::New(start) = terminals
+            .begin_start(tree.clone(), None, true, 80, 24, Agent::ClaudeCode)
+            .unwrap()
+        else {
+            panic!("expected a new resume attempt");
+        };
+        let mut prepared = start.prepare_claude(workspace.data(), &[bin]);
+        let newer = claude_conversation::new_id().unwrap();
+        record.remember(newer).unwrap();
+        assert_eq!(
+            prepared
+                .as_ref()
+                .unwrap()
+                .command
+                .as_ref()
+                .unwrap()
+                .get_argv()[2]
+                .to_str(),
+            Some(original.to_string().as_str())
+        );
+        let id = terminals.finish_start(&start, &mut prepared).unwrap().id;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut from = 0;
+        let mut output = Vec::new();
+        loop {
+            let packet = terminals.packet(&room.id, id, from, false).unwrap();
+            output.extend_from_slice(&packet[9..]);
+            from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            if packet[0] & 1 != 0 {
+                assert_ne!(packet[0] & 8, 0);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(String::from_utf8_lossy(&output).contains(&format!(
+            "No conversation found with session ID: {original}"
+        )));
+        assert!(!String::from_utf8_lossy(&output).contains("FAKE CLAUDE READY"));
+        assert_eq!(record.last().unwrap(), Some(newer));
     }
 
     fn ended_with_unfinished_hook() -> (

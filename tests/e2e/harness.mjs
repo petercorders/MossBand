@@ -142,7 +142,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       // for a worktree with no session here; scenarios that start their own set it to null.
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
       // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
-      offers: {}, asked: [], failsToResume: false,
+      offers: {}, claudeOffers: {}, asked: [], failsToResume: false,
       files: {}, versions: {}, saves: [], recoveries: [], recoveryReads: [], recoveryReplies: [],
       changes: {}, changeReads: [], reviews: [], reviewStatus: {}, reviewSent: [], reviewLost: false,
       commits: [], commitResults: {}, commitFaults: {}, commitEffects: undefined, commitExecution: undefined,
@@ -686,7 +686,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         }
         if (cmd === "conversation_offer") {
           fake.asked.push(id);
-          const known = fake.offers[id] ?? "none";
+          const known = (args.expectedAgent === "claude-code" ? fake.claudeOffers : fake.offers)[id] ?? "none";
           const next = Array.isArray(known) ? (known.length > 1 ? known.shift() : known[0]) : known;
           const answer = session && session.state !== "exited" ? "none" : next;
           await fake.held["offer " + id + " " + fake.asked.filter((one) => one === id).length];
@@ -701,7 +701,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           // An exited session remains until the window confirms its last output.
           const drained = !session?.queue?.length && (session?.taken ?? 0) >= (session?.out?.length ?? 0);
           if (!session || (session.id === args.previousId && session.state === "exited" && drained)) {
-            const offer = fake.offers[id];
+            const offer = (args.expectedAgent === "claude-code" ? fake.claudeOffers : fake.offers)[id];
             if (args.resume && offer !== "ready" && !offer?.interrupted) throw { code: "conversationUnsure" };
             if (args.assignment) {
               const instruction = structuredClone(args.assignment);
@@ -717,7 +717,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             one = fake.sessions[id] = { id: ++fake.nextId, state: "running", agent: args.expectedAgent, queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
             // It is started before it fails.
             if (args.resume && fake.failsToResume) {
-              one.queue = ["Error: no rollout found"];
+              one.queue = [args.expectedAgent === "claude-code"
+                ? "No conversation found with session ID: fixture" : "Error: no rollout found"];
               const started = one;
               setTimeout(() => Object.assign(started, { state: "exited", failed: true }), 100);
             }

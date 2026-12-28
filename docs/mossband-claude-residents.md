@@ -70,3 +70,25 @@
 - 신호가 없는 동안에도 대기, 쉼, 중단, 오류와 열린 도구·하위 에이전트의 작업 표시는 유지한다. 열린 도구나 하위 에이전트가 없는 작업만 Codex와 같은 3분을 기준으로 `Quiet`로 보고한다. 새 작업 신호가 오면 일함을 다시 보고한다. 훅의 유실이나 순서 충돌을 감지하거나 PTY가 종료되면 기존 표식을 거둔다. `/clear`는 세대를 새로 열고 이전 세대의 신호를 버린다. 재생 시험은 Rust에서 시각을 주입한다.
 
 이 관찰은 2.1.358의 격리된 설정에서 얻었다. 기업 관리 설정, 다른 CLI 버전, 실제 계정, 외부 CLI와의 동시 재개는 확인하지 않았다. [훅 순서와 이벤트](https://code.claude.com/docs/en/hooks) · [설정 우선순위](https://code.claude.com/docs/en/settings#settings-precedence)
+
+## 4단계 실측 · Claude Code 2.1.358 (macOS)
+
+3단계와 같은 PTY 격리 방식을 썼다. PTY 간 비교에만 시험 전용 설정 폴더를 공유했다. `--resume`은 세션 ID로 대화를 선택하며, 훅의 `source`로 시작 형태를 확인할 수 있다. [CLI 참조](https://code.claude.com/docs/en/cli-reference#cli-flags) · [SessionStart 입력](https://code.claude.com/docs/en/hooks#sessionstart-input)
+
+| 시험 | 관찰 |
+| --- | --- |
+| 기존 대화 ID로 실행 | `--resume <id>`가 원본과 같은 ID로 `SessionStart(source=resume)`를 보냈다. |
+| 열린 PTY에서 대화 전환과 비우기 | `/resume <다른 ID>`는 이전 ID의 `SessionEnd(reason=resume)` 뒤 대상 ID의 `SessionStart(source=resume)`을 보냈다. `/clear`는 이전 ID의 `SessionEnd(reason=clear)` 뒤 새 ID로 `SessionStart(source=clear)`를 보냈다. |
+| 시작 후 입력 없이 종료, 없는 ID, 시험 기록 삭제 | 세 경우 모두 `No conversation found with session ID`를 PTY에 표시하고 코드 1로 종료했다. `SessionStart`는 없었고 `SessionEnd(reason=other)`만 관찰됐다. |
+| 앱 밖의 다른 PTY에서도 같은 ID로 실행 | 두 PTY가 동시에 같은 ID를 `source=resume`으로 열었다. 일반 `--resume`은 외부 세션의 동시 열기를 막아 주지 않는다. |
+| 다른 체크아웃에서 같은 ID로 실행 | CLI가 다른 폴더에서도 같은 ID를 열었다. 훅의 `cwd`는 실제로 실행한 다른 폴더였다. |
+| 첫 응답 전에 중단한 대화 | 입력 없이 끝낸 대화와 달리, 중단한 요청의 ID는 CLI로 열 수 있었다. 재개 훅에 `seconds_since_last_response`는 없었다. |
+| ID를 지정해 사본으로 이어가기 | `--resume <원본> --fork-session --session-id <새 ID>`는 새 ID로 `SessionStart(source=fork)`를 보냈다. 새 응답 없이 닫으면 그 ID로 다시 열 수 없었다. 원본이 없으면 코드 1로 끝났고 새 세션이 열리지 않았다. |
+| 사본에서 터미널 명령으로 다시 전환 | 시작할 때 `--fork-session`을 줘도 대화형 `/resume <대상>`은 그 ID를 그대로 열었다. |
+
+구현 전에 네 경계를 정한다. 이전 세대의 늦은 신호와 다른 PTY의 신호는 저장과 활동에 반영하지 않는다. 두 시작이 겹치면 PTY를 열기 전에 앱 안에서 같은 ID를 예약한다. 사용자가 이어갈 때 읽은 ID는 해당 시작 시도에 고정한다. 새 대화를 시작하고 저장하기 전에 앱이 종료되면 기존에 확인된 대화가 남는다. 신규 대화는 이어갈 수 있는 응답이 확인된 뒤에 저장하고, 파일의 교체는 기존 레코드 저장을 통해 원자적으로 처리한다.
+
+- Mossband의 이어가기 단추는 원본 대화의 사본을 연다. 외부 터미널에서 원본을 사용하는지 확인할 방법은 확인되지 않았다. 사본은 원본 기록과 별도의 ID에 쓴다. 앱에서 시작할 때는 원본 ID와 새 ID를 예약하므로 두 시작 요청이 같은 원본을 쓰지 않는다. 사용자가 터미널 안에서 직접 실행하는 `/resume`의 열기는 CLI가 제어하며, Mossband의 시작 예약을 거치지 않는다.
+- `claude-conversations.json`에 체크아웃 식별자, 교체 안내에 필요한 경로 해시, 마지막으로 확인한 ID와 같은 체크아웃에서 확인한 ID 목록을 저장한다. 원본 transcript를 탐색하거나 읽지 않는다. CLI가 저장소에서 원본을 열 수 없으면 PTY의 오류를 그대로 남기고 원본 ID를 유지한다. 사용자가 결정할 때만 새 세션을 연다.
+- PTY마다 먼저 예상한 ID와 시작 유형을 대조한다. 다른 세대의 신호는 무시한다. 이어가기는 지정한 새 ID와 `source=fork`를 요구한다. 대화형 전환은 이전 세대의 종료와 같은 체크아웃에서 확인한 ID가 있어야 저장한다. 소유가 확인되지 않은 대화형 전환은 이어가기 안내와 활동 표식을 거둔다.
+- 새 ID는 루트 최종 응답 표시와 이어진 루트 `Stop`을 확인한 뒤 저장한다. 사본을 열기만 했거나, 첫 응답 전에 끊겼거나, 비우기 후에 아직 답이 없으면 전에 저장한 ID를 유지한다. 세대 확인과 저장은 PTY별 훅 수신기에서 같은 순서로 진행한다. 훅을 사용할 수 없으면 새 관찰로 ID를 저장할 수 없다.
