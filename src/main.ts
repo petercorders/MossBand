@@ -63,6 +63,12 @@ const noticeDrafts = element<HTMLButtonElement>("notice-drafts");
 const noticeRecovery = element<HTMLButtonElement>("notice-recovery");
 const bubble = element("robot-bubble");
 const robotDetails = element("robot-details");
+robotDetails.addEventListener("keydown", (event) => {
+  if (event.target !== robotDetails || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.key !== "Home" && event.key !== "End") return;
+  event.preventDefault();
+  robotDetails.scrollTo({ top: event.key === "Home" ? 0 : robotDetails.scrollHeight, behavior: "instant" });
+});
 const robotTitle = element("robot-title");
 const robotStatus = element("robot-status");
 const robotDot = element("robot-dot");

@@ -1,11 +1,11 @@
 // A resident who is on the move is the same worktree: the click, the card and the session follow them.
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { advanceUntil, open, pauseClock } from "./harness.mjs";
 
 const names = { w0: "이끼", w1: "물레", w7: "버섯" };
 
-async function start() {
-  const p = await open();
+async function start(options) {
+  const p = await open(options);
   const { page } = p;
   // Aims and clicks in one step, so the resident cannot walk away in between. Nothing else may
   // be on top at that point.
@@ -92,10 +92,11 @@ export async function walkingCarrier() {
 
 // Someone resting after an answer says so in their card.
 export async function walkingRested() {
-  const p = await start();
+  const p = await start({ controlledTime: true, forestSeed: 7 });
   const { page } = p;
+  await pauseClock(page);
   await p.set(0, "done");
-  await p.until(0, (seen) => seen.log);
+  await advanceUntil(page, async () => (await p.see(0)).log, 15000, "the resident reaches the log");
   await p.ok("hit", () => p.hit("w0"));
   await p.ok("sentence", () => page.locator("#robot-task-text").textContent(), "응답을 마치고 대기 중");
   assert.equal(await page.locator("#robot-task").isVisible(), true);
@@ -144,14 +145,16 @@ const countDraws = (page) => page.evaluate(() => {
   WebGL2RenderingContext.prototype.clear = function (...args) { window.draws++; return real.apply(this, args); };
 });
 const quietNoon = { forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC", reducedMotion: "no-preference" };
+const workFixture = (kind, options) => open({
+  ...quietNoon, names: ["이끼", "물레"], states: ["running", "unknown"],
+  seats: [{ id: "w0", project: "숲", kind, site: 0, seat: 1 }, { id: "w1", project: "숲", kind: "haul", site: 5, seat: 0 }],
+  ...options,
+});
 
-// Somebody at work is drawn while they move, and not at all where the view does not reach.
+// Measure the wall-clock cost of drawing somebody at work at each cadence.
 export async function workDrawsOnlyWhatMoves() {
   for (const [kind, wait, least, most] of [["gather", false, 6, 20], ["cook", false, 9, 20], ["chop", true, 10, 26]]) {
-    const p = await open({
-      ...quietNoon, names: ["이끼", "물레"], states: ["running", "unknown"],
-      seats: [{ id: "w0", project: "숲", kind, site: 0, seat: 1 }, { id: "w1", project: "숲", kind: "haul", site: 5, seat: 0 }],
-    });
+    const p = await workFixture(kind);
     const { page } = p;
     if (wait) {
       await p.wait(0, "permission");
@@ -165,27 +168,33 @@ export async function workDrawsOnlyWhatMoves() {
       return (window.draws - from) / (performance.now() - began) * 1000;
     });
     assert(rate > least && rate < most, `${kind}${wait ? " waits" : ""}: ${rate} pictures a second`);
-    if (wait || kind !== "cook") continue;
-    // A little further than anybody could be seen, where their model is kept.
-    await page.evaluate(() => {
-      const unit = parseFloat(document.querySelector(".worksite").style.getPropertyValue("--worksite-label-width")) / 3.85;
-      const { left, width } = document.querySelector(".resident").getBoundingClientRect();
-      document.querySelector("#map").scrollLeft += left + width / 2 + 2.4 * unit;
-    });
-    await p.ok("out of view", async () => (await p.see(0)).hidden);
-    let last;
-    let quiet = 0;
-    for (const end = Date.now() + 12_000; quiet < 8;) {
-      assert(Date.now() < end, "drawn although nobody is seen");
-      await page.waitForTimeout(150);
-      const now = await page.evaluate(() => window.draws);
-      quiet = now === last ? quiet + 1 : 0;
-      last = now;
-    }
-    // Back in view the work goes on.
-    await page.evaluate(() => { document.querySelector("#map").scrollLeft = 0; });
-    await p.ok("drawn again", () => page.evaluate((last) => window.draws > last + 10, last));
   }
+}
+
+export async function offscreenWorkStopsDrawing() {
+  const { page, see } = await workFixture("cook", { controlledTime: true });
+  await pauseClock(page);
+  await countDraws(page);
+  // Move just beyond the resident's reach while their model is still loaded.
+  await page.evaluate(() => {
+    const unit = parseFloat(document.querySelector(".worksite").style.getPropertyValue("--worksite-label-width")) / 3.85;
+    const { left, width } = document.querySelector(".resident").getBoundingClientRect();
+    const map = document.querySelector("#map");
+    map.scrollLeft += left + width / 2 + 2.4 * unit;
+    map.dispatchEvent(new Event("scroll"));
+  });
+  await advanceUntil(page, async () => (await see(0)).hidden, 2000, "the worker is out of view");
+  await page.clock.runFor(100);
+  const stoppedAt = await page.evaluate(() => window.draws);
+  await page.clock.runFor(1200);
+  assert.equal(await page.evaluate(() => window.draws), stoppedAt, "drawn although nobody is seen");
+  await page.evaluate(() => {
+    const map = document.querySelector("#map");
+    map.scrollLeft = 0;
+    map.dispatchEvent(new Event("scroll"));
+  });
+  await advanceUntil(page, async () => !(await see(0)).hidden, 2000, "the worker returns to view");
+  await advanceUntil(page, () => page.evaluate((last) => window.draws > last + 10, stoppedAt), 6000, "work is drawn again");
 }
 
 // The float lies still for seconds, and the picture with it. Whatever happens then starts at that moment

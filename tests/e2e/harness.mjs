@@ -14,14 +14,16 @@ export const shots = process.env.MOSSBAND_SHOTS ?? path.join(root, "src-tauri/ta
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 
 let server, url, browser;
-export async function launch() {
+export async function launch({ reportRenderer = false } = {}) {
   const { chromium } = createRequire(path.join(process.env.MOSSBAND_PLAYWRIGHT ?? root, "/"))("playwright-core");
   fs.mkdirSync(shots, { recursive: true });
+  const software = process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1";
   browser = await chromium.launch({
+    channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
     executablePath: process.env.MOSSBAND_CHROMIUM,
-    args: process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1"
+    args: software
       ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
-      : ["--use-angle=metal", "--enable-gpu"],
+      : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
   });
   server = http.createServer((request, response) => {
     const file = path.join(dist, request.url === "/" ? "index.html" : request.url);
@@ -30,6 +32,41 @@ export async function launch() {
   });
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
   url = `http://127.0.0.1:${server.address().port}/`;
+  if (reportRenderer) await alone(async function rendererProbe() {
+    const cdp = await browser.newBrowserCDPSession();
+    const { gpu } = await cdp.send("SystemInfo.getInfo");
+    await cdp.detach();
+    console.log(`Chromium GPU: ${gpu.auxAttributes?.glRenderer ?? "unavailable"} (${gpu.featureStatus?.webgl2 ?? "WebGL 2 unreported"})`);
+    const { page } = await open({ first: true, reducedMotion: "reduce" });
+    await page.locator("#self-sign:not([hidden])").waitFor({ state: "attached" });
+    const measured = await page.evaluate(async () => {
+      const canvas = document.querySelector("#floor");
+      const gl = canvas.getContext("webgl2");
+      if (!gl || gl.isContextLost()) return null;
+      const info = gl.getExtension("WEBGL_debug_renderer_info");
+      const renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+      const clear = gl.clear;
+      let pictures = 0;
+      gl.clear = function (...args) {
+        if (this.getParameter(this.DRAW_FRAMEBUFFER_BINDING) === null) pictures++;
+        return clear.apply(this, args);
+      };
+      const began = performance.now();
+      let narrow = false;
+      // The empty forest normally stops drawing. Request a fresh layout on each frame.
+      while (performance.now() - began < 2000) {
+        await new Promise(requestAnimationFrame);
+        narrow = !narrow;
+        canvas.style.width = narrow ? "calc(100% - 1px)" : "100%";
+      }
+      return { renderer, fps: pictures * 1000 / (performance.now() - began) };
+    });
+    const requested = software ? "SwiftShader" : "ANGLE Metal";
+    if (!measured) throw new Error(`Requested ${requested}, but the empty forest has no WebGL 2 context`);
+    console.log(`Renderer (${requested} requested): ${measured.renderer}. Empty forest redraws: ${measured.fps.toFixed(1)} fps.`);
+    if (/swiftshader|llvmpipe|software/i.test(measured.renderer)) console.log("WebGL is using software rendering.");
+    else if (!software && !/Metal/i.test(measured.renderer)) console.log("ANGLE Metal was requested but is not reported by WebGL.");
+  });
 }
 const korean = ["이끼", "물레", "여울", "고사리", "바위", "개울", "솔잎", "버섯", "안개", "도토리", "나루", "이슬"];
 
@@ -61,7 +98,7 @@ export function alone(scenario) {
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
 // `damage` is what `projects_damage` says about a list that was damaged before the start.
 export async function open({ first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false,
-  forestTime, forestSeed, initPage, ...options } = {}) {
+  forestTime, forestSeed, initPage, controlledTime = false, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
@@ -73,7 +110,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     const session = await context.newCDPSession(page);
     await session.send("Emulation.setCPUThrottlingRate", { rate });
   }
-  if (forestTime) await page.clock.setFixedTime(forestTime);
+  if (controlledTime) await page.clock.install({ time: forestTime ?? new Date("2026-07-26T12:00:00Z") });
+  else if (forestTime) await page.clock.setFixedTime(forestTime);
   else await page.addInitScript(() => {
     // Default to a clear forest, while epoch timestamps (for example notification expiry) use the real clock.
     window.Date = new Proxy(Date, {
@@ -608,7 +646,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             const wait = fake.waits[i];
             if (i >= names.length && !wait && !fake.assignedWork[id]) return [];
             return [[id, { sessionId: sessionId(id, i), report: fake.reports[i], assignedWork: fake.assignedWork[id],
-              waiting: wait && { number: wait[3], kind: wait[0], seconds: Math.floor(wait[1] + (performance.now() - wait[2]) / 1000) } }]];
+              waiting: wait && { number: wait[3], kind: wait[0], seconds: wait[2] === null
+                ? wait[1] : Math.floor(wait[1] + (performance.now() - wait[2]) / 1000) } }]];
           }));
           if (fake.hold) {
             fake.heldActivityCall = fake.calls;
@@ -738,7 +777,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     };
   }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]);
   if (initPage) await page.addInitScript(initPage);
-  await page.goto(url);
+  // The selectors below define readiness. Navigation need only deliver the document.
+  await page.goto(url, { waitUntil: "commit" });
   const ready = storageLost || damage ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });
@@ -752,9 +792,9 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       return { x: m.e, y: m.f, out: b.hasAttribute("data-outing"), log: b.hasAttribute("data-log-seat"), label: b.getAttribute("aria-label"), mark: b.dataset.waiting, hidden: b.hidden };
     }, i),
     // Like attention.rs, every wait has a number of its own. `same` only moves the time of one.
-    wait: (i, kind, seconds = 0, same = false) => page.evaluate(([i, k, s, same]) => {
-      fake.waits[i] = k && [k, s, performance.now(), same ? fake.waits[i][3] : ++fake.waited];
-    }, [i, kind, seconds, same]),
+    wait: (i, kind, seconds = 0, same = false, fixed = false) => page.evaluate(([i, k, s, same, fixed]) => {
+      fake.waits[i] = k && [k, s, fixed ? null : performance.now(), same ? fake.waits[i][3] : ++fake.waited];
+    }, [i, kind, seconds, same, fixed]),
     rows: () => page.$$eval("#attention-list li", (all) => all.map((li) => li.innerText.replace(/\s+/g, " "))),
     focus: () => page.evaluate(() => { const a = document.activeElement; return a.id || a.dataset.caller || a.className || a.tagName; }),
     count: () => page.evaluate(() => document.querySelector("#attention").hidden ? null : document.querySelector("#attention-toggle").textContent),
@@ -778,6 +818,21 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
     shot: (name) => page.screenshot({ path: path.join(shots, `${name}.png`) }),
   };
   return p;
+}
+
+export async function pauseClock(page) {
+  // Anchor the clock explicitly so the transport delay cannot make the pause time past.
+  const noon = new Date("2026-07-26T12:00:00Z");
+  await page.clock.setSystemTime(noon);
+  await page.clock.pauseAt(new Date(noon.getTime() + 1000));
+}
+
+export async function advanceUntil(page, predicate, ms, description) {
+  for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+    if (await predicate()) return;
+    await page.clock.runFor(Math.min(100, ms - elapsed));
+  }
+  assert(await predicate(), description);
 }
 
 // A forest where nothing has been started yet, so that every session is one the scenario starts.
@@ -817,6 +872,6 @@ export async function forest(options) {
 }
 
 export async function close() {
-  await browser.close();
-  server.close();
+  await browser?.close();
+  server?.close();
 }

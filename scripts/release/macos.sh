@@ -53,6 +53,9 @@ for slice in "${slices[@]}"; do
   fi
 done
 if [ "$mode" = release ]; then
+  : "${MOSSBAND_PLAYWRIGHT:?Set MOSSBAND_PLAYWRIGHT to a folder containing playwright-core and install its Chromium}"
+  MOSSBAND_PLAYWRIGHT=$(cd "$MOSSBAND_PLAYWRIGHT" && pwd -P)
+  export MOSSBAND_PLAYWRIGHT
   : "${MOSSBAND_SIGN_IDENTITY:?Set MOSSBAND_SIGN_IDENTITY to a Developer ID Application identity}"
   : "${MOSSBAND_NOTARY_PROFILE:?Set MOSSBAND_NOTARY_PROFILE to the notarization profile name}"
   [[ "$MOSSBAND_SIGN_IDENTITY" == 'Developer ID Application: '* ]]
@@ -105,6 +108,14 @@ for slice in "${slices[@]}"; do
 done
 install -m 644 LICENSE "$app/Contents/Resources/LICENSE"
 done_step
+
+if [ "$mode" = release ]; then
+  begin 'screen performance'
+  MOSSBAND_DIST="$build/source/dist" MOSSBAND_E2E_JOBS=1 MOSSBAND_E2E_CPU_RATE=1 \
+    MOSSBAND_E2E_SOFTWARE_GPU=0 MOSSBAND_E2E_REPORT_GPU=1 MOSSBAND_SHOTS="$out/screen-performance" \
+    node tests/e2e/run.mjs --performance
+  done_step
+fi
 
 begin 'hardened runtime signing'
 if [ "$mode" = adhoc ]; then

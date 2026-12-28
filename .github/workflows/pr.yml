@@ -98,38 +98,45 @@ jobs:
         run: npm run build
 
   screen-1:
-    name: Screen tests (1 of 3)
+    name: Screen tests (1 of 4)
     uses: ./.github/workflows/screen-shard.yml
     with:
       shard: 1
 
   screen-2:
-    name: Screen tests (2 of 3)
+    name: Screen tests (2 of 4)
     uses: ./.github/workflows/screen-shard.yml
     with:
       shard: 2
 
   screen-3:
-    name: Screen tests (3 of 3)
+    name: Screen tests (3 of 4)
     uses: ./.github/workflows/screen-shard.yml
     with:
       shard: 3
 
+  screen-4:
+    name: Screen tests (4 of 4)
+    uses: ./.github/workflows/screen-shard.yml
+    with:
+      shard: 4
+
   screens:
     name: Screen tests
     if: ${{ always() }}
-    needs: [screen-1, screen-2, screen-3]
+    needs: [screen-1, screen-2, screen-3, screen-4]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       SCREEN_1: ${{ needs.screen-1.result }}
       SCREEN_2: ${{ needs.screen-2.result }}
       SCREEN_3: ${{ needs.screen-3.result }}
+      SCREEN_4: ${{ needs.screen-4.result }}
     steps:
       - name: Check all macOS screen jobs
         run: |
-          if [ "$SCREEN_1" != success ] || [ "$SCREEN_2" != success ] || [ "$SCREEN_3" != success ]; then
-            echo "Screen jobs did not all succeed (1: $SCREEN_1, 2: $SCREEN_2, 3: $SCREEN_3)" >&2
+          if [ "$SCREEN_1" != success ] || [ "$SCREEN_2" != success ] || [ "$SCREEN_3" != success ] || [ "$SCREEN_4" != success ]; then
+            echo "Screen jobs did not all succeed (1: $SCREEN_1, 2: $SCREEN_2, 3: $SCREEN_3, 4: $SCREEN_4)" >&2
             exit 1
           fi
 

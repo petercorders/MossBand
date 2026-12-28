@@ -1,6 +1,6 @@
 // The user's own resident: walked with the arrow keys or a click, and never by a key meant for something else.
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { advanceUntil, open, pauseClock } from "./harness.mjs";
 
 const four = ["w0", "w1", "w2", "w3"].map((id, seat) => ({ id, project: "숲", kind: "chop", site: 0, seat }));
 
@@ -15,9 +15,11 @@ async function start(options = {}) {
     return { x: e + view, y: f, seen: !sign.hidden, view, sign: sign.hasAttribute("data-sign-hidden") ? "" : sign.textContent };
   });
   await p.ok("the user's resident is there", async () => (await at()).seen);
+  if (options.controlledTime) await pauseClock(page);
+  const advance = (ms) => options.controlledTime ? page.clock.runFor(ms) : page.waitForTimeout(ms);
   const rests = async () => {
     for (let before = await at(); ;) {
-      await page.waitForTimeout(200);
+      await advance(200);
       const now = await at();
       if (now.x === before.x && now.y === before.y && now.view === before.view) return now;
       before = now;
@@ -27,7 +29,7 @@ async function start(options = {}) {
   const pressed = async (key) => {
     const before = await rests();
     await page.keyboard.down(key);
-    await page.waitForTimeout(350);
+    await advance(350);
     await page.keyboard.up(key);
     const after = await rests();
     return [Math.round(after.x - before.x), Math.round(after.y - before.y)];
@@ -41,11 +43,11 @@ async function start(options = {}) {
   const news = () => page.locator("#announcements").innerText();
   const title = () => page.evaluate(() => document.querySelector("#robot-bubble").hidden ? null : document.querySelector("#robot-title").textContent);
   const session = () => page.locator("#terminal-panel").isVisible();
-  return Object.assign(p, { at, rests, pressed, ground, news, title, session });
+  return Object.assign(p, { at, rests, pressed, ground, news, title, session, advance });
 }
 
 export async function strollKeys() {
-  const p = await start();
+  const p = await start({ controlledTime: true });
   const { page } = p;
   await page.focus("#map");
   const [right, , left, , up] = [await p.pressed("ArrowRight"), 0, await p.pressed("ArrowLeft"), 0, await p.pressed("ArrowUp")];
@@ -56,15 +58,21 @@ export async function strollKeys() {
   assert(down[1] > 10, `down ${down}`);
   for (const key of ["d", "w", "ㅈ", "Shift+ArrowRight", "Alt+ArrowRight", "Control+ArrowRight"]) {
     const before = await p.rests();
-    await page.keyboard.press(key, { delay: 200 }).catch(() => page.keyboard.insertText(key));
+    if (key === "ㅈ") await page.keyboard.insertText(key);
+    else {
+      const chord = key.split("+");
+      for (const part of chord) await page.keyboard.down(part);
+      await p.advance(200);
+      for (const part of chord.reverse()) await page.keyboard.up(part);
+    }
     assert.deepEqual(await p.rests(), before, key);
   }
   // A key that is still down walks nobody once the focus is elsewhere.
   await page.keyboard.down("ArrowRight");
-  await page.waitForTimeout(150);
+  await p.advance(150);
   await page.focus("#room-select");
   const leaving = await p.at();
-  await page.waitForTimeout(700);
+  await p.advance(700);
   assert((await p.rests()).x - leaving.x < 40, "stops when the focus leaves");
   await page.keyboard.up("ArrowRight");
   // Without any focus the forest listens too.
@@ -309,7 +317,7 @@ export async function strollStill() {
 // Before the first project: beside the card, in every size of the window.
 export async function strollFirst() {
   for (const viewport of [{ width: 1280, height: 840 }, { width: 720, height: 560 }]) {
-    const p = await start({ first: true, locale: "en-US", viewport });
+    const p = await start({ first: true, locale: "en-US", viewport, controlledTime: true });
     const { page } = p;
     const [card, sign] = await Promise.all(["#setup", "#self-sign"].map((id) => page.locator(id).boundingBox()));
     const now = await p.at();
@@ -320,7 +328,7 @@ export async function strollFirst() {
     assert.equal(await page.locator("#setup").isVisible(), true);
     const help = await page.locator("#map").getAttribute("aria-describedby");
     assert((await page.locator("#" + help).textContent()).startsWith("Use the arrow keys"));
-    await p.ok("told", async () => (await p.news()).includes("You are at the forest path."));
+    await advanceUntil(page, async () => (await p.news()).includes("You are at the forest path."), 1000, "told the user where they are");
   }
 }
 
@@ -332,8 +340,16 @@ const feet = (page) => page.evaluate(() => {
 });
 const countDraws = (page) => page.evaluate(() => {
   window.draws = 0;
+  window.longestDrawGap = 0;
+  window.lastDrawnAt = performance.now();
   const real = WebGL2RenderingContext.prototype.clear;
-  WebGL2RenderingContext.prototype.clear = function (...args) { window.draws++; return real.apply(this, args); };
+  WebGL2RenderingContext.prototype.clear = function (...args) {
+    const now = performance.now();
+    window.draws++;
+    window.longestDrawGap = Math.max(window.longestDrawGap, now - window.lastDrawnAt);
+    window.lastDrawnAt = now;
+    return real.apply(this, args);
+  };
 });
 
 // On a log bench by a click and by Enter, down slowly and then without another picture.
@@ -533,52 +549,48 @@ export async function strollWorksiteDisappears() {
 
 // Fishing and watering by a click and by Enter. In between the last picture stays, and a step puts the tool away.
 export async function strollPastimes() {
-  const p = await start({
-    reducedMotion: "no-preference", states: ["unknown", "unknown", "unknown", "unknown"],
-    forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC",
-  });
-  const { page } = p;
-  await countDraws(page);
   for (const { at, begin, taken, away, back, lull } of [
     { at: [0.74, 0.65], begin: "↵ 낚시하기", taken: "개울에 낚싯대를 드리웠습니다. 방향키를 누르면 그만둡니다.", away: "ArrowUp", back: "ArrowDown", lull: 4000 },
     { at: [0.375, 0.42], begin: "↵ 꽃에 물 주기", taken: "길가 꽃에 물을 줍니다. 방향키를 누르면 그만둡니다.", away: "ArrowLeft", back: "ArrowRight", lull: 1300 },
   ]) {
+    // Give each activity the same forest and wildlife schedule.
+    const p = await start({
+      reducedMotion: "no-preference", states: ["unknown", "unknown", "unknown", "unknown"],
+      controlledTime: true,
+      forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC",
+    });
+    const { page } = p;
+    await countDraws(page);
     await p.ground(...at);
     const times = async () => (await p.news()).split(taken).length - 1;
-    await p.ok(`${begin}: told`, times, 1, 12000);
+    await advanceUntil(page, async () => await times() === 1, 12000, `${begin}: told`);
     const there = await p.rests();
     assert.equal(there.sign, "나", "no name of a session and nothing to press");
-    let last = await pictures(page);
-    let still = 0;
-    let longest = 0;
+    await page.evaluate(() => { window.longestDrawGap = 0; window.lastDrawnAt = performance.now(); });
     // A butterfly may come by in one of the lulls.
-    for (const begun = Date.now(); longest <= lull && Date.now() - begun < 20_000;) {
-      await page.waitForTimeout(100);
-      const now = await pictures(page);
-      if (now !== last) still = Date.now();
-      else if (still) longest = Math.max(longest, Date.now() - still);
-      last = now;
-    }
-    assert(longest > lull, `${begin}: still for ${longest}`);
-    await p.ok(`${begin}: goes on after it`, async () => await pictures(page) > last + 15, true, 8000);
+    await advanceUntil(page, () => page.evaluate((ms) =>
+      Math.max(window.longestDrawGap, performance.now() - window.lastDrawnAt) > ms, lull),
+      20_000, `${begin}: the forest keeps the last picture`);
+    const last = await pictures(page);
+    await advanceUntil(page, async () => await pictures(page) > last + 15, 8000, `${begin}: goes on after it`);
     assert.equal((await p.at()).x, there.x);
     await page.focus("#map");
     const step = await p.pressed(away);
     assert(Math.hypot(...step) > 10, `${begin}: walks on`);
     await p.pressed(back);
-    await p.ok(`${begin}: offered`, async () => (await p.at()).sign, begin);
+    await advanceUntil(page, async () => (await p.at()).sign === begin, 2000, `${begin}: offered`);
     await page.keyboard.press("Enter");
-    await p.ok(`${begin}: again`, async () => (await p.at()).sign, "나");
-    await p.ok(`${begin}: told again`, async () => await times() > 0 && Math.abs((await p.at()).x - there.x) < 1);
+    await advanceUntil(page, async () => (await p.at()).sign === "나", 12000, `${begin}: again`);
+    await advanceUntil(page, async () => await times() > 0 && Math.abs((await p.at()).x - there.x) < 1, 12000, `${begin}: told again`);
     await p.shot(`stroll-6-${begin.includes("낚시") ? "fishes" : "waters"}`);
+    assert.equal(await p.title(), null);
+    assert.equal(await sessionCalls(page), 0);
   }
-  assert.equal(await p.title(), null);
-  assert.equal(await sessionCalls(page), 0);
 }
 
 // The same without movement, and in English: one picture, and then none.
 export async function strollPastimesStill() {
-  const p = await start({ reducedMotion: "reduce", locale: "en-US" });
+  const p = await start({ reducedMotion: "reduce", locale: "en-US", controlledTime: true });
   const { page } = p;
   await countDraws(page);
   for (const { at, begin, taken, free, away } of [
@@ -591,18 +603,18 @@ export async function strollPastimesStill() {
     await p.ground(...at);
     const there = await p.at();
     assert.equal(there.sign, "You");
-    await p.ok("told", async () => (await p.news()).includes(taken));
+    await advanceUntil(page, async () => (await p.news()).includes(taken), 1000, `${begin}: told`);
     // The one picture of it.
-    await page.waitForTimeout(200);
+    await p.advance(200);
     const before = await pictures(page);
-    await page.waitForTimeout(700);
+    await p.advance(700);
     assert.equal(await pictures(page), before, `${begin}: nothing is drawn`);
     await page.focus("#map");
     await page.keyboard.press(at[0] === 0.41 ? "ArrowDown" : away);
     const gone = await p.at();
     assert(Math.hypot(gone.x - there.x, gone.y - there.y) > 10, begin);
     assert.equal(gone.sign, begin);
-    await p.ok("offer told", async () => (await p.news()).includes(free));
+    await advanceUntil(page, async () => (await p.news()).includes(free), 1000, `${begin}: offer told`);
     await page.keyboard.press("Enter");
     assert.deepEqual(await p.at(), { ...there, view: (await p.at()).view });
   }
@@ -610,9 +622,9 @@ export async function strollPastimesStill() {
   // The button that stops all movement does the same as the setting of the Mac.
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.click("#still");
-  await page.waitForTimeout(300);
+  await p.advance(300);
   const before = await pictures(page);
-  await page.waitForTimeout(900);
+  await p.advance(900);
   assert.equal(await pictures(page), before);
 }
 

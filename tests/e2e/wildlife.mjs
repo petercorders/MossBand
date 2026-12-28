@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { advanceUntil, open, pauseClock } from "./harness.mjs";
 
 const names = Array.from({ length: 24 }, (_, i) => `Grove ${i + 1}`);
 const noon = new Date("2026-07-26T12:00:00Z");
@@ -23,9 +23,10 @@ export async function wildlifeStops() {
 }
 
 export async function wildlifeYieldsToWait() {
-  const { page, wait, see, ok } = await open({ ...options, states: names.map((_, i) => i ? "unknown" : "running") });
+  const { page, wait, see, ok } = await open({ ...options, controlledTime: true, states: names.map((_, i) => i ? "unknown" : "running") });
   await wait(0, "permission");
   await ok("one resident asks for attention", async () => (await see(0)).mark, "Needs approval");
+  await pauseClock(page);
   const floor = page.locator("#floor");
   const area = await floor.boundingBox();
   const clip = { x: area.x + area.width * 0.55, y: area.y + area.height * 0.24,
@@ -33,15 +34,16 @@ export async function wildlifeYieldsToWait() {
   // Hide the overlay only in the captured pixels. The nameplates keep their layout and visibility state.
   const forestOnly = { style: "#placards { opacity: 0 !important; }" };
   const flowerPicture = () => page.screenshot({ clip, ...forestOnly });
+  const floorPicture = () => page.screenshot({ clip: area, ...forestOnly });
   const flowers = await flowerPicture();
-  const caller = await floor.screenshot(forestOnly);
-  await ok("waiting resident continues to move", async () => !(await floor.screenshot(forestOnly)).equals(caller));
-  await page.waitForTimeout(7600);
+  const caller = await floorPicture();
+  await advanceUntil(page, async () => !(await floorPicture()).equals(caller), 1000, "waiting resident continues to move");
+  await page.clock.runFor(7600);
   assert((await flowerPicture()).equals(flowers), "nothing flutters at the flowers while a resident waits");
-  const raised = await floor.screenshot(forestOnly);
-  await ok("the resident still waves after seven seconds", async () => !(await floor.screenshot(forestOnly)).equals(raised));
+  const raised = await floorPicture();
+  await advanceUntil(page, async () => !(await floorPicture()).equals(raised), 1000, "the resident still waves after seven seconds");
   await wait(0, null);
-  await ok("the resident returns to work", async () => !(await see(0)).mark);
+  await advanceUntil(page, async () => !(await see(0)).mark, 2000, "the resident returns to work");
   const quiet = await flowerPicture();
-  await ok("the butterfly visits after the wait", async () => !(await flowerPicture()).equals(quiet), true, 11_000);
+  await advanceUntil(page, async () => !(await flowerPicture()).equals(quiet), 11_000, "the butterfly visits after the wait");
 }
