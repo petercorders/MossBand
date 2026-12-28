@@ -91,6 +91,7 @@ struct Kept {
     /// What the dropped output before `start` left switched on or off.
     modes: Modes,
     attention: Attention,
+    watch_status: bool,
     end: Option<End>,
     drain: Option<Drain>,
     /// Writing wakes an idle reader. Closing it asks the reader to stop.
@@ -102,12 +103,13 @@ impl Output {
     /// `fd` must not block, and stay open until this is stopped or dropped.
     #[cfg(test)]
     pub fn follow(fd: RawFd) -> io::Result<Self> {
-        Self::follow_with_news(fd, None)
+        Self::follow_with_news(fd, None, true)
     }
 
     pub fn follow_with_news(
         fd: RawFd,
         news: Option<crate::forest_news::Reporter>,
+        watch_status: bool,
     ) -> io::Result<Self> {
         let (wake, mut control) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
@@ -117,6 +119,7 @@ impl Output {
             kept: Mutex::new(Kept {
                 wake: Some(wake),
                 attention,
+                watch_status,
                 ..Kept::new()
             }),
             asked: Condvar::new(),
@@ -367,6 +370,7 @@ impl Kept {
             asked: None,
             modes: Modes::default(),
             attention: Attention::new(),
+            watch_status: true,
             end: None,
             drain: None,
             wake: None,
@@ -381,7 +385,9 @@ impl Kept {
     fn add(&mut self, bytes: &[u8]) {
         #[cfg(target_os = "macos")]
         let before = self.attention.wait_number();
-        self.attention.read(bytes);
+        if self.watch_status {
+            self.attention.read(bytes);
+        }
         #[cfg(target_os = "macos")]
         if before != self.attention.wait_number() {
             crate::nudge::changed();

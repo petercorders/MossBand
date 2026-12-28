@@ -168,16 +168,21 @@ fn record_name(name: &str) -> bool {
                 | "forest-news.json"
         )
         || name.starts_with(".record-empty-")
-        || ["projects", "conversations", "notifications"]
-            .iter()
-            .any(|stem| {
-                name.strip_prefix(stem).is_some_and(|tail| {
-                    tail == ".json"
-                        || ["-saved-", "-backup-", "-damaged-", "-cleared.json"]
-                            .iter()
-                            .any(|prefix| tail.starts_with(prefix))
-                })
+        || [
+            "projects",
+            "conversations",
+            "notifications",
+            "worktree-agents",
+        ]
+        .iter()
+        .any(|stem| {
+            name.strip_prefix(stem).is_some_and(|tail| {
+                tail == ".json"
+                    || ["-saved-", "-backup-", "-damaged-", "-cleared.json"]
+                        .iter()
+                        .any(|prefix| tail.starts_with(prefix))
             })
+        })
 }
 
 fn has_records(data: &Path) -> io::Result<bool> {

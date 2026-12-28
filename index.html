@@ -79,6 +79,11 @@
               <p class="setup-text"></p>
               <code hidden></code>
             </li>
+            <li id="setup-claudeCode" hidden>
+              <p><strong data-t="claudeName"></strong> <span class="setup-label"></span></p>
+              <p class="setup-text"></p>
+              <code hidden></code>
+            </li>
           </ul>
           <p class="setup-note" data-t="setupSignIn"></p>
           <div class="setup-actions">
@@ -147,6 +152,13 @@
       </div>
       <div class="terminal-toolbar">
         <p id="terminal-status" role="status"></p>
+        <label id="terminal-agent-choice" hidden><span data-t="sessionAgent"></span>
+          <select id="terminal-agent">
+            <option value="" data-t="chooseAgent" disabled></option>
+            <option value="codex" data-t="codexName"></option>
+            <option value="claude-code" data-t="claudeName"></option>
+          </select>
+        </label>
         <button id="terminal-resume" type="button" data-t="resumeCodex" hidden></button>
         <button id="terminal-start" type="button" hidden></button>
         <button id="terminal-check" type="button" data-t="checkWorktree" hidden></button>
@@ -522,7 +534,7 @@
         <label for="create-name" data-t="createName"></label>
         <input id="create-name" type="text" maxlength="64" required
           pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" autocomplete="off" spellcheck="false">
-        <label for="create-instruction" data-t="taskOptional"></label>
+        <label id="create-instruction-label" for="create-instruction" data-t="taskOptional"></label>
         <textarea id="create-instruction" class="task-input" rows="3" spellcheck="false" autocomplete="off"
           aria-describedby="create-task-help create-error"></textarea>
         <p id="create-task-help" class="task-detail" data-t="taskPrivacy"></p>

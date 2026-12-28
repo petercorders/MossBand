@@ -13,7 +13,7 @@ import { AttentionList } from "./attention";
 import { watchDisplay } from "./display";
 import { onLanguage } from "./language";
 import {
-  branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState, type Damage,
+  agentName, branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState, type Damage,
   type RecoveryHistory, type Snapshot,
 } from "./model";
 import { workSlot } from "./commons";
@@ -506,15 +506,21 @@ function placeBubble(): SignBox | undefined {
   }
   setText(robotPlace, `${section.room.project} · ${branchName(section.room)}`);
   robotPlace.title = section.room.path;
-  setText(robotStatus, `${section.desk.agent} · ${t.states[section.desk.state]}`);
+  const status = t.states[section.desk.state];
+  setText(robotStatus, section.desk.agent ? `${section.desk.agent} · ${status}` : status);
+  bubble.toggleAttribute("data-activity-unknown", !!section.desk.activityUnknown);
   const started = section.desk.state !== "idle";
-  const work = describeActivity(activity.activity(section.room.id), section.desk.state);
-  const assigned = section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
+  const observesActivity = section.room.agent !== "claude-code";
+  const work = !observesActivity
+    ? { text: section.desk.state === "exited" ? t.sessionEnded : t.activityUnknown, hint: "" }
+    : describeActivity(activity.activity(section.room.id), section.desk.state);
+  const assigned = observesActivity && section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
   robotTask.hidden = !started;
-  const waiting = activity.waiting(section.room.id);
+  const waiting = observesActivity ? activity.waiting(section.room.id) : undefined;
   robotTask.toggleAttribute("data-waiting", !!waiting);
   robotTask.toggleAttribute("data-assigned", !waiting && !!assigned);
-  setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds)) : assigned ? t.taskAssigned : t.doingNow);
+  setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds))
+    : assigned ? t.taskAssigned : observesActivity ? t.doingNow : "");
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
   robotTask.title = waiting ? "" : work.hint;
   const again = !!waiting && lowered.returned(section.room.id, waiting);
@@ -871,10 +877,12 @@ function renderActivity() {
   renderSelection();
 }
 
-function condition({ id, state }: Room) {
-  const waiting = activity.waiting(id);
+function condition({ id, state, agent }: Room) {
+  const activityUnknown = state === "running" && agent === "claude-code";
+  const waiting = activityUnknown ? undefined : activity.waiting(id);
   return {
-    resting: isResting(state, activity.answered(id), !!waiting),
+    activityUnknown,
+    resting: isResting(state, !activityUnknown && activity.answered(id), !!waiting),
     waiting: waiting?.kind,
     lowered: !!waiting && lowered.has(id, waiting),
   };
@@ -900,7 +908,7 @@ function announceChanges() {
     // of a worktree that was missing for a while.
     if (state === "running" && ["checking", "failed"].includes(activity.activity(id) ?? "")) continue;
     const before = standings.get(id);
-    const now = standing(state, desk.resting, desk.waiting);
+    const now = desk.activityUnknown ? "unknown" : standing(state, desk.resting, desk.waiting);
     // A wait that was not said yet counts as not told, in case the same one comes back.
     if (now !== before && announcer.forget(id) && (before === "permission" || before === "question")) told.delete(id);
     const last = told.get(id) ?? 0;
@@ -939,8 +947,10 @@ function renderCreate() {
       : createMessage ? room.name : t.createBaseChecking(room.name);
     label.title = start?.commit ?? "";
   }
-  const issue = taskIssue(createInstruction.value);
-  createSubmit.textContent = createInstruction.value.trim() ? t.taskCreate : t.create;
+  const canAssign = createBase?.room.agent !== "claude-code";
+  createInstruction.hidden = element("create-instruction-label").hidden = element("create-task-help").hidden = !canAssign;
+  const issue = canAssign ? taskIssue(createInstruction.value) : "";
+  createSubmit.textContent = canAssign && createInstruction.value.trim() ? t.taskCreate : t.create;
   createSubmit.disabled = creating || createUnknown || !createBase?.start || !!issue;
   setText(createError, issue || createMessage?.() || "");
 }
@@ -962,7 +972,7 @@ function renderSnapshot(data: Snapshot) {
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
   if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
   const wasSeated = !!findSection(locationId)?.slot;
-  activity.watch(data.rooms.filter(({ state }) => state === "running"));
+  activity.watch(data.rooms.filter(({ state, agent }) => state === "running" && agent !== "claude-code"));
   reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
   writeSeats();
   const placed = reservations.flatMap((seat) => {
@@ -984,7 +994,8 @@ function renderSnapshot(data: Snapshot) {
     room,
     slot,
     desk: {
-      id: room.id, title: branchName(room), agent: "Codex", state: room.state, ...condition(room),
+      id: room.id, title: branchName(room), agent: room.state === "idle" ? undefined : agentName(room.agent),
+      state: room.state, ...condition(room),
     },
   }));
   sectionsById = new Map(sections.map((section) => [section.room.id, section]));
@@ -1124,7 +1135,7 @@ const composingCreateTask = writingTask(createInstruction, renderCreate);
 createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const base = createBase;
-  const text = createInstruction.value;
+  const text = base?.room.agent === "claude-code" ? "" : createInstruction.value;
   if (!base?.start || creating || createUnknown || composingCreateTask() || taskIssue(text)) return;
   const assign = !!text.trim();
   creating = true;

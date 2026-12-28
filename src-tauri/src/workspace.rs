@@ -443,6 +443,7 @@ impl Worktree {
             main: self.is_main(),
             state: crate::terminal::Status::Idle,
             session_id: None,
+            agent: None,
         }
     }
 }
@@ -462,6 +463,8 @@ pub struct Room {
     pub main: bool,
     pub state: crate::terminal::Status,
     pub session_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::agent::Agent>,
 }
 
 /// A project on Mossband's list, whether or not its repository can still be read.
@@ -756,7 +759,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn lock(&self, name: &str) -> Result<File, Fault> {
+    pub(crate) fn lock(&self, name: &str) -> Result<File, Fault> {
         fs::create_dir_all(&self.data).map_err(storage_error)?;
         let lock = OpenOptions::new()
             .read(true)

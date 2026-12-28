@@ -1,4 +1,4 @@
-//! What the first screen can tell before anything is registered: whether Git and Codex answer.
+//! What the first screen can tell before anything is registered: whether Git and the session CLIs answer.
 //! It reads versions only. It does not sign in, install or change anything.
 
 use crate::fault::{Code, Fault};
@@ -25,9 +25,11 @@ pub enum Tool {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Readiness {
     pub git: Tool,
     pub codex: Tool,
+    pub claude_code: Tool,
 }
 
 pub fn git() -> Tool {
@@ -47,7 +49,7 @@ pub fn git() -> Tool {
 }
 
 /// `paths` are the folders a session looks in, so the card and the start button agree.
-pub fn codex(executable: Option<PathBuf>, paths: &[PathBuf]) -> Tool {
+pub fn cli(executable: Option<PathBuf>, paths: &[PathBuf]) -> Tool {
     let Some(executable) = executable else {
         return Tool::Missing;
     };
@@ -122,12 +124,12 @@ mod tests {
 
     fn ask(body: &str) -> Tool {
         let (folder, path) = program(body);
-        codex(Some(path), &[folder.path().to_path_buf()])
+        cli(Some(path), &[folder.path().to_path_buf()])
     }
 
     #[test]
     fn nothing_to_run_is_missing() {
-        assert_eq!(codex(None, &[]), Tool::Missing);
+        assert_eq!(cli(None, &[]), Tool::Missing);
     }
 
     #[test]
@@ -175,7 +177,7 @@ mod tests {
     fn its_own_search_path_is_passed_on() {
         let (folder, path) = program("echo \"$PATH\"");
         assert_eq!(
-            codex(Some(path), &[folder.path().to_path_buf()]),
+            cli(Some(path), &[folder.path().to_path_buf()]),
             Tool::Ready(folder.path().display().to_string())
         );
     }

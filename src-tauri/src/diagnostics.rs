@@ -2,7 +2,7 @@
 //! The window gets the bytes to show and can ask to save that same preview by number.
 
 use crate::{
-    blocking, codex,
+    agent, blocking, codex,
     fault::{Code, Fault},
     setup::Tool,
 };
@@ -135,10 +135,12 @@ impl Serialize for Version {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Versions {
     mossband: Option<Version>,
     macos: Option<Version>,
     codex: Option<Version>,
+    claude_code: Option<Version>,
 }
 
 fn macos_version() -> Option<Version> {
@@ -156,13 +158,29 @@ fn macos_version() -> Option<Version> {
 }
 
 fn codex_version(tool: Tool) -> (Option<Version>, Option<Code>) {
+    cli_version(tool, Code::CodexMissing, |line| {
+        line.strip_prefix("codex-cli ")
+    })
+}
+
+fn claude_version(tool: Tool) -> (Option<Version>, Option<Code>) {
+    cli_version(tool, Code::ClaudeMissing, |line| {
+        line.strip_suffix(" (Claude Code)")
+    })
+}
+
+fn cli_version(
+    tool: Tool,
+    missing: Code,
+    version_text: impl FnOnce(&str) -> Option<&str>,
+) -> (Option<Version>, Option<Code>) {
     match tool {
         Tool::Ready(line) => {
-            let version = line.strip_prefix("codex-cli ").and_then(Version::parse);
+            let version = version_text(&line).and_then(Version::parse);
             let error = version.is_none().then_some(Code::ToolFailed);
             (version, error)
         }
-        Tool::Missing => (None, Some(Code::CodexMissing)),
+        Tool::Missing => (None, Some(missing)),
         Tool::Broken(fault) => (None, Some(fault.code)),
     }
 }
@@ -172,6 +190,7 @@ fn codex_version(tool: Tool) -> (Option<Version>, Option<Code>) {
 struct Report {
     versions: Versions,
     codex_version_error: Option<Code>,
+    claude_version_error: Option<Code>,
     operations: BTreeMap<Action, Measurements>,
 }
 
@@ -240,6 +259,7 @@ impl Diagnostics {
         &self,
         versions: Versions,
         codex_version_error: Option<Code>,
+        claude_version_error: Option<Code>,
     ) -> Result<Preview, Fault> {
         let operations = self
             .measurements
@@ -252,6 +272,7 @@ impl Diagnostics {
             .show(&Report {
                 versions,
                 codex_version_error,
+                claude_version_error,
                 operations,
             })
     }
@@ -261,12 +282,15 @@ impl Diagnostics {
 pub async fn diagnostics_preview(app: AppHandle) -> Result<Preview, Fault> {
     blocking(move || {
         let (codex, error) = codex_version(codex::readiness());
+        let (claude_code, claude_error) = claude_version(agent::claude_readiness());
         let versions = Versions {
             mossband: Version::parse(&app.package_info().version.to_string()),
             macos: macos_version(),
             codex,
+            claude_code,
         };
-        app.state::<Diagnostics>().preview(versions, error)
+        app.state::<Diagnostics>()
+            .preview(versions, error, claude_error)
     })
     .await
 }
@@ -312,7 +336,25 @@ mod tests {
             mossband: Version::parse("0.1.0"),
             macos: Version::parse("26.2"),
             codex,
+            claude_code: None,
         }
+    }
+
+    #[test]
+    fn claude_version_report_keeps_only_version_or_error_code() {
+        let (version, error) = claude_version(Tool::Ready("2.1.42 (Claude Code)".into()));
+        assert_eq!(serde_json::to_value(version).unwrap(), "2.1.42");
+        assert_eq!(error, None);
+        for line in [
+            "2.1.42",
+            "2.1.42 (Claude Code) extra",
+            "/fixture (Claude Code)",
+        ] {
+            let (version, error) = claude_version(Tool::Ready(line.into()));
+            assert!(version.is_none());
+            assert_eq!(error, Some(Code::ToolFailed));
+        }
+        assert_eq!(claude_version(Tool::Missing).1, Some(Code::ClaudeMissing));
     }
 
     #[test]
@@ -374,7 +416,7 @@ mod tests {
             Instant::now(),
             Some(Code::ConversationNotSaved),
         );
-        let preview = state.preview(versions(codex), error).unwrap();
+        let preview = state.preview(versions(codex), error, None).unwrap();
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("진단 & 🌱 report.json");
         let slot = state.preview.lock().unwrap();
@@ -412,11 +454,16 @@ mod tests {
         };
         assert_eq!(
             keys(&report),
-            ["codexVersionError", "operations", "versions"]
+            [
+                "claudeVersionError",
+                "codexVersionError",
+                "operations",
+                "versions"
+            ]
         );
         assert_eq!(
             report["versions"],
-            serde_json::json!({"mossband": "0.1.0", "macos": "26.2", "codex": null})
+            serde_json::json!({"mossband": "0.1.0", "macos": "26.2", "codex": null, "claudeCode": null})
         );
         assert_eq!(report["codexVersionError"], "toolFailed");
         let worktree = &report["operations"]["worktreeCreate"];
@@ -439,7 +486,7 @@ mod tests {
     #[test]
     fn saving_uses_the_chosen_snapshot_and_rejects_an_old_picker() {
         let state = Diagnostics::default();
-        let first = state.preview(versions(None), None).unwrap();
+        let first = state.preview(versions(None), None, None).unwrap();
         state.record(
             Action::WorkspaceRefresh,
             Instant::now(),
@@ -454,7 +501,7 @@ mod tests {
                 .map(str::to_owned)
         };
         assert_eq!(selected(first.id).unwrap(), first.contents);
-        let next = state.preview(versions(None), None).unwrap();
+        let next = state.preview(versions(None), None, None).unwrap();
         assert!(selected(first.id).is_err());
         assert_ne!(next.contents, first.contents);
         assert_eq!(selected(next.id).unwrap(), next.contents);

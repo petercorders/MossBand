@@ -1,6 +1,143 @@
 // Sessions stay with their own worktree while the user looks and moves elsewhere.
 import assert from "node:assert/strict";
-import { forest } from "./harness.mjs";
+import { forest, open } from "./harness.mjs";
+
+async function idleHasNoAgent(p) {
+  await p.ok("idle bubble has no agent", () => p.page.locator("#robot-status").textContent(), "시작 전");
+  const desk = p.page.locator('[data-desk=w0]:visible').first();
+  for (const attribute of ["title", "aria-label"]) {
+    assert.doesNotMatch(await desk.getAttribute(attribute), /Codex|Claude Code/);
+  }
+}
+
+export async function chooseClaudeForOneWorktree() {
+  const p = await forest();
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.readiness.codex = { state: "missing" };
+    fake.readiness.claudeCode = { state: "ready", detail: "2.1.42 (Claude Code)" };
+    fake.offers.w0 = "ready";
+  });
+  await p.show(0);
+  const chooser = page.locator("#terminal-agent");
+  const start = page.locator("#terminal-start");
+  await p.ok("default stays Codex", () => chooser.inputValue(), "codex");
+  await chooser.selectOption("claude-code");
+  await p.ok("Claude launch", () => start.textContent(), "Claude Code 시작");
+  await idleHasNoAgent(p);
+  assert.equal(await page.locator("#terminal-resume").isVisible(), false);
+  assert.equal(await page.locator("#terminal-task").isVisible(), false);
+  await page.click("#terminal-close");
+  await p.show(0);
+  await p.ok("saved choice", () => chooser.inputValue(), "claude-code");
+  await p.show(1);
+  await p.ok("other worktree", () => chooser.inputValue(), "codex");
+  await p.show(0);
+  await p.ok("choice restored", () => chooser.inputValue(), "claude-code");
+  await idleHasNoAgent(p);
+  await start.click();
+  await p.has("SESSION w0");
+  await p.ok("honest panel status", () => page.locator("#terminal-status").textContent(), "Claude Code 실행 중 · 활동 상태를 확인할 수 없습니다.");
+  assert.equal(await page.evaluate(() => fake.assignments.length), 0);
+  await p.look(0);
+  await p.ok("running bubble names Claude", () => page.locator("#robot-status").textContent(), "Claude Code · 프로세스 실행 중");
+  await p.ok("honest resident status", () => page.locator("#robot-task-text").textContent(), "활동 상태를 확인할 수 없습니다.");
+  assert.equal(await page.locator("#robot-task-label").textContent(), "");
+  await p.run(1);
+  await p.wait(0, "permission", 10);
+  await p.wait(1, "question", 20);
+  await p.ok("only the Codex resident can signal a wait", p.count, "확인 필요 1");
+  assert.equal((await p.see(0)).mark, undefined);
+  assert.equal((await p.see(1)).mark, "답변 필요");
+  await p.ok("Claude stands without working or resting", async () => {
+    const pose = await p.see(0);
+    return pose.out && !pose.log;
+  });
+}
+
+export async function sessionAgentSettingsNeedAChoice() {
+  const p = await forest();
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.agentChoices.w0 = null;
+    fake.agentChoiceError = { code: "agentSettings" };
+  });
+  await p.show(0);
+  await p.ok("storage fault", () => page.locator("#terminal-status").textContent(), "워크트리의 세션 도구 설정을 읽거나 저장할 수 없습니다. 다시 확인해 주세요.");
+  await idleHasNoAgent(p);
+  assert.equal(await page.locator("#terminal-start").isVisible(), false);
+  await page.evaluate(() => { fake.agentChoiceError = null; });
+  await page.click("#terminal-check");
+  await p.ok("unknown agent prompts for a choice", () => page.locator("#terminal-agent").inputValue(), "");
+  await idleHasNoAgent(p);
+  assert.equal(await page.locator("#terminal-start").isVisible(), false);
+  await page.locator("#terminal-agent").selectOption("codex");
+  await p.ok("explicit recovery", () => page.locator("#terminal-start").isVisible());
+  assert.deepEqual(await p.starts(), []);
+}
+
+export async function sessionAgentSelectorFitsThePanel() {
+  const p = await forest();
+  const { page } = p;
+  await page.setViewportSize({ width: 720, height: 560 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => { fake.readiness.claudeCode = { state: "ready", detail: "2.1.42 (Claude Code)" }; });
+  await p.show(0);
+  const chooser = page.getByLabel("세션 도구");
+  await chooser.selectOption("claude-code");
+  await p.ok("ready after choice", () => page.locator("#terminal-start").isVisible());
+  const style = await page.evaluate(() => {
+    const select = document.querySelector("#terminal-agent");
+    const button = document.querySelector("#terminal-start");
+    const label = document.querySelector("#terminal-agent-choice");
+    const box = select.getBoundingClientRect();
+    const panel = document.querySelector("#terminal-panel").getBoundingClientRect();
+    const sizes = [select, button, label].map((node) => getComputedStyle(node).fontSize);
+    return {
+      sizes, palette: [select, button].map((node) => getComputedStyle(node).backgroundColor),
+      minimums: [select, button].map((node) => getComputedStyle(node).minHeight),
+      inside: box.left >= panel.left && box.right <= panel.right,
+    };
+  });
+  assert.deepEqual(style.sizes, Array(3).fill(style.sizes[1]));
+  assert.equal(style.palette[0], style.palette[1]);
+  assert.equal(style.minimums[0], style.minimums[1]);
+  assert(style.inside);
+  const media = await page.context().newCDPSession(page);
+  await media.send("Emulation.setEmulatedMedia", { features: [
+    { name: "prefers-color-scheme", value: "dark" },
+    { name: "prefers-contrast", value: "more" },
+  ] });
+  await chooser.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert(await chooser.evaluate((node) => node.matches(":focus-visible")));
+  assert.equal(await chooser.evaluate((node) => getComputedStyle(node).borderColor), "rgb(255, 255, 255)");
+  assert.equal(await chooser.evaluate((node) => getComputedStyle(node).outlineColor), "rgb(246, 207, 146)");
+}
+
+export async function sessionClaudeActivityFitsTheShortBubble() {
+  const { page, ok } = await open({
+    names: ["load-test-1", "Main"], states: ["idle", "idle"], project: "Fixture",
+    viewport: { width: 720, height: 528 },
+  });
+  await page.evaluate(() => {
+    fake.attach = null;
+    fake.agentChoices.w0 = "claude-code";
+    chooseLanguage("en");
+  });
+  await page.locator('#waiting-list [data-desk=w0]').click();
+  await page.click("#robot-open");
+  await page.getByRole("button", { name: "Start Claude Code" }).click();
+  await ok("short bubble shows the complete Claude activity line", () => page.evaluate(() => {
+    const details = document.querySelector("#robot-details").getBoundingClientRect();
+    const task = document.querySelector("#robot-task-text");
+    const box = task.getBoundingClientRect();
+    return document.querySelector("#robot-bubble").hasAttribute("data-short") &&
+      task.textContent === "Activity status is unavailable." && box.height > 0 &&
+      box.top >= details.top && box.bottom <= details.bottom + 1;
+  }));
+}
 
 export async function sessionBrowse() {
   const p = await forest();

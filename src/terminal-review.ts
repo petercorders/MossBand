@@ -3,7 +3,7 @@ import type { Terminal } from "@xterm/xterm";
 import { newNoteId } from "./changes-notes";
 
 export type ReviewStatus = "ready" | "ended" | "waiting" | "working" | "occupied" | "unavailable"
-  | "unverified" | "checking" | "invalidText" | "sent" | "rejected" | "uncertain";
+  | "manual" | "unverified" | "checking" | "invalidText" | "sent" | "rejected" | "uncertain";
 
 export interface ReviewConnection {
   status(): Promise<ReviewStatus>;
@@ -37,8 +37,8 @@ function composer(target: Target): ReviewStatus {
   return text ? "occupied" : "unavailable";
 }
 
-export function reviewConnection(target?: Target): ReviewConnection {
-  if (!target) return { status: async () => "ended", send: async () => "ended" };
+export function reviewConnection(target?: Target, fallback: ReviewStatus = "ended"): ReviewConnection {
+  if (!target) return { status: async () => fallback, send: async () => fallback };
   const call = (action: { kind: "status"; position: number }
     | { kind: "send"; position: number; message: string; attempt: string }) =>
     invoke<{ kind: ReviewStatus }>("terminal_review", { worktreeId: target.worktreeId, id: target.id, action });

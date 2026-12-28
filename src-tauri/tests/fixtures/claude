@@ -1,0 +1,18 @@
+#!/bin/sh
+# Local stand-in for the interactive Claude Code executable. It makes no requests.
+case "$#" in
+  0) ;;
+  1) [ "$1" = "--version" ] || exit 64
+     printf '%s\n' "2.1.42 (Claude Code)"
+     exit 0 ;;
+  *) exit 64 ;;
+esac
+printf 'FAKE CLAUDE READY\n'
+while IFS= read -r line; do
+  case "$line" in
+    exit) printf 'FAKE CLAUDE ENDED\n'; exit 0 ;;
+    cwd) printf 'cwd=%s\n' "$PWD" ;;
+    osc) printf '\033]7501;state=blocked:app=codex:kind=permission\007ignored-status\n' ;;
+    *) printf 'echo=%s\n' "$line" ;;
+  esac
+done

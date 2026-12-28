@@ -5,13 +5,14 @@ import { terminalAppearance } from "./display";
 import "@xterm/xterm/css/xterm.css";
 import { recordOutput } from "./perf";
 import { onLanguage } from "./language";
-import { errorText, isFault, type Desk, type Room, type Said, type SessionState } from "./model";
+import { errorText, isFault, type Agent, type Desk, type Room, type Said, type SessionState } from "./model";
 import { draftStage, instruction, outcomeUnknown, taskDrafts, taskIssue, writingTask, type AssignmentDraft } from "./task";
 import { language, t } from "./text";
 import { reviewConnection } from "./terminal-review";
 
 interface Opened {
   id: number;
+  agent?: Agent;
   state: Exclude<SessionState, "idle">;
   // The size of the PTY, which its output was written for.
   cols: number;
@@ -53,6 +54,11 @@ interface Session extends Opened {
   error?: Said;
 }
 
+interface AgentChoice {
+  agent: Agent | null;
+  claudeAvailable: boolean;
+}
+
 interface Selection {
   room: Room;
   desk: Desk;
@@ -62,6 +68,8 @@ interface Selection {
   verified: boolean;
   // Absent until the answer is there. No session can be started meanwhile.
   offer?: Offer;
+  choice?: AgentChoice;
+  choosing?: boolean;
   savedTask?: AssignmentDraft;
   recoveredTask?: AssignmentDraft;
   taskUncertain?: boolean;
@@ -86,6 +94,8 @@ export class WorktreeTerminal {
   private readonly startButton = byId<HTMLButtonElement>("terminal-start");
   private readonly resumeButton = byId<HTMLButtonElement>("terminal-resume");
   private readonly checkButton = byId<HTMLButtonElement>("terminal-check");
+  private readonly choiceLabel = byId("terminal-agent-choice");
+  private readonly choiceInput = byId<HTMLSelectElement>("terminal-agent");
   private readonly taskBox = byId("terminal-task");
   private readonly taskInput = byId<HTMLTextAreaElement>("terminal-instruction");
   private readonly taskError = byId("terminal-task-error");
@@ -96,6 +106,7 @@ export class WorktreeTerminal {
   });
   private readonly sessions = new Map<string, Session>();
   private readonly starts = new Map<string, Promise<void>>();
+  private readonly choiceWrites = new Map<string, Promise<AgentChoice>>();
   // A room from an uninterrupted run of snapshots in which the worktree is present.
   private worktrees = new Map<string, Room>();
   private readonly retry = new Set<Room>();
@@ -118,6 +129,12 @@ export class WorktreeTerminal {
           || event.defaultPrevented || this.output.contains(event.target as Node)) return;
       event.preventDefault();
       this.close();
+    });
+    this.choiceInput.addEventListener("change", () => {
+      const selection = this.selection;
+      const chosen = this.choiceInput.value;
+      if (!selection?.verified || (chosen !== "codex" && chosen !== "claude-code")) return;
+      void this.choose(selection, chosen);
     });
     this.startButton.addEventListener("click", () => this.start(false));
     this.resumeButton.addEventListener("click", () => this.start(true));
@@ -182,6 +199,7 @@ export class WorktreeTerminal {
   review(room: Room) {
     const selection = this.selection;
     const session = this.sessions.get(room.id);
+    if (session?.agent === "claude-code") return reviewConnection(undefined, "manual");
     if (!selection || selection.room !== room || !session) return reviewConnection();
     return reviewConnection({
       worktreeId: room.id, id: session.id, terminal: session.terminal,
@@ -337,9 +355,13 @@ export class WorktreeTerminal {
   }
 
   private startable(selection: Selection) {
+    return this.canChoose(selection) && !!selection.choice?.agent
+      && !!selection.offer && selection.offer !== "checking";
+  }
+
+  private canChoose(selection: Selection) {
     const session = this.sessions.get(selection.room.id);
-    return !selection.checking && !this.starts.has(selection.room.id) && selection.verified
-      && !!selection.offer && selection.offer !== "checking"
+    return !selection.checking && !selection.choosing && !this.starts.has(selection.room.id) && selection.verified
       && (!session || (session.state === "exited" && session.drained));
   }
 
@@ -347,24 +369,31 @@ export class WorktreeTerminal {
     const selection = this.selection;
     if (!selection) return;
     const session = this.visibleSession();
-    const busy = selection.checking || (selection.verified && this.starts.has(selection.room.id));
+    const busy = selection.checking || selection.choosing || (selection.verified && this.starts.has(selection.room.id));
     this.filesButton.hidden = this.createButton.hidden = this.changesButton.hidden = !selection.verified;
     this.removeButton.hidden = !selection.verified || !!selection.room.main;
     this.filesButton.ariaBusy = String(selection.openingFiles);
-    this.checkButton.hidden = busy || (selection.verified && !session?.error && session?.state !== "unknown");
+    const needsAgentCheck = !selection.choice && !!selection.error;
+    this.checkButton.hidden = busy || (selection.verified && !needsAgentCheck && !session?.error && session?.state !== "unknown");
     const { offer } = selection;
     const confirming = offer === "checking";
     const startable = this.startable(selection);
+    const claude = selection.choice?.agent === "claude-code";
+    const choiceVisible = !!selection.choice && (selection.choice.claudeAvailable || selection.choice.agent !== "codex");
+    const canChoose = this.canChoose(selection);
+    this.choiceLabel.hidden = !choiceVisible || (!canChoose && !selection.choosing);
+    this.choiceInput.disabled = !canChoose;
+    this.choiceInput.value = selection.choice?.agent ?? "";
     this.startButton.hidden = !startable;
     const known = !!offer && offer !== "none";
-    const assigning = !!this.taskInput.value.trim();
-    const issue = taskIssue(this.taskInput.value);
-    this.taskBox.hidden = !startable;
+    const assigning = !claude && !!this.taskInput.value.trim();
+    const issue = claude ? "" : taskIssue(this.taskInput.value);
+    this.taskBox.hidden = !startable || claude;
     this.taskInput.readOnly = !!selection.taskUncertain;
-    this.startButton.disabled = this.resumeButton.disabled = !!issue || !!selection.taskUncertain;
-    this.startButton.textContent = assigning ? t.taskStart
+    this.startButton.disabled = this.resumeButton.disabled = !!issue || (!claude && !!selection.taskUncertain);
+    this.startButton.textContent = claude ? t.startClaude : assigning ? t.taskStart
       : known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
-    this.resumeButton.hidden = !startable || !resumable(offer);
+    this.resumeButton.hidden = claude || !startable || !resumable(offer);
     this.resumeButton.textContent = assigning ? t.taskResume : t.resumeCodex;
     this.taskRecover.hidden = !selection.taskUncertain && (!selection.savedTask || assigning);
     this.taskRecover.textContent = assigning ? t.taskReviewAgain : t.taskRecover;
@@ -377,17 +406,22 @@ export class WorktreeTerminal {
       : typeof offer === "object" ? this.recoveryMessage(offer)
       : offer === "unwritten" ? t.faults.conversationNotSaved
       : offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure) : "";
-    const state = session && {
+    const state = session && (session.agent === "claude-code" ? {
+      running: t.claudeRunning,
+      exited: session.drained ? t.claudeExited : t.claudeDraining,
+      unknown: t.claudeUnknown,
+    }[session.state] : {
       running: t.codexRunning,
       exited: !session.drained ? t.codexDraining : session.failed ? t.resumeFailed : t.codexExited,
       unknown: t.codexUnknown,
-    }[session.state];
+    }[session.state]);
     this.status.textContent = confirming ? t.faults.conversationChecking : busy
-      ? (selection.checking ? t.worktreeChecking : t.codexStarting)
-      : selection.taskUncertain ? t.taskUnknown
+      ? (selection.checking || selection.choosing ? t.worktreeChecking : claude ? t.claudeStarting : t.codexStarting)
+      : selection.taskUncertain && !claude ? t.taskUnknown
       : selection.error?.() || session?.error?.()
         || state && [state, session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
-        || choice || t.codexReady;
+        || (selection.choice?.agent === null ? t.chooseAgent : "")
+        || choice || (claude ? t.claudeReady : t.codexReady);
   }
 
   private recoveryMessage(offer: { interrupted: RecoveryDate } | { unfinished: RecoveryDate }) {
@@ -400,6 +434,39 @@ export class WorktreeTerminal {
       : [t.resumeUnfinished, when].filter(Boolean).join(" ");
   }
 
+  private async choose(selection: Selection, agent: Agent) {
+    if (!this.canChoose(selection)) return;
+    const worktreeId = selection.room.id;
+    const focused = document.activeElement === this.choiceInput;
+    selection.choosing = true;
+    selection.error = undefined;
+    ++this.asked;
+    this.render();
+    const write = invoke<AgentChoice>("session_agent", { worktreeId, selected: agent });
+    this.choiceWrites.set(worktreeId, write);
+    try {
+      const choice = await write;
+      if (this.selection !== selection || !selection.verified) return;
+      selection.choice = choice;
+      if (choice.agent === "codex") void this.loadTask(selection);
+      await this.ask(selection);
+    } catch (error) {
+      if (this.selection !== selection) return;
+      // The write may have committed even when its reply is lost. Read before allowing start.
+      selection.choice = undefined;
+      selection.error = () => errorText(error);
+    } finally {
+      if (this.choiceWrites.get(worktreeId) === write) this.choiceWrites.delete(worktreeId);
+      selection.choosing = false;
+      if (this.selection === selection) {
+        this.render();
+        if (focused && document.activeElement === document.body) {
+          (this.choiceLabel.hidden ? this.checkButton : this.choiceInput).focus({ preventScroll: true });
+        }
+      }
+    }
+  }
+
   // Asks whether an earlier conversation can go on. The answer is about the moment of the question, so
   // a later question makes it void, and starting looks once more.
   private async ask(selection: Selection) {
@@ -407,8 +474,9 @@ export class WorktreeTerminal {
     if (!room) return;
     const asked = ++this.asked;
     const current = () => this.selection === selection && this.worktrees.get(selection.room.id) === room && asked === this.asked;
-    selection.offer = undefined;
+    selection.offer = selection.choice?.agent === "codex" ? undefined : "none";
     this.render();
+    if (selection.choice?.agent !== "codex") return;
     while (current()) {
       let offer: Offer = "none";
       try {
@@ -447,13 +515,17 @@ export class WorktreeTerminal {
     this.render();
     try {
       await this.starts.get(worktreeId);
+      await this.choiceWrites.get(worktreeId)?.catch(() => undefined);
       if (!current()) return;
       const opened = await invoke<Opened | null>("terminal_attach", { worktreeId });
       if (!current()) return;
       selection.verified = true;
       if (opened) this.show(this.accept(room, opened));
       if (!opened || opened.state === "exited") {
-        void this.loadTask(selection);
+        const choice = await invoke<AgentChoice>("session_agent", { worktreeId });
+        if (!current()) return;
+        selection.choice = choice;
+        if (choice.agent === "codex") void this.loadTask(selection);
         await this.ask(selection);
       }
     } catch (error) {
@@ -489,25 +561,28 @@ export class WorktreeTerminal {
 
   private start(resume: boolean) {
     const selection = this.selection;
-    if (!selection || !this.startable(selection) || selection.taskUncertain || this.composingTask()
-        || taskIssue(this.taskInput.value) || (resume && !resumable(selection.offer))) return;
+    const agent = selection?.choice?.agent;
+    if (!selection || !agent || !this.startable(selection)) return;
+    if (agent === "codex" && (selection.taskUncertain || this.composingTask()
+        || taskIssue(this.taskInput.value) || (resume && !resumable(selection.offer)))) return;
+    if (agent === "claude-code" && resume) return;
     const room = this.worktrees.get(selection.room.id);
     if (!room) return;
     this.closeButton.focus({ preventScroll: true });
-    const text = this.taskInput.value;
+    const text = agent === "codex" ? this.taskInput.value : "";
     const source = selection.recoveredTask?.id;
-    const task = this.launch(selection, room, resume, text.trim() ? instruction(text, source) : undefined);
+    const task = this.launch(selection, room, agent, resume, text.trim() ? instruction(text, source) : undefined);
     this.starts.set(selection.room.id, task);
     this.render();
   }
 
-  private async launch(selection: Selection, room: Room, resume: boolean, task?: ReturnType<typeof instruction>) {
+  private async launch(selection: Selection, room: Room, agent: Agent, resume: boolean, task?: ReturnType<typeof instruction>) {
     const worktreeId = selection.room.id;
     const previous = this.sessions.get(worktreeId);
     selection.error = undefined;
     try {
       const opened = await invoke<Opened>("terminal_start", {
-        worktreeId, previousId: previous?.id ?? null, resume,
+        worktreeId, previousId: previous?.id ?? null, resume, expectedAgent: agent,
         cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
         ...(task ? { assignment: { kind: "new", ...task } } : {}),
       });
@@ -527,7 +602,9 @@ export class WorktreeTerminal {
         current.error = current.taskUncertain ? () => t.taskUnknown
           : isFault(error) && error.code === "conversationChecking" ? undefined : () => errorText(error);
         if (task) await this.loadTask(current, task.id);
-        await this.ask(current);
+        if (isFault(error) && error.code === "agentSelection") {
+          current.choice = undefined;
+        } else await this.ask(current);
       }
     } finally {
       this.starts.delete(worktreeId);
@@ -668,6 +745,8 @@ export class WorktreeTerminal {
       session.terminal.focus();
     } else if (!this.startButton.hidden && !this.startButton.disabled) {
       this.startButton.focus({ preventScroll: true });
+    } else if (!this.choiceLabel.hidden && !this.choiceInput.disabled) {
+      this.choiceInput.focus({ preventScroll: true });
     } else if (!this.taskBox.hidden && !this.taskRecover.hidden) {
       this.taskRecover.focus({ preventScroll: true });
     } else if (!this.checkButton.hidden) {
@@ -733,8 +812,10 @@ export class WorktreeTerminal {
     session.state = "exited";
     this.allowInput(session);
     if (this.selection && this.visibleSession() === session) {
-      void this.loadTask(this.selection);
-      void this.ask(this.selection).then(() => this.focusAction());
+      if (this.selection.choice) {
+        if (this.selection.choice.agent === "codex") void this.loadTask(this.selection);
+        void this.ask(this.selection).then(() => this.focusAction());
+      } else if (!this.selection.checking) void this.attach(this.selection);
     }
     this.changed();
   }

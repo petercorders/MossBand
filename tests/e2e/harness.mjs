@@ -159,7 +159,8 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       readErrors: {}, resizes: [], warnings: [], snapshots: 0, fresh: [],
       // The first run: how many projects there are, what Git and Codex answer, and the folder picker.
       projects: first ? 0 : 1, more: [], problem: null, blocked: null, pickedOther: false, keepsOld: false, registerErrors: [], registers: [], unregisters: [], unregisterErrors: [], checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
-      readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" } },
+      readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" }, claudeCode: { state: "missing" } },
+      agentChoices: {},
     };
     if (storageLost) {
       fake.lost = { code: "storage" };
@@ -583,8 +584,10 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             draftNotice: !!fake.draftCorrupt || Object.values(fake.drafts).some((record) => !owned(record)),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added].filter((one) => !fake.missingRooms?.includes(one.id))).map((one, i) => {
-              const state = fake.sessions[one.id]?.state ?? one.state;
-              return { ...one, state, sessionId: state === "idle" ? null : sessionId(one.id, i) };
+              const joined = fake.sessions[one.id];
+              const state = joined?.state ?? one.state;
+              const agent = state === "idle" ? undefined : joined?.agent ?? "codex";
+              return { ...one, state, agent, sessionId: state === "idle" ? null : sessionId(one.id, i) };
             }) };
         }
         if (cmd === "worktree_start") {
@@ -658,12 +661,22 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         }
         const id = args.worktreeId;
         const session = fake.sessions[id];
+        if (cmd === "session_agent") {
+          if (fake.agentChoiceError) throw fake.agentChoiceError;
+          const checkout = fake.added.find((room) => room.id === id)?.checkoutKey
+            ?? fake.checkoutKeys?.[Number(id.slice(1))] ?? id;
+          if (args.selected) fake.agentChoices[checkout] = args.selected;
+          return {
+            agent: Object.hasOwn(fake.agentChoices, checkout) ? fake.agentChoices[checkout] : "codex",
+            claudeAvailable: fake.readiness.claudeCode.state !== "missing",
+          };
+        }
         // A page takes up what it finds running. `attach` only answers for a panel that is opened.
         if (cmd === "terminal_attach" && !session && !fake.found) return null;
         if (cmd !== "conversation_offer") fake.log.push(cmd);
         // Like output.rs: what was written stays, and a page asks from a position. A scenario puts text
         // into `queue`. `sent` is what a page was given, and `start` where the kept output begins.
-        const opened = (one) => ({ id: one.id, state: one.state, cols: one.cols ?? 80, rows: one.rows ?? 24, sent: one.sent ?? 0, failed: !!one.failed });
+        const opened = (one) => ({ id: one.id, state: one.state, agent: one.agent, cols: one.cols ?? 80, rows: one.rows ?? 24, sent: one.sent ?? 0, failed: !!one.failed });
         if (cmd === "terminal_attach") {
           // The answer is what was true when the request arrived, however late it leaves.
           const answer = session ? opened(session) : fake.attach;
@@ -701,7 +714,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
               fake.taskDrafts.push({ ...instruction, name: names[Number(id.slice(1))] ?? id, checkout, stage });
               if (fake.taskRetryError) throw fake.taskRetryError;
             }
-            one = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
+            one = fake.sessions[id] = { id: ++fake.nextId, state: "running", agent: args.expectedAgent, queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
             // It is started before it fails.
             if (args.resume && fake.failsToResume) {
               one.queue = ["Error: no rollout found"];

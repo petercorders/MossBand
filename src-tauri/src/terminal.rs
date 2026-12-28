@@ -2,6 +2,7 @@
 use crate::workspace::Workspace;
 use crate::{
     activity::{Activity, Report},
+    agent::{self, Agent},
     attention::Waiting,
     codex,
     conversation::{self, Conversations, Follower, LookupError, Offer, Thread},
@@ -15,7 +16,7 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime},
@@ -45,6 +46,7 @@ pub struct Terminals {
 
 struct Session {
     id: u32,
+    agent: Agent,
     news: Option<Reporter>,
     ended_told: bool,
     tree: Worktree,
@@ -73,6 +75,7 @@ pub enum Status {
 #[serde(rename_all = "camelCase")]
 pub struct Opened {
     id: u32,
+    agent: Agent,
     state: Status,
     /// The size its output was written for.
     cols: u16,
@@ -111,6 +114,7 @@ pub enum StartCheck {
 
 pub struct Start {
     id: u32,
+    agent: Agent,
     news: Option<Reporter>,
     tree: Worktree,
     size: PtySize,
@@ -137,6 +141,12 @@ impl Start {
         data: &Path,
         instruction: Option<&crate::task::Draft>,
     ) -> Result<Prepared, Fault> {
+        if self.agent == Agent::ClaudeCode {
+            if self.resume || instruction.is_some() {
+                return Err(Code::CodexOnlyAction.into());
+            }
+            return Self::prepare_claude(&agent::paths(self.agent));
+        }
         let home = codex::home();
         let mut prepared = self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
             codex::command(cwd, &codex::paths(), home.as_deref(), thread)
@@ -149,6 +159,16 @@ impl Start {
             prepared.assignment = Some(assignment::AssignedWork::new(draft, prepared.thread));
         }
         Ok(prepared)
+    }
+
+    fn prepare_claude(paths: &[PathBuf]) -> Result<Prepared, Fault> {
+        Ok(Prepared {
+            command: Some(agent::claude_command(paths)?),
+            assignment: None,
+            activity: None,
+            follower: None,
+            thread: None,
+        })
     }
 
     fn prepare_with(
@@ -253,6 +273,7 @@ impl Session {
         let size = self.pty.size();
         Opened {
             id: self.id,
+            agent: self.agent,
             state,
             cols: size.cols,
             rows: size.rows,
@@ -397,6 +418,7 @@ impl Terminals {
     pub fn check_room(&mut self, room: &mut crate::workspace::Room) {
         if let Some(session) = self.sessions.get_mut(&room.id) {
             room.session_id = Some(session.id);
+            room.agent = Some(session.agent);
             room.state = session.opened().state;
         }
     }
@@ -481,6 +503,19 @@ impl Terminals {
         Ok(self.sessions.get_mut(&tree.id).map(Session::opened))
     }
 
+    pub fn check_agent_change(&mut self, tree: &Worktree) -> Result<(), Fault> {
+        if self.shutting_down {
+            return Err(Code::Quitting.into());
+        }
+        if self.removing(tree) {
+            return Err(Code::WorktreeRemoving.into());
+        }
+        match self.conversation_check(tree) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(Code::AgentBusy.into()),
+        }
+    }
+
     /// A conversation lookup can touch disk, so the caller releases the terminal lock first.
     pub fn conversation_check(&mut self, tree: &Worktree) -> Result<Conversations, Offer> {
         if self.sessions.values_mut().any(|session| {
@@ -529,7 +564,7 @@ impl Terminals {
         rows: u16,
         command: impl FnOnce(&Path, Option<Thread>) -> Result<CommandBuilder, Fault>,
     ) -> Result<Opened, Fault> {
-        match self.begin_start(tree, previous_id, resume, cols, rows)? {
+        match self.begin_start(tree, previous_id, resume, cols, rows, Agent::Codex)? {
             StartCheck::Existing(opened) => Ok(opened),
             StartCheck::New(start) => {
                 let mut prepared = start.prepare_with(data, None, command);
@@ -545,6 +580,7 @@ impl Terminals {
         resume: bool,
         cols: u16,
         rows: u16,
+        agent: Agent,
     ) -> Result<StartCheck, Fault> {
         if self.shutting_down {
             return Err(Code::Quitting.into());
@@ -579,6 +615,7 @@ impl Terminals {
         self.starting.insert(self.next_id, (tree.clone(), done));
         Ok(StartCheck::New(Box::new(Start {
             id: self.next_id,
+            agent,
             news: None,
             tree,
             size,
@@ -605,9 +642,11 @@ impl Terminals {
             start.size,
             start.news.clone(),
             assigned,
+            start.agent,
         )?;
         let mut session = Session {
             id: start.id,
+            agent: start.agent,
             news: start.news.clone(),
             ended_told: false,
             pty,
@@ -828,10 +867,27 @@ struct Pty {
     size: PtySize,
 }
 
+fn clear_parent_session(command: &mut CommandBuilder) {
+    // The PTY starts its own session. A later tool in either CLI should not see the
+    // identity of the process that started Mossband. Keep user-provided settings.
+    for key in codex::PARENT_SESSION_VARS.into_iter().chain([
+        "CLAUDECODE",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_SESSION_ID",
+    ]) {
+        command.env_remove(key);
+    }
+    for (key, _) in
+        std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("ORCA_"))
+    {
+        command.env_remove(key);
+    }
+}
+
 impl Pty {
     #[cfg(test)]
     fn spawn(command: CommandBuilder, cwd: &Path, size: PtySize) -> Result<Self, Fault> {
-        Self::spawn_with_news(command, cwd, size, None, false)
+        Self::spawn_with_news(command, cwd, size, None, false, Agent::Codex)
     }
 
     fn spawn_with_news(
@@ -840,6 +896,7 @@ impl Pty {
         size: PtySize,
         news: Option<Reporter>,
         private: bool,
+        agent: Agent,
     ) -> Result<Self, Fault> {
         let pair = native_pty_system().openpty(size).map_err(terminal_error)?;
         let fd = pair.master.as_raw_fd().ok_or(Code::Terminal)?;
@@ -866,15 +923,11 @@ impl Pty {
         {
             command.env("LANG", "en_US.UTF-8");
         }
-        for (key, _) in std::env::vars_os().filter(|(key, _)| {
-            let key = key.to_string_lossy();
-            key.starts_with("ORCA_") || codex::is_parent_session_var(&key)
-        }) {
-            command.env_remove(key);
-        }
+        clear_parent_session(&mut command);
         // Before the program, so that nothing runs that nobody reads. Our own end of the PTY is
         // open until this returns, so the reader does not take the empty PTY for one that ended.
-        let output = Output::follow_with_news(fd, news).map_err(terminal_error)?;
+        let output =
+            Output::follow_with_news(fd, news, agent == Agent::Codex).map_err(terminal_error)?;
         // Some PTY launch errors include the complete command in their diagnostic context.
         let child = pair.slave.spawn_command(command).map_err(|error| {
             if private {
@@ -976,7 +1029,118 @@ impl Drop for Pty {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
+    use std::{os::unix::fs::PermissionsExt, time::Instant};
+
+    #[test]
+    fn both_agent_ptys_drop_parent_markers_and_keep_user_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        for agent in [Agent::Codex, Agent::ClaudeCode] {
+            let mut command = CommandBuilder::new("/bin/sh");
+            command.args([
+                "-c",
+                r#"
+test -z "${CLAUDECODE+x}${CLAUDE_CODE_CHILD_SESSION+x}${CLAUDE_CODE_SESSION_ID+x}" || exit 41
+test -z "${CODEX_CI+x}${CODEX_SESSION_ID+x}${CODEX_THREAD_ID+x}${CODEX_TOOL_CALL_ID+x}" || exit 42
+test "$CLAUDE_CONFIG_DIR" = fixture &&
+test "$CLAUDE_CODE_ENTRYPOINT" = fixture &&
+test "$ANTHROPIC_API_KEY" = fixture &&
+test "$ANTHROPIC_MODEL" = fixture &&
+test "$CODEX_HOME" = fixture
+"#,
+            ]);
+            for key in [
+                "CLAUDECODE",
+                "CLAUDE_CODE_CHILD_SESSION",
+                "CLAUDE_CODE_SESSION_ID",
+                "CODEX_CI",
+                "CODEX_SESSION_ID",
+                "CODEX_THREAD_ID",
+                "CODEX_TOOL_CALL_ID",
+                "CLAUDE_CONFIG_DIR",
+                "CLAUDE_CODE_ENTRYPOINT",
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_MODEL",
+                "CODEX_HOME",
+            ] {
+                command.env(key, "fixture");
+            }
+            let size = PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            };
+            let mut pty =
+                Pty::spawn_with_news(command, folder.path(), size, None, false, agent).unwrap();
+            let status = pty.child.wait().unwrap();
+            assert!(status.success(), "{agent:?}: {status:?}");
+        }
+    }
+
+    #[test]
+    fn claude_starts_in_the_worktree_with_no_codex_activity_or_arguments() {
+        use crate::workspace::tests::Fixture;
+        use std::fs;
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let bin = fixture.dir.path().join("fake cli");
+        fs::create_dir(&bin).unwrap();
+        let executable = bin.join("claude");
+        fs::write(&executable, include_bytes!("../tests/fixtures/claude")).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut terminals = Terminals::default();
+        let StartCheck::New(start) = terminals
+            .begin_start(tree.clone(), None, false, 80, 24, Agent::ClaudeCode)
+            .unwrap()
+        else {
+            panic!("expected a new start");
+        };
+        assert_eq!(
+            terminals.check_agent_change(&tree).unwrap_err().code,
+            Code::AgentBusy
+        );
+        assert_eq!(
+            terminals
+                .begin_start(tree.clone(), None, false, 80, 24, Agent::ClaudeCode)
+                .err()
+                .unwrap()
+                .code,
+            Code::ConversationChecking
+        );
+        let mut prepared = Start::prepare_claude(&[bin]);
+        let opened = terminals.finish_start(&start, &mut prepared).unwrap();
+        assert_eq!(opened.agent, Agent::ClaudeCode);
+        terminals.write(&room.id, opened.id, b"cwd\nosc\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut from = 0;
+        let mut bytes = Vec::new();
+        loop {
+            let packet = terminals.sessions[&room.id]
+                .pty
+                .output
+                .take(from, false)
+                .unwrap();
+            from = packet.next;
+            bytes.extend(packet.bytes);
+            let output = String::from_utf8_lossy(&bytes);
+            if output.contains("ignored-status") {
+                assert!(output.contains("FAKE CLAUDE READY"));
+                assert!(output.contains(&format!("cwd={}", tree.path.display())));
+                break;
+            }
+            assert!(Instant::now() < deadline, "{output}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let conditions = terminals.activity();
+        assert!(conditions[&room.id].waiting.is_none());
+        assert!(conditions[&room.id].report.is_none());
+        assert!(!workspace.data().join("conversations.json").exists());
+        assert!(!workspace.data().join("conversations-in-progress").exists());
+    }
 
     fn ended_with_unfinished_hook() -> (
         crate::workspace::tests::Fixture,
@@ -1050,7 +1214,7 @@ mod tests {
         let tree = workspace.resolve(&main.id).unwrap();
         let mut terminals = Terminals::default();
         let StartCheck::New(start) = terminals
-            .begin_start(tree.clone(), None, false, 80, 24)
+            .begin_start(tree.clone(), None, false, 80, 24, Agent::Codex)
             .unwrap()
         else {
             panic!("expected a preparation reservation");
@@ -1653,7 +1817,7 @@ mod tests {
         assert_eq!(workspace.snapshot(false).unwrap().project_count, 0);
 
         // A start that found its worktree before that. The empty size starts nothing by itself.
-        let late = office.start_terminal(&workspace, tree, None, false, (0, 0), None);
+        let late = office.start_terminal(&workspace, tree, None, false, (0, 0), None, None);
         assert_eq!(late.err().unwrap().code, Code::ProjectUnregistered);
     }
 
@@ -1763,7 +1927,7 @@ mod tests {
         terminals.sessions.get_mut(&lab.tree.id).unwrap().finishing = hooks;
 
         // One that is being prepared has no process yet.
-        let start = terminals.begin_start(lab.tree.clone(), Some(id), false, 80, 24);
+        let start = terminals.begin_start(lab.tree.clone(), Some(id), false, 80, 24, Agent::Codex);
         let Ok(StartCheck::New(start)) = start else {
             panic!("expected a preparation reservation");
         };
@@ -1786,7 +1950,7 @@ mod tests {
         let start = |office: &crate::Office, tree: &Worktree| {
             let mut terminals = office.terminal().unwrap();
             terminals
-                .begin_start(tree.clone(), None, false, 80, 24)
+                .begin_start(tree.clone(), None, false, 80, 24, Agent::Codex)
                 .map(|_| ())
                 .map_err(|fault| fault.code)
         };

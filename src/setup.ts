@@ -1,4 +1,4 @@
-// The card of an empty forest: whether Git and Codex answer, and what to do when one does not.
+// The card of an empty forest: whether Git and the session CLIs answer, and what to do when one does not.
 import { invoke } from "@tauri-apps/api/core";
 import { onLanguage } from "./language";
 import { errorText, type Fault } from "./model";
@@ -9,6 +9,7 @@ type Tool = { state: "ready"; detail: string } | { state: "missing" } | { state:
 interface Readiness {
   git: Tool;
   codex: Tool;
+  claudeCode: Tool;
 }
 
 type Name = keyof Readiness;
@@ -16,7 +17,11 @@ type Name = keyof Readiness;
 // The version Mossband's waiting signals and activity sentences were checked with.
 const checked = "0.180.0";
 
-const commands: Record<Name, string> = { git: "/usr/bin/git --version", codex: "npm install -g @openai/codex" };
+const commands: Record<Name, string> = {
+  git: "/usr/bin/git --version",
+  codex: "npm install -g @openai/codex",
+  claudeCode: "brew install --cask claude-code",
+};
 
 function describe(name: Name, tool: Tool) {
   const label = t.tool[tool.state];
@@ -26,9 +31,9 @@ function describe(name: Name, tool: Tool) {
   }
   if (tool.state === "missing") {
     return name === "git" ? { label, text: t.gitMissing, command: "xcode-select --install" }
-      : { label, text: t.codexMissing, command: commands.codex };
+      : { label, text: name === "codex" ? t.codexMissing : t.claudeMissing, command: commands[name] };
   }
-  const help = name === "git" ? t.gitBroken : t.codexBroken;
+  const help = name === "git" ? t.gitBroken : name === "codex" ? t.codexBroken : t.claudeBroken;
   return { label, text: t.toolBroken(help, tool.detail.detail ?? errorText(tool.detail)), command: commands[name] };
 }
 
@@ -90,25 +95,23 @@ export class SetupCard {
 
   private render() {
     const readiness = this.found;
-    for (const name of ["git", "codex"] as const) {
+    for (const name of ["git", "codex", "claudeCode"] as const) {
       const row = document.getElementById(`setup-${name}`)!;
-      const found = readiness
-        ? describe(name, readiness[name])
-        : { label: t.tool.unknown, text: "", command: "" };
-      row.dataset.state = readiness?.[name].state ?? "unknown";
+      const tool = readiness?.[name];
+      const found = tool ? describe(name, tool) : { label: t.tool.unknown, text: "", command: "" };
+      if (name === "claudeCode") {
+        row.hidden = !tool || (tool.state === "missing" && readiness?.codex.state === "ready");
+      }
+      row.dataset.state = tool?.state ?? "unknown";
       row.querySelector(".setup-label")!.textContent = found.label;
       row.querySelector(".setup-text")!.textContent = found.text;
       const command = row.querySelector("code")!;
       command.textContent = found.command;
       command.hidden = !found.command;
     }
-    const missing = readiness && (["git", "codex"] as const).filter((name) => readiness[name].state !== "ready");
-    this.summary.textContent = !missing
-      ? t.setupUnread
-      : missing.length
-        ? missing.includes("git")
-          ? t.setupGitFirst
-          : t.setupCodexNeeded
-        : t.setupReady;
+    this.summary.textContent = !readiness ? t.setupUnread
+      : readiness.git.state !== "ready" ? t.setupGitFirst
+      : readiness.codex.state === "ready" || readiness.claudeCode?.state === "ready"
+        ? t.setupReady : t.setupAgentNeeded;
   }
 }

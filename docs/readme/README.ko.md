@@ -20,7 +20,7 @@ Mossband는 누구나 무료로 쓸 수 있는 오픈소스 앱입니다. 아직
 
 ## 내려받기와 설치
 
-첫 배포 뒤 [GitHub Releases](https://github.com/petercorders/MossBand/releases)에서 macOS ZIP과 SHA-256 값을 받습니다. ZIP을 풀어 **Mossband.app**을 **응용 프로그램**으로 옮겨 엽니다. 출시 대상은 macOS 14 이상 Apple Silicon Mac입니다. Intel 빌드와 실행은 확인이 남았습니다. Git을 쓰려면 Apple 명령어 라인 도구(`xcode-select --install`)를 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli)를 설치하고 Codex에서 로그인합니다.
+첫 배포 뒤 [GitHub Releases](https://github.com/petercorders/MossBand/releases)에서 macOS ZIP과 SHA-256 값을 받습니다. ZIP을 풀어 **Mossband.app**을 **응용 프로그램**으로 옮겨 엽니다. 출시 대상은 macOS 14 이상 Apple Silicon Mac입니다. Intel 빌드와 실행은 확인이 남았습니다. Git을 쓰려면 Apple 명령어 라인 도구(`xcode-select --install`)를 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다.
 
 이전 개발용 앱을 썼다면 종료한 뒤 새 앱을 엽니다. 새 위치가 비어 있는 저장소에 이전 앱의 기록이나 WebKit 설정을 복사합니다. 이전 앱에서 만든 워크트리는 원래 위치를 그대로 사용합니다. macOS 알림 권한은 새 앱의 알림 설정에서 다시 허용할 수 있습니다.
 
@@ -89,11 +89,13 @@ Mossband가 뒤에 있으면 Dock 배지에 기다리는 주민 수가 표시됩
 
 ## 숲 옆에서 작업하기
 
-### Codex 열기와 이전 대화 이어가기
+### 세션 열기
 
 세션 패널에서 Codex CLI를 평소 로그인, 샌드박스, 승인 설정으로 사용합니다. 패널을 닫아도 Codex는 계속 실행됩니다. 세션이 끝나면 마지막 출력을 보여 줍니다.
 
-Mossband가 그 워크트리의 이전 대화를 확인할 수 있으면 **이전 대화 이어서**나 **새로 시작**을 고를 수 있습니다. 긴 대화를 이으면 사용량이 들 수 있습니다.
+Claude Code가 설치되어 있으면 세션 패널의 **세션 도구**에서 선택할 수 있습니다. Mossband가 워크트리별로 선택을 저장합니다. Claude Code를 시작하면 새 터미널이 열리고 활동 상태는 확인할 수 없다고 표시합니다. Claude Code의 활동 표시, 이전 대화 이어가기, 첫 할 일 자동 전달은 아직 지원하지 않습니다. 요청은 터미널에 직접 입력하거나 붙여 넣습니다.
+
+Codex에서 Mossband가 그 워크트리의 이전 대화를 확인할 수 있으면 **이전 대화 이어서**나 **새로 시작**을 고를 수 있습니다. 긴 대화를 이으면 사용량이 들 수 있습니다.
 
 <p align="center">
   <img src="../assets/readme/resume.webp" alt="Codex가 종료된 세션 패널에 이전 대화 이어서와 새로 시작 버튼이 보인다." width="560" />

@@ -241,9 +241,12 @@ export async function resumeLateOffer() {
     fake.offers.w0 = ["ready", "unsure"];
     fake.asked = [];
     gate("offer w0 1");
+    gate("read w0");
   });
   await p.show(0);
   // Once for the panel that is opened, once when the output has been read to its end.
+  await p.ok("asked before the last output", () => page.evaluate(() => fake.asked), ["w0"]);
+  await page.evaluate(() => fake.release["read w0"]());
   await p.ok("asked again", () => page.evaluate(() => fake.asked), ["w0", "w0"]);
   await page.waitForTimeout(300);
   assert.deepEqual(await p.choices(), [], "one question is still open");
