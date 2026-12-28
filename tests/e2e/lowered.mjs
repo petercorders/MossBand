@@ -1,6 +1,6 @@
 // Taking down the raised hand of one wait, and stopping all movement in the forest.
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { open, waitForFloor } from "./harness.mjs";
 
 const label = (p) => p.page.locator("#robot-task-label").textContent();
 const lower = (p) => p.page.locator("#robot-lower");
@@ -212,6 +212,7 @@ export async function stoppedMovement() {
   await p.shot("still-1");
   await page.reload();
   await page.waitForSelector(".resident:not([hidden])", { state: "attached" });
+  await waitForFloor(page, true);
   await page.clock.runFor(800);
   assert.equal(await still.getAttribute("aria-pressed"), "true");
   assert.equal(await moves(), false);
