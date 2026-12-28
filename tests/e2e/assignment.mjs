@@ -49,6 +49,131 @@ async function create(p, name, text) {
   await page.fill("#create-instruction", text);
 }
 
+export async function createWithClaudeFromForest() {
+  const p = await open({ names: ["이끼"], viewport: { width: 720, height: 560 } });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.readiness.claudeCode = { state: "ready", detail: "Claude Code" };
+    gate("readiness");
+  });
+  await page.click("#add-desk");
+  await page.fill("#create-name", "fern-claude");
+  await page.fill("#create-instruction", task);
+  await page.evaluate(() => document.querySelector("#create-form").requestSubmit());
+  assert.equal(await page.locator("#create-submit").isDisabled(), true);
+  assert.equal(await page.evaluate(() => fake.creates.length), 0);
+  await page.evaluate(() => fake.release.readiness());
+  const tool = page.getByRole("combobox", { name: "세션 도구" });
+  await p.ok("both tools available", () => tool.isVisible());
+  assert.equal(await tool.inputValue(), "codex");
+  await page.focus("#create-name");
+  await page.keyboard.press("Tab");
+  assert.equal(await p.focus(), "create-agent");
+  await page.keyboard.press("Tab");
+  assert.equal(await p.focus(), "create-instruction");
+  await tool.selectOption("claude-code");
+  await page.fill("#create-instruction", "  /help");
+  assert.equal(await page.locator("#create-submit").isDisabled(), true);
+  assert.match(await page.locator("#create-error").textContent(), /Claude Code/);
+  const bang = "! 글의 첫 글자";
+  await page.fill("#create-instruction", bang);
+  await p.ok("button identifies the approved tool", () => page.locator("#create-submit").textContent(), "자리 만들고 Claude Code에 일 맡기기");
+  await p.shot("create-claude-narrow");
+  await page.evaluate(() => {
+    gate("create");
+    const form = document.querySelector("#create-form");
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+  await p.ok("one request to Claude", () => page.evaluate(() => fake.assignments.map(({ agent, instruction }) => [agent, instruction.text])), [["claude-code", bang]]);
+  assert.match(await page.locator("#create-error").textContent(), /Claude Code/);
+  await page.keyboard.press("Escape");
+  assert.equal(await tool.isDisabled(), true);
+  await page.evaluate(() => fake.release.create());
+  await p.ok("Claude resident", () => page.locator('.resident[data-desk="w1"]').count(), 1);
+  await p.ok("Claude is named in the notice", async () => (await page.locator("#notice-text").textContent()).includes("Claude Code"));
+  assert.equal(await page.evaluate(() => fake.agentChoices["added-w1"]), "claude-code");
+  assert.equal(await page.evaluate(() => fake.writes.length + fake.starts.length), 0);
+}
+
+export async function createWithTheOnlyReadyTool() {
+  const p = await open({ names: ["이끼"] });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.readiness.codex = { state: "missing" };
+    fake.readiness.claudeCode = { state: "ready", detail: "Claude Code" };
+    fake.attach = null;
+  });
+  await create(p, "claude-for-later", "");
+  assert.equal(await page.locator("#create-agent").isVisible(), false);
+  await page.click("#create-submit");
+  await p.ok("idle Claude checkout", () => page.locator("#waiting-list [data-desk=w1]").count(), 1);
+  assert.equal(await page.evaluate(() => fake.agentChoices["added-w1"]), "claude-code");
+  assert.equal(await page.evaluate(() => fake.assignments.length + fake.starts.length), 0);
+  await page.locator("#waiting-list [data-desk=w1]").press("Enter");
+  await page.click("#robot-open");
+  await p.ok("saved Claude choice in panel", () => page.locator("#terminal-agent").inputValue(), "claude-code");
+}
+
+export async function createIgnoresReadinessFromAClosedForm() {
+  const p = await open({ names: ["이끼"] });
+  const { page } = p;
+  await page.evaluate(() => gate("readiness"));
+  await page.click("#add-desk");
+  await p.ok("first readiness check", () => page.evaluate(() => fake.checks_ready), 1);
+  await page.click("#create-cancel");
+  await page.evaluate(() => {
+    window.releaseFirstReadiness = fake.release.readiness;
+    delete fake.held.readiness;
+    fake.readiness.codex = { state: "missing" };
+    fake.readiness.claudeCode = { state: "ready", detail: "Claude Code" };
+  });
+  await create(p, "second", task);
+  await page.evaluate(() => window.releaseFirstReadiness());
+  assert.match(await page.locator("#create-submit").textContent(), /Claude Code/);
+  await page.click("#create-submit");
+  await p.ok("late Codex check did not replace Claude", () => page.evaluate(() => fake.assignments[0]?.agent), "claude-code");
+}
+
+export async function createWithClaudeKeepsTheDraftOnFailures() {
+  const p = await open({ names: ["이끼"], locale: "en-US" });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.readiness.claudeCode = { state: "ready", detail: "Claude Code" };
+    fake.createErrors.push({ code: "branchExists", value: "already-a-branch" }, { code: "worktreePartlyCreated" });
+  });
+  const tool = page.getByRole("combobox", { name: "Session tool" });
+  await create(p, "already-a-branch", task);
+  await tool.selectOption("claude-code");
+  await page.click("#create-submit");
+  await p.ok("Git refusal names Claude", async () => (await page.locator("#create-error").textContent()).includes("Could not add a spot for Claude Code"));
+  assert.equal(await tool.inputValue(), "claude-code");
+  assert.equal(await page.inputValue("#create-instruction"), task);
+  await page.fill("#create-name", "partly-created");
+  await page.click("#create-submit");
+  await p.ok("uncertain result names Claude", async () => (await page.locator("#create-error").textContent()).includes("Claude Code received the task"));
+  assert.equal(await page.locator("#create-submit").isDisabled(), true);
+  await page.click("#create-cancel");
+  await page.evaluate(() => { fake.createAgentFault = { code: "agentSettings" }; fake.attach = null; });
+  await create(p, "choice-not-saved", task);
+  await tool.selectOption("claude-code");
+  await page.click("#create-submit");
+  await p.ok("choice error and recovery path", async () => (await page.locator("#notice-text").textContent()).includes("could not save Claude Code"));
+  assert.deepEqual(await page.evaluate(() => fake.taskDrafts.map(({ agent, stage }) => [agent, stage])),
+    [["claude-code", "failed"], ["claude-code", "creationUnknown"], ["claude-code", "ready"]]);
+  await page.locator("#waiting-list [data-desk=w1]").press("Enter");
+  await page.click("#robot-open");
+  const sessionTool = page.locator("#terminal-agent");
+  await p.ok("choice must be set", () => sessionTool.inputValue(), "");
+  await sessionTool.selectOption("codex");
+  await p.ok("Codex is ready", () => page.locator("#terminal-start").isVisible());
+  assert.equal(await page.locator("#terminal-task-recover").isVisible(), false);
+  await sessionTool.selectOption("claude-code");
+  await page.click("#terminal-task-recover");
+  assert.equal(await page.inputValue("#terminal-instruction"), task);
+  assert.equal(await page.evaluate(() => fake.starts.length + fake.writes.length + Object.keys(fake.sessions).length), 0);
+}
+
 export async function assignFromForest() {
   const p = await open({ names: ["이끼"], viewport: { width: 720, height: 560 } });
   const { page } = p;

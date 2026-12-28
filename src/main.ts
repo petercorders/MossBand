@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
 import { run } from "./perf";
-import { SetupCard } from "./setup";
+import { SetupCard, type Readiness } from "./setup";
 import {
   ActivityWatch, describeActivity, describeChange, describeWait, isResting, longestFirst, standing, waitedText, type Condition,
   type Standing,
@@ -14,7 +14,7 @@ import { watchDisplay } from "./display";
 import { onLanguage } from "./language";
 import {
   agentName, branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState, type Damage,
-  type RecoveryHistory, type Snapshot,
+  type Agent, type RecoveryHistory, type Snapshot,
 } from "./model";
 import { workSlot } from "./commons";
 import { keepFocus, usable } from "./focus";
@@ -33,7 +33,7 @@ import { WorktreeSearch } from "./search";
 import { describeReservations, parseReservations, reserveSeats, type WorkKind } from "./seats";
 import type { SignBox } from "./signs";
 import { edge, placeCard, widthBeside, type CardPlace, type Side } from "./bubble";
-import { instruction, outcomeUnknown, taskIssue, writingTask } from "./task";
+import { instruction, outcomeUnknown, taskIssue, taskUnknown, writingTask } from "./task";
 import { WorktreeTerminal } from "./terminal";
 import { forestListens, watchWalkKeys } from "./walk-keys";
 import { language, t } from "./text";
@@ -85,7 +85,10 @@ const still = element<HTMLButtonElement>("still");
 const createDialog = element<HTMLDialogElement>("create-dialog");
 const createForm = element<HTMLFormElement>("create-form");
 const createName = element<HTMLInputElement>("create-name");
+const createAgent = element<HTMLSelectElement>("create-agent");
+const createAgentChoice = element("create-agent-choice");
 const createInstruction = element<HTMLTextAreaElement>("create-instruction");
+const createTaskHelp = element("create-task-help");
 const createSubmit = element<HTMLButtonElement>("create-submit");
 const createCancel = element<HTMLButtonElement>("create-cancel");
 const createError = element("create-error");
@@ -133,7 +136,13 @@ let fresh = false;
 let creating = false;
 let createUnknown = false;
 interface WorktreeStart { branch: string | null; commit: string }
-interface CreateBase { room: Room; start?: WorktreeStart }
+interface CreateBase {
+  room: Room;
+  start?: WorktreeStart;
+  agent?: Agent;
+  chooseAgent?: boolean;
+}
+type CreatedSpot = Room & { agentFault?: unknown };
 let createBase: CreateBase | undefined;
 let refreshTimer: number | undefined;
 let problem: Said | undefined;
@@ -967,12 +976,18 @@ function renderCreate() {
       : createMessage ? room.name : t.createBaseChecking(room.name);
     label.title = start?.commit ?? "";
   }
-  const canAssign = createBase?.room.agent !== "claude-code";
-  createInstruction.hidden = element("create-instruction-label").hidden = element("create-task-help").hidden = !canAssign;
-  const issue = canAssign ? taskIssue(createInstruction.value) : "";
-  createSubmit.textContent = canAssign && createInstruction.value.trim() ? t.taskCreate : t.create;
-  createSubmit.disabled = creating || createUnknown || !createBase?.start || !!issue;
-  setText(createError, issue || createMessage?.() || "");
+  const agent = createBase?.agent;
+  const name = agentName(agent) ?? t.codexName;
+  const showsTool = !!createBase?.chooseAgent || agent === "claude-code";
+  createAgentChoice.hidden = !createBase?.chooseAgent;
+  createAgent.disabled = creating || createUnknown;
+  if (agent) createAgent.value = agent;
+  createTaskHelp.textContent = createBase ? t.taskCreatePrivacy(name) : "";
+  const issue = agent ? taskIssue(createInstruction.value, agent) : "";
+  createSubmit.textContent = agent && createInstruction.value.trim() ? t.taskCreate(name)
+    : showsTool ? t.createFor(name) : t.create;
+  createSubmit.disabled = creating || createUnknown || !createBase?.start || !agent || !!issue;
+  setText(createError, createMessage?.() || issue || (createBase && !agent ? t.setupChecking : ""));
 }
 
 // Before the first answer about the workspace, or without one.
@@ -1118,6 +1133,17 @@ function openCreate(room: Room) {
   openModal(createDialog);
   createName.focus();
   void readCreateStart(base);
+  void readCreateTools(base);
+}
+
+async function readCreateTools(base: CreateBase) {
+  const readiness = await invoke<Readiness>("readiness").catch(() => undefined);
+  if (!createDialog.open || createBase !== base) return;
+  const claude = readiness?.claudeCode?.state === "ready";
+  const codex = readiness?.codex.state === "ready";
+  base.chooseAgent = claude && codex;
+  base.agent = claude && !codex ? "claude-code" : "codex";
+  renderCreate();
 }
 
 async function readCreateStart(base: CreateBase) {
@@ -1150,29 +1176,42 @@ createDialog.addEventListener("close", () => {
   if (createDialog.open) return;
   createBase = undefined;
   createInstruction.value = "";
+  renderCreate();
 });
-const composingCreateTask = writingTask(createInstruction, renderCreate);
+const composingCreateTask = writingTask(createInstruction, () => {
+  if (!creating && !createUnknown && createBase?.start) createMessage = undefined;
+  renderCreate();
+});
+createAgent.addEventListener("change", () => {
+  if (!createBase?.chooseAgent || creating || createUnknown) return;
+  createBase.agent = createAgent.value === "claude-code" ? "claude-code" : "codex";
+  createMessage = undefined;
+  renderCreate();
+});
 createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const base = createBase;
-  const text = base?.room.agent === "claude-code" ? "" : createInstruction.value;
-  if (!base?.start || creating || createUnknown || composingCreateTask() || taskIssue(text)) return;
+  const agent = base?.agent;
+  const text = createInstruction.value;
+  if (!base?.start || !agent || creating || createUnknown || composingCreateTask() || taskIssue(text, agent)) return;
+  const tool = agentName(agent) ?? t.codexName;
+  const showsTool = base.chooseAgent || agent === "claude-code";
   const assign = !!text.trim();
+  const args = { worktreeId: base.room.id, name: createName.value.trim(), expected: base.start, agent };
   creating = true;
   createCancel.disabled = createName.disabled = createInstruction.disabled = createSubmit.disabled = true;
-  createMessage = () => assign ? t.taskCreating : t.creating;
+  createMessage = () => assign ? t.taskCreating(tool) : showsTool ? t.creatingFor(tool) : t.creating;
   renderCreate();
   // The disabled controls drop the focus, and Escape would not reach the listener above.
   createDialog.focus();
   try {
-    const args = { worktreeId: base.room.id, name: createName.value.trim(), expected: base.start };
     const result = assign ? await invoke<{
-      room: Room;
+      room: CreatedSpot;
       launch: { Ok: { id: number; state: Room["state"] } } | { Err: unknown };
     }>("task_create", { ...args, instruction: instruction(text) }) : undefined;
-    const room = result?.room ?? await invoke<Room>("worktree_create", args);
+    const room = result?.room ?? await invoke<CreatedSpot>("worktree_create", args);
     const launched = result && "Ok" in result.launch ? result.launch.Ok : undefined;
-    if (launched) Object.assign(room, { state: launched.state, sessionId: launched.id });
+    if (launched) Object.assign(room, { state: launched.state, sessionId: launched.id, agent });
     createDialog.close();
     terminal.close();
     clearSelection();
@@ -1187,16 +1226,24 @@ createForm.addEventListener("submit", async (event) => {
     };
     renderSnapshot(snapshot);
     const launchError = result && "Err" in result.launch ? result.launch : undefined;
-    eventMessage = launchError ? () => t.taskStartFailed(room.name, errorText(launchError.Err))
-      : launched?.state === "running" ? () => t.taskCreated(room.name)
-      : launched ? () => t.taskStartFailed(room.name, t.taskUnknown)
-      : () => t.created(room.name);
+    eventMessage = room.agentFault ? () => [
+      t.createChoiceFailed(room.name, tool, errorText(room.agentFault)),
+      assign ? t.createChoiceRecover : "",
+    ].filter(Boolean).join(" ")
+      : launchError ? () => t.taskStartFailed(room.name, tool, errorText(launchError.Err))
+      : launched?.state === "running" ? () => t.taskCreated(room.name, tool)
+      : launched ? () => t.taskStartFailed(room.name, tool, taskUnknown(agent))
+      : () => t.created(room.name, tool);
     goToRoom(sections.findIndex(({ room: current }) => current.id === room.id), true);
     selectDesk(room.id);
     void update();
   } catch (error) {
-    createUnknown = assign && outcomeUnknown(error);
-    createMessage = createUnknown ? () => t.taskCreateUnknown : () => errorText(error);
+    createUnknown = outcomeUnknown(error);
+    createMessage = createUnknown ? () => {
+      const message = assign ? t.taskCreateUnknown(tool) : t.createUnknown(tool);
+      return isFault(error) && error.code === "worktreePartlyCreated" ? `${message} ${errorText(error)}` : message;
+    }
+      : () => assign || showsTool ? t.createFailed(tool, errorText(error)) : errorText(error);
     if (isFault(error) && error.code === "worktreeBaseChanged") {
       base.start = undefined;
       renderCreate();

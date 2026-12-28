@@ -793,16 +793,35 @@ kbd {
 #create-form h2, #quit-dialog h2, .projects-dialog h2 { margin: 0; font-size: 1.3125rem; }
 #create-form p, #quit-dialog p, .projects-dialog p { margin: 0; overflow-wrap: anywhere; font-size: 0.8125rem; }
 #create-form label { margin-top: 7px; font-size: 0.8125rem; font-weight: 650; }
-#create-form input {
+#create-agent-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+#create-form :is(input, select) {
   min-height: 36px;
   padding: 6px 9px;
   border: 1px solid #a1afa0;
   border-radius: 6px;
   background: #fffdf6;
+  color: inherit;
   font: inherit;
+}
+#create-form #create-agent {
+  appearance: none;
+  max-width: 100%;
+  padding-inline-end: 27px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 13px center, right 8px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
 }
 #create-error { color: #854431; }
 .create-actions { display: flex; justify-content: end; gap: 8px; }
+#create-form .create-actions { flex-wrap: wrap; }
 #quit-dialog p { white-space: pre-line; line-height: 1.5; }
 #quit-dialog #quit-agree { border-color: #a5614b; color: #854431; }
 #quit-dialog #quit-stay { border-color: var(--green); background: var(--green); color: #fffdf4; }

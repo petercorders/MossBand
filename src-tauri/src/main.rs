@@ -642,9 +642,10 @@ async fn worktree_create(
     worktree_id: String,
     name: String,
     expected: workspace::Start,
-) -> Result<workspace::Room, Fault> {
+    agent: Option<Agent>,
+) -> Result<workspace::CreatedSpot, Fault> {
     let created =
-        blocking(move || workspace(&app)?.create_confirmed(&worktree_id, &name, &expected));
+        blocking(move || workspace(&app)?.create_spot(&worktree_id, &name, &expected, agent));
     diagnostics.measure(Action::WorktreeCreate, created).await
 }
 
@@ -848,6 +849,10 @@ async fn session_agent(
             let mut terminals = office.terminal()?;
             workspace.check_registered(&tree)?;
             terminals.check_agent_change(&tree)?;
+            // A checkout can appear in a refresh while Git is still creating it.
+            let _creation = workspace
+                .try_lock("worktrees.lock")
+                .map_err(|_| Code::AgentSelection)?;
             agent::select(&workspace, &tree, selected)?;
         }
         agent::Choice::read(&workspace, &tree)

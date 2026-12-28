@@ -55,14 +55,15 @@ export function taskUnknown(agent?: Agent) {
 }
 
 export function draftStage(stage: DraftStage, agent?: Agent) {
-  switch (stage) {
-    case "failed": return t.taskFailed;
-    case "ready": return t.taskRetained;
-    case "creating":
-    case "starting": return t.taskInProgress;
-    case "creationUnknown": return t.taskCreationInterrupted;
-    case "uncertain": return taskUnknown(agent);
-  }
+  if (stage === "uncertain") return taskUnknown(agent);
+  const message = {
+    failed: t.taskFailed,
+    ready: t.taskRetained,
+    creating: t.taskInProgress,
+    starting: t.taskInProgress,
+    creationUnknown: t.taskCreationInterrupted,
+  }[stage];
+  return agent === "claude-code" ? `${t.claudeName} · ${message}` : message;
 }
 
 export async function showTaskDrafts(root: HTMLElement, status: HTMLElement, current: () => boolean) {
