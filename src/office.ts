@@ -393,7 +393,9 @@ export class OfficeScene {
       this.removeModel(parcel);
       this.parcels.delete(id);
     }
-    this.grove.update(sections.map(({ room: { id }, slot, desk: { state, resting, waiting } }) => ({ id, slot, state, resting, waiting: !!waiting })),
+    this.grove.update(sections.map(({ room: { id }, slot, desk: { state, resting, waiting, activityUnknown } }) => ({
+      id, slot, state: activityUnknown ? "unobserved" : state, resting, waiting: !!waiting,
+    })),
       this.time, this.reduced);
     const { led, settled } = this.self;
     const relocated = this.self.settle(new Ground(sections.map(({ slot }) => slot), this.winter), this.crowd());
@@ -468,7 +470,7 @@ export class OfficeScene {
     const workers: SoundWorker[] = [];
     for (const parcel of this.motionParcels) {
       const { model, section: { room: { id }, desk, slot } } = parcel;
-      if (!model || !parcel.residentInView || desk.state !== "running" || desk.resting || desk.waiting || parcel.glance?.share) continue;
+      if (!model || !parcel.residentInView || desk.state !== "running" || desk.activityUnknown || desk.resting || desk.waiting || parcel.glance?.share) continue;
       const position = this.grove.position(id, this.time, this.reduced);
       if (position.action !== "work") continue;
       const { x, y } = model.crown.getWorldPosition(this.point).project(this.camera);
@@ -1339,7 +1341,7 @@ export class OfficeScene {
     this.dressedRain = rain;
     this.posed = this.time;
     for (const parcel of this.motionParcels) {
-      const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting }, slot } } = parcel;
+      const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting, activityUnknown }, slot } } = parcel;
       const position = this.grove.position(id, this.time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
         this.removeModel(parcel);
@@ -1353,7 +1355,7 @@ export class OfficeScene {
       const { model } = parcel;
       const calls = callsOut(parcel);
       this.lookAtSelf(parcel, position);
-      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || state !== "running", calls, parcel.glance);
+      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls, parcel.glance);
       if (model.dress(position, rain, this.winter, resting, !!waiting, dressTime, dressSteady)) this.dressing = true;
       this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave" && !position.greeting;
@@ -1521,11 +1523,11 @@ export class OfficeScene {
 
   // The forest's time at which this resident looks different from the last picture.
   private nextPicture(parcel: Parcel) {
-    const { section: { room: { id }, slot, desk: { state, resting, waiting, lowered } }, glance } = parcel;
+    const { section: { room: { id }, slot, desk: { state, resting, waiting, lowered, activityUnknown } }, glance } = parcel;
     if (glance) return this.time;
     if (!this.isSeen(parcel)) return Infinity;
     if (this.grove.moving(id, this.time)) return this.grove.pausesUntil(id, this.time) ?? this.time;
-    if (resting || state !== "running" || (waiting && lowered)) return Infinity;
+    if (resting || activityUnknown || state !== "running" || (waiting && lowered)) return Infinity;
     return waiting ? nextWavePicture(slot.index, this.posed)
       : nextWorkPicture(slot.kind, slot.index, this.grove.workStarted(id), this.posed);
   }
@@ -1636,11 +1638,13 @@ export function updateDeskButton(
   const state = states[desk.state];
   // The process and its last answer are separate facts, so a rest never reads as an ended process.
   const facts = [t.states[desk.state]];
+  if (desk.activityUnknown) facts.push(t.activityUnknown);
   if (desk.waiting) facts.push(describeWait(desk.waiting).mark, ...(desk.lowered ? [t.lowered] : []));
   else if (desk.resting && desk.state === "running") facts.push(t.answered);
-  button.title = [room.name, desk.title, desk.agent, ...facts].join(" · ");
+  const description = [room.name, desk.title, ...(desk.agent ? [desk.agent] : []), ...facts];
+  button.title = description.join(" · ");
   const select = resident ? t.selectResident : slot ? t.selectSpot : t.selectWorktree;
-  button.setAttribute("aria-label", select([room.name, desk.title, desk.agent, ...facts].join(", ")));
+  button.setAttribute("aria-label", select(description.join(", ")));
   button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = state.color;
   button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? room.name : facts.join(" · ");
 }

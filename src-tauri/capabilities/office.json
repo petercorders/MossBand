@@ -1,6 +1,6 @@
 {
   "identifier": "office",
-  "description": "Register local Git projects, edit worktree files, and control local Codex PTYs",
+  "description": "Register local Git projects, edit worktree files, and control local agent PTYs",
   "windows": ["office"],
   "permissions": [
     "allow-display-preferences",
@@ -40,6 +40,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-terminal-attach",
+    "allow-session-agent",
     "allow-terminal-start",
     "allow-conversation-offer",
     "allow-terminal-read",

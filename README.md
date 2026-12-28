@@ -22,7 +22,7 @@ Mossband is free and open source. You can build it from source today and use it 
 
 The first downloadable build is pending. When it ships, look for the macOS ZIP and its SHA-256 checksum on [GitHub Releases](https://github.com/petercorders/MossBand/releases). Unzip it, move **Mossband.app** into **Applications**, then open it. Run `shasum -a 256 -c <checksum-file>` alongside the ZIP to verify the download.
 
-The release targets macOS 14 or newer on Apple Silicon. Intel build and runtime verification are pending. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install the [Codex CLI](https://developers.openai.com/codex/cli) and sign in through Codex.
+The release targets macOS 14 or newer on Apple Silicon. Intel build and runtime verification are pending. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use.
 
 If you used the earlier development app, quit it before opening the release. Mossband copies supported records and WebKit storage when the corresponding new store has no data. Keep the old data folder while you still use any worktree it contains. macOS manages notification permission separately for the release.
 
@@ -83,11 +83,11 @@ You live in the forest too: look for the straw hat, the backpack, and the word *
 
 ## Work alongside the forest
 
-### Open or resume Codex
+### Open a session
 
-The session panel runs the Codex CLI with your usual sign-in, sandbox, and approval settings. Closing the panel leaves Codex running. When the session ends, Mossband keeps its final output visible.
+Open the worktree's session panel to start Codex. If Claude Code is installed, choose it under **Session tool**. Mossband remembers the choice per worktree. Claude Code opens a fresh interactive terminal and shows its activity as unavailable. Claude Code activity, conversation resume, and automatic first-task delivery are unavailable. Type or paste requests in the terminal. The session continues when you close the panel, and Mossband keeps its final output when it ends.
 
-If Mossband can identify the previous conversation for that worktree, choose **Resume conversation** or **Start new**. Resuming a long conversation can use more of your Codex plan.
+For Codex, if Mossband can identify the previous conversation for that worktree, choose **Resume conversation** or **Start new**. Resuming a long conversation can use more of your Codex plan.
 
 <p align="center">
   <img src="docs/assets/readme/en/resume.webp" alt="The session panel offers Resume conversation and Start new after Codex exits" width="560" />

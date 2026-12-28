@@ -23,11 +23,21 @@ export async function setupReady() {
   assert((await p.summary()).startsWith("준비됐습니다."));
   assert.equal(await page.locator("#empty").isVisible(), false);
   assert.equal(await page.locator("#setup code:visible").count(), 0);
+  assert.equal(await page.locator("#setup-claudeCode").isVisible(), false);
   // It does not take the focus, and the five-second refresh asks nothing again.
   assert.equal(await p.focus(), "BODY");
   await p.ok("refreshed", () => page.evaluate(() => fake.snapshots >= 2), true, 9000);
   assert.equal(await p.asked(), 1);
   await p.shot("setup-ready");
+}
+
+export async function setupClaudeOnly() {
+  const p = await firstRun();
+  const { page } = p;
+  await set(page, { codex: { state: "missing" }, claudeCode: { state: "ready", detail: "2.1.42 (Claude Code)" } });
+  await page.click("#setup-check");
+  await p.ok("Claude can start sessions on its own", () => p.row("claudeCode"), "Claude Code 준비됨 2.1.42 (Claude Code)");
+  assert((await p.summary()).startsWith("준비됐습니다."));
 }
 
 export async function setupMissing() {
@@ -43,8 +53,9 @@ export async function setupMissing() {
 
   await set(page, { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "missing" } });
   await page.click("#setup-check");
-  await p.ok("only codex", p.summary, "프로젝트는 등록할 수 있습니다. Codex 세션을 시작하려면 Codex를 준비해야 합니다.");
+  await p.ok("only codex", p.summary, "프로젝트는 등록할 수 있습니다. 세션을 시작하려면 Codex 또는 Claude Code를 준비하세요.");
   assert((await p.row("codex")).includes("~/.volta/bin"));
+  assert((await p.row("claudeCode")).includes("brew install --cask claude-code"));
   assert(!(await p.row("git")).includes("xcode-select"));
 
   // Another version works, and the card says which one was checked.
@@ -127,6 +138,7 @@ export async function setupKeyboardToSession() {
   await p.ok("bubble", p.focus, "robot-open");
   await page.keyboard.press("Enter");
   await p.ok("offered", () => page.locator("#terminal-start").textContent(), "Codex 시작");
+  assert.equal(await page.locator("#terminal-agent").isVisible(), false);
   await page.focus("#terminal-start");
   await page.keyboard.press("Enter");
   await p.ok("started", () => page.evaluate(() => fake.starts.length), 1);

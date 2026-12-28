@@ -9,6 +9,12 @@ export const states = {
 };
 
 export type SessionState = keyof typeof states;
+export type Agent = "codex" | "claude-code";
+
+export function agentName(agent?: Agent) {
+  if (agent === "codex") return t.codexName;
+  if (agent === "claude-code") return t.claudeName;
+}
 
 // Codex stopped until the user approves something or answers a question.
 export type WaitKind = "permission" | "question";
@@ -16,7 +22,8 @@ export type WaitKind = "permission" | "question";
 export interface Desk {
   id: string;
   title: string;
-  agent: string;
+  agent?: string;
+  activityUnknown?: boolean;
   state: SessionState;
   // The process ended, or it runs on after its answer was finished.
   resting: boolean;
@@ -38,6 +45,7 @@ export interface Room {
   main?: boolean;
   state: SessionState;
   sessionId: number | null;
+  agent?: Agent;
 }
 
 export interface Section {

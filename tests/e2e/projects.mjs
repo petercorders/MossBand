@@ -226,7 +226,7 @@ export async function projectsTypedAhead() {
 export async function projectsBlocked() {
   const p = await start();
   const { page } = p;
-  const reason = "실행 중인 세션이 1개 있어 등록을 해제할 수 없습니다. 세션에서 Codex를 끝내 주세요. 세션을 열 수 없으면 앱을 종료했다가 다시 열어 주세요.";
+  const reason = "실행 중인 세션이 1개 있어 등록을 해제할 수 없습니다. 터미널에서 각 세션을 끝내 주세요. 세션을 열 수 없으면 앱을 종료했다가 다시 열어 주세요.";
   await page.evaluate((reason) => { fake.blocked = reason; }, busy);
   await p.more({ ...lost, problem: null });
   await page.click("#projects");

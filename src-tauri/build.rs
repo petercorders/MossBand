@@ -36,6 +36,7 @@ fn main() {
             "editor_recovery_preview",
             "editor_recovery_open",
             "terminal_attach",
+            "session_agent",
             "terminal_start",
             "conversation_offer",
             "terminal_read",

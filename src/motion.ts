@@ -24,7 +24,7 @@ export type ResidentPosition = {
 export interface Resident {
   id: string;
   slot: WorkSlot;
-  state: SessionState;
+  state: SessionState | "unobserved";
   resting: boolean;
   waiting?: boolean;
 }
@@ -574,7 +574,8 @@ const firstHaul = (started: number) => Math.ceil(started / haulCycle) * haulCycl
 function atWork({ slot, state, frames, waiting: calling, greeting }: Walker, time: number, steady: boolean): ResidentPosition {
   const { worker, target, origin } = slot;
   const { x, z, basketSeat, face } = frames.at(-1)!;
-  if (basketSeat) return { x, z, face, y: seatHeight(basketSeat), sit: 1, seat: basketSeat, action: calling || greeting ? "stand" : "work" };
+  if (state === "unobserved" && !basketSeat) return { x, z, face, y: 0, action: "stand" };
+  if (basketSeat) return { x, z, face, y: seatHeight(basketSeat), sit: 1, seat: basketSeat, action: calling || greeting || state === "unobserved" ? "stand" : "work" };
   // Whoever needs the user turns to the front.
   if (calling) return { x, z, face: 0, y: 0, action: "wave" };
   if (greeting) return { x, z, face, y: 0, action: "stand", greeting: true };
@@ -606,7 +607,7 @@ export const seatHeight = (kind: NonNullable<ResidentPosition["seat"]>) =>
     : (kind === "tree" ? treeBench : kind === "log" ? logBench : kind === "creek" ? creekLedge : benchSpot).height) - 0.66;
 
 const workDestination = (walker: Walker) =>
-  (walker.waiting || walker.greeting ? walker.standingWork : undefined) ?? walker.work;
+  (walker.waiting || walker.greeting || walker.state === "unobserved" ? walker.standingWork : undefined) ?? walker.work;
 
 function atPlace({ kind, face, look }: Place, { x, z }: Step, waiting = false): ResidentPosition {
   // Keep feet over the water and bodies on the mat while a caller waits for a clear route.

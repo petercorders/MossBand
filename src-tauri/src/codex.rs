@@ -1,23 +1,21 @@
 //! Codex CLI arguments and the signals its interactive session emits.
 
 use crate::{
+    agent::{self, Agent},
     attention::{Composer, Kind},
     conversation::{self, Thread},
     fault::{Code, Fault},
     setup,
 };
 use portable_pty::CommandBuilder;
-use std::{
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub(crate) mod hook;
 
 /// Probe the same executable the start button would use.
 pub fn readiness() -> setup::Tool {
     let paths = paths();
-    setup::codex(executable(&paths), &paths)
+    setup::cli(executable(&paths), &paths)
 }
 
 pub(crate) fn home() -> Option<PathBuf> {
@@ -27,32 +25,11 @@ pub(crate) fn home() -> Option<PathBuf> {
 }
 
 pub(crate) fn paths() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut paths: Vec<_> = std::env::var_os("PATH")
-        .iter()
-        .flat_map(std::env::split_paths)
-        .filter(|path| path.is_absolute())
-        .collect();
-    paths.extend(home.iter().flat_map(|home| {
-        [
-            home.join(".local/bin"),
-            home.join(".codex/bin"),
-            home.join(".volta/bin"),
-        ]
-    }));
-    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-    paths
+    agent::paths(Agent::Codex)
 }
 
 pub(crate) fn executable(paths: &[PathBuf]) -> Option<PathBuf> {
-    paths
-        .iter()
-        .filter(|path| path.is_absolute())
-        .find_map(|path| {
-            let executable = path.join("codex");
-            let metadata = executable.metadata().ok()?;
-            (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(executable)
-        })
+    agent::executable(paths, "codex")
 }
 
 pub fn command(
@@ -85,12 +62,12 @@ pub fn initial_prompt(command: &mut CommandBuilder, text: &str) {
     command.arg(text);
 }
 
-pub fn is_parent_session_var(key: &str) -> bool {
-    matches!(
-        key,
-        "CODEX_CI" | "CODEX_SESSION_ID" | "CODEX_THREAD_ID" | "CODEX_TOOL_CALL_ID"
-    )
-}
+pub const PARENT_SESSION_VARS: [&str; 4] = [
+    "CODEX_CI",
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_TOOL_CALL_ID",
+];
 
 pub enum Status<'a> {
     Root {

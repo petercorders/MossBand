@@ -1,4 +1,5 @@
 mod activity;
+mod agent;
 #[cfg(target_os = "macos")]
 mod appkit;
 mod attention;
@@ -25,6 +26,7 @@ mod task;
 mod terminal;
 mod workspace;
 
+use agent::Agent;
 use diagnostics::{Action, Diagnostics};
 use fault::{Code, Fault};
 use std::{
@@ -284,6 +286,7 @@ impl Office {
         resume: bool,
         (cols, rows): (u16, u16),
         instruction: Option<&task::Draft>,
+        expected_agent: Option<Agent>,
     ) -> Result<Opened, Fault> {
         #[cfg(target_os = "macos")]
         let verified = tree.clone();
@@ -292,7 +295,14 @@ impl Office {
             let mut terminals = self.terminal()?;
             // Unregister checks these same reservations before changing the project list.
             workspace.check_registered(&tree)?;
-            match terminals.begin_start(tree, previous_id, resume, cols, rows)? {
+            let chosen = agent::selected(workspace, &tree)?.ok_or(Code::AgentSelection)?;
+            if expected_agent.is_some_and(|expected| expected != chosen) {
+                return Err(Code::AgentSelection.into());
+            }
+            if chosen != Agent::Codex && (resume || instruction.is_some()) {
+                return Err(Code::CodexOnlyAction.into());
+            }
+            match terminals.begin_start(tree, previous_id, resume, cols, rows, chosen)? {
                 StartCheck::Existing(opened) => {
                     return if instruction.is_none() {
                         Ok(opened)
@@ -541,6 +551,7 @@ async fn readiness() -> Result<setup::Readiness, Fault> {
         Ok(setup::Readiness {
             git: setup::git(),
             codex: codex::readiness(),
+            claude_code: agent::claude_readiness(),
         })
     })
     .await
@@ -821,6 +832,27 @@ async fn terminal_attach(
 }
 
 #[tauri::command]
+async fn session_agent(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    selected: Option<Agent>,
+) -> Result<agent::Choice, Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
+        if let Some(selected) = selected {
+            let office = app.state::<Office>();
+            let mut terminals = office.terminal()?;
+            workspace.check_registered(&tree)?;
+            terminals.check_agent_change(&tree)?;
+            agent::select(&workspace, &tree, selected)?;
+        }
+        agent::Choice::read(&workspace, &tree)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn terminal_start(
     app: tauri::AppHandle,
     worktree_id: String,
@@ -829,6 +861,7 @@ async fn terminal_start(
     cols: u16,
     rows: u16,
     assignment: Option<task::Assignment>,
+    expected_agent: Option<Agent>,
 ) -> Result<Opened, Fault> {
     let worker = app.clone();
     let started = blocking(move || {
@@ -836,17 +869,25 @@ async fn terminal_start(
         let tree = workspace.resolve(&worktree_id)?;
         let office = worker.state::<Office>();
         match assignment {
-            Some(assignment) => office.start_assignment(
+            Some(assignment) if expected_agent != Some(Agent::ClaudeCode) => office
+                .start_assignment(
+                    &workspace,
+                    tree,
+                    assignment,
+                    previous_id,
+                    resume,
+                    (cols, rows),
+                ),
+            Some(_) => Err(Code::CodexOnlyAction.into()),
+            None => office.start_terminal(
                 &workspace,
                 tree,
-                assignment,
                 previous_id,
                 resume,
                 (cols, rows),
+                None,
+                expected_agent,
             ),
-            None => {
-                office.start_terminal(&workspace, tree, previous_id, resume, (cols, rows), None)
-            }
         }
     });
     app.state::<Diagnostics>()
@@ -1491,6 +1532,7 @@ fn main() {
             editor_recovery_preview,
             editor_recovery_open,
             terminal_attach,
+            session_agent,
             terminal_start,
             conversation_offer,
             terminal_read,

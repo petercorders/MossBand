@@ -88,10 +88,21 @@ impl Office {
         resume: bool,
         size: (u16, u16),
     ) -> Result<Opened, Fault> {
+        if crate::agent::selected(workspace, &tree)? != Some(crate::agent::Agent::Codex) {
+            return Err(Code::CodexOnlyAction.into());
+        }
         let draft = self
             .assignments()?
             .start(workspace.data(), assignment, &tree)?;
-        let result = self.start_terminal(workspace, tree, previous_id, resume, size, Some(&draft));
+        let result = self.start_terminal(
+            workspace,
+            tree,
+            previous_id,
+            resume,
+            size,
+            Some(&draft),
+            Some(crate::agent::Agent::Codex),
+        );
         let stage = match &result {
             Ok(_) => Stage::Uncertain,
             Err(error) if error.code == Code::TaskUncertain => Stage::Uncertain,

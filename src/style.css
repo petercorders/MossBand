@@ -562,6 +562,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .setup h3 { font-size: 1.0625rem; }
 .setup ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .setup li { display: grid; gap: 3px; padding: 9px 11px; border: 1px solid #cbd0c2; border-radius: 8px; }
+.setup li[hidden] { display: none; }
 .setup li[data-state]:not([data-state=ready]) { border-color: #a4662a; background: #fbf0dc; }
 .setup-label { margin-left: 4px; font-weight: 650; }
 .setup code { padding: 4px 7px; border-radius: 5px; background: #e7ebde; user-select: all; }
@@ -635,7 +636,7 @@ kbd {
 :is(#terminal-files, #terminal-create, #terminal-remove, #terminal-changes):hover:not(:disabled) { background: #3a5748; }
 .terminal-toolbar { padding: 7px 16px; min-height: 43px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .terminal-toolbar p { min-width: 0; color: #c3cec0; font-size: 0.75rem; margin: 0; overflow-wrap: anywhere; }
-.terminal-toolbar button {
+.terminal-toolbar :is(button, select) {
   min-height: 28px;
   padding: 5px 8px;
   border: 1px solid #90a390;
@@ -643,6 +644,21 @@ kbd {
   background: #2c4638;
   color: #f4ecdd;
   font-size: 0.75rem;
+}
+#terminal-agent-choice {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  max-width: 100%;
+  color: #c3cec0;
+  font-size: 0.75rem;
+}
+#terminal-agent { max-width: 100%; color-scheme: dark; }
+@media (prefers-contrast: more) {
+  #terminal-agent-choice, #terminal-agent { color: #fff; }
+  #terminal-agent { background: #101c16; border-color: #fff; }
 }
 #terminal-output { flex: 1; min-height: 0; min-width: 0; overflow: hidden; margin: 0 12px 12px 16px; }
 #terminal-output .xterm { height: 100%; }
@@ -705,6 +721,9 @@ kbd {
     align-content: start;
     gap: 4px 10px;
     overflow: auto;
+  }
+  body:has(#terminal-panel:not([hidden])) #robot-bubble[data-activity-unknown] #robot-details {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   }
   body:has(#terminal-panel:not([hidden])) #robot-details :is(h3, .robot-task) { grid-column: 1 / -1; }
   body:has(#terminal-panel:not([hidden])) .robot-place { margin: 0; }
