@@ -89,8 +89,9 @@ pub(in crate::workspace::push::pull) fn kill_at_checkpoint(
 #[test]
 fn retention_removes_only_expired_owned_unchanged_archives() {
     let lab = tempfile::tempdir().unwrap();
-    let common = lab.path().join("git");
-    let data = lab.path().join("data");
+    let root = lab.path().canonicalize().unwrap();
+    let common = root.join("git");
+    let data = root.join("data");
     let receipts = data.join("pull-attempts");
     fs::create_dir_all(&common).unwrap();
     fs::create_dir_all(&receipts).unwrap();
@@ -103,7 +104,7 @@ fn retention_removes_only_expired_owned_unchanged_archives() {
     )
     .unwrap();
 
-    let index = lab.path().join("index");
+    let index = root.join("index");
     fs::write(&index, "old index").unwrap();
     let now = KEEP_FOR.as_secs() + 500;
     let archive = |suffix: &str, outcome, settled_at| {

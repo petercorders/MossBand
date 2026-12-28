@@ -1,4 +1,5 @@
 // Runs every scenario, or the ones named as arguments.
+import assert from "node:assert/strict";
 import * as access from "./access.mjs";
 import * as assignment from "./assignment.mjs";
 import * as attention from "./attention.mjs";
@@ -20,7 +21,7 @@ import * as lowered from "./lowered.mjs";
 import * as many from "./many.mjs";
 import * as narrow from "./narrow.mjs";
 import * as nudge from "./nudge.mjs";
-import { alone, close } from "./harness.mjs";
+import { alone, close, launch } from "./harness.mjs";
 import * as output from "./output.mjs";
 import * as projects from "./projects.mjs";
 import * as quit from "./quit.mjs";
@@ -40,10 +41,30 @@ import * as workRoles from "./work-roles.mjs";
 import * as weather from "./weather.mjs";
 
 const all = { ...access, ...assignment, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorFind, ...editorLanguages, ...forestAudio, ...forestNews, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...season, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
-const names = process.argv.slice(2);
-for (const name of names) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
+const names = Object.keys(all);
+const shardCount = 3;
+const shards = Array.from({ length: shardCount }, (_, shard) => names.filter((_, index) => index % shardCount === shard));
+assert(shards.every((group) => group.length > 0), "Empty screen-test shard");
+assert.deepEqual(shards.flat().sort(), names.slice().sort(), "Screen-test shards must cover every scenario exactly once");
+
+const args = process.argv.slice(2);
+if (args.length === 1 && args[0] === "--check-shards") {
+  console.log(`${names.length} screen scenarios across ${shards.map((group) => group.length).join(" + ")} jobs`);
+  process.exit(0);
+}
+let selected = args.length ? args : names;
+if (args[0] === "--shard") {
+  const shard = Number(args[1]);
+  if (args.length !== 2 || !Number.isInteger(shard) || shard < 1 || shard > shardCount) {
+    throw new Error(`Use --shard with a job number from 1 to ${shardCount}`);
+  }
+  selected = shards[shard - 1];
+  console.log(`Screen-test shard ${shard}/${shardCount} (${selected.length} scenarios)`);
+}
+for (const name of selected) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
+await launch();
 let failed = 0;
-const left = [...(names.length ? names : Object.keys(all))];
+const left = [...selected];
 // A few at a time: each holds a 3D view, and some scenarios measure what happens within a second.
 await Promise.all(Array.from({ length: Number(process.env.MOSSBAND_E2E_JOBS ?? 3) }, async () => {
   for (let name; (name = left.shift());) {

@@ -68,8 +68,12 @@ export async function sequences() {
   await p.page.evaluate(() => { fake.fail = false; }); const failed = await p.page.evaluate(() => fake.calls); await p.ok("recovered", async () => (await p.page.evaluate(() => fake.calls)) > failed + 1); assert.equal(await p.count(), null);
   // A read that left before the answer is shown until the next one, and no other read overtakes it.
   await p.wait(4, "question", 0); await p.ok("asks", p.count, "확인 필요 1");
-  await p.page.evaluate(() => { fake.hold = new Promise((ok) => { window.release = ok; }); }); await p.page.waitForTimeout(1300);
-  const held = await p.page.evaluate(() => fake.calls); await p.wait(4, null); await p.page.waitForTimeout(1300);
+  await p.page.evaluate(() => { fake.heldActivityCall = null; fake.hold = new Promise((ok) => { window.release = ok; }); });
+  await p.ok("a read is waiting for its reply", () => p.page.evaluate(() => Number.isInteger(fake.heldActivityCall)));
+  const held = await p.page.evaluate(() => fake.heldActivityCall);
+  await p.wait(4, null);
+  await p.page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await p.page.waitForTimeout(1300);
   assert.equal(await p.page.evaluate(() => fake.calls), held, "a second read while one is out");
   await p.page.evaluate(() => { fake.hold = null; release(); }); await p.ok("answered", p.count, null);
 }

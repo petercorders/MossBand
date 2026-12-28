@@ -11,23 +11,26 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const dist = process.env.MOSSBAND_DIST ?? path.join(root, "dist");
 export const shots = process.env.MOSSBAND_SHOTS ?? path.join(root, "src-tauri/target/qa/e2e");
-const { chromium } = createRequire(path.join(process.env.MOSSBAND_PLAYWRIGHT ?? root, "/"))("playwright-core");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 
-fs.mkdirSync(shots, { recursive: true });
-const server = http.createServer((request, response) => {
-  const file = path.join(dist, request.url === "/" ? "index.html" : request.url);
-  if (!fs.existsSync(file)) return response.writeHead(404).end();
-  response.writeHead(200, { "content-type": types[path.extname(file)] ?? "application/octet-stream" }).end(fs.readFileSync(file));
-});
-await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-const url = `http://127.0.0.1:${server.address().port}/`;
-const browser = await chromium.launch({
-  executablePath: process.env.MOSSBAND_CHROMIUM,
-  args: process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1"
-    ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
-    : ["--use-angle=metal", "--enable-gpu"],
-});
+let server, url, browser;
+export async function launch() {
+  const { chromium } = createRequire(path.join(process.env.MOSSBAND_PLAYWRIGHT ?? root, "/"))("playwright-core");
+  fs.mkdirSync(shots, { recursive: true });
+  browser = await chromium.launch({
+    executablePath: process.env.MOSSBAND_CHROMIUM,
+    args: process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1"
+      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+      : ["--use-angle=metal", "--enable-gpu"],
+  });
+  server = http.createServer((request, response) => {
+    const file = path.join(dist, request.url === "/" ? "index.html" : request.url);
+    if (!fs.existsSync(file)) return response.writeHead(404).end();
+    response.writeHead(200, { "content-type": types[path.extname(file)] ?? "application/octet-stream" }).end(fs.readFileSync(file));
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  url = `http://127.0.0.1:${server.address().port}/`;
+}
 const korean = ["이끼", "물레", "여울", "고사리", "바위", "개울", "솔잎", "버섯", "안개", "도토리", "나루", "이슬"];
 
 // A browser keeps only so many 3D views alive and drops the oldest, so a scenario holds one page at
@@ -64,6 +67,12 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
+  if (process.env.MOSSBAND_E2E_CPU_RATE) {
+    const rate = Number(process.env.MOSSBAND_E2E_CPU_RATE);
+    if (!Number.isFinite(rate) || rate < 1) throw new Error("MOSSBAND_E2E_CPU_RATE must be at least 1");
+    const session = await context.newCDPSession(page);
+    await session.send("Emulation.setCPUThrottlingRate", { rate });
+  }
   if (forestTime) await page.clock.setFixedTime(forestTime);
   else await page.addInitScript(() => {
     // Default to a clear forest, while epoch timestamps (for example notification expiry) use the real clock.
@@ -601,7 +610,10 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             return [[id, { sessionId: sessionId(id, i), report: fake.reports[i], assignedWork: fake.assignedWork[id],
               waiting: wait && { number: wait[3], kind: wait[0], seconds: Math.floor(wait[1] + (performance.now() - wait[2]) / 1000) } }]];
           }));
-          if (fake.hold) await fake.hold;
+          if (fake.hold) {
+            fake.heldActivityCall = fake.calls;
+            await fake.hold;
+          }
           return now;
         }
         const id = args.worktreeId;

@@ -10,7 +10,6 @@ import { licenseSelection, noticeInputs } from "../scripts/notices.mjs";
 const json = (name) => JSON.parse(fs.readFileSync(new URL(name, import.meta.url), "utf8"));
 const { entries, inputs } = json("../scripts/notices-index.json");
 const lockedTarget = "aarch64-apple-darwin";
-const otherTarget = "x86_64-apple-darwin";
 
 function cargo(t, scenario) {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "mossband-notices-"));
@@ -21,17 +20,20 @@ const fs = require("node:fs");
 const commands = process.argv.slice(2);
 const log = process.env.NOTICE_TEST_LOG;
 const scenario = process.env.NOTICE_TEST_SCENARIO;
-const count = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\\n").length : 0;
 fs.appendFileSync(log, JSON.stringify(commands) + "\\n");
-if (commands[0] === "metadata") {
-  if (scenario === "warm" || count === 2) console.log("{}");
+if (commands.includes("--offline")) {
+  if (scenario === "warm") console.log("{}");
   else {
-    console.error(scenario === "invalidMetadata"
-      ? "error: the lock file /fixtures/no matching package named/Cargo.lock needs to be updated but --locked was passed"
-      : "error: no matching package named fixture found");
+    const errors = {
+      invalidMetadata: "error: the lock file /fixtures/no matching package named/Cargo.lock needs to be updated but --locked was passed",
+      cold: "error: failed to download fixture v1.0.0\\n\\nCaused by:\\n  attempting to make an HTTP request, but --offline was specified",
+    };
+    console.error(errors[scenario] ?? "error: no matching package named fixture found");
     process.exitCode = 101;
   }
-} else if (scenario !== "cold") {
+} else if (scenario === "cold") {
+  console.log("{}");
+} else {
   const errors = {
     offline: "note: offline mode (via \x60--offline\x60) can sometimes cause surprising resolution failures",
     disconnected: "Caused by:\\n  [6] Could not resolve hostname (Could not resolve host: index.crates.io)",
@@ -59,12 +61,13 @@ test("a warm notice cache is read offline without a fetch", (t) => {
   assert(calls[0].includes("--offline"));
 });
 
-test("a cold notice cache fetches both locked targets then retries offline", (t) => {
+test("a cold notice cache retries the same locked metadata query with network access", (t) => {
   const { result, calls } = cargo(t, "cold");
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(calls.map(([command]) => command), ["metadata", "fetch", "metadata"]);
-  assert.deepEqual(calls[1], ["fetch", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--target", lockedTarget, "--target", otherTarget]);
-  assert.deepEqual(calls[2], calls[0]);
+  assert.deepEqual(calls, [
+    ["metadata", "--offline", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--format-version", "1", "--filter-platform", lockedTarget],
+    ["metadata", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--format-version", "1", "--filter-platform", lockedTarget],
+  ]);
 });
 
 test("a missing connection produces one message with the retry action", (t) => {

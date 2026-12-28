@@ -222,6 +222,9 @@ impl Config {
         ] {
             let output = job.configured(cwd, selectors, LOCAL, None, false, config)?;
             if !output.status.success() || output.readable()? != format!("{push}\n").as_bytes() {
+                if !supports_url_reset(job, cwd, name)? {
+                    return Err(Code::PushGitVersion.into());
+                }
                 return unavailable();
             }
         }
@@ -249,6 +252,31 @@ impl Target {
 }
 
 type Overrides = Vec<(String, String)>;
+
+pub(super) fn supports_url_reset(job: &Job, cwd: &Path, remote: &str) -> Result<bool, Code> {
+    // This only reads local configuration. Git 2.46 was the first to clear
+    // existing URL lists on an empty value, and Apple Git can backport that behavior.
+    let expected = "mossband-probe-current";
+    let mut config = Vec::new();
+    for suffix in ["url", "pushurl"] {
+        let key = format!("remote.{remote}.{suffix}");
+        config.extend([
+            (key.clone(), "mossband-probe-previous".into()),
+            (key.clone(), String::new()),
+            (key, expected.into()),
+        ]);
+    }
+    for args in [
+        &["remote", "get-url", "--all", "--", remote][..],
+        &["remote", "get-url", "--push", "--all", "--", remote][..],
+    ] {
+        let output = job.configured(cwd, args, LOCAL, None, false, &config)?;
+        if !output.status.success() || output.readable()? != format!("{expected}\n").as_bytes() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 fn pin(name: &str, url: &str) -> Result<(Overrides, Overrides), Fault> {
     // Git resets its URL list on an empty value and rewrites the resulting list once.

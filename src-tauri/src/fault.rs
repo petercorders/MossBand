@@ -98,6 +98,7 @@ pub enum Code {
     PushRemoteChanged,
     PushNewBranchListChanged,
     PushUnavailable,
+    PushGitVersion,
     PushAuthentication,
     PushCheckFailed,
     PushRejected,

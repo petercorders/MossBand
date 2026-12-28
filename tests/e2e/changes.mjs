@@ -375,6 +375,21 @@ export async function pushStatesAndTimeAreExplicit() {
   assert.equal(await page.evaluate(() => fake.pushes.every(({ action }) => action.kind === "check")), true);
 }
 
+export async function remoteRequiresAppleGitVersion() {
+  for (const [locale, text] of [
+    ["ko-KR", /Apple Git\(\/usr\/bin\/git\) 2\.46 이상이 필요합니다/],
+    ["en-US", /Apple Git \(\/usr\/bin\/git\) 2\.46 or later/],
+  ]) {
+    const { page, ok } = await pushFixture({ locale });
+    await page.evaluate(() => { fake.pushFaults.check = { code: "pushGitVersion" }; });
+    await page.click("#changes-push");
+    const dialog = page.locator(pushDialog);
+    await ok("the remote dialog explains the required Apple Git version", async () => text.test(await dialog.getByRole("alert").textContent()));
+    assert.equal(await dialog.locator("#push-confirm").isVisible(), false);
+    assert.equal(await dialog.locator("#push-check").isEnabled(), true);
+  }
+}
+
 export async function pushReviewDoubleClickAndOpenComparison() {
   const p = await pushFixture({ locale: "en-US", viewport: { width: 450, height: 650 }, colorScheme: "dark" });
   const { page } = p;

@@ -231,7 +231,7 @@ fn repository_state(
         || !git
             .run(&["rev-parse", "--shared-index-path"], true, false)?
             .is_empty()
-        || git.original(&["rev-parse", "--show-ref-format"])? != b"files\n"
+        || !super::super::files_refs(|args| git.original(args))?
         || setting(git, "core.sparseCheckout")?.as_deref() == Some("true")
         || setting(git, "core.splitIndex")?.as_deref() == Some("true")
     {

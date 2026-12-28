@@ -218,9 +218,7 @@ impl Drop for HeadLock {
 impl Worktree {
     /// Scan the log being deleted ourselves: Git can silently skip malformed or unreadable logs.
     fn head_log(&self) -> Result<BTreeSet<String>, Fault> {
-        let format = careful(&self.path, &["rev-parse", "--show-ref-format"], CHECKING)?;
-        // Older Git that does not recognize this flag only supports the files backend.
-        if !matches!(format.as_slice(), b"files\n" | b"--show-ref-format\n") {
+        if !files_refs(|args| careful(&self.path, args, CHECKING))? {
             return Err(Code::GitUnreadable.into());
         }
         let log = self.admin.join("logs/HEAD");
