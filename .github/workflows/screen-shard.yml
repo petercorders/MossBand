@@ -1,4 +1,4 @@
-name: Screen test shard
+name: Chromium screen tests
 
 on:
   workflow_call:
@@ -6,6 +6,8 @@ on:
       shard:
         required: true
         type: number
+  schedule:
+    - cron: '43 8 * * *'
 
 permissions:
   contents: read
@@ -13,8 +15,8 @@ permissions:
 jobs:
   chromium:
     name: Chromium
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    runs-on: ${{ github.event_name == 'schedule' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 30 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,6 +27,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Install Korean fonts
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
@@ -32,11 +35,16 @@ jobs:
         env:
           SHARD: ${{ inputs.shard }}
           MOSSBAND_E2E_JOBS: 1
-          MOSSBAND_E2E_SOFTWARE_GPU: 1
+          MOSSBAND_E2E_SOFTWARE_GPU: ${{ runner.os == 'Linux' && '1' || '0' }}
+          MOSSBAND_E2E_REPORT_GPU: 1
         run: |
           export MOSSBAND_PLAYWRIGHT="$RUNNER_TEMP/mossband-playwright"
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/mossband-browsers"
           export MOSSBAND_SHOTS="$RUNNER_TEMP/mossband-screens"
           npm install --prefix "$MOSSBAND_PLAYWRIGHT" --no-save --no-package-lock playwright-core@1.66.1
           node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --no-shell chromium
-          node tests/e2e/run.mjs --ci-shard "$SHARD"
+          if [ "$RUNNER_OS" = macOS ]; then
+            node tests/e2e/run.mjs
+          else
+            node tests/e2e/run.mjs --ci-shard "$SHARD"
+          fi

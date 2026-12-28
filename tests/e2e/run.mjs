@@ -40,13 +40,17 @@ import * as wildlife from "./wildlife.mjs";
 import * as workRoles from "./work-roles.mjs";
 import * as weather from "./weather.mjs";
 
-const all = { ...access, ...assignment, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorFind, ...editorLanguages, ...forestAudio, ...forestNews, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...season, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
+const scenarios = [
+  access, assignment, attention, changes, create, daylight, display, editor, editorFind, editorLanguages,
+  forestAudio, forestNews, hidden, information, keyboard, language, layout, lowered, many, narrow,
+  nudge, output, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
+  setup, stroll, terminal, walking, wildlife, workRoles, weather,
+].flatMap((suite) => Object.entries(suite));
+const all = Object.fromEntries(scenarios);
 const names = Object.keys(all);
-const performanceTests = new Map([
-  ["evenFrames", "requires a stable display cadence to sample enough real animation frames"],
-  ["workDrawsOnlyWhatMoves", "measures real rendering throughput on a local Mac"],
-]);
-assert([...performanceTests.keys()].every((name) => names.includes(name)), "Unknown performance scenario");
+assert.equal(names.length, scenarios.length, "Screen scenario names must be unique across suites");
+const performanceTests = new Set(["evenFrames", "workDrawsOnlyWhatMoves"]);
+assert([...performanceTests].every((name) => names.includes(name)), "Unknown performance scenario");
 const shardCount = 4;
 const shards = Array.from({ length: shardCount }, (_, shard) => names.filter((_, index) => index % shardCount === shard));
 assert(shards.every((group) => group.length > 0), "Empty screen-test shard");
@@ -63,7 +67,7 @@ if (args.length === 1 && args[0] === "--shard-matrix") {
 }
 let selected = args.length ? args : names;
 const hosted = args[0] === "--ci-shard";
-if (args.length === 1 && args[0] === "--performance") selected = [...performanceTests.keys()];
+if (args.length === 1 && args[0] === "--performance") selected = [...performanceTests];
 if (args[0] === "--shard" || hosted) {
   const shard = Number(args[1]);
   if (args.length !== 2 || !Number.isInteger(shard) || shard < 1 || shard > shardCount) {
