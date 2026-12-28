@@ -51,8 +51,13 @@ const names = Object.keys(all);
 assert.equal(names.length, scenarios.length, "Screen scenario names must be unique across suites");
 const performanceTests = new Set(["evenFrames", "workDrawsOnlyWhatMoves"]);
 assert([...performanceTests].every((name) => names.includes(name)), "Unknown performance scenario");
-const shardCount = 4;
-const shards = Array.from({ length: shardCount }, (_, shard) => names.filter((_, index) => index % shardCount === shard));
+const shardCount = 5;
+const shards = Array.from({ length: shardCount }, () => []);
+for (const [index, name] of names.entries()) {
+  // Place this long animated scenario in the second shard to balance the Ubuntu jobs.
+  const shard = name === "strollSteadyOffers" ? 1 : index % shardCount;
+  shards[shard].push(name);
+}
 assert(shards.every((group) => group.length > 0), "Empty screen-test shard");
 assert.deepEqual(shards.flat().sort(), names.slice().sort(), "Screen-test shards must cover every scenario exactly once");
 

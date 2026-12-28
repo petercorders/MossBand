@@ -689,15 +689,11 @@ kbd {
 @media (max-width: 760px) {
   /* A long status wraps, and stays inside the bar. */
   .connection { gap: 8px; }
-  .connection > :is(#register, #projects) { flex: 0 1 auto; white-space: normal; line-height: 1.15; }
+  .connection > :is(#register, #projects) { flex: 0 1 auto; white-space: normal; line-height: 1; }
   :root:not([data-large-text]) body:not(:has(#terminal-panel:not([hidden]))) .office-actions { flex-wrap: wrap; justify-content: end; }
   .tip { display: none; }
   .floor-footer { grid-template-columns: 1fr auto; }
   .legend { gap: 5px 7px; }
-}
-@media (720px <= width <= 760px) {
-  .connection > :is(#register, #projects) { flex: none; white-space: nowrap; }
-  #connection { min-width: 0; overflow-wrap: anywhere; }
 }
 @container (max-width: 760px) {
   /* The legend would need more rows, and the forest would get shorter. */
