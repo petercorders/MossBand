@@ -2,10 +2,9 @@
 //! The window gets the bytes to show and can ask to save that same preview by number.
 
 use crate::{
-    blocking,
+    blocking, codex,
     fault::{Code, Fault},
     setup::Tool,
-    terminal,
 };
 use serde::Serialize;
 use std::{
@@ -261,7 +260,7 @@ impl Diagnostics {
 #[tauri::command]
 pub async fn diagnostics_preview(app: AppHandle) -> Result<Preview, Fault> {
     blocking(move || {
-        let (codex, error) = codex_version(terminal::codex_readiness());
+        let (codex, error) = codex_version(codex::readiness());
         let versions = Versions {
             mossband: Version::parse(&app.package_info().version.to_string()),
             macos: macos_version(),

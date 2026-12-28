@@ -316,7 +316,7 @@ fn run(
         .env("GIT_NO_LAZY_FETCH", "1")
         .env(
             "PATH",
-            std::env::join_paths(crate::terminal::codex_paths()).map_err(io::Error::other)?,
+            std::env::join_paths(crate::codex::paths()).map_err(io::Error::other)?,
         );
     #[cfg(test)]
     command

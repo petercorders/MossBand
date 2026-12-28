@@ -1,9 +1,10 @@
 //! Submits a message through the local Codex inbox addressed to the resident's verified conversation.
 
-use super::{codex_paths, find_codex, Pty, Session, Terminals};
+use super::{Pty, Session, Terminals};
 use crate::{
     activity::{Activity, Report},
     attention::Composer,
+    codex,
     conversation::{self, Thread},
 };
 use serde::{Deserialize, Serialize};
@@ -318,8 +319,8 @@ impl Session {
 /// persistent inbox without starting or resuming the conversation. The socket pair keeps the
 /// JSON stream private and lets the caller bound both reads and writes.
 fn connect() -> io::Result<(Rpc, InboxServer)> {
-    let paths = codex_paths();
-    let executable = find_codex(&paths).ok_or(io::ErrorKind::NotFound)?;
+    let paths = codex::paths();
+    let executable = codex::executable(&paths).ok_or(io::ErrorKind::NotFound)?;
     let (client, server) = UnixStream::pair()?;
     let stdin: OwnedFd = server.try_clone()?.into();
     let stdout: OwnedFd = server.into();
