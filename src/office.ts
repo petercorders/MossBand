@@ -1577,6 +1577,11 @@ export class OfficeScene {
       this.positionSelf(this.size!);
       this.moved();
     }
+    // The view can cross into another worksite after the stop announcement.
+    if (!this.panning && this.panned && this.following && !this.self.led) {
+      this.panned = false;
+      this.moved(this.closestSite());
+    }
     return walked || this.panning;
   }
 
