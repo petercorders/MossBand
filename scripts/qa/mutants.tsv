@@ -46,9 +46,9 @@ rust	src-tauri/src/activity.rs	            self.past.insert(self.turn);\n		밀�
 rust	src-tauri/src/activity.rs	Signal::Tool { .. } if ended => {}	Signal::Tool { .. } => {}	진행 중 낯선 turn 이 가로챔
 rust	src-tauri/src/activity.rs	Signal::Tool { .. } if ended => {}	Signal::Tool { .. } if ended && turn == 0 => {}	스스로 시작한 turn 무시
 rust	src-tauri/src/activity.rs	                _ => return false,\n            }\n            self.past	                _ => {}\n            }\n            self.past	다른 turn 의 Stop 을 완료로
-rust	src-tauri/src/attention.rs	"id" => return,	"id" => {}	시작 대화상자를 대기로 봄
-rust	src-tauri/src/attention.rs	("blocked", "codex", "permission")	("blocked", _, "permission")	다른 프로그램의 신호
-rust	src-tauri/src/attention.rs	            _ => return,\n        };\n        if app	            _ => None,\n        };\n        if app	모르는 상태가 대기를 지움
+rust	src-tauri/src/codex.rs	"id" => child = Some(value.trim()),	"id" => {}	시작 대화상자를 대기로 봄
+rust	src-tauri/src/codex.rs	("blocked", "codex", "permission")	("blocked", _, "permission")	다른 프로그램의 신호
+rust	src-tauri/src/codex.rs	        _ => return None,\n    };\n    let composer	        _ => None,\n    };\n    let composer	모르는 상태가 대기를 지움
 rust	src-tauri/src/attention.rs	                    self.waiting = None;\n		터미널 초기화 무시
 rust	src-tauri/src/attention.rs	byte >= 0x20 && command.len()	command.len()	제어 문자로 끊긴 신호
 rust	src-tauri/src/attention.rs	(Scan::Escape | Scan::CommandEscape(_), b']')	(Scan::Escape, b']')	끊긴 신호 뒤의 새 신호를 놓침
@@ -387,7 +387,7 @@ rust	src-tauri/src/conversation.rs	lengths != [8, 4, 4, 4, 12] ||		UUID가 아�
 rust	src-tauri/src/workspace.rs	key(&(&self.project.id, &self.identity, &self.admin_identity))	key(&(&self.project.id, &self.path))	대화를 폴더가 아닌 경로로 기억함
 rust	src-tauri/src/terminal.rs	        if self.resume && thread.is_none() {\n            return Err(Code::ConversationUnsure.into());\n        }\n		이을 대화를 모르면 새 대화를 시작함
 rust	src-tauri/src/terminal.rs	let mut command = command(&tree.path, thread)?;	let mut command = command(&tree.path, None)?;	고른 대화를 잇지 않음
-rust	src-tauri/src/terminal.rs	        command.arg(thread.to_string());	        command.arg("--last");	대화를 id로 가리키지 않고 --last로 엶
+rust	src-tauri/src/codex.rs	        command.arg(thread.to_string());	        command.arg("--last");	대화를 id로 가리키지 않고 --last로 엶
 rust	src-tauri/src/terminal.rs	failed: failed && self.resumed && !self.pty.output.progress().0	failed: failed && !self.pty.output.progress().0	새 대화의 끝도 재개 실패로 알림
 rust	src-tauri/src/terminal.rs	failed: failed && self.resumed && !self.pty.output.progress().0	failed: failed && self.resumed	이어진 뒤의 끝도 재개 실패로 알림
 rust	src-tauri/src/terminal.rs	                | u8::from(failed) << 3,	                | u8::from(failed && ended && false) << 3,	재개 실패를 화면에 알리지 않음
@@ -416,10 +416,10 @@ rust	src-tauri/src/conversation.rs	let known = record.map_err(|_| or_newer(Looku
 rust	src-tauri/src/conversation.rs	began > starting	began >= starting	세션 시작 시각과 같은 밀리초의 대화를 새 대화로 봄
 rust	src-tauri/src/conversation.rs	if talk.side {	if false {	곁 대화가 본 대화를 덮음
 rust	src-tauri/src/conversation.rs	talk.parent == Some(main) && 		원본을 확인하지 못한 곁 대화의 본 대화를 권함
-rust	src-tauri/src/activity.rs	Some("tui_side_chat")	Some("user")	곁 대화 신호를 본 대화로 읽음
+rust	src-tauri/src/codex/hook.rs	Some("tui_side_chat")	Some("user")	곁 대화 신호를 본 대화로 읽음
 rust	src-tauri/src/activity.rs	const MAX_SIGNAL: usize = 320;	const MAX_SIGNAL: usize = 256;	갈라진 대화의 긴 도구 신호를 잃음
 rust	src-tauri/src/terminal.rs	if checkout.verify().is_ok() {	if checkout.path.is_absolute() {	경로를 빼앗긴 채 일한 세션의 대화를 기억함
-rust	src-tauri/src/activity.rs	            .filter(|one| Thread::parse(&one.id) == Some(thread));	            .filter(|one| !one.id.is_empty());	다른 대화 기록을 현재 대화의 시작 정보로 씀
+rust	src-tauri/src/codex/hook.rs	            .filter(|one| Thread::parse(&one.id) == Some(thread));	            .filter(|one| !one.id.is_empty());	다른 대화 기록을 현재 대화의 시작 정보로 씀
 search	src/search.ts	return value.normalize("NFC").toLowerCase();	return value.toLowerCase();	한글 이름 정규화 없음
 search	src/search.ts	const fields = [room.name, branchName(room), room.project];	const fields = [room.name];	브랜치와 프로젝트 제외
 search	src/search.ts	this.status.textContent = message;	this.status.textContent = "";	검색 결과 수와 없음 안내 누락

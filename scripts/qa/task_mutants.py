@@ -29,9 +29,9 @@ def screen():
 
 
 cases = [
-    ("trim the initial text", "src-tauri/src/terminal.rs",
+    ("trim the initial text", "src-tauri/src/codex.rs",
      '    command.arg(text);', '    command.arg(text.trim());', "assignment_is_one_exact_positional_argument"),
-    ("omit the option separator", "src-tauri/src/terminal.rs",
+    ("omit the option separator", "src-tauri/src/codex.rs",
      '    command.arg("--");\n    command.arg(text);', '    command.arg(text);', "assignment_is_one_exact_positional_argument"),
     ("forget durable starting state", "src-tauri/src/task.rs",
      "                draft.stage = Stage::Starting;\n                write(data, &draft)?;",

@@ -3,11 +3,11 @@ use crate::workspace::Workspace;
 use crate::{
     activity::{Activity, Report},
     attention::Waiting,
+    codex,
     conversation::{self, Conversations, Follower, LookupError, Offer, Thread},
     fault::{Code, Fault},
     forest_news::{self, Reporter},
     output::Output,
-    setup,
     workspace::Worktree,
 };
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -15,8 +15,7 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     io,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime},
@@ -138,21 +137,15 @@ impl Start {
         data: &Path,
         instruction: Option<&crate::task::Draft>,
     ) -> Result<Prepared, Fault> {
-        let home = codex_home();
+        let home = codex::home();
         let mut prepared = self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
-            if thread.is_some_and(|thread| {
-                home.as_deref()
-                    .is_some_and(|home| conversation::in_use(home, thread))
-            }) {
-                return Err(Code::ConversationInUse.into());
-            }
-            command_from_paths(cwd, &codex_paths(), thread)
+            codex::command(cwd, &codex::paths(), home.as_deref(), thread)
         })?;
         if let Some(draft) = instruction {
             let text = &draft.text;
             crate::task::validate(text)?;
             let command = prepared.command.as_mut().expect("prepared launcher");
-            initial_prompt(command, text);
+            codex::initial_prompt(command, text);
             prepared.assignment = Some(assignment::AssignedWork::new(draft, prepared.thread));
         }
         Ok(prepared)
@@ -225,7 +218,7 @@ impl Start {
             .ok()
         });
         if let (Some(activity), Ok(program)) = (&activity, std::env::current_exe()) {
-            activity.attach(&mut command, &program);
+            codex::hook::attach(&mut command, &program, &activity.socket_path());
         }
         Ok(Prepared {
             assignment: None,
@@ -812,72 +805,6 @@ impl Terminals {
     }
 }
 
-/// What the first screen says about Codex, found the way a session would find it.
-pub fn codex_readiness() -> setup::Tool {
-    let paths = codex_paths();
-    setup::codex(find_codex(&paths), &paths)
-}
-
-/// Where the Codex of a session keeps its conversations.
-pub(crate) fn codex_home() -> Option<PathBuf> {
-    let set = std::env::var_os("CODEX_HOME").filter(|path| !path.is_empty());
-    set.map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))
-}
-
-pub(crate) fn codex_paths() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut paths: Vec<_> = std::env::var_os("PATH")
-        .iter()
-        .flat_map(std::env::split_paths)
-        .filter(|path| path.is_absolute())
-        .collect();
-    paths.extend(home.iter().flat_map(|home| {
-        [
-            home.join(".local/bin"),
-            home.join(".codex/bin"),
-            home.join(".volta/bin"),
-        ]
-    }));
-    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-    paths
-}
-
-fn command_from_paths(
-    cwd: &Path,
-    paths: &[PathBuf],
-    thread: Option<Thread>,
-) -> Result<CommandBuilder, Fault> {
-    let executable = find_codex(paths).ok_or(Code::CodexMissing)?;
-    let mut command = CommandBuilder::new(executable);
-    if let Some(thread) = thread {
-        command.arg("resume");
-        command.arg(thread.to_string());
-    }
-    command.arg("--cd");
-    command.arg(cwd);
-    command.env("PATH", std::env::join_paths(paths).map_err(terminal_error)?);
-    Ok(command)
-}
-
-// This is the TUI's positional prompt, after all flags including activity hooks.
-// The PTY backend launches the executable directly with these separate arguments.
-fn initial_prompt(command: &mut CommandBuilder, text: &str) {
-    command.arg("--");
-    command.arg(text);
-}
-
-fn find_codex(paths: &[PathBuf]) -> Option<PathBuf> {
-    paths
-        .iter()
-        .filter(|path| path.is_absolute())
-        .find_map(|path| {
-            let executable = path.join("codex");
-            let metadata = executable.metadata().ok()?;
-            (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(executable)
-        })
-}
-
 fn grid(cols: u16, rows: u16) -> Result<PtySize, Fault> {
     if !(2..=500).contains(&cols) || !(2..=300).contains(&rows) {
         return Err(terminal_error(format!("{cols}x{rows}")));
@@ -941,11 +868,7 @@ impl Pty {
         }
         for (key, _) in std::env::vars_os().filter(|(key, _)| {
             let key = key.to_string_lossy();
-            key.starts_with("ORCA_")
-                || matches!(
-                    key.as_ref(),
-                    "CODEX_CI" | "CODEX_SESSION_ID" | "CODEX_THREAD_ID" | "CODEX_TOOL_CALL_ID"
-                )
+            key.starts_with("ORCA_") || codex::is_parent_session_var(&key)
         }) {
             command.env_remove(key);
         }
@@ -1053,7 +976,7 @@ impl Drop for Pty {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
     fn ended_with_unfinished_hook() -> (
         crate::workspace::tests::Fixture,
@@ -2342,7 +2265,7 @@ mark("descendant-survived-restart")
         let bin = f.dir.path().join("test bin");
         fs::create_dir(&bin).unwrap();
         let mut terminals = Terminals::default();
-        let launch = |cwd: &Path| command_from_paths(cwd, std::slice::from_ref(&bin), None);
+        let launch = |cwd: &Path| codex::command(cwd, std::slice::from_ref(&bin), None, None);
         let resolve = |id: &str| workspace.resolve(id).unwrap();
         assert!(terminals.attach(&resolve(&room.id)).unwrap().is_none());
         assert!(terminals
@@ -2601,7 +2524,7 @@ done
                     24,
                     |cwd, thread| {
                         ran.set(ran.get() + 1);
-                        command_from_paths(cwd, std::slice::from_ref(&bin), thread)
+                        codex::command(cwd, std::slice::from_ref(&bin), None, thread)
                     },
                 );
                 if !matches!(&result, Err(error) if error.code == Code::ConversationChecking) {
@@ -2829,7 +2752,7 @@ mod assignment_args {
             "hooks=[]",
         ]);
         let task = "- 한글 🌿 'quotes' \"double\" $(literal) && |\nsecond\tline\n  ";
-        initial_prompt(&mut command, task);
+        codex::initial_prompt(&mut command, task);
         let expected = [
             "codex",
             "resume",

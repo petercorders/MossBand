@@ -198,7 +198,7 @@ impl Job {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Ok(paths) = std::env::join_paths(crate::terminal::codex_paths()) {
+        if let Ok(paths) = std::env::join_paths(crate::codex::paths()) {
             command.env("PATH", paths);
         }
         #[cfg(test)]

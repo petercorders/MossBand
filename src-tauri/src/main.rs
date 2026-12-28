@@ -2,6 +2,7 @@ mod activity;
 #[cfg(target_os = "macos")]
 mod appkit;
 mod attention;
+mod codex;
 mod conversation;
 mod diagnostics;
 mod display;
@@ -539,7 +540,7 @@ async fn readiness() -> Result<setup::Readiness, Fault> {
     blocking(|| {
         Ok(setup::Readiness {
             git: setup::git(),
-            codex: terminal::codex_readiness(),
+            codex: codex::readiness(),
         })
     })
     .await
@@ -870,12 +871,10 @@ async fn conversation_offer(
             Ok(conversations) => conversations.offer(
                 workspace.data(),
                 &tree.checkout()?,
-                terminal::codex_home()
-                    .as_deref()
-                    .map(|home| conversation::Recovery {
-                        home,
-                        folder: &tree.path,
-                    }),
+                codex::home().as_deref().map(|home| conversation::Recovery {
+                    home,
+                    folder: &tree.path,
+                }),
             ),
             Err(offer) => offer,
         })
@@ -1363,9 +1362,9 @@ fn main() {
     }
     if std::env::args_os()
         .nth(1)
-        .is_some_and(|flag| flag == activity::HOOK_FLAG)
+        .is_some_and(|flag| flag == codex::hook::HOOK_FLAG)
     {
-        return activity::run_hook();
+        return codex::hook::run_hook();
     }
     let app = tauri::Builder::default()
         .manage(Office::default())

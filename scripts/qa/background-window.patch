@@ -92,7 +92,7 @@
                              }
                              if office.is_staying() && bring_forward(&window) {
 @@ -975,6 +1000,7 @@
-         return activity::run_hook();
+         return codex::hook::run_hook();
      }
      let app = tauri::Builder::default()
 +        .activate_ignoring_other_apps(false)

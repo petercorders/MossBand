@@ -88,7 +88,7 @@ impl Signer {
         let program = if self.program.contains('/') {
             cwd.join(&self.program)
         } else {
-            crate::terminal::codex_paths()
+            crate::codex::paths()
                 .into_iter()
                 .map(|dir| dir.join(&self.program))
                 .find(|path| fs::metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))

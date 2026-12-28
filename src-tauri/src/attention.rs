@@ -4,6 +4,7 @@
 //! of its PTY. Only the fixed state and kind are taken from it. Nothing is inferred from text on
 //! the screen, titles, silence or hooks, and nothing is ever written back.
 
+use crate::codex;
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -185,61 +186,36 @@ impl Attention {
     }
 
     fn report(&mut self, command: &[u8], now: SystemTime) {
-        let Some(pairs) = std::str::from_utf8(command)
-            .ok()
-            .and_then(|command| command.strip_prefix("7501;"))
-        else {
+        let Some(status) = codex::status(command) else {
             return;
         };
-        let (mut state, mut kind, mut app, mut child) = ("", "", "", None);
-        for (key, value) in pairs.split(':').filter_map(|pair| pair.split_once('=')) {
-            match key.trim() {
-                "state" => state = value.trim(),
-                "kind" => kind = value.trim(),
-                "app" => app = value.trim(),
-                // A part of the program, such as a dialog before the session has started.
-                "id" => child = Some(value.trim()),
-                _ => {}
-            }
-        }
-        if let Some(id) = child {
-            // Startup and secondary prompts can have their own status. A root report does not
-            // prove those have closed, so remember each active status independently.
-            match state {
-                "blocked" | "working" if self.secondary.len() < 64 => {
-                    self.secondary.insert(id.to_owned());
-                }
-                "blocked" | "working" => self.too_many_secondary = true,
-                "idle" | "done" | "error" | "clear" => {
+        let (ready, composer, waiting) = match status {
+            codex::Status::Secondary { id, active } => {
+                // A root report does not prove a startup or secondary dialog has closed.
+                if !active {
                     self.secondary.remove(id);
+                } else if self.secondary.len() < 64 {
+                    self.secondary.insert(id.to_owned());
+                } else {
+                    self.too_many_secondary = true;
                 }
-                _ => {}
+                return;
             }
-            return;
-        }
-        let kind = match (state, app, kind) {
-            ("blocked", "codex", "permission") => Some(Kind::Permission),
-            ("blocked", "codex", "question") => Some(Kind::Question),
-            // Every report replaces the one before, also with a reason that is not supported.
-            ("blocked" | "idle" | "working" | "done" | "error" | "clear", ..) => None,
-            _ => return,
+            codex::Status::Root {
+                ready,
+                composer,
+                waiting,
+            } => (ready, composer, waiting),
         };
-        if app == "codex" {
+        if ready {
             self.ready = true;
-            self.composer = match state {
-                "idle" | "done" => Composer::Idle,
-                "working" => Composer::Working,
-                "blocked" => Composer::Waiting,
-                _ => Composer::Unknown,
-            };
-            if state == "working" {
-                self.worked.get_or_insert(now);
-            }
-        } else {
-            self.composer = Composer::Unknown;
+        }
+        self.composer = composer;
+        if composer == Composer::Working {
+            self.worked.get_or_insert(now);
         }
         let before = self.waiting;
-        self.waiting = kind.map(|kind| match self.waiting {
+        self.waiting = waiting.map(|kind| match self.waiting {
             Some(same) if same.1 == kind => same,
             _ => {
                 if let Some(news) = &self.news {
@@ -355,6 +331,24 @@ mod tests {
         ] {
             assert_eq!(after(&[APPROVAL, ignored]), Some(Kind::Permission));
         }
+    }
+
+    #[test]
+    fn another_app_can_clear_a_wait_but_cannot_report_codex_progress() {
+        let other_working = b"\x1b]7501;state=working:app=other\x07";
+        let mut attention = Attention::new();
+        attention.read(other_working);
+        assert!(!attention.ready());
+        assert!(attention.worked().is_none());
+
+        attention.read(APPROVAL.as_bytes());
+        let wait = attention.waiting().unwrap().number;
+        attention.read(other_working);
+        assert!(attention.ready());
+        assert!(attention.worked().is_none());
+        assert!(attention.waiting().is_none());
+        assert_eq!(attention.ended_wait(), Some(wait));
+        assert_eq!(attention.composer().0, Composer::Unknown);
     }
 
     #[test]
