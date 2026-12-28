@@ -1,6 +1,6 @@
 // A window that is out of sight asks nothing, draws nothing and moves nobody, and catches up at once.
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { floorDrawn, open } from "./harness.mjs";
 
 async function start(options) {
   const p = await open(options);
@@ -145,11 +145,7 @@ export async function hiddenFlaps() {
   await page.setViewportSize({ width: 1000, height: 700 });
   await page.clock.runFor(50);
   await page.evaluate(() => fake.answer());
-  const shape = () => page.evaluate(() => {
-    const canvas = document.querySelector("#floor");
-    return Math.abs(canvas.width / canvas.height - canvas.clientWidth / canvas.clientHeight) < 0.02;
-  });
-  await p.ok("fits the new size", shape);
+  await p.ok("fits the new size", () => floorDrawn(page));
   const before = await p.read();
   const where = await p.place();
   await p.ok("draws", async () => (await p.read()).draws > before.draws);

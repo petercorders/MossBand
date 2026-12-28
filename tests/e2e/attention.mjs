@@ -1,6 +1,6 @@
 // Residents that wait for the user: the raised hand, the list, the bubble and the panel.
 import assert from "node:assert/strict";
-import { advanceUntil, open, pauseClock } from "./harness.mjs";
+import { advanceUntil, open, pauseClock, waitForFloor } from "./harness.mjs";
 
 const nothingOpened = async (p) => assert.deepEqual(await p.page.evaluate(() => fake.log.filter((c) => c.startsWith("terminal_"))), []);
 export async function list() {
@@ -91,10 +91,16 @@ export async function sequences() {
 export async function offscreen() {
   const p = await open({ controlledTime: "paused" });
   await p.page.evaluate(() => { window.draws = 0; for (const name of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"]) { const real = WebGL2RenderingContext.prototype[name]; WebGL2RenderingContext.prototype[name] = function (...args) { window.draws++; return real.apply(this, args); }; } });
-  const drawn = async (ms) => { const from = await p.page.evaluate(() => window.draws); await p.page.clock.runFor(ms); return (await p.page.evaluate(() => window.draws)) - from; };
-  await p.ok("drawing", async () => (await drawn(300)) > 0);
-  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = "translateX(-10000px)"; }); await p.ok("still", () => drawn(500), 0);
-  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = ""; }); await p.ok("again", async () => (await drawn(300)) > 0);
+  const draws = () => p.page.evaluate(() => window.draws);
+  await p.ok("drawing", async () => (await draws()) > 0);
+  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = "translateX(-10000px)"; });
+  await waitForFloor(p.page, false);
+  const before = await draws();
+  await p.page.clock.runFor(500);
+  assert.equal(await draws(), before, "still");
+  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = ""; });
+  await waitForFloor(p.page, true);
+  await p.ok("again", async () => (await draws()) > before);
 }
 export async function reduced() {
   const p = await open({ reducedMotion: "reduce", seats: [
