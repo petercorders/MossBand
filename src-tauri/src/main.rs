@@ -4,6 +4,7 @@ mod agent;
 mod appkit;
 mod attention;
 mod claude_activity;
+mod claude_conversation;
 mod codex;
 mod conversation;
 mod diagnostics;
@@ -300,7 +301,7 @@ impl Office {
             if expected_agent.is_some_and(|expected| expected != chosen) {
                 return Err(Code::AgentSelection.into());
             }
-            if chosen != Agent::Codex && (resume || instruction.is_some()) {
+            if chosen != Agent::Codex && instruction.is_some() {
                 return Err(Code::CodexOnlyAction.into());
             }
             match terminals.begin_start(tree, previous_id, resume, cols, rows, chosen)? {
@@ -902,14 +903,24 @@ async fn conversation_offer(
     app: tauri::AppHandle,
     diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
+    expected_agent: Option<Agent>,
 ) -> Result<conversation::Offer, Fault> {
     let began = Instant::now();
     let offer = blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
         let office = app.state::<Office>();
-        let check = office.terminal()?.conversation_check(&tree);
+        let mut terminals = office.terminal()?;
+        let chosen = agent::selected(&workspace, &tree)?.ok_or(Code::AgentSelection)?;
+        if expected_agent.is_some_and(|expected| expected != chosen) {
+            return Err(Code::AgentSelection.into());
+        }
+        let check = terminals.conversation_check(&tree);
+        drop(terminals);
         Ok(match check {
+            Ok(_) if chosen == Agent::ClaudeCode => {
+                claude_conversation::Record::new(workspace.data(), &tree)?.offer()
+            }
             Ok(conversations) => conversations.offer(
                 workspace.data(),
                 &tree.checkout()?,

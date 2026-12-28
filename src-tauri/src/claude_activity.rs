@@ -2,6 +2,8 @@
 use crate::{
     activity::Report,
     attention::{Kind, Waiting},
+    claude_conversation::{Record, TerminalClaims},
+    conversation::{self, Thread},
     forest_news::{self, Reporter},
 };
 use portable_pty::CommandBuilder;
@@ -11,7 +13,10 @@ use std::{
     ffi::OsStr,
     io::{self, Read},
     os::unix::{fs::PermissionsExt, net::UnixDatagram},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -71,6 +76,8 @@ enum Dialog {
 enum Lifecycle {
     Startup,
     Clear,
+    Resume,
+    Fork,
     Other,
 }
 
@@ -85,6 +92,8 @@ struct Signal {
     dialog: Option<Dialog>,
     lifecycle: Lifecycle,
     background: Option<usize>,
+    folder: Option<u64>,
+    response: bool,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +108,10 @@ struct Hook {
     source: Option<String>,
     reason: Option<String>,
     background_tasks: Option<Vec<serde::de::IgnoredAny>>,
+    cwd: Option<String>,
+    seconds_since_last_response: Option<f64>,
+    #[serde(rename = "final")]
+    final_message: Option<bool>,
 }
 
 impl Hook {
@@ -131,9 +144,14 @@ impl Hook {
             lifecycle: match (self.source.as_deref(), self.reason.as_deref()) {
                 (Some("startup"), _) => Lifecycle::Startup,
                 (Some("clear"), _) | (_, Some("clear")) => Lifecycle::Clear,
+                (Some("resume"), _) | (_, Some("resume")) => Lifecycle::Resume,
+                (Some("fork"), _) | (_, Some("fork")) => Lifecycle::Fork,
                 _ => Lifecycle::Other,
             },
             background: self.background_tasks.map(|tasks| tasks.len()),
+            folder: self.cwd.as_deref().map(conversation::number),
+            response: self.final_message == Some(true)
+                || self.seconds_since_last_response.is_some(),
         })
     }
 }
@@ -229,10 +247,53 @@ enum State {
     Error,
 }
 
+pub struct Observation {
+    record: Record,
+    claims: TerminalClaims,
+    folder: Option<u64>,
+    first: Thread,
+    resumed: bool,
+}
+
+impl Observation {
+    pub fn new(
+        record: Record,
+        claims: TerminalClaims,
+        path: &std::path::Path,
+        first: Thread,
+        resumed: bool,
+    ) -> Self {
+        Self {
+            record,
+            claims,
+            folder: path.to_str().map(conversation::number),
+            first,
+            resumed,
+        }
+    }
+
+    fn at_checkout(&self, signal: &Signal) -> bool {
+        self.folder.is_some() && signal.folder == self.folder
+    }
+
+    fn remember(&self, signal: &Signal) {
+        if self.at_checkout(signal) {
+            if let Some(id) = Thread::parse(&signal.session) {
+                let _ = self.record.remember(id);
+            }
+        }
+    }
+}
+
 struct Tracker {
     session: Option<String>,
     retired: Option<String>,
-    expect_clear: bool,
+    transition: Option<Lifecycle>,
+    observation: Option<Observation>,
+    started: bool,
+    turn_started: bool,
+    final_display: Option<u64>,
+    resume_stamp: u64,
     stamp: u64,
     display_stamp: u64,
     state: State,
@@ -253,7 +314,12 @@ impl Default for Tracker {
         Self {
             session: None,
             retired: None,
-            expect_clear: false,
+            transition: None,
+            observation: None,
+            started: false,
+            turn_started: false,
+            final_display: None,
+            resume_stamp: 0,
             stamp: 0,
             display_stamp: 0,
             state: State::Unknown,
@@ -272,6 +338,51 @@ impl Default for Tracker {
 }
 
 impl Tracker {
+    fn admit(&mut self, signal: &Signal) -> bool {
+        let Some(observation) = &mut self.observation else {
+            return (!self.started && signal.lifecycle == Lifecycle::Startup)
+                || (self.transition == Some(Lifecycle::Clear)
+                    && signal.lifecycle == Lifecycle::Clear
+                    && self.retired.as_ref() != Some(&signal.session));
+        };
+        if !self.started {
+            return Thread::parse(&signal.session) == Some(observation.first)
+                && observation.at_checkout(signal)
+                && if observation.resumed {
+                    signal.lifecycle == Lifecycle::Fork && signal.response
+                } else {
+                    signal.lifecycle == Lifecycle::Startup
+                };
+        }
+        let transition = self.transition.take();
+        let Some(id) = Thread::parse(&signal.session).filter(|_| observation.at_checkout(signal))
+        else {
+            if transition == Some(Lifecycle::Resume) && signal.lifecycle == Lifecycle::Resume {
+                let _ = observation.record.unsure();
+            }
+            return false;
+        };
+        let eligible = match (transition, signal.lifecycle) {
+            (Some(Lifecycle::Clear), Lifecycle::Clear) => {
+                self.retired.as_ref() != Some(&signal.session) && !observation.record.knows(id)
+            }
+            (Some(Lifecycle::Resume), Lifecycle::Resume) => {
+                signal.response && observation.record.knows(id)
+            }
+            _ => false,
+        };
+        if !eligible || observation.claims.take(id).is_err() {
+            if transition == Some(Lifecycle::Resume) && signal.lifecycle == Lifecycle::Resume {
+                let _ = observation.record.unsure();
+            }
+            return false;
+        }
+        if signal.lifecycle == Lifecycle::Resume {
+            observation.remember(signal);
+        }
+        true
+    }
+
     fn end_wait(&mut self) {
         self.wait_tool = None;
         if let Some(wait) = self.waiting.take() {
@@ -287,12 +398,15 @@ impl Tracker {
         self.pending_dialog = false;
         self.settle = None;
         self.background_stop = false;
+        self.turn_started = false;
+        self.final_display = None;
     }
 
     fn lost(&mut self) {
         self.reset_turn(State::Unknown);
         self.children.clear();
         self.display_stamp = 0;
+        self.transition = None;
     }
 
     fn apply(&mut self, packet: Packet, now: Instant) -> Option<forest_news::Kind> {
@@ -301,20 +415,22 @@ impl Tracker {
             return None;
         };
         if signal.event == Event::SessionStart {
-            let first = self.session.is_none()
-                && self.retired.is_none()
-                && signal.lifecycle == Lifecycle::Startup;
-            let cleared = self.expect_clear && signal.lifecycle == Lifecycle::Clear;
             if !signal.child
                 && packet.stamp > self.stamp
-                && (first || cleared)
-                && self.retired.as_ref() != Some(&signal.session)
+                && self.session.is_none()
+                && self.admit(&signal)
             {
                 self.lost();
                 self.resolved_dialog = false;
                 self.pending_dialog = true;
                 self.session = Some(signal.session);
-                self.expect_clear = false;
+                self.transition = None;
+                self.started = true;
+                self.resume_stamp = if signal.lifecycle == Lifecycle::Resume {
+                    packet.stamp
+                } else {
+                    0
+                };
                 self.stamp = packet.stamp;
                 self.last = Some(now);
             }
@@ -323,11 +439,18 @@ impl Tracker {
         if self.session.as_ref() != Some(&signal.session) {
             return None;
         }
+        // A native switch can reopen an ID used earlier in this same PTY.
+        if packet.stamp != 0 && packet.stamp <= self.resume_stamp {
+            return None;
+        }
         // A display is delivered in parallel with the tool hooks. It can prove that
         // work continued, but it must not reorder the tool and resolution events.
         if signal.event == Event::MessageDisplay {
             if !signal.child && packet.stamp > self.stamp.max(self.display_stamp) {
                 self.display_stamp = packet.stamp;
+                if signal.response && self.turn_started {
+                    self.final_display = Some(packet.stamp);
+                }
                 self.last = Some(now);
                 self.settle = None;
                 self.background_stop = false;
@@ -433,6 +556,7 @@ impl Tracker {
         match signal.event {
             Event::UserPromptSubmit => {
                 self.reset_turn(State::Working);
+                self.turn_started = true;
                 self.pending_dialog = !self.resolved_dialog;
             }
             Event::PreToolUse => {
@@ -473,6 +597,14 @@ impl Tracker {
                 }
             }
             Event::Stop => {
+                if self
+                    .final_display
+                    .is_some_and(|display| display <= packet.stamp)
+                {
+                    if let Some(observation) = &self.observation {
+                        observation.remember(&signal);
+                    }
+                }
                 let resting = self.state == State::Resting;
                 let can_observe_idle = self.tools.is_empty() && self.waiting.is_none();
                 self.reset_turn(State::Unknown);
@@ -500,7 +632,7 @@ impl Tracker {
             Event::SessionEnd => {
                 self.lost();
                 self.retired = self.session.take();
-                self.expect_clear = signal.lifecycle == Lifecycle::Clear;
+                self.transition = Some(signal.lifecycle);
             }
             Event::Notification
             | Event::MessageDisplay
@@ -548,12 +680,16 @@ impl Tracker {
 
 pub struct Activity {
     tracker: Arc<Mutex<Tracker>>,
-    // Removing this private directory removes both the socket address and launch settings.
-    _folder: tempfile::TempDir,
+    ending: Arc<AtomicBool>,
+    listener: Option<thread::JoinHandle<()>>,
 }
 
 impl Activity {
-    pub fn attach(command: &mut CommandBuilder, news: Option<Reporter>) -> io::Result<Self> {
+    pub fn attach(
+        command: &mut CommandBuilder,
+        news: Option<Reporter>,
+        observation: Observation,
+    ) -> io::Result<Self> {
         let folder = tempfile::Builder::new()
             .prefix("mossband-claude-")
             .permissions(std::fs::Permissions::from_mode(0o700))
@@ -583,18 +719,28 @@ impl Activity {
             serde_json::to_vec(&serde_json::json!({ "hooks": hooks }))?,
         )?;
 
-        let tracker = Arc::new(Mutex::new(Tracker::default()));
-        let shared = Arc::downgrade(&tracker);
-        thread::Builder::new()
+        let tracker = Arc::new(Mutex::new(Tracker {
+            observation: Some(observation),
+            ..Tracker::default()
+        }));
+        let shared = tracker.clone();
+        let ending = Arc::new(AtomicBool::new(false));
+        let stop = ending.clone();
+        let listener = thread::Builder::new()
             .name("claude-activity".into())
             .spawn(move || {
+                let _folder = folder;
                 let mut bytes = [0; PACKET_LIMIT];
+                let mut drain_until = None;
                 loop {
-                    let received = socket.recv(&mut bytes);
-                    let Some(tracker) = shared.upgrade() else {
+                    if stop.load(Ordering::Acquire)
+                        && Instant::now()
+                            >= *drain_until.get_or_insert_with(|| Instant::now() + POLL)
+                    {
                         break;
-                    };
-                    let Ok(mut tracker) = tracker.lock() else {
+                    }
+                    let received = socket.recv(&mut bytes);
+                    let Ok(mut tracker) = shared.lock() else {
                         break;
                     };
                     let now = Instant::now();
@@ -615,6 +761,9 @@ impl Activity {
                                 io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                             ) =>
                         {
+                            if stop.load(Ordering::Acquire) {
+                                break;
+                            }
                             None
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -646,14 +795,30 @@ impl Activity {
         command.arg(settings);
         Ok(Self {
             tracker,
-            _folder: folder,
+            ending,
+            listener: Some(listener),
         })
+    }
+
+    pub fn started(&self) -> bool {
+        self.tracker.lock().is_ok_and(|tracker| tracker.started)
+    }
+
+    pub fn finish(mut self) -> thread::JoinHandle<()> {
+        self.ending.store(true, Ordering::Release);
+        self.listener.take().expect("one Claude listener")
     }
 
     pub fn snapshot(&self) -> (Option<Report>, Option<Waiting>, Option<u64>) {
         self.tracker.lock().map_or((None, None, None), |tracker| {
             tracker.snapshot(Instant::now())
         })
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        self.ending.store(true, Ordering::Release);
     }
 }
 
