@@ -510,17 +510,17 @@ function placeBubble(): SignBox | undefined {
   setText(robotStatus, section.desk.agent ? `${section.desk.agent} · ${status}` : status);
   bubble.toggleAttribute("data-activity-unknown", !!section.desk.activityUnknown);
   const started = section.desk.state !== "idle";
-  const observesActivity = section.room.agent !== "claude-code";
-  const work = !observesActivity
-    ? { text: section.desk.state === "exited" ? t.sessionEnded : t.activityUnknown, hint: "" }
+  const { activityUnknown } = section.desk;
+  const work = activityUnknown
+    ? { text: t.activityUnknown, hint: "" }
     : describeActivity(activity.activity(section.room.id), section.desk.state);
-  const assigned = observesActivity && section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
+  const assigned = section.room.agent !== "claude-code" && section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
   robotTask.hidden = !started;
-  const waiting = observesActivity ? activity.waiting(section.room.id) : undefined;
+  const waiting = activity.waiting(section.room.id);
   robotTask.toggleAttribute("data-waiting", !!waiting);
   robotTask.toggleAttribute("data-assigned", !waiting && !!assigned);
   setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds))
-    : assigned ? t.taskAssigned : observesActivity ? t.doingNow : "");
+    : assigned ? t.taskAssigned : activityUnknown ? "" : t.doingNow);
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
   robotTask.title = waiting ? "" : work.hint;
   const again = !!waiting && lowered.returned(section.room.id, waiting);
@@ -878,10 +878,16 @@ function renderActivity() {
 }
 
 function condition({ id, state, agent }: Room) {
-  const activityUnknown = state === "running" && agent === "claude-code";
-  const waiting = activityUnknown ? undefined : activity.waiting(id);
+  const waiting = activity.waiting(id);
+  const report = activity.activity(id);
+  const claude = state === "running" && agent === "claude-code";
+  const known = report === "working" || report === "done" || report === "interrupted" || report === "error";
+  const activityUnknown = claude && !waiting && !known;
   return {
     activityUnknown,
+    activityMessage: claude
+      ? waiting ? describeWait(waiting.kind).reason : known ? describeActivity(report, state).text : undefined
+      : undefined,
     resting: isResting(state, !activityUnknown && activity.answered(id), !!waiting),
     waiting: waiting?.kind,
     lowered: !!waiting && lowered.has(id, waiting),
@@ -889,6 +895,7 @@ function condition({ id, state, agent }: Room) {
 }
 
 function renderAttention() {
+  terminal.refreshActivity(findSection(terminal.roomId)?.desk);
   attention.show(longestFirst(sections.flatMap(({ room: { id, name } }) => {
     const waiting = activity.waiting(id);
     return waiting ? [{ id, name, ...waiting, lowered: lowered.has(id, waiting) }] : [];
@@ -910,7 +917,8 @@ function announceChanges() {
     const before = standings.get(id);
     const now = desk.activityUnknown ? "unknown" : standing(state, desk.resting, desk.waiting);
     // A wait that was not said yet counts as not told, in case the same one comes back.
-    if (now !== before && announcer.forget(id) && (before === "permission" || before === "question")) told.delete(id);
+    if (now !== before && announcer.forget(id)
+      && (before === "permission" || before === "question" || before === "confirmation")) told.delete(id);
     const last = told.get(id) ?? 0;
     const wait = activity.waiting(id)?.number ?? last;
     const news = () => describeChange(before, now, wait > last);
@@ -972,7 +980,7 @@ function renderSnapshot(data: Snapshot) {
   const incoming = new Map(data.rooms.map((room) => [room.id, room]));
   if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
   const wasSeated = !!findSection(locationId)?.slot;
-  activity.watch(data.rooms.filter(({ state, agent }) => state === "running" && agent !== "claude-code"));
+  activity.watch(data.rooms.filter(({ state }) => state === "running"));
   reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
   writeSeats();
   const placed = reservations.flatMap((seat) => {

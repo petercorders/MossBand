@@ -16,14 +16,15 @@ export function agentName(agent?: Agent) {
   if (agent === "claude-code") return t.claudeName;
 }
 
-// Codex stopped until the user approves something or answers a question.
-export type WaitKind = "permission" | "question";
+// A session stopped for input or confirmation.
+export type WaitKind = "permission" | "question" | "confirmation";
 
 export interface Desk {
   id: string;
   title: string;
   agent?: string;
   activityUnknown?: boolean;
+  activityMessage?: string;
   state: SessionState;
   // The process ended, or it runs on after its answer was finished.
   resting: boolean;

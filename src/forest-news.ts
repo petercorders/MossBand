@@ -237,7 +237,7 @@ export class ForestNews {
     waitingSection.hidden = !this.waiting.length;
     empty.hidden = this.view.entries.length > 0 || this.view === unavailable && this.message === "checking";
     const date = new Intl.DateTimeFormat(language, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    const row = (target: NewsTarget, at: number, place: WorkKind | undefined, key: string, unread: boolean) => {
+    const row = (target: NewsTarget, phrase: string, at: number, place: WorkKind | undefined, key: string, unread: boolean) => {
       const li = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
@@ -245,8 +245,6 @@ export class ForestNews {
       button.toggleAttribute("data-new", unread);
       const name = text("strong", target.name, "forest-news-name");
       const detail = text("span", place ? [target.project, t.places[place]].join(" · ") : target.project, "forest-news-place");
-      const phrase = target.wait !== undefined && (target.kind === "permission" || target.kind === "question")
-        ? t.waits[target.kind].reason : t.forestNewsKinds[target.kind!];
       const summary = text("span", phrase, "forest-news-summary");
       if (unread) summary.append(text("span", " · " + t.forestNewsUnread, "visually-hidden"));
       const time = text("time", date.format(at), "forest-news-time") as HTMLTimeElement;
@@ -261,9 +259,9 @@ export class ForestNews {
     const scroll = body.scrollTop;
     const top = focused ? active?.getBoundingClientRect().top : undefined;
     waitingRows.replaceChildren(...this.waiting.map(({ resident, waiting, at, place }) =>
-      row({ ...resident, kind: waiting.kind, wait: waiting.number }, at, place, `waiting/${resident.id}`, false)));
+      row({ ...resident, wait: waiting.number }, t.waits[waiting.kind].reason, at, place, `waiting/${resident.id}`, false)));
     entries.replaceChildren(...this.view.entries.map(({ resident, kind, at, place, number }) =>
-      row({ ...resident, kind }, at, place, String(number), number > (this.initialSeen ?? this.view.seen))));
+      row({ ...resident, kind }, t.forestNewsKinds[kind], at, place, String(number), number > (this.initialSeen ?? this.view.seen))));
     this.through = Math.max(this.through, ...this.view.entries.map(({ number }) => number));
     if (focused) {
       const keep = Array.from(dialog.querySelectorAll<HTMLElement>("[data-news-row]")).find((item) => item.dataset.newsRow === focused);
