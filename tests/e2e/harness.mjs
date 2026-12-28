@@ -6,6 +6,7 @@ import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
@@ -129,8 +130,37 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       await session.send("Emulation.setCPUThrottlingRate", { rate });
     }
   }
-  if (controlledTime) await page.clock.install({ time: forestTime ?? new Date("2026-07-26T12:00:00Z") });
-  else if (forestTime) await page.clock.setFixedTime(forestTime);
+  if (controlledTime) {
+    await page.clock.install({ time: forestTime ?? new Date("2026-07-26T12:00:00Z") });
+    await page.addInitScript(() => {
+      const NativeIntersectionObserver = window.IntersectionObserver;
+      const floorObservers = new Map();
+      window.floorInView = (visible) => floorObservers.size > 0 &&
+        Array.from(floorObservers.values()).every((state) => state === visible);
+      window.IntersectionObserver = class extends NativeIntersectionObserver {
+        constructor(callback, options) {
+          super((entries, observer) => {
+            callback(entries, observer);
+            for (const entry of entries) {
+              if (entry.target.id === "floor") floorObservers.set(observer, entry.isIntersecting);
+            }
+          }, options);
+        }
+        observe(target) {
+          super.observe(target);
+          if (target.id === "floor") floorObservers.set(this, undefined);
+        }
+        unobserve(target) {
+          super.unobserve(target);
+          if (target.id === "floor") floorObservers.delete(this);
+        }
+        disconnect() {
+          super.disconnect();
+          floorObservers.delete(this);
+        }
+      };
+    });
+  } else if (forestTime) await page.clock.setFixedTime(forestTime);
   else await page.addInitScript(() => {
     // Default to a clear forest, while epoch timestamps (for example notification expiry) use the real clock.
     window.Date = new Proxy(Date, {
@@ -879,14 +909,33 @@ export async function pauseClock(page, time = new Date("2026-07-26T12:00:00Z")) 
   // Anchor the clock explicitly so the transport delay cannot make the pause time past.
   await page.clock.setSystemTime(time);
   await page.clock.pauseAt(new Date(time.getTime() + 1000));
+  await waitForFloor(page, true);
 }
 
+// Playwright polls on native frames. Wait for the app's observers before driving
+// the paused scene or measuring that it stays still.
+export async function waitForFloor(page, visible) {
+  await page.waitForFunction((visible) => window.floorInView(visible), visible, { timeout: 6000 });
+}
+
+export const floorDrawn = (page) => page.locator("#floor").evaluate((canvas) => {
+  const scale = Math.min(devicePixelRatio, 1.75);
+  return canvas.width === Math.floor(canvas.clientWidth * scale) &&
+    canvas.height === Math.floor(canvas.clientHeight * scale);
+});
+
 export async function advanceUntil(page, predicate, ms, description) {
-  for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+  let previousPoll = -Infinity;
+  for (let elapsed = 0; ; elapsed += 100) {
+    // Give the browser time to deliver native work between virtual steps.
+    const remaining = 10 - (performance.now() - previousPoll);
+    if (remaining > 0) await wait(remaining);
+    previousPoll = performance.now();
     if (await predicate()) return;
+    if (elapsed >= ms) break;
     await page.clock.runFor(Math.min(100, ms - elapsed));
   }
-  if (!await predicate()) assert.fail(typeof description === "function" ? description() : description);
+  assert.fail(typeof description === "function" ? description() : description);
 }
 
 // A forest where nothing has been started yet, so that every session is one the scenario starts.

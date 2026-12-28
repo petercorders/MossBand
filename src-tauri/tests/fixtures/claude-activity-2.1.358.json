@@ -1,0 +1,204 @@
+{
+  "cli_version": "2.1.358",
+  "traces": {
+    "normal": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1279, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1325, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1330, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 61362, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "idle_prompt"},
+      {"ms": 61689, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "approval_allowed": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1089, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1145, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1145, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1180, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 7692, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "permission_prompt"},
+      {"ms": 9682, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 9706, "hook_event_name": "PostToolBatch", "session_id": "s1"},
+      {"ms": 9736, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m2", "index": 0, "final": true},
+      {"ms": 9739, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 10911, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "approval_allowed_quickly": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1733, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1824, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1857, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 2944, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 2998, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 3963, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "approval_denied": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1567, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1605, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1605, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1631, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 8163, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "permission_prompt"},
+      {"ms": 10416, "hook_event_name": "Interrupt", "session_id": "s1", "source": "user", "reason": "permission_denied"},
+      {"ms": 11335, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "approval_cancelled": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 780, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 818, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 818, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 845, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 7381, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "permission_prompt"},
+      {"ms": 9092, "hook_event_name": "Interrupt", "session_id": "s1", "source": "user", "reason": "permission_denied"},
+      {"ms": 10007, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "question_answered": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1134, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1172, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1172, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "AskUserQuestion", "tool_use_id": "t1"},
+      {"ms": 1197, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "AskUserQuestion"},
+      {"ms": 7736, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "permission_prompt"},
+      {"ms": 9178, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "AskUserQuestion", "tool_use_id": "t1"},
+      {"ms": 9202, "hook_event_name": "PostToolBatch", "session_id": "s1"},
+      {"ms": 9230, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m2", "index": 0, "final": true},
+      {"ms": 9233, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 10177, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "question_cancelled": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1275, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1315, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "AskUserQuestion", "tool_use_id": "t1"},
+      {"ms": 1315, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1340, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "AskUserQuestion"},
+      {"ms": 2369, "hook_event_name": "Interrupt", "session_id": "s1", "source": "user", "reason": "permission_denied"},
+      {"ms": 3281, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "parallel_approvals": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1319, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1459, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1459, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1460, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t2"},
+      {"ms": 1495, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 1499, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 7520, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "permission_prompt"},
+      {"ms": 7882, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "permission_prompt"},
+      {"ms": 10391, "hook_event_name": "Interrupt", "session_id": "s1", "source": "user", "reason": "permission_denied"},
+      {"ms": 11335, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "approval_resolved_by_hook": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1262, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1302, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1302, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1328, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 1374, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1400, "hook_event_name": "PostToolBatch", "session_id": "s1"},
+      {"ms": 1431, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m2", "index": 0, "final": true},
+      {"ms": 1435, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 2383, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "continued_by_stop_hook": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1191, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1228, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1233, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 1269, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m2", "index": 0, "final": true},
+      {"ms": 1273, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": true, "background_count": 0},
+      {"ms": 2217, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "interrupt": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1573, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1677, "hook_event_name": "Interrupt", "session_id": "s1", "source": "user", "reason": "stop"},
+      {"ms": 2315, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 10655, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "other"}
+    ],
+    "api_error": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1163, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1248, "hook_event_name": "StopFailure", "session_id": "s1", "error": "unknown"},
+      {"ms": 2154, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "subagent": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1146, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1192, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1192, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Agent", "tool_use_id": "t1"},
+      {"ms": 1224, "hook_event_name": "SubagentStart", "session_id": "s1", "agent_id": "a1", "agent_type": "general-purpose"},
+      {"ms": 1224, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Agent", "tool_use_id": "t1"},
+      {"ms": 1254, "hook_event_name": "PostToolBatch", "session_id": "s1"},
+      {"ms": 1262, "hook_event_name": "SubagentStop", "session_id": "s1", "stop_hook_active": false, "agent_id": "a1", "agent_type": "general-purpose", "background_count": 1, "has_agent_transcript": true},
+      {"ms": 1286, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m2", "index": 0, "final": true},
+      {"ms": 1304, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 1},
+      {"ms": 1337, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1367, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn2", "message_id": "m3", "index": 0, "final": true},
+      {"ms": 1369, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 2302, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "background_shell": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1636, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1680, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1680, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1710, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 2967, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 2992, "hook_event_name": "PostToolBatch", "session_id": "s1"},
+      {"ms": 3022, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m2", "index": 0, "final": true},
+      {"ms": 3025, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 1},
+      {"ms": 14987, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 15016, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn2", "message_id": "m3", "index": 0, "final": true},
+      {"ms": 15018, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 19311, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "background_shell_idle": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1306, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1401, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1402, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1437, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 2901, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 2926, "hook_event_name": "PostToolBatch", "session_id": "s1"},
+      {"ms": 2956, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m2", "index": 0, "final": true},
+      {"ms": 2960, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 1},
+      {"ms": 63094, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "idle_prompt"},
+      {"ms": 103084, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 103214, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn2", "message_id": "m3", "index": 0, "final": true},
+      {"ms": 103222, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 117250, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "background_during_dialog": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1237, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1315, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1315, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1350, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 2385, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 2409, "hook_event_name": "PostToolBatch", "session_id": "s1"},
+      {"ms": 2440, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m2", "index": 0, "final": true},
+      {"ms": 2444, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 1},
+      {"ms": 3139, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 3169, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn2", "message_id": "m3", "index": 0, "final": true},
+      {"ms": 3169, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t2"},
+      {"ms": 3194, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 9745, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "permission_prompt"},
+      {"ms": 18198, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t2"},
+      {"ms": 18221, "hook_event_name": "PostToolBatch", "session_id": "s1"},
+      {"ms": 18244, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 18274, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn2", "message_id": "m4", "index": 0, "final": true},
+      {"ms": 18277, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 20520, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
+    "clear": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1578, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1614, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1619, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 2310, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "clear"},
+      {"ms": 2343, "hook_event_name": "SessionStart", "session_id": "s2", "source": "clear"},
+      {"ms": 2732, "hook_event_name": "SessionEnd", "session_id": "s2", "reason": "prompt_input_exit"}
+    ],
+    "hooks_disabled": [
+    ]
+  }
+}
