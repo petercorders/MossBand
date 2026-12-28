@@ -46,10 +46,5 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             node tests/e2e/run.mjs
           else
-            case "$SHARD" in
-              1) node tests/e2e/run.mjs signals sessionClaudeActivityFitsTheShortBubble ;;
-              2) node tests/e2e/run.mjs displayKorean displayEnglish languageFitsLonger projectsNarrow ;;
-              3) node tests/e2e/run.mjs strollPastimes strollYield wildlifeYieldsToWait weatherPictures evenFrames workDrawsOnlyWhatMoves ;;
-              *) exit 1 ;;
-            esac
+            node tests/e2e/run.mjs --ci-shard "$SHARD"
           fi

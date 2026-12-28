@@ -153,10 +153,12 @@ const workFixture = (kind, options) => open({
   ...options,
 });
 
-// Measure the wall-clock cost of drawing somebody at work at each cadence.
+// A software GPU can spend much of the wall-clock sample rendering a single picture.
+// Measure the app's draw cadence there, and continue measuring delivered frames on Metal.
 export async function workDrawsOnlyWhatMoves() {
+  const software = process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1";
   for (const [kind, wait, least, most] of [["gather", false, 6, 20], ["cook", false, 9, 20], ["chop", true, 10, 26]]) {
-    const p = await workFixture(kind);
+    const p = await workFixture(kind, { controlledTime: software ? "paused" : false });
     const { page } = p;
     if (wait) {
       await p.wait(0, "permission");
@@ -164,11 +166,20 @@ export async function workDrawsOnlyWhatMoves() {
     }
     await countDraws(page);
     // Before the first butterfly comes.
-    const rate = await page.evaluate(async () => {
-      const [from, began] = [window.draws, performance.now()];
-      await new Promise((ok) => setTimeout(ok, 3600));
-      return (window.draws - from) / (performance.now() - began) * 1000;
-    });
+    let rate;
+    if (software) {
+      const draws = () => page.evaluate(() => window.draws);
+      const before = await draws();
+      await page.clock.runFor(3600);
+      rate = (await draws() - before) / 3.6;
+    } else {
+      rate = await page.evaluate(async () => {
+        const [from, began] = [window.draws, performance.now()];
+        await new Promise((ok) => setTimeout(ok, 3600));
+        return (window.draws - from) / (performance.now() - began) * 1000;
+      });
+    }
+    console.log(`${kind}${wait ? " waits" : ""}: ${rate.toFixed(2)} pictures per ${software ? "simulated" : "wall-clock"} second`);
     assert(rate > least && rate < most, `${kind}${wait ? " waits" : ""}: ${rate} pictures a second`);
   }
 }
