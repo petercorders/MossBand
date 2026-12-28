@@ -30,6 +30,8 @@ To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove se
 
 ## Life in the forest
 
+Open the **Forest notebook** below the forest or press **⌘4** to revisit fish you caught and wildlife you met. The notebook keeps your first discoveries on this Mac.
+
 ### One resident per session
 
 Start Codex in a worktree and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, or stir the pot over the campfire. When Codex finishes a reply, the resident can sit or take a walk.

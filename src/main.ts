@@ -19,6 +19,7 @@ import {
 import { workSlot } from "./commons";
 import { keepFocus, usable } from "./focus";
 import { ForestNews, type NewsResident, type NewsTarget } from "./forest-news";
+import { ForestNotebook } from "./forest-notebook";
 import { forestSettings } from "./forest-settings";
 import "./information";
 import { Lowered } from "./lowered";
@@ -350,6 +351,7 @@ const activity = new ActivityWatch(
 );
 
 const forestNews = new ForestNews(visitForestNews, (unread) => scene?.showNewsPaper(unread));
+const forestNotebook = new ForestNotebook();
 
 function newsResident({ id, checkoutKey, name, project }: Room): NewsResident | undefined {
   return checkoutKey ? { id, checkout: checkoutKey, name, project } : undefined;
@@ -607,14 +609,18 @@ function focusSession() {
 // Captured before the terminal sees them. Tab and Escape stay with Codex.
 window.addEventListener("keydown", (event) => {
   if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-  if (!["Digit1", "Digit2", "Digit3"].includes(event.code)) return;
+  if (!["Digit1", "Digit2", "Digit3", "Digit4"].includes(event.code)) return;
   if (event.target instanceof Element && event.target.closest("dialog.editor[open]")) return;
   event.preventDefault();
   event.stopPropagation();
   if (document.querySelector("dialog[open]")) return;
   if (event.code === "Digit1") focusForest();
   else if (event.code === "Digit2") focusSession();
-  else forestNews.open(document.activeElement instanceof HTMLElement ? document.activeElement : map);
+  else {
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : map;
+    if (event.code === "Digit3") forestNews.open(from);
+    else forestNotebook.open(from);
+  }
 }, true);
 
 robotOpen.addEventListener("click", () => {
@@ -698,20 +704,25 @@ try {
       renderSelection();
     }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0,
     ...forestOptions.choices(),
-    forestListens, ({ beside, nook, place }) => {
+    forestListens, ({ beside, nook, place, reel }) => {
       const name = findSection(beside)?.room.name;
       const text = () => {
         const { taken, left, free } = t.nooks[nook?.kind ?? "log"];
         return [
           ...nook?.is === "taken" ? [taken] : nook?.is === "left" ? [left] : [],
           ...name ? [t.stoppedBeside(name)] : nook?.is === "free" ? [free] : nook ? [] : [t.stoppedAt(t.places[place])],
+          ...reel ? [t.notebookReelHelp] : [],
         ].join(" ");
       };
       // Small steps at one place are no news.
       if (text() === lastStop) return;
       lastStop = text();
       announcer.say(text, "stop");
-    }, () => forestNews.open(map));
+    }, () => forestNews.open(map), forestNotebook.finds, (id, announce) => {
+      const fresh = forestNotebook.discover(id);
+      if (fresh && announce) announcer.sayOnce(t.notebookFound(t.notebookFinds[id].name));
+      return fresh;
+    });
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);
