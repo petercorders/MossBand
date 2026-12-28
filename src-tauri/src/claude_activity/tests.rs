@@ -213,7 +213,8 @@ fn the_first_final_display_and_stop_can_arrive_in_either_order() {
             }
             replay.tick(2_998);
         }
-        assert!(replay.tracker.task_first_display.is_some());
+        assert_ne!(replay.tracker.display_stamp, 0);
+        assert!(replay.tracker.stopped_prompt.is_none());
         assert_eq!(replay.state(), Some(Report::Working));
         assert!(replay.task().active);
         assert_finished(&replay, 0);
@@ -262,7 +263,7 @@ impl Replay {
         if let Some(news) = self.tracker.apply(
             Packet {
                 stamp,
-                signal: hook.signal(),
+                signal: hook.signal_for(None),
             },
             self.base + Duration::from_millis(self.at),
         ) {
@@ -1101,4 +1102,38 @@ fn a_rejected_idle_task_is_no_longer_working() {
     assert_eq!(replay.state(), None);
     assert!(replay.task().unconfirmed);
     assert_finished(&replay, 0);
+}
+
+#[test]
+fn matching_final_after_stop_saves_the_conversation_and_settles() {
+    for resume in [false, true] {
+        for order in ["stop-first", "display-first", "older-display"] {
+            let mut case = ConversationReplay::new(resume);
+            let source = if resume {
+                json!({"source":"fork","seconds_since_last_response":1})
+            } else {
+                json!({"source":"startup"})
+            };
+            case.event("SessionStart", FORKED, source);
+            case.event("UserPromptSubmit", FORKED, json!({"prompt_id":TASK_PROMPT}));
+            let stop = json!({"hook_event_name":"Stop","session_id":FORKED,"background_tasks":[],"prompt_id":TASK_PROMPT});
+            let display = json!({"hook_event_name":"MessageDisplay","session_id":FORKED,"final":true,"prompt_id":TASK_PROMPT});
+            case.replay.at = 20;
+            match order {
+                "display-first" => {
+                    case.replay.packet(display, 12);
+                    case.replay.packet(stop, 11);
+                }
+                _ => {
+                    case.replay.packet(stop, 11);
+                    case.replay
+                        .packet(display, if order == "older-display" { 10 } else { 12 });
+                }
+            }
+            case.replay.tick(3_000);
+            assert_eq!(case.saved().as_deref(), Some(FORKED), "{order}");
+            assert_eq!(case.replay.state(), Some(Report::Done), "{order}");
+            assert_finished(&case.replay, 1);
+        }
+    }
 }

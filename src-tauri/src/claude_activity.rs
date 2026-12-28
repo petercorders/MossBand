@@ -132,9 +132,6 @@ impl Hook {
             });
         let mut signal = self.signal()?;
         signal.assignment_matches = matches;
-        if expected.is_none() {
-            signal.prompt_id = None;
-        }
         Some(signal)
     }
 
@@ -362,8 +359,9 @@ struct Tracker {
     task_received: bool,
     task_missing_response: bool,
     task_turn_over: bool,
-    task_first_display: Option<u64>,
-    task_stop_before_display: bool,
+    turn_prompt: Option<String>,
+    first_display: Option<u64>,
+    stopped_prompt: Option<String>,
 }
 
 enum Receipt {
@@ -400,8 +398,9 @@ impl Default for Tracker {
             task_received: false,
             task_missing_response: false,
             task_turn_over: false,
-            task_first_display: None,
-            task_stop_before_display: false,
+            turn_prompt: None,
+            first_display: None,
+            stopped_prompt: None,
         }
     }
 }
@@ -469,7 +468,9 @@ impl Tracker {
         self.background_stop = false;
         self.turn_started = false;
         self.final_display = None;
-        self.task_stop_before_display = false;
+        self.first_display = None;
+        self.turn_prompt = None;
+        self.stopped_prompt = None;
     }
 
     fn reset_activity(&mut self) {
@@ -528,27 +529,32 @@ impl Tracker {
         // A display is delivered in parallel with the tool hooks. It can prove that
         // work continued, but it must not reorder the tool and resolution events.
         if signal.event == Event::MessageDisplay {
-            let stopped_task_display =
-                self.task_stop_before_display && signal.response && self.matches_task(&signal);
+            let stopped_display = signal.response
+                && self.stopped_prompt.is_some()
+                && self.stopped_prompt == signal.prompt_id;
             if !signal.child
                 && packet.stamp > self.display_stamp
-                && (packet.stamp > self.stamp || stopped_task_display)
+                && (packet.stamp > self.stamp || stopped_display)
             {
                 self.display_stamp = packet.stamp;
                 if signal.response && self.matches_task(&signal) {
                     self.task_received = true;
-                    self.task_first_display.get_or_insert(packet.stamp);
-                    if stopped_task_display {
-                        // This is the first final display for the prompt that just stopped.
-                        self.task_stop_before_display = false;
-                        return None;
-                    }
                 }
-                self.task_stop_before_display = false;
+                if stopped_display {
+                    // Stop and the first final display run in parallel. Complete the
+                    // observed pair without cancelling the pending rest or idle check.
+                    self.stopped_prompt = None;
+                    if let Some(observation) = &self.observation {
+                        observation.remember(&signal);
+                    }
+                    return None;
+                }
+                self.stopped_prompt = None;
                 if matches!(self.receipt, Some(Receipt::FirstPrompt)) {
                     self.receipt = None;
                 }
-                if signal.response && self.turn_started {
+                if signal.response && self.turn_started && self.turn_prompt == signal.prompt_id {
+                    self.first_display.get_or_insert(packet.stamp);
                     self.final_display = Some(packet.stamp);
                 }
                 self.last = Some(now);
@@ -573,7 +579,7 @@ impl Tracker {
             }
             self.last = Some(now);
             self.settle = None;
-            self.task_stop_before_display = false;
+            self.stopped_prompt = None;
             self.background_stop = false;
             let kind = if self.children.is_empty() && !signal.child && self.tools.len() == 1 {
                 let (id, question) = self.tools.iter().next().expect("one tool");
@@ -632,7 +638,7 @@ impl Tracker {
                     self.children.insert(id);
                     self.pending_dialog = true;
                     self.settle = None;
-                    self.task_stop_before_display = false;
+                    self.stopped_prompt = None;
                     self.background_stop = false;
                     self.last = Some(now);
                 } else {
@@ -672,17 +678,18 @@ impl Tracker {
 
         self.last = Some(now);
         self.background_stop = false;
-        self.task_stop_before_display = false;
+        self.stopped_prompt = None;
         match signal.event {
             Event::UserPromptSubmit => {
                 self.receipt = match self.receipt.take() {
                     Some(Receipt::FirstPrompt) if signal.assignment_matches => {
-                        signal.prompt_id.map(Receipt::Response)
+                        signal.prompt_id.clone().map(Receipt::Response)
                     }
                     _ => None,
                 };
                 self.reset_turn(State::Working);
                 self.turn_started = true;
+                self.turn_prompt = signal.prompt_id;
                 self.pending_dialog = !self.resolved_dialog;
             }
             Event::PreToolUse => {
@@ -734,9 +741,15 @@ impl Tracker {
                         self.receipt = None;
                     }
                 }
-                if self
-                    .final_display
-                    .is_some_and(|display| display <= packet.stamp)
+                let same_turn = self.turn_started && self.turn_prompt == signal.prompt_id;
+                let paired_display = same_turn
+                    && self.turn_prompt.is_some()
+                    && self.first_display == Some(self.display_stamp);
+                if same_turn
+                    && (paired_display
+                        || self
+                            .final_display
+                            .is_some_and(|display| display <= packet.stamp))
                 {
                     if let Some(observation) = &self.observation {
                         observation.remember(&signal);
@@ -744,20 +757,19 @@ impl Tracker {
                 }
                 let previous = self.state;
                 let can_observe_idle = self.tools.is_empty() && self.waiting.is_none();
-                let first_task_stop = self.turn_started && self.matches_task(&signal);
-                let first_task_display =
-                    first_task_stop && self.task_first_display == Some(self.display_stamp);
+                let awaiting_display = same_turn && self.first_display.is_none();
                 self.reset_turn(State::Unknown);
+                if awaiting_display {
+                    self.stopped_prompt = signal.prompt_id;
+                }
                 match signal.background {
-                    Some(_) if self.display_stamp > packet.stamp && !first_task_display => {
+                    Some(_) if self.display_stamp > packet.stamp && !paired_display => {
                         self.state = State::Working;
                     }
                     Some(_) if previous == State::Resting => self.state = State::Resting,
                     Some(0) => {
                         self.state = previous;
                         self.settle = Some(now + SETTLE);
-                        self.task_stop_before_display =
-                            first_task_stop && self.task_first_display.is_none();
                     }
                     Some(_) => {
                         self.state = State::Working;
