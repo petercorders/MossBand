@@ -18,7 +18,7 @@ use std::{
 
 pub const HOOK_FLAG: &str = "--mossband-claude-hook";
 const SETTLE: Duration = Duration::from_secs(3);
-const LEASE: Duration = Duration::from_secs(180);
+const QUIET: Duration = Duration::from_secs(3 * 60);
 const POLL: Duration = Duration::from_millis(100);
 const INPUT_LIMIT: u64 = 512 * 1024;
 const PACKET_LIMIT: usize = 1024;
@@ -238,6 +238,7 @@ struct Tracker {
     state: State,
     last: Option<Instant>,
     settle: Option<Instant>,
+    background_stop: bool,
     tools: HashMap<String, bool>,
     children: HashSet<String>,
     pending_dialog: bool,
@@ -258,6 +259,7 @@ impl Default for Tracker {
             state: State::Unknown,
             last: None,
             settle: None,
+            background_stop: false,
             tools: HashMap::new(),
             children: HashSet::new(),
             pending_dialog: false,
@@ -284,6 +286,7 @@ impl Tracker {
         self.tools.clear();
         self.pending_dialog = false;
         self.settle = None;
+        self.background_stop = false;
     }
 
     fn lost(&mut self) {
@@ -327,6 +330,7 @@ impl Tracker {
                 self.display_stamp = packet.stamp;
                 self.last = Some(now);
                 self.settle = None;
+                self.background_stop = false;
                 if self.waiting.is_none() {
                     self.state = State::Working;
                 }
@@ -346,6 +350,7 @@ impl Tracker {
             }
             self.last = Some(now);
             self.settle = None;
+            self.background_stop = false;
             let kind = if self.children.is_empty() && !signal.child && self.tools.len() == 1 {
                 let (id, question) = self.tools.iter().next().expect("one tool");
                 self.wait_tool = Some(id.clone());
@@ -370,8 +375,15 @@ impl Tracker {
             };
         }
         if signal.event == Event::Notification {
-            if signal.dialog == Some(Dialog::Idle) && self.state == State::Resting {
-                self.last = Some(now);
+            if signal.dialog == Some(Dialog::Idle)
+                && !signal.child
+                && self.background_stop
+                && self.tools.is_empty()
+                && self.waiting.is_none()
+            {
+                self.background_stop = false;
+                self.state = State::Resting;
+                return Some(forest_news::Kind::Finished);
             }
             return None;
         }
@@ -382,6 +394,8 @@ impl Tracker {
                     self.children.insert(id);
                     self.pending_dialog = true;
                     self.settle = None;
+                    self.background_stop = false;
+                    self.last = Some(now);
                 } else {
                     self.lost();
                 }
@@ -389,7 +403,9 @@ impl Tracker {
             }
             Event::SubagentStop => {
                 if let Some(id) = signal.scope {
-                    self.children.remove(&id);
+                    if self.children.remove(&id) {
+                        self.last = Some(now);
+                    }
                 }
                 if self.waiting.is_none() {
                     self.pending_dialog = false;
@@ -413,6 +429,7 @@ impl Tracker {
         }
 
         self.last = Some(now);
+        self.background_stop = false;
         match signal.event {
             Event::UserPromptSubmit => {
                 self.reset_turn(State::Working);
@@ -457,14 +474,18 @@ impl Tracker {
             }
             Event::Stop => {
                 let resting = self.state == State::Resting;
+                let can_observe_idle = self.tools.is_empty() && self.waiting.is_none();
                 self.reset_turn(State::Unknown);
                 match signal.background {
-                    Some(0) if self.display_stamp > packet.stamp => self.state = State::Working,
-                    Some(0) if resting => self.state = State::Resting,
+                    Some(_) if self.display_stamp > packet.stamp => self.state = State::Working,
+                    Some(_) if resting => self.state = State::Resting,
                     Some(0) => {
                         self.settle = Some(now + SETTLE);
                     }
-                    Some(count) if count > 0 => self.state = State::Working,
+                    Some(_) => {
+                        self.state = State::Working;
+                        self.background_stop = can_observe_idle;
+                    }
                     _ => {}
                 }
             }
@@ -491,13 +512,6 @@ impl Tracker {
     }
 
     fn tick(&mut self, now: Instant) -> Option<forest_news::Kind> {
-        if self
-            .last
-            .is_some_and(|last| now.saturating_duration_since(last) >= LEASE)
-        {
-            self.last = None;
-            self.lost();
-        }
         if self.settle.is_some_and(|settle| now >= settle) {
             self.settle = None;
             self.state = State::Resting;
@@ -509,6 +523,16 @@ impl Tracker {
     fn snapshot(&self, now: Instant) -> (Option<Report>, Option<Waiting>, Option<u64>) {
         let report = match self.state {
             State::Unknown => None,
+            State::Working
+                if self.waiting.is_none()
+                    && self.tools.is_empty()
+                    && self.children.is_empty()
+                    && self
+                        .last
+                        .is_some_and(|last| now.saturating_duration_since(last) >= QUIET) =>
+            {
+                Some(Report::Quiet)
+            }
             State::Working => Some(Report::Working),
             State::Resting => Some(Report::Done),
             State::Interrupted => Some(Report::Interrupted),
