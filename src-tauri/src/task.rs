@@ -75,7 +75,20 @@ pub struct Assignments {
     accepted: HashSet<Thread>,
 }
 
+pub(super) type OnReceipt = Box<dyn FnOnce() + Send>;
+
 impl Office {
+    pub(super) fn claude_receipt(&self, data: &Path, draft: &Draft) -> OnReceipt {
+        let assignments = self.assignments.clone();
+        let data = data.to_owned();
+        let id = draft.id.clone();
+        Box::new(move || {
+            if let Ok(mut assignments) = assignments.lock() {
+                let _ = assignments.accepted(&data, &id);
+            }
+        })
+    }
+
     pub(super) fn assignments(&self) -> Result<MutexGuard<'_, Assignments>, Fault> {
         self.assignments
             .lock()

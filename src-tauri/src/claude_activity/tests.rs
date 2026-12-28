@@ -1137,3 +1137,75 @@ fn matching_final_after_stop_saves_the_conversation_and_settles() {
         }
     }
 }
+
+#[test]
+fn a_confirmed_task_survives_quit_before_any_frontend_poll() {
+    use crate::{agent, task, workspace::tests::Fixture, Office};
+    use std::fs;
+    let fixture = Fixture::new(true);
+    let room = fixture.register();
+    let workspace = fixture.workspace();
+    let tree = workspace.resolve(&room.id).unwrap();
+    agent::select(&workspace, &tree, agent::Agent::ClaudeCode).unwrap();
+    let bin = fixture.dir.path().join("test-bin");
+    fs::create_dir(&bin).unwrap();
+    let cli = bin.join("claude");
+    fs::write(
+        &cli,
+        b"#!/bin/sh\nprintf '%s\\n' \"$2\" \"$4\" > launch.tmp && /bin/mv launch.tmp launch\nread -r line\n",
+    )
+    .unwrap();
+    fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
+    agent::TEST_PATHS.set(Some(vec![bin]));
+    let office = Office::default();
+    let assignment =
+        serde_json::from_value(json!({"kind":"new","id":ORIGINAL,"text":"fixture"})).unwrap();
+    office
+        .start_assignment(
+            &workspace,
+            tree.clone(),
+            assignment,
+            None,
+            false,
+            (80, 24),
+            Some(agent::Agent::ClaudeCode),
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let launch = loop {
+        if let Ok(data) = fs::read_to_string(tree.path.join("launch")) {
+            break data;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    };
+    let (session, settings) = launch.trim().split_once('\n').unwrap();
+    let socket = Path::new(settings).with_file_name("s");
+    let sender = UnixDatagram::unbound().unwrap();
+    for (index, fields) in [
+        json!({"hook_event_name":"SessionStart","source":"startup","cwd":tree.path}),
+        json!({"hook_event_name":"UserPromptSubmit","prompt":"fixture"}),
+        json!({"hook_event_name":"MessageDisplay","final":true}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = fields;
+        row["session_id"] = json!(session);
+        row["prompt_id"] = json!(TASK_PROMPT);
+        let hook: Hook = serde_json::from_value(row).unwrap();
+        let packet = Packet {
+            stamp: index as u64 + 1,
+            signal: hook.signal_for(Some(&task_fingerprint("fixture"))),
+        };
+        sender
+            .send_to(&serde_json::to_vec(&packet).unwrap(), &socket)
+            .unwrap();
+    }
+    office.stop_terminals();
+    let saved = task::Assignments::default().list(workspace.data()).unwrap();
+    assert!(
+        saved.is_empty(),
+        "confirmed task remained after clean shutdown"
+    );
+}

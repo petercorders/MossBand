@@ -148,9 +148,14 @@ impl Start {
         &self,
         data: &Path,
         instruction: Option<&crate::task::Draft>,
+        receipt: impl FnOnce(&crate::task::Draft) -> crate::task::OnReceipt,
     ) -> Result<Prepared, Fault> {
         if self.agent == Agent::ClaudeCode {
-            return self.prepare_claude_for_task(data, &agent::paths(self.agent), instruction);
+            return self.prepare_claude_for_task(
+                data,
+                &agent::paths(self.agent),
+                instruction.map(|draft| (draft, receipt(draft))),
+            );
         }
         let home = codex::home();
         let mut prepared = self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
@@ -175,8 +180,9 @@ impl Start {
         &self,
         data: &Path,
         paths: &[PathBuf],
-        instruction: Option<&crate::task::Draft>,
+        task: Option<(&crate::task::Draft, crate::task::OnReceipt)>,
     ) -> Result<Prepared, Fault> {
+        let instruction = task.as_ref().map(|(draft, _)| *draft);
         if let Some(draft) = instruction {
             crate::task::validate_for(&draft.text, Agent::ClaudeCode)?;
         }
@@ -197,7 +203,8 @@ impl Start {
         command.arg(id.to_string());
         let observation =
             claude_activity::Observation::new(record, claims, &self.tree.path, id, self.resume);
-        let expected = instruction.map(|draft| claude_activity::task_fingerprint(&draft.text));
+        let expected =
+            task.map(|(draft, save)| (claude_activity::task_fingerprint(&draft.text), save));
         let claude_activity = match claude_activity::Activity::attach_for_task(
             &mut command,
             self.news.clone(),
@@ -780,16 +787,17 @@ impl Terminals {
                 session.follow(HOOK_TAKES);
                 let claude_task = session.claude_task_status();
                 let assigned_work = session.assignment.as_mut().and_then(|assignment| {
-                    let accepted = if session.agent == Agent::ClaudeCode {
-                        assignment.observe_claude(claude_task.received, claude_task.active)
+                    if session.agent == Agent::ClaudeCode {
+                        assignment.observe_claude(claude_task.received, claude_task.active);
                     } else {
                         let activity = session.activity.as_ref();
                         let report = activity.and_then(Activity::report);
                         let target = activity.and_then(Activity::review_target);
-                        assignment.observe(&session.tree.path, target, report)
-                    };
-                    if let Some(accepted) = accepted {
-                        self.accepted_tasks.push(accepted);
+                        if let Some(accepted) =
+                            assignment.observe(&session.tree.path, target, report)
+                        {
+                            self.accepted_tasks.push(accepted);
+                        }
                     }
                     assignment.summary().map(str::to_owned)
                 });
@@ -911,18 +919,9 @@ impl Terminals {
                 .is_none_or(|hooks| hooks.is_finished());
         let ended = ended && drained;
         let failed = ended && opened.is_some_and(|opened| opened.failed);
-        let (task_unconfirmed, accepted) = if ended && session.agent == Agent::ClaudeCode {
-            let task = session.claude_task_status();
-            let unconfirmed = session.claude_task_unconfirmed(&task, Status::Exited);
-            let accepted = session
-                .assignment
-                .as_mut()
-                .and_then(|assignment| assignment.observe_claude(task.received, false));
-            (unconfirmed, accepted)
-        } else {
-            (false, None)
-        };
-        self.accepted_tasks.extend(accepted);
+        let task_unconfirmed = ended
+            && session.agent == Agent::ClaudeCode
+            && session.claude_task_unconfirmed(&session.claude_task_status(), Status::Exited);
         let mut packet = Vec::with_capacity(9 + taken.bytes.len());
         packet.push(
             u8::from(ended)
@@ -1322,7 +1321,14 @@ test "$CODEX_HOME" = fixture
             "created": 0, "name": "fixture", "stage": "starting"
         }))
         .unwrap();
-        let mut prepared = start.prepare_claude_for_task(workspace.data(), &[bin], Some(&draft));
+        let mut prepared = start.prepare_claude_for_task(
+            workspace.data(),
+            &[bin],
+            Some((
+                &draft,
+                Box::new(|| panic!("failed resume issued a receipt")),
+            )),
+        );
         let newer = claude_conversation::new_id().unwrap();
         record.remember(newer).unwrap();
         assert_eq!(

@@ -916,8 +916,9 @@ impl Activity {
         command: &mut CommandBuilder,
         news: Option<Reporter>,
         observation: Observation,
-        expected: Option<String>,
+        task: Option<(String, crate::task::OnReceipt)>,
     ) -> io::Result<Self> {
+        let (expected, mut on_receipt) = task.unzip();
         let folder = tempfile::Builder::new()
             .prefix("mossband-claude-")
             .permissions(std::fs::Permissions::from_mode(0o700))
@@ -1011,6 +1012,12 @@ impl Activity {
                             break;
                         }
                     };
+                    // This listener is joined at shutdown even if no window polls the PTY.
+                    if tracker.task_received {
+                        if let Some(save) = on_receipt.take() {
+                            save();
+                        }
+                    }
                     let finished = tracker.tick(now);
                     let changed = before != tracker.waiting.map(|wait| wait.number);
                     if let Ok(mut view) = shared.lock() {

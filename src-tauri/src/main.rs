@@ -60,7 +60,7 @@ struct Office {
     unsaved: Mutex<Option<String>>,
     unsaved_files: Mutex<Option<UnsavedFiles>>,
     terminal: Mutex<Terminals>,
-    assignments: Mutex<task::Assignments>,
+    assignments: std::sync::Arc<Mutex<task::Assignments>>,
     known: Known,
     /// What the window calls things, once it has said so.
     words: Mutex<Option<menu::Words>>,
@@ -320,7 +320,9 @@ impl Office {
                 }
             }
         };
-        let mut prepared = start.prepare(workspace.data(), instruction);
+        let mut prepared = start.prepare(workspace.data(), instruction, |draft| {
+            self.claude_receipt(workspace.data(), draft)
+        });
         let mut terminals = self.terminal()?;
         let opened = terminals.finish_start(&start, &mut prepared)?;
         #[cfg(target_os = "macos")]
