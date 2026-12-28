@@ -23,7 +23,9 @@ export async function launch({ reportRenderer = false } = {}) {
   browser = await chromium.launch({
     channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
     executablePath: process.env.MOSSBAND_CHROMIUM,
-    args: software
+    args: process.env.MOSSBAND_TRIAL_MESA === "1"
+      ? ["--use-gl=angle", "--use-angle=gl", "--enable-gpu", "--ozone-platform=x11"]
+      : software
       ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader",
           ...process.env.MOSSBAND_TRIAL_SOFTWARE_COMPOSITOR === "1" ? ["--disable-gpu-compositing"] : []]
       : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
