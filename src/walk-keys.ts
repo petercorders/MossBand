@@ -48,6 +48,7 @@ export function watchWalkKeys(steer: (direction: Spot | undefined, key: KeyChang
       const repeats = held.includes(event.key);
       if (event.repeat && !repeats) return;
       if (document.activeElement !== map) map.focus({ preventScroll: true });
+      map.toggleAttribute("data-ring-seen", true);
       if (!repeats) held.push(event.key);
       steer(direction(), repeats ? "repeat" : "press");
     } else if (event.key === "Enter" && inForest(target) && !event.repeat && greet()) event.preventDefault();
@@ -60,5 +61,9 @@ export function watchWalkKeys(steer: (direction: Spot | undefined, key: KeyChang
   });
   // Whatever takes the focus also takes the keys that are still down.
   map.addEventListener("blur", release);
+  // The ring around the forest tells where the keys go. Walking or a click shows as much, so it stays away
+  // from then on until the focus comes in again. A window that loses the focus keeps its active element.
+  map.addEventListener("pointerdown", () => { if (document.activeElement === map) map.toggleAttribute("data-ring-seen", true); });
+  map.addEventListener("blur", () => { if (document.activeElement !== map) map.removeAttribute("data-ring-seen"); });
   window.addEventListener("blur", release);
 }

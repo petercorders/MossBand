@@ -209,7 +209,19 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   container-type: inline-size;
   scrollbar-color: #a2936c #e1d6b7;
 }
-.village-map:focus-visible { outline-offset: -4px; }
+.village-map:focus-visible { outline: none; }
+/* The picture would cover an outline of the map itself. Dark beside light stands out at noon, at night
+   and on snow. */
+.village-map:focus-visible:not([data-ring-seen]) .map-view::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 3px solid #12291f;
+  outline: 3px solid #fffdf4;
+  outline-offset: -6px;
+  pointer-events: none;
+}
 #map-track { height: 100%; }
 .map-view { position: sticky; left: 0; width: 100cqw; height: 100%; }
 #floor { position: absolute; width: 100%; height: 100%; inset: 0; display: block; }
