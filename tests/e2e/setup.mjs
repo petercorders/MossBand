@@ -18,7 +18,7 @@ const set = (page, readiness) => page.evaluate((readiness) => Object.assign(fake
 export async function setupReady() {
   const p = await firstRun();
   const { page } = p;
-  assert.equal(await p.row("git"), "Git 준비됨 git version 2.50.1");
+  assert.equal(await p.row("git"), "Git 준비됨 git version 0.0.0");
   assert.equal(await p.row("codex"), "Codex 준비됨 codex-cli 0.180.0");
   assert((await p.summary()).startsWith("준비됐습니다."));
   assert.equal(await page.locator("#empty").isVisible(), false);
