@@ -17,10 +17,10 @@ async function start(options = {}) {
   await p.ok("the user's resident is there", async () => (await at()).seen);
   if (options.controlledTime) await pauseClock(page);
   const advance = (ms) => options.controlledTime ? page.clock.runFor(ms) : page.waitForTimeout(ms);
-  const rests = async () => {
-    for (let before = await at(); ;) {
+  const rests = async (position = at) => {
+    for (let before = await position(); ;) {
       await advance(200);
-      const now = await at();
+      const now = await position();
       if (now.x === before.x && now.y === before.y && now.view === before.view) return now;
       before = now;
     }
@@ -434,16 +434,23 @@ export async function strollOrder() {
 
 // The resident whose place it is comes to rest, and finds it free.
 export async function strollYield() {
-  const p = await start({ reducedMotion: "no-preference" });
+  const p = await start({ reducedMotion: "no-preference", controlledTime: true });
   const { page } = p;
+  // The sign is centered on the feet. Its left edge moves when the offer changes its width.
+  const position = () => page.evaluate(() => {
+    const { x, y, width } = document.querySelector("#self-sign").getBoundingClientRect();
+    const view = document.querySelector("#map").scrollLeft;
+    return { x: x + width / 2 + view, y, view };
+  });
   await p.ground(0.436, 0.475);
-  await p.ok("sits", async () => (await p.news()).includes("의자에 앉았습니다"), true, 12000);
-  const sits = await p.rests();
-  assert(Math.abs(await feet(page) - seatX(0)) < 8, String(await feet(page)));
+  await advanceUntil(page, async () => (await p.news()).includes("의자에 앉았습니다"), 12000, "sits");
+  const sits = await p.rests(position);
+  assert(Math.abs(sits.x - sits.view - seatX(0)) < 8, String(sits.x - sits.view));
   await p.set(0, "done");
-  await p.ok("gets up for them", async () => (await p.news()).includes("통나무 의자에서 일어나 자리를 비켰습니다."), true, 15000);
-  await p.until(0, (seen) => seen.log);
-  const gone = await p.rests();
+  await advanceUntil(page, async () => (await p.news()).includes("통나무 의자에서 일어나 자리를 비켰습니다."),
+    15000, "gets up for them");
+  await advanceUntil(page, async () => (await p.see(0)).log, 15000, "the other resident sits");
+  const gone = await p.rests(position);
   assert(Math.hypot(gone.x - sits.x, gone.y - sits.y) > 20, JSON.stringify([sits, gone]));
   const theirs = await page.evaluate(() => { const box = document.querySelector(".resident[data-desk=w0]").getBoundingClientRect(); return box.x + box.width / 2; });
   assert(Math.abs(theirs - seatX(0)) < 8, String(theirs));
