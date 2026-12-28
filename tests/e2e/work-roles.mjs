@@ -107,7 +107,7 @@ export async function craftWaitsInRainAndKeepsItsNameInBothLanguages() {
   const names = ["Fern", "Willow"];
   const project = "Grove";
   const seats = ["mushroom", "basket"].map((kind, i) => ({ id: `w${i}`, kind, site: i, seat: 0, project }));
-  const p = await open({ seats, names, project, locale: "en-US", forestSeed: 41,
+  const p = await open({ controlledTime: "paused", seats, names, project, locale: "en-US", forestSeed: 41,
     forestTime: new Date("2026-07-22T10:30:00Z") });
   const { page } = p;
   await page.locator("#forest-rain").waitFor({ state: "visible" });
@@ -145,7 +145,7 @@ export async function basketWeaversRiseAndReturnToTheirMats() {
   const names = ["Willow", "Rowan"];
   const project = "Grove";
   const seats = names.map((_, i) => ({ id: `w${i}`, kind: "basket", site: 0, seat: i + 1, project }));
-  const p = await open({ seats, names, project, locale: "en-US", forestSeed: 41,
+  const p = await open({ controlledTime: "paused", seats, names, project, locale: "en-US", forestSeed: 41,
     forestTime: new Date("2026-07-22T10:30:00Z") });
   const { page } = p;
   await page.locator("#forest-rain").waitFor({ state: "visible" });

@@ -89,9 +89,9 @@ export async function sequences() {
 }
 // A forest that is out of view draws nothing, and draws again when it is back.
 export async function offscreen() {
-  const p = await open();
+  const p = await open({ controlledTime: "paused" });
   await p.page.evaluate(() => { window.draws = 0; for (const name of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"]) { const real = WebGL2RenderingContext.prototype[name]; WebGL2RenderingContext.prototype[name] = function (...args) { window.draws++; return real.apply(this, args); }; } });
-  const drawn = async (ms) => { const from = await p.page.evaluate(() => window.draws); await p.page.waitForTimeout(ms); return (await p.page.evaluate(() => window.draws)) - from; };
+  const drawn = async (ms) => { const from = await p.page.evaluate(() => window.draws); await p.page.clock.runFor(ms); return (await p.page.evaluate(() => window.draws)) - from; };
   await p.ok("drawing", async () => (await drawn(300)) > 0);
   await p.page.evaluate(() => { document.querySelector("#floor").style.transform = "translateX(-10000px)"; }); await p.ok("still", () => drawn(500), 0);
   await p.page.evaluate(() => { document.querySelector("#floor").style.transform = ""; }); await p.ok("again", async () => (await drawn(300)) > 0);
@@ -118,8 +118,8 @@ export async function reduced() {
   await p.shot("wave-5-reduced");
 }
 export async function motion() {
-  const p = await open(); await p.page.waitForTimeout(600); for (const i of [0, 3, 6, 9]) await p.wait(i, i % 2 ? "question" : "permission", i * 60); await p.until(3, (s) => s.mark === "답변 필요"); await p.page.waitForTimeout(300);
-  for (let n = 0; n < 6; n++) { await p.shot(`motion-${n}`); await p.page.waitForTimeout(160); }
+  const p = await open({ controlledTime: "paused" }); await p.page.clock.runFor(600); for (const i of [0, 3, 6, 9]) await p.wait(i, i % 2 ? "question" : "permission", i * 60); await p.until(3, (s) => s.mark === "답변 필요"); await p.page.clock.runFor(300);
+  for (let n = 0; n < 6; n++) { await p.shot(`motion-${n}`); await p.page.clock.runFor(160); }
 }
 export async function narrow() {
   const p = await open({ viewport: { width: 720, height: 560 } }); for (const i of [0, 1, 5, 11]) await p.wait(i, i % 2 ? "question" : "permission", 100 * i); await p.ok("count", p.count, "확인 필요 4");

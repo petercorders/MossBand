@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { open } from "./harness.mjs";
 
-async function start() {
-  const p = await open();
+async function start(options) {
+  const p = await open(options);
   const { page } = p;
   await page.evaluate(() => {
     window.draws = 0;
@@ -27,19 +27,19 @@ async function start() {
 }
 
 export async function hiddenStops() {
-  const p = await start();
+  const p = await start({ controlledTime: "paused" });
   const { page } = p;
   await p.walking();
   const before = await p.place();
   await p.ok("moving", async () => String(await p.place()) !== String(before));
   await p.turn(true);
   // Whatever had already left is let in.
-  await page.waitForTimeout(300);
+  await page.clock.runFor(300);
   const at = await p.read();
   const where = await p.place();
   // Longer than both periods: activity every second and the workspace every four.
   await page.setViewportSize({ width: 1100, height: 760 });
-  await page.waitForTimeout(5600);
+  await page.clock.runFor(5600);
   assert.deepEqual(await p.read(), at);
   assert.deepEqual(await p.place(), where);
   await p.turn(false);
@@ -53,9 +53,9 @@ export async function hiddenStops() {
   await page.click("#refresh");
   await p.turn(true);
   await page.evaluate(() => fake.release.snapshot());
-  await page.waitForTimeout(300);
+  await page.clock.runFor(300);
   const after = (await p.read()).snapshots;
-  await page.waitForTimeout(5600);
+  await page.clock.runFor(5600);
   assert.equal((await p.read()).snapshots, after);
 }
 
@@ -134,16 +134,16 @@ export async function hiddenWaits() {
 
 // In and out of sight again and again, with answers still on their way, and another size meanwhile.
 export async function hiddenFlaps() {
-  const p = await start();
+  const p = await start({ controlledTime: "paused" });
   const { page } = p;
   await p.walking();
   await page.evaluate(() => { fake.hold = new Promise((ok) => { fake.answer = () => { fake.hold = undefined; ok(); }; }); });
   for (let i = 0; i < 10; i++) {
     await p.turn(i % 2 === 0);
-    await page.waitForTimeout(50);
+    await page.clock.runFor(50);
   }
   await page.setViewportSize({ width: 1000, height: 700 });
-  await page.waitForTimeout(50);
+  await page.clock.runFor(50);
   await page.evaluate(() => fake.answer());
   const shape = () => page.evaluate(() => {
     const canvas = document.querySelector("#floor");

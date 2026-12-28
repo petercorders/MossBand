@@ -149,10 +149,13 @@ export async function forestNewsSummerNight() {
 
 export async function forestNewsFromThePath() {
   for (const reducedMotion of ["no-preference", "reduce"]) {
-    const { page, ok } = await open({ ...defaults, reducedMotion, forestTime: new Date("2026-07-26T12:00:00Z") });
+    const { page, ok } = await open({ ...defaults, controlledTime: "paused", reducedMotion, forestTime: new Date("2026-07-26T12:00:00Z") });
     const floor = page.locator("#floor");
     const dialog = page.getByRole("dialog", { name: "Forest news" });
-    await ok("the clearing is drawn", () => page.locator(".resident[data-desk=w0]").isVisible());
+    const resident = page.locator(".resident[data-desk=w0]");
+    // Layout can show resident buttons before the renderer sizes the canvas and places the board.
+    await ok("the clearing is drawn", async () => await resident.isVisible() &&
+      await floor.evaluate((canvas) => canvas.width === canvas.clientWidth && canvas.height === canvas.clientHeight));
     const box = await floor.boundingBox();
     // The board face, then a point on the ground in front of its two posts.
     const at = (x, y) => page.mouse.click(box.x + x * box.width, box.y + y * box.height);
@@ -161,7 +164,7 @@ export async function forestNewsFromThePath() {
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     await at(0.242, 0.483);
-    await dialog.waitFor({ timeout: 5000 });
+    await ok("arrival opens the board", () => dialog.isVisible(), true, 5000);
     await page.keyboard.press("Escape");
     await ok("walking to the board hands keyboard focus back to the map", () =>
       page.evaluate(() => document.activeElement.id === "map"));

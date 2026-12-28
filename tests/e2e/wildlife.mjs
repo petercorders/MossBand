@@ -6,7 +6,7 @@ const noon = new Date("2026-07-26T12:00:00Z");
 const options = { names, timezoneId: "UTC", forestTime: noon, locale: "en-US" };
 
 export async function wildlifeStops() {
-  const { page, ok } = await open({ ...options, states: names.map(() => "unknown") });
+  const { page, ok } = await open({ controlledTime: "paused", ...options, states: names.map(() => "unknown") });
   const floor = page.locator("#floor");
   // No resident in this fixture can work or rest. A changing picture came from wildlife alone.
   const quiet = await floor.screenshot();
@@ -18,7 +18,7 @@ export async function wildlifeStops() {
   assert.equal(await page.locator("#still").getAttribute("aria-pressed"), "false");
   await page.reload();
   await page.waitForSelector(".resident:not([hidden])");
-  await page.waitForTimeout(7900);
+  await page.clock.runFor(7900);
   assert((await floor.screenshot()).equals(quiet), "system reduced motion keeps the forest still");
 }
 

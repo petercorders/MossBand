@@ -7,20 +7,21 @@ const four = ["w0", "w1", "w2", "w3"].map((id, seat) => ({ id, project: "숲", k
 async function start(options = {}) {
   const p = await open({ names: ["이끼", "물레", "여울", "고사리"], seats: four, forestSeed: 3, ...options });
   const { page } = p;
-  // Where the feet are in the forest, in pixels, and where the view is.
-  const at = () => page.evaluate(() => {
+  // Use the centered anchor when comparing a resident's position with a ground click.
+  const at = ({ center = false } = {}) => page.evaluate((center) => {
     const sign = document.querySelector("#self-sign");
     const { e, f } = new DOMMatrix(getComputedStyle(sign).transform);
     const view = document.querySelector("#map").scrollLeft;
-    return { x: e + view, y: f, seen: !sign.hidden, view, sign: sign.hasAttribute("data-sign-hidden") ? "" : sign.textContent };
-  });
+    const x = e + view + (center ? sign.getBoundingClientRect().width / 2 : 0);
+    return { x, y: f, seen: !sign.hidden, view, sign: sign.hasAttribute("data-sign-hidden") ? "" : sign.textContent };
+  }, center);
   await p.ok("the user's resident is there", async () => (await at()).seen);
-  if (options.controlledTime) await pauseClock(page);
+  if (options.controlledTime === true) await pauseClock(page, options.forestTime);
   const advance = (ms) => options.controlledTime ? page.clock.runFor(ms) : page.waitForTimeout(ms);
-  const rests = async () => {
-    for (let before = await at(); ;) {
+  const rests = async (position = at) => {
+    for (let before = await position(); ;) {
       await advance(200);
-      const now = await at();
+      const now = await position();
       if (now.x === before.x && now.y === before.y && now.view === before.view) return now;
       before = now;
     }
@@ -151,16 +152,17 @@ export async function strollRepeatAcrossFocus() {
 }
 
 export async function strollClick() {
-  const p = await start({ reducedMotion: "no-preference" });
+  const p = await start({ controlledTime: "paused", reducedMotion: "no-preference" });
   const { page } = p;
   await page.locator(".worksite[data-desk=w1]").click();
   assert.equal(await p.title(), "물레");
   const goal = await p.ground(0.42, 0.88);
   assert.equal(await p.title(), null, "a click on the ground still closes the bubble");
+  const feetAt = () => p.at({ center: true });
   const path = [];
   const said = [];
   await p.ok("across the creek", async () => {
-    const now = await p.at();
+    const now = await feetAt();
     path.push(now);
     said.push(await p.news());
     return Math.abs(now.x - goal) < 3 && path.length > 3 && now.y > path[0].y + 100 || [path[0], now];
@@ -168,13 +170,13 @@ export async function strollClick() {
   assert(path.some((spot) => spot.x > path[0].x + 50 && spot.x < goal - 20), "walks there instead of jumping");
   assert.equal(new Set(said).size, 1, "nothing is said on the way");
   await p.ok("told once", async () => (await p.news()).split("개울 건너 숲길에 왔습니다.").length - 1, 1);
-  await page.waitForTimeout(700);
+  await page.clock.runFor(700);
   assert.equal((await p.news()).split("왔습니다").length - 1, 1);
-  assert(Math.abs((await p.rests()).x - goal) < 20, "stays at the free place closest to the click");
+  assert(Math.abs((await p.rests(feetAt)).x - goal) < 20, "stays at the free place closest to the click");
   // Small steps at the same place are no news.
   await page.focus("#map");
   await page.keyboard.press("ArrowRight");
-  await page.waitForTimeout(900);
+  await page.clock.runFor(900);
   assert.equal((await p.news()).split("왔습니다").length - 1, 1, "said again after a small step");
   await p.shot("stroll-1-across");
 }
@@ -212,7 +214,7 @@ export async function strollTalk() {
 }
 
 export async function strollTalkToBasketWeaver() {
-  const p = await start({ names: ["이끼"], seats: [{ ...four[0], kind: "basket", seat: 1 }] });
+  const p = await start({ controlledTime: "paused", names: ["이끼"], seats: [{ ...four[0], kind: "basket", seat: 1 }] });
   const { page } = p;
   const height = async () => (await page.locator(".resident[data-desk=w0]").boundingBox())?.height ?? 0;
   const seated = await height();
@@ -228,19 +230,27 @@ export async function strollTalkToBasketWeaver() {
 
 // Whoever carries logs comes by and leaves again, while the user's resident stands and waits.
 export async function strollOffer() {
-  const p = await start({ names: ["이끼"], reducedMotion: "no-preference", seats: [{ ...four[0], kind: "haul" }] });
+  const p = await start({ controlledTime: "paused", names: ["이끼"], reducedMotion: "no-preference", seats: [{ ...four[0], kind: "haul" }] });
   await p.ground(0.33, 0.34);
-  const middle = () => p.page.evaluate(() => { const box = document.querySelector("#self-sign").getBoundingClientRect(); return Math.round(box.x + box.width / 2); });
+  const position = () => p.at({ center: true });
   const signs = new Set();
-  await p.ok("arrived", async () => { const before = await middle(); await p.page.waitForTimeout(300); return before === await middle(); });
-  const stands = await middle();
+  let previous = await position();
+  for (let elapsed = 0; ; elapsed += 300) {
+    assert(elapsed < 6000, "arrived");
+    await p.advance(300);
+    const next = await position();
+    if (next.x === previous.x && next.y === previous.y && next.view === previous.view) break;
+    previous = next;
+  }
+  const stands = Math.round(previous.x - previous.view);
   await p.ok("offers to talk only while they are near", async () => {
     signs.add((await p.at()).sign);
     return [...signs].sort();
   }, ["↵ 이끼에게 말 걸기", "나"], 20000);
   await p.ok("again", async () => (await p.at()).sign, "나", 10000);
   await p.ok("and again", async () => (await p.at()).sign, "↵ 이끼에게 말 걸기", 10000);
-  assert(Math.abs(await middle() - stands) <= 1, "nobody moved for it");
+  const end = await position();
+  assert(Math.abs(Math.round(end.x - end.view) - stands) <= 1, "nobody moved for it");
 }
 
 // Check the same waiting spot with each worker alone, then with both in reach.
@@ -249,29 +259,32 @@ export async function strollSteadyOffers() {
   const names = ["이끼", "여울"];
   const hints = names.map((name) => `↵ ${name}에게 말 걸기`);
   for (const present of [[0], [1], [0, 1]]) {
-    const p = await start({ reducedMotion: "no-preference", names: present.map((index) => names[index]),
+    const p = await start({ controlledTime: "paused", reducedMotion: "no-preference", names: present.map((index) => names[index]),
       seats: present.map((index, id) => ({ ...seats[index], id: `w${id}` })) });
     await p.ground(0.35, 0.315);
     const expected = present.map((index) => hints[index]);
     await p.ok("offers a nearby worker", async () => expected.includes((await p.at()).sign));
     const chosen = (await p.rests()).sign;
     assert(expected.includes(chosen));
-    const seen = await p.page.evaluate(() => new Promise((done) => {
-      const node = document.querySelector("#self-sign");
-      const read = () => node.hasAttribute("data-sign-hidden") ? "" : node.textContent;
-      const signs = new Set([read()]);
-      const observer = new MutationObserver(() => signs.add(read()));
-      observer.observe(node, { childList: true, attributes: true, attributeFilter: ["data-sign-hidden"] });
-      setTimeout(() => { observer.disconnect(); done([...signs]); }, 3400);
-    }));
-    assert.deepEqual(seen, [chosen]);
+    await p.page.evaluate(() => {
+      window.seenOffers = new Promise((done) => {
+        const node = document.querySelector("#self-sign");
+        const read = () => node.hasAttribute("data-sign-hidden") ? "" : node.textContent;
+        const signs = new Set([read()]);
+        const observer = new MutationObserver(() => signs.add(read()));
+        observer.observe(node, { childList: true, attributes: true, attributeFilter: ["data-sign-hidden"] });
+        setTimeout(() => { observer.disconnect(); done([...signs]); }, 3400);
+      });
+    });
+    await p.advance(3400);
+    assert.deepEqual(await p.page.evaluate(() => seenOffers), [chosen]);
   }
 }
 
 // The view goes along, and stays where the user moves it until they walk again.
 export async function strollView() {
   const names = Array.from({ length: 12 }, (_, i) => "숲" + i);
-  const p = await start({ names, seats: names.map((_, i) => ({ id: "w" + i, project: "숲", kind: "chop", site: Math.floor(i / 4), seat: i % 4 })) });
+  const p = await start({ controlledTime: "paused", names, seats: names.map((_, i) => ({ id: "w" + i, project: "숲", kind: "chop", site: Math.floor(i / 4), seat: i % 4 })) });
   const { page } = p;
   const width = (await page.locator("#floor").boundingBox()).width;
   await page.focus("#map");
@@ -284,14 +297,16 @@ export async function strollView() {
   await p.ok("moved by hand", async () => (await p.at()).view, 0);
   // The key repeats while it is held.
   for (let i = 0; i < 7; i++) {
-    await page.waitForTimeout(100);
+    await page.clock.runFor(100);
     await page.keyboard.down("ArrowRight");
   }
   assert.equal((await p.at()).view, 0, "a key that is still down does not take the view back");
   await page.keyboard.up("ArrowRight");
-  await page.waitForTimeout(700);
+  await page.clock.runFor(700);
   assert.equal((await p.at()).view, 0);
-  await page.keyboard.press("ArrowRight", { delay: 100 });
+  await page.keyboard.down("ArrowRight");
+  await p.advance(100);
+  await page.keyboard.up("ArrowRight");
   await p.ok("a new step does", async () => (await p.at()).view > 60);
   // The buttons under the forest know where that is.
   await page.keyboard.down("ArrowRight");
@@ -370,12 +385,21 @@ const countDraws = (page) => page.evaluate(() => {
 // On a log bench by a click and by Enter, down slowly and then without another picture.
 export async function strollSit() {
   const p = await start({
-    reducedMotion: "no-preference", states: ["unknown", "unknown", "unknown", "unknown"],
+    controlledTime: "paused", reducedMotion: "no-preference", states: ["unknown", "unknown", "unknown", "unknown"],
     // At noon the light does not change either.
     forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC",
   });
   const { page } = p;
   await countDraws(page);
+  // The live region removes old lines. Count the messages as they are announced.
+  await page.evaluate(() => {
+    window.benchAnnouncements = 0;
+    new MutationObserver((records) => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node.textContent.includes("의자에 앉았습니다")) window.benchAnnouncements++;
+      }
+    }).observe(document.querySelector("#announcements"), { childList: true });
+  });
   await p.ground(0.48, 0.475);
   await p.ok("told", async () => (await p.news()).includes("통나무 의자에 앉았습니다. 방향키를 누르면 일어납니다."), true, 12000);
   const sits = await p.rests();
@@ -384,9 +408,9 @@ export async function strollSit() {
   // A butterfly may come by, but in between the last picture stays.
   let last;
   let quiet = 0;
-  for (const end = Date.now() + 12_000; quiet < 8;) {
-    assert(Date.now() < end, "drawn while nothing moves");
-    await page.waitForTimeout(150);
+  for (let elapsed = 0; quiet < 8; elapsed += 150) {
+    assert(elapsed < 12_000, "drawn while nothing moves");
+    await page.clock.runFor(150);
     const now = await page.evaluate(() => window.draws);
     quiet = now === last ? quiet + 1 : 0;
     last = now;
@@ -395,19 +419,21 @@ export async function strollSit() {
   await p.shot("stroll-4-sits");
   // The forest changes around them, and they stay.
   await page.click("#refresh");
-  await page.waitForTimeout(300);
+  await page.clock.runFor(300);
   assert.equal((await p.at()).x, sits.x);
   // Any key that walks gets them up, and Enter in front of the bench sits down again.
   await page.focus("#map");
   assert((await p.pressed("ArrowDown"))[1] > 10);
   // Long enough to push against the bench until the view has come to rest too: nothing is drawn any more.
-  await page.keyboard.press("ArrowUp", { delay: 2500 });
+  await page.keyboard.down("ArrowUp");
+  await p.advance(2500);
+  await page.keyboard.up("ArrowUp");
   await p.ok("offered", async () => (await p.at()).sign, "↵ 앉아서 쉬기");
   await p.ok("offer told", async () => (await p.news()).includes("통나무 의자 앞입니다. Enter로 앉습니다."));
   await page.keyboard.press("Enter");
   assert.equal(await p.title(), null);
   await p.ok("sits again", async () => (await p.at()).sign, "나");
-  await p.ok("told again", async () => (await p.news()).split("의자에 앉았습니다").length - 1, 2);
+  await p.ok("told again", () => page.evaluate(() => window.benchAnnouncements), 2);
   assert.equal(await page.evaluate(() => fake.log.filter((name) => name.startsWith("terminal_")).length), 0, "no session was touched");
 }
 
@@ -434,16 +460,23 @@ export async function strollOrder() {
 
 // The resident whose place it is comes to rest, and finds it free.
 export async function strollYield() {
-  const p = await start({ reducedMotion: "no-preference" });
+  const p = await start({ reducedMotion: "no-preference", controlledTime: true });
   const { page } = p;
+  // The sign is centered on the feet. Its left edge moves when the offer changes its width.
+  const position = () => page.evaluate(() => {
+    const { x, y, width } = document.querySelector("#self-sign").getBoundingClientRect();
+    const view = document.querySelector("#map").scrollLeft;
+    return { x: x + width / 2 + view, y, view };
+  });
   await p.ground(0.436, 0.475);
-  await p.ok("sits", async () => (await p.news()).includes("의자에 앉았습니다"), true, 12000);
-  const sits = await p.rests();
-  assert(Math.abs(await feet(page) - seatX(0)) < 8, String(await feet(page)));
+  await advanceUntil(page, async () => (await p.news()).includes("의자에 앉았습니다"), 12000, "sits");
+  const sits = await p.rests(position);
+  assert(Math.abs(sits.x - sits.view - seatX(0)) < 8, String(sits.x - sits.view));
   await p.set(0, "done");
-  await p.ok("gets up for them", async () => (await p.news()).includes("통나무 의자에서 일어나 자리를 비켰습니다."), true, 15000);
-  await p.until(0, (seen) => seen.log);
-  const gone = await p.rests();
+  await advanceUntil(page, async () => (await p.news()).includes("통나무 의자에서 일어나 자리를 비켰습니다."),
+    15000, "gets up for them");
+  await advanceUntil(page, async () => (await p.see(0)).log, 15000, "the other resident sits");
+  const gone = await p.rests(position);
   assert(Math.hypot(gone.x - sits.x, gone.y - sits.y) > 20, JSON.stringify([sits, gone]));
   const theirs = await page.evaluate(() => { const box = document.querySelector(".resident[data-desk=w0]").getBoundingClientRect(); return box.x + box.width / 2; });
   assert(Math.abs(theirs - seatX(0)) < 8, String(theirs));
@@ -452,14 +485,14 @@ export async function strollYield() {
 
 // Whoever waits for the user is not made to nod, and calls as before.
 export async function strollMeet() {
-  const p = await start({ reducedMotion: "no-preference" });
+  const p = await start({ controlledTime: "paused", reducedMotion: "no-preference" });
   const { page } = p;
   await p.wait(0, "permission");
   await p.ground(0.34, 0.37);
   await p.ok("beside", async () => (await p.at()).sign, "↵ 이끼에게 말 걸기", 12000);
   await page.keyboard.press("Enter");
   assert.equal(await p.title(), "이끼");
-  await page.waitForTimeout(600);
+  await page.clock.runFor(600);
   assert(!(await p.news()).includes("끄덕입니다"));
   assert.equal((await p.see(0)).mark, "승인 필요");
   await page.keyboard.press("Escape");
@@ -472,7 +505,7 @@ export async function strollMeet() {
   // From somewhere else a click on the sign is no talk between the two.
   await page.locator(".worksite[data-desk=w1]").click();
   assert.equal(await p.title(), "물레");
-  await page.waitForTimeout(200);
+  await page.clock.runFor(200);
   assert(!(await p.news()).includes("물레: 나를"));
 }
 
@@ -528,7 +561,7 @@ const pictures = (page) => page.evaluate(() => window.draws);
 export async function strollWorksiteDisappears() {
   for (const reducedMotion of ["no-preference", "reduce"]) {
     const p = await start({
-      names: ["숲 입구", "숲 가장자리"], seats: [four[0], { ...four[1], site: 3 }],
+      controlledTime: "paused", names: ["숲 입구", "숲 가장자리"], seats: [four[0], { ...four[1], site: 3 }],
       states: ["unknown", "unknown"], reducedMotion,
       forestTime: new Date("2026-07-26T12:00:00Z"), timezoneId: "UTC",
     });
@@ -539,11 +572,12 @@ export async function strollWorksiteDisappears() {
     await p.ok("sits at the outer worksite", async () => (await p.news()).includes("통나무 의자에 앉았습니다."), true, 18000);
     const sitting = await p.rests();
     await countDraws(page);
-    await p.ok("the forest is resting", async () => {
+    for (let elapsed = 0; ; elapsed += 250) {
+      assert(elapsed < 6000, "the forest is resting");
       const before = await pictures(page);
-      await page.waitForTimeout(250);
-      return await pictures(page) === before;
-    });
+      await p.advance(250);
+      if (await pictures(page) === before) break;
+    }
     await page.evaluate(() => {
       window.draws = 0;
       fake.missingRooms = ["w0", "w1"];
@@ -721,21 +755,25 @@ export async function strollBubble() {
 // The card does not nod along with the work, and follows nobody who carries logs a few steps.
 export async function strollBubbleRests() {
   for (const kind of ["chop", "haul"]) {
-    const p = await start({ reducedMotion: "no-preference", seats: four.map((seat) => ({ ...seat, kind })) });
+    const p = await start({ controlledTime: "paused", reducedMotion: "no-preference", seats: four.map((seat) => ({ ...seat, kind })) });
     const { page } = p;
     await page.evaluate(() => document.querySelector(".resident[data-desk=w0]").click());
     await p.rests();
-    const seen = await page.evaluate(() => new Promise((resolve) => {
-      const all = [];
-      const end = performance.now() + 5000;
-      const look = () => {
-        const card = document.querySelector("#robot-bubble").getBoundingClientRect();
-        const who = document.querySelector(".resident[data-desk=w0]").getBoundingClientRect();
-        all.push([card.x, card.y, who.x, who.y]);
-        if (performance.now() < end) requestAnimationFrame(look); else resolve(all);
-      };
-      look();
-    }));
+    await page.evaluate(() => {
+      window.bubbleFrames = new Promise((resolve) => {
+        const all = [];
+        const end = performance.now() + 5000;
+        const look = () => {
+          const card = document.querySelector("#robot-bubble").getBoundingClientRect();
+          const who = document.querySelector(".resident[data-desk=w0]").getBoundingClientRect();
+          all.push([card.x, card.y, who.x, who.y]);
+          if (performance.now() < end) requestAnimationFrame(look); else resolve(all);
+        };
+        look();
+      });
+    });
+    await p.advance(5016);
+    const seen = await page.evaluate(() => bubbleFrames);
     const span = (index) => Math.max(...seen.map((one) => one[index])) - Math.min(...seen.map((one) => one[index]));
     assert(span(2) > 5 || span(3) > 5, `${kind}: the resident moves`);
     assert(span(0) < 1 && span(1) < 1, `${kind}: the card moved ${span(0)}, ${span(1)}`);
