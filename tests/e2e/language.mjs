@@ -357,6 +357,14 @@ async function fits(locale, long = false) {
       await p.ok("bubble", () => page.locator("#robot-lower").isVisible());
       if (panel && width <= 840) {
         const details = await page.locator("#robot-details").evaluate((node) => node.clientHeight);
+        if (details < 16) console.log("DIAG BUBBLE", await page.evaluate(async (before) => {
+          await new Promise((ready) => requestAnimationFrame(() => requestAnimationFrame(ready)));
+          return { before, boxes: [".stage", "#robot-bubble", ".robot-card", "#robot-details", ".robot-actions"].map((selector) => {
+            const node = document.querySelector(selector);
+            const { y, height } = node.getBoundingClientRect();
+            return [selector, y, height, getComputedStyle(node).getPropertyValue("--bubble-space")];
+          }) };
+        }, details));
         assert(details >= 16, `${where(`${side}-bubble`)} has room for the first line of details`);
       }
       await check(`${side}-bubble`);

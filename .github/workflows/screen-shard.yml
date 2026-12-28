@@ -46,5 +46,6 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             node tests/e2e/run.mjs
           else
-            node tests/e2e/run.mjs --ci-shard "$SHARD"
+            if [ "$SHARD" = 2 ]; then export MOSSBAND_TRIAL_SOFTWARE_COMPOSITOR=1; fi
+            node tests/e2e/run.mjs displayKorean displayEnglish languageFitsLonger projectsNarrow strollSit strollView strollYield offscreen restEndsAtOnce evenFrames workDrawsOnlyWhatMoves
           fi

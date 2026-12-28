@@ -293,6 +293,10 @@ export async function strollView() {
   const with1 = await p.at();
   assert(with1.seen && with1.x - with1.view < width * 0.9 && with1.x - with1.view > width / 2, JSON.stringify(with1));
   await page.mouse.move(400, 400);
+  console.log("DIAG WHEEL", await page.evaluate(() => {
+    const target = document.elementFromPoint(400, 400);
+    return [target?.id, target?.tagName, target?.closest("#map")?.id, document.querySelector("#map").scrollLeft];
+  }));
   await page.mouse.wheel(-3000, 0);
   // Chromium delivers the wheel scroll independently of the paused clock.
   await page.waitForFunction(() => document.querySelector("#map").scrollLeft === 0, undefined, { timeout: 6000 });

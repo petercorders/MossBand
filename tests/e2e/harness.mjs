@@ -24,7 +24,8 @@ export async function launch({ reportRenderer = false } = {}) {
     channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
     executablePath: process.env.MOSSBAND_CHROMIUM,
     args: software
-      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+          ...process.env.MOSSBAND_TRIAL_SOFTWARE_COMPOSITOR === "1" ? ["--disable-gpu-compositing"] : []]
       : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
   });
   if (process.platform === "linux") {

@@ -366,11 +366,12 @@ export async function projectsNarrow() {
     await p.shot(`projects-notice-${width}`);
     await page.click("#projects");
     await p.ok("listed", () => page.locator("#projects-list li").count(), 10);
-    const layout = await page.evaluate(() => {
+    const { barBoxes, ...layout } = await page.evaluate(() => {
       const box = document.querySelector("#projects-dialog").getBoundingClientRect();
       const close = document.querySelector("#projects-close").getBoundingClientRect();
       const bar = [...document.querySelectorAll(".topbar button")].map((one) => one.getBoundingClientRect());
       return {
+        barBoxes: bar.map((one) => [one.left, one.right, one.height]),
         inside: box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth,
         close: close.bottom <= box.bottom,
         sideways: document.querySelector("#projects-list").scrollWidth > document.querySelector("#projects-list").clientWidth,
@@ -378,6 +379,7 @@ export async function projectsNarrow() {
         small: [...document.querySelectorAll("#projects-dialog button, #notice-projects")].filter((one) => one.offsetParent && one.offsetHeight < 28).length,
       };
     });
+    console.log("DIAG PROJECTS", barBoxes);
     assert.deepEqual(layout, { inside: true, close: true, sideways: false, bar: true, small: 0 }, `${width}`);
     await p.shot(`projects-${width}`);
     await page.locator("#projects-list button:visible").last().click();
