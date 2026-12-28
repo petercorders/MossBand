@@ -86,3 +86,23 @@ export async function terminalKeys() {
   assert.equal(await p.panel(), true);
   assert.equal(await p.bubble(), true);
 }
+
+// The browser of these tests draws no scroll bars, but the macOS app showed the end of an empty white one
+// below the last row.
+export async function terminalScrollsWithOneBar() {
+  const { page, ok } = await open();
+  await page.evaluate(() => {
+    fake.attach = null;
+    const lines = Array.from({ length: 200 }, (_, i) => `line ${i + 1}\r\n`).join("");
+    fake.sessions.w0 = { id: 20, state: "running", queue: [lines], input: "" };
+  });
+  await page.locator(".worksite[data-desk=w0]").click();
+  await page.click("#robot-open");
+  const rows = () => page.locator("#terminal-output .xterm-rows").textContent();
+  await ok("the last line", async () => (await rows()).includes("line 200"));
+  assert.equal(await page.locator("#terminal-output .xterm-viewport").evaluate((one) => getComputedStyle(one).overflowY), "hidden");
+  const box = await page.locator("#terminal-output").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -400);
+  await ok("earlier lines", async () => !(await rows()).includes("line 199"));
+}
