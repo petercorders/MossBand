@@ -1,6 +1,6 @@
 // Sessions stay with their own worktree while the user looks and moves elsewhere.
 import assert from "node:assert/strict";
-import { forest, open } from "./harness.mjs";
+import { advanceUntil, forest, open, pauseClock } from "./harness.mjs";
 
 async function idleHasNoAgent(p) {
   await p.ok("idle bubble has no agent", () => p.page.locator("#robot-status").textContent(), "시작 전");
@@ -44,15 +44,44 @@ export async function chooseClaudeForOneWorktree() {
   await p.ok("honest resident status", () => page.locator("#robot-task-text").textContent(), "활동 상태를 확인할 수 없습니다.");
   assert.equal(await page.locator("#robot-task-label").textContent(), "");
   await p.run(1);
-  await p.wait(0, "permission", 10);
   await p.wait(1, "question", 20);
-  await p.ok("only the Codex resident can signal a wait", p.count, "확인 필요 1");
+  await p.ok("Codex waits while Claude has no signal", p.count, "확인 필요 1");
   assert.equal((await p.see(0)).mark, undefined);
   assert.equal((await p.see(1)).mark, "답변 필요");
   await p.ok("Claude stands without working or resting", async () => {
     const pose = await p.see(0);
     return pose.out && !pose.log;
   });
+}
+
+export async function claudeActivityShowsConfirmedStates() {
+  const p = await forest({ controlledTime: true });
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.readiness.claudeCode = { state: "ready", detail: "2.1.358 (Claude Code)" };
+    fake.agentChoices.w0 = "claude-code";
+  });
+  await p.show(0);
+  await page.locator("#terminal-start").click();
+  await p.has("SESSION w0");
+  await pauseClock(page);
+  const text = () => page.locator("#terminal-status").textContent();
+  const step = async (report, kind, expected) => {
+    await p.set(0, report);
+    await p.wait(0, kind, 0, false, true);
+    await advanceUntil(page, async () => (await text()) === expected, 2500, expected);
+  };
+  await step("working", null, "Claude Code · 다음 단계 진행 중");
+  await step("working", "permission", "Claude Code · 승인을 기다리는 중");
+  await step("working", "question", "Claude Code · 답변을 기다리는 중");
+  await step(null, "confirmation", "Claude Code · 사용자 확인을 기다리는 중");
+  assert.equal(await p.count(), "확인 필요 1");
+  await step("done", null, "Claude Code · 응답을 마치고 대기 중");
+  assert.equal(await p.count(), null);
+  await page.evaluate(() => chooseLanguage("en"));
+  assert.equal(await text(), "Claude Code · Finished answering");
+  await page.evaluate(() => chooseLanguage("ko"));
+  await step(null, null, "Claude Code 실행 중 · 활동 상태를 확인할 수 없습니다.");
 }
 
 export async function sessionAgentSettingsNeedAChoice() {

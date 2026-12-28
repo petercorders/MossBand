@@ -22,7 +22,7 @@
 
 - **호출과 관측.** Mossband가 검증한 워크트리를 자식의 작업 디렉터리로 지정하고 대화형 CLI를 직접 실행한다. Mossband 전용 임시 디렉터리와 세션별 소켓을 만들고, 관찰용 명령 훅만 담은 JSON을 `--settings`로 전달한다. 앱은 사용자·프로젝트 설정 파일에 쓰지 않는다. 훅은 성공 코드와 빈 출력으로 끝내고, 크기를 제한한 입력에서 필요한 종류와 식별자만 소켓으로 보낸다. 프롬프트, 명령, 응답 원문, 권한 결정과 transcript 경로는 전달하지 않는다. 임시 파일은 PTY와 마지막 훅 정리 뒤 제거한다. 로그인과 권한 선택은 Claude Code에서 처리한다.
 - **저장과 다운그레이드.** `projects.json`과 기존 Codex 대화 기록의 스키마를 유지한다. 같은 앱 데이터 안에 `worktree-agents.json`을 별도 레코드로 두고 검증된 `checkoutKey`별 종류를 `codex` 또는 `claude-code`로 저장한다. 레코드나 항목이 없는 옛 데이터는 Codex로 읽는다. 파일을 읽을 수 없거나 종류가 낯설면 선택을 확인할 때까지 시작을 보류한다. 구버전은 기존 프로젝트·워크트리와 Codex 대화를 계속 읽고, 업그레이드하면 별도 파일에서 선택을 복원한다. 새로 만든 동일 경로의 워크트리는 이전 선택을 물려받지 않는다. 시작·저장 직전에 체크아웃을 재검증하고 같은 체크아웃에서 동시에 두 번 시작하는 것을 막는다. 4단계에서 Claude 대화 ID를 별도 `claude-conversations.json`에 기록하고 같은 ID의 앱 내 이중 재개를 막는다.
-- **알 수 없는 상태.** Claude PTY가 살아 있지만 신호가 없거나 유실·충돌하면 패널과 주민에 ‘세션 실행 중 · 활동 상태를 확인할 수 없음’을 보여 주고 터미널 열기를 제공한다. 주민은 중립 상태로 표시한다. 활동 상태를 잃으면 이전 대기·완료 표식과 그에 따른 알림을 해제한다. 승인과 질문 대기는 표시와 해소를 검증한 신호가 있을 때만 올린다. `Stop`이나 지연된 알림만 받은 경우 완료 여부를 확정하지 않는다. PTY 종료 확인은 ‘세션 종료’만 뜻한다. 오류와 중단을 확인한 경우에만 각각 별도 상태로 표시한다. 출력의 문구·제목, 입력 여부, 침묵으로 대기·완료를 유추하지 않는다.
+- **알 수 없는 상태.** Claude PTY가 살아 있지만 신호가 없거나 유실·충돌하면 패널과 주민에 ‘세션 실행 중 · 활동 상태를 확인할 수 없음’을 보여 주고 터미널 열기를 제공한다. 주민은 중립 상태로 표시한다. 활동 상태를 잃으면 이전 대기·완료 표식과 그에 따른 알림을 해제한다. PTY 종료 확인은 ‘세션 종료’만 뜻한다. 대기와 완료는 아래 3단계 상태 규칙을 따르고, 오류와 중단은 해당 훅이 왔을 때 표시한다. 터미널 출력의 문구·제목은 상태 판단에 쓰지 않는다.
 - **CLI에서 확인할 항목.** 최소 지원 버전과 GUI에서의 실행 파일 해석, `--settings`의 훅 병합·관리 정책·신뢰 동작, 훅 순서와 누락, 대화 전환 및 재개 ID를 격리한 설정에서 확인한다. 특히 승인 허용·거절·취소, 다른 훅의 자동 응답, `AskUserQuestion` 표시·해소, 다른 Stop 훅에 의한 계속 진행의 양쪽을 확인한다. 문서는 이 이벤트들이 실시간 대기 상태 전체를 재구성할 수 있다고 보장하지 않는다. 외부 CLI와의 동시 재개 방지도 미확인이다. 안전한 재개를 확인하기 전에는 새 세션만 제공한다.
 
 ## PR 순서
@@ -35,8 +35,37 @@
 
 ## 2단계 코드의 범위
 
-종류를 바꾸면 즉시 저장하고, 다음 시작 요청은 화면이 선택한 종류가 저장값과 같은지 다시 확인한다. 설치된 Claude 실행 파일이 없고 선택이 Codex인 경우 기존 패널에 선택기가 생기지 않는다. 파일을 손상으로 읽을 수 없으면 시작을 보류하고, 읽을 수 있는 파일의 낯선 종류는 사용자가 직접 고를 때까지 보류한다. Claude PTY에는 훅을 붙이지 않으며 활동·승인·질문 신호를 소비하지 않는다. Rust 시험은 `src-tauri/tests/fixtures/claude` 대역을 사용하고, 화면 시험은 Claude만 준비된 시작 화면과 워크트리별 선택·시작을 다룬다.
+종류를 바꾸면 즉시 저장하고, 다음 시작 요청은 화면이 선택한 종류가 저장값과 같은지 다시 확인한다. 설치된 Claude 실행 파일이 없고 선택이 Codex인 경우 기존 패널에 선택기가 생기지 않는다. 파일을 손상으로 읽을 수 없으면 시작을 보류하고, 읽을 수 있는 파일의 낯선 종류는 사용자가 직접 고를 때까지 보류한다. Rust 시험은 `src-tauri/tests/fixtures/claude` 대역을 사용하고, 화면 시험은 Claude만 준비된 시작 화면과 워크트리별 선택·시작을 다룬다.
 
-## 실제 Claude Code로 남은 확인
+## 3단계 실측 · Claude Code 2.1.358 (macOS)
 
-새 세션과 PTY 연결의 자동 시험에는 대역 CLI를 쓴다. 설치된 Claude Code는 `--version`과 `--help`로만 확인했다. 실제 계정에서의 로그인, 모델 응답, 권한 프롬프트와 훅 동작은 확인 대상에 남아 있다.
+설치된 CLI를 빈 워크트리의 PTY에서 실행했다. 시험마다 새 HOME과 `CLAUDE_CONFIG_DIR`을 만들고 가짜 Bearer 토큰, `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`, 응답을 정해 둔 로컬 서버를 썼다. 시작 전 샌드박스에서 가짜 서버 포트 연결만 성공하고 나머지 시험 주소와 보호 파일 접근은 거부되는 것을 확인했다. 실제 HOME과 키체인 경로 접근, Mach 서비스 조회를 금지했고 빈 작업 폴더의 신뢰 확인과 도구 권한 확인은 일반 UI로 처리했다. [LLM 게이트웨이](https://code.claude.com/docs/en/llm-gateway-connect)
+
+| PTY에서 한 일 | 관찰한 훅과 의미 |
+| --- | --- |
+| 새 요청과 정상 응답 | `SessionStart(startup) → UserPromptSubmit → MessageDisplay(final=true) → Stop(false, 백그라운드 0)`. `Notification(idle_prompt)`는 Stop 약 60초 뒤 도착했다. |
+| Bash 실행 허용 | `PreToolUse(Bash, 도구 ID) → PermissionRequest(Bash, ID 없음) → Notification(permission_prompt) → PostToolUse(같은 도구 ID) → PostToolBatch → Stop`. 알림은 실제 프롬프트를 열린 채 두었을 때 도착했다. 빠르게 허용한 실행에서는 생략됐다. |
+| Bash 실행 거절 또는 Esc | 두 동작 모두 `Interrupt(source=user, reason=permission_denied)`로 돌아왔다. 이 경로에서 `PermissionDenied`, `PostToolUseFailure`, `Stop`은 관찰되지 않았다. |
+| 질문에 답변 또는 Esc | 실제 `AskUserQuestion` 선택지가 열렸다. 열린 채 두면 Bash 승인과 같은 `Notification(permission_prompt)`가 왔다. 답변은 같은 ID의 `PostToolUse → PostToolBatch → Stop`으로, Esc는 `Interrupt(user, permission_denied)`로 이어졌다. 빠른 Esc에서는 알림이 오지 않았다. |
+| 겹치는 승인과 다른 훅의 자동 허용 | 병렬 Bash 요청에서 도구 ID가 있는 `PreToolUse` 두 건 뒤 ID가 없는 `PermissionRequest` 두 건과 `permission_prompt` 두 건이 왔다. 별도 시험용 권한 훅이 로컬 시험 명령을 허용했을 때 `PermissionRequest`는 왔고 PTY 프롬프트와 알림은 없었다. |
+| 다른 Stop 훅이 계속시킴 | 시험용 정책 훅이 첫 응답 뒤 한 번 계속시켰다. `MessageDisplay(final=true) → Stop(false) → MessageDisplay(final=true) → Stop(true)` 순서였다. `MessageDisplay(final=true)`는 승인 대화상자 전에도 관찰됐다. |
+| 응답 중 Esc와 API 오류 | Esc는 `Interrupt(user, stop)`을 보냈다. 가짜 서버의 400 오류는 PTY에 표시됐고 훅은 `StopFailure(error=unknown)`를 보냈다. 두 경로에서 성공한 Stop은 관찰되지 않았다. |
+| 하위 에이전트와 백그라운드 셸 | `SubagentStart/Stop`은 부모와 같은 세션 ID와 별도 에이전트 ID를 썼다. 두 종류의 백그라운드 작업 모두 첫 루트 Stop에서 실행 중 작업 1개, 뒤이어 사람이 입력하지 않은 `UserPromptSubmit`, 마지막 루트 Stop에서 0개가 기록됐다. |
+| 백그라운드 완료와 열린 승인 창 | 12초짜리 백그라운드 셸이 끝나는 동안 두 번째 Bash 승인을 15초 동안 열어 두었다. 내부 완료의 `UserPromptSubmit`은 열린 승인 창을 해소하고 `PostToolUse`와 `PostToolBatch`를 받은 뒤에 관찰됐다. |
+| `/clear`와 종료 | `SessionEnd(reason=clear)` 뒤 새 ID로 `SessionStart(source=clear)`가 왔다. 일반 `/exit`는 `SessionEnd(reason=prompt_input_exit)`로 끝났다. |
+| `disableAllHooks` | 격리한 사용자 설정에 `disableAllHooks: true`를 두니 `--settings`에 등록한 관찰 훅의 로그는 비어 있었고 가짜 API의 응답은 PTY에 표시됐다. |
+
+재생용 순서는 [Claude Code 2.1.358 시험 데이터](../src-tauri/tests/fixtures/claude-activity-2.1.358.json)에 보관했다. 파일은 로그에 기록된 순서를 유지하며 식별자는 사례별 별칭, 시각은 첫 이벤트 기준 밀리초로 바꿨다.
+
+격리된 로컬 서버에서 작은 파일을 읽는 도구 호출의 응답 스트림 종료부터 도구 결과 요청 수신까지 쟀다. 시작 직후 첫 호출을 제외한 20회씩의 중앙값은 관찰 훅 없이 12.7ms, 관찰 훅을 켠 상태에서 42.6ms였다. 관찰 훅 켜기 전후 차이는 이 시험에서 약 30ms였다.
+
+### 실측을 반영한 상태 규칙
+
+- PTY마다 소유자 전용 디렉터리와 별도 소켓을 쓴다. `--settings`로 관찰용 훅만 더하고 등록한 PTY·세션 세대의 신호만 수락한다. 헬퍼는 크기를 제한한 입력에서 이벤트 종류, 식별자, 분류에 필요한 소수의 열거값과 개수만 읽어 제한 시간 내에 논블로킹으로 한 번 전송한다. 훅은 최선 노력으로 동작하고 전송 실패에도 성공 코드와 빈 출력을 반환한다. 프롬프트, 도구 인자, 명령, 응답, transcript 경로는 전송하지 않는다.
+- `SessionStart`만 있으면 활동을 알 수 없다. 현재 루트 세션의 `UserPromptSubmit`에서 작업을 시작할 수 있다. 이 이벤트는 내부 작업에도 오므로 사용자가 메시지를 보냈다는 표현은 피한다. 도구 시작과 병렬로 오는 `MessageDisplay`는 진행 확인에만 쓰고 도구·해소 신호의 순서와 따로 처리한다. 하위 에이전트 신호를 분리하고 같은 세션 ID의 이벤트라도 루트 귀속을 확인할 수 없으면 완료의 근거로 쓰지 않는다.
+- 현재 세대에서 해소되지 않은 요청의 `permission_prompt`를 받으면 손을 흔들고 Dock과 숲의 대기 목록에 표시한다. 루트 도구 후보가 하나면 `AskUserQuestion`은 답변 필요, 다른 도구는 승인 필요로 표시한다. 도구 귀속이 불확실하면 확인 필요를 표시한다. 확인 필요는 실시간 목록으로 제공하므로 옛 숲 소식 파일의 형식은 그대로다. `PermissionRequest`만으로 기다림을 올리지 않는다.
+- 후보 하나의 일치하는 도구 결과, 루트 중단·오류·Stop·새 요청, 세션 전환·종료로 기다림을 내린다. 여러 후보 중 한 결과만 확인하면 활동을 알 수 없음으로 전환하고 다음 신호를 본다. 이미 해소된 요청의 늦은 알림은 대기를 되살리지 않는다. 실측에서 백그라운드 완료로 생긴 요청 신호는 열린 승인 창이 해소된 뒤 도착했다.
+- 현재 세대의 루트 `Stop`에서 백그라운드 작업이 0개이고 3초 동안 새 루트 처리 신호가 없으면 쉬는 상태로 바꾸고 숲 소식에 완료를 남긴다. 새 처리가 관찰되면 즉시 일함으로 돌아간다. 다른 Stop 훅이 응답을 이어 가는 데 3초보다 오래 걸리면 주민이 잠깐 쉬었다 다시 일할 수 있다. 백그라운드 작업이 남은 Stop은 일함을 유지한다. `idle_prompt`는 이미 쉬는 상태를 보조 확인한다.
+- 훅 미사용·유실·순서 충돌 또는 PTY 종료 때 대기와 완료 표시를 거둔다. `/clear`는 세대를 새로 열며 이전 세대의 신호는 버린다. 관측이 장시간 끊기면 표식을 만료한다. 재생 시험은 Rust에서 시각을 주입하고, 관련 화면 시험은 시험 시계로 새 상태를 확인한다.
+
+이 관찰은 2.1.358의 격리된 설정에서 얻었다. 기업 관리 설정, 다른 CLI 버전, 실제 계정, 외부 CLI와의 동시 재개는 확인하지 않았다. [훅 순서와 이벤트](https://code.claude.com/docs/en/hooks) · [설정 우선순위](https://code.claude.com/docs/en/settings#settings-precedence)

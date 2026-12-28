@@ -1,7 +1,7 @@
 import type { Room, SessionState, WaitKind } from "./model.ts";
 import { t } from "./text.ts";
 
-// The app receives only one of these names for a PTY's Codex session, never the request, a command
+// The app receives only one of these names for a PTY session, never the request, a command
 // or a path.
 export type Report = Exclude<keyof typeof t.activity, "checking" | "failed"> | "none";
 
@@ -53,7 +53,7 @@ export function standing(state: SessionState, resting: boolean, waiting?: WaitKi
 // The news in a change, if any. Work that goes on is none, and what was so from the start is none
 // either. A wait is news once, when its number is new, also after it could not be read for a while.
 export function describeChange(before: Standing | undefined, now: Standing, newWait: boolean) {
-  if (now === "permission" || now === "question") return newWait ? t.waits[now].reason : "";
+  if (now === "permission" || now === "question" || now === "confirmation") return newWait ? t.waits[now].reason : "";
   if (now === before || before === undefined || now === "working" || now === "idle") return "";
   return now === "answered" ? t.activity.done : t.states[now];
 }

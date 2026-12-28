@@ -1,0 +1,644 @@
+//! Privacy boundary for Claude Code's observational hooks. Only Signal crosses the socket.
+use crate::{
+    activity::Report,
+    attention::{Kind, Waiting},
+    forest_news::{self, Reporter},
+};
+use portable_pty::CommandBuilder;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsStr,
+    io::{self, Read},
+    os::unix::{fs::PermissionsExt, net::UnixDatagram},
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const HOOK_FLAG: &str = "--mossband-claude-hook";
+const SETTLE: Duration = Duration::from_secs(3);
+const LEASE: Duration = Duration::from_secs(180);
+const POLL: Duration = Duration::from_millis(100);
+const INPUT_LIMIT: u64 = 512 * 1024;
+const PACKET_LIMIT: usize = 1024;
+const ITEM_LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum Event {
+    SessionStart,
+    SessionEnd,
+    UserPromptSubmit,
+    PreToolUse,
+    PostToolUse,
+    PostToolUseFailure,
+    PostToolBatch,
+    MessageDisplay,
+    Notification,
+    Stop,
+    StopFailure,
+    Interrupt,
+    SubagentStart,
+    SubagentStop,
+}
+
+impl Event {
+    const HOOKS: &[&str] = &[
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PostToolBatch",
+        "MessageDisplay",
+        "Notification",
+        "Stop",
+        "StopFailure",
+        "Interrupt",
+        "SubagentStart",
+        "SubagentStop",
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum Dialog {
+    Permission,
+    Idle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum Lifecycle {
+    Startup,
+    Clear,
+    Other,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Signal {
+    event: Event,
+    session: String,
+    scope: Option<String>,
+    child: bool,
+    tool: Option<String>,
+    question: bool,
+    dialog: Option<Dialog>,
+    lifecycle: Lifecycle,
+    background: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct Hook {
+    hook_event_name: Event,
+    session_id: String,
+    agent_id: Option<String>,
+    agent_transcript_path: Option<serde::de::IgnoredAny>,
+    tool_use_id: Option<String>,
+    tool_name: Option<String>,
+    notification_type: Option<String>,
+    source: Option<String>,
+    reason: Option<String>,
+    background_tasks: Option<Vec<serde::de::IgnoredAny>>,
+}
+
+impl Hook {
+    fn signal(self) -> Option<Signal> {
+        let id = |id: &str| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        };
+        if !id(&self.session_id)
+            || self.agent_id.as_deref().is_some_and(|s| !id(s))
+            || self.tool_use_id.as_deref().is_some_and(|s| !id(s))
+        {
+            return None;
+        }
+        Some(Signal {
+            event: self.hook_event_name,
+            session: self.session_id,
+            child: self.agent_id.is_some() || self.agent_transcript_path.is_some(),
+            scope: self.agent_id,
+            tool: self.tool_use_id,
+            question: self.tool_name.as_deref() == Some("AskUserQuestion"),
+            dialog: match self.notification_type.as_deref() {
+                Some("permission_prompt") => Some(Dialog::Permission),
+                Some("idle_prompt") => Some(Dialog::Idle),
+                _ => None,
+            },
+            lifecycle: match (self.source.as_deref(), self.reason.as_deref()) {
+                (Some("startup"), _) => Lifecycle::Startup,
+                (Some("clear"), _) | (_, Some("clear")) => Lifecycle::Clear,
+                _ => Lifecycle::Other,
+            },
+            background: self.background_tasks.map(|tasks| tasks.len()),
+        })
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Packet {
+    stamp: u64,
+    signal: Option<Signal>,
+}
+
+fn timestamp() -> u64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) } != 0 {
+        return 0;
+    }
+    (time.tv_sec as u64).saturating_mul(1_000_000_000) + time.tv_nsec as u64
+}
+
+fn read_hook() -> Option<Signal> {
+    let mut input = Vec::new();
+    let started = Instant::now();
+    let stdin = io::stdin();
+    let mut stdin = stdin.lock().take(INPUT_LIMIT + 1);
+    let mut chunk = [0; 8192];
+    loop {
+        let left = POLL.checked_sub(started.elapsed())?;
+        let mut fd = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut fd, 1, left.as_millis() as i32) } <= 0 {
+            return None;
+        }
+        let len = stdin.read(&mut chunk).ok()?;
+        if len == 0 {
+            break;
+        }
+        input.extend_from_slice(&chunk[..len]);
+        if input.len() as u64 > INPUT_LIMIT {
+            return None;
+        }
+    }
+    serde_json::from_slice::<Hook>(&input).ok()?.signal()
+}
+
+pub fn run_hook() {
+    let stamp = timestamp();
+    let Some(socket_path) = std::env::args_os().nth(2) else {
+        return;
+    };
+    let packet = Packet {
+        stamp,
+        signal: read_hook(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&packet) else {
+        return;
+    };
+    let Ok(socket) = UnixDatagram::unbound() else {
+        return;
+    };
+    if socket.set_nonblocking(true).is_ok() {
+        let _ = socket.send_to(&bytes, socket_path);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Wait {
+    kind: Kind,
+    number: u64,
+    since: Instant,
+}
+
+impl Wait {
+    fn snapshot(self, now: Instant) -> Waiting {
+        Waiting::new(
+            self.number,
+            self.kind,
+            now.saturating_duration_since(self.since).as_secs(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Unknown,
+    Working,
+    Resting,
+    Interrupted,
+    Error,
+}
+
+struct Tracker {
+    session: Option<String>,
+    retired: Option<String>,
+    expect_clear: bool,
+    stamp: u64,
+    display_stamp: u64,
+    state: State,
+    last: Option<Instant>,
+    settle: Option<Instant>,
+    tools: HashMap<String, bool>,
+    children: HashSet<String>,
+    pending_dialog: bool,
+    resolved_dialog: bool,
+    wait_tool: Option<String>,
+    waiting: Option<Wait>,
+    ended_wait: Option<u64>,
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Self {
+            session: None,
+            retired: None,
+            expect_clear: false,
+            stamp: 0,
+            display_stamp: 0,
+            state: State::Unknown,
+            last: None,
+            settle: None,
+            tools: HashMap::new(),
+            children: HashSet::new(),
+            pending_dialog: false,
+            resolved_dialog: false,
+            wait_tool: None,
+            waiting: None,
+            ended_wait: None,
+        }
+    }
+}
+
+impl Tracker {
+    fn end_wait(&mut self) {
+        self.wait_tool = None;
+        if let Some(wait) = self.waiting.take() {
+            self.ended_wait = Some(wait.number);
+        }
+    }
+
+    fn reset_turn(&mut self, state: State) {
+        self.resolved_dialog |= self.waiting.is_some() || !self.tools.is_empty();
+        self.end_wait();
+        self.state = state;
+        self.tools.clear();
+        self.pending_dialog = false;
+        self.settle = None;
+    }
+
+    fn lost(&mut self) {
+        self.reset_turn(State::Unknown);
+        self.children.clear();
+        self.display_stamp = 0;
+    }
+
+    fn apply(&mut self, packet: Packet, now: Instant) -> Option<forest_news::Kind> {
+        let Some(signal) = packet.signal else {
+            self.lost();
+            return None;
+        };
+        if signal.event == Event::SessionStart {
+            let first = self.session.is_none()
+                && self.retired.is_none()
+                && signal.lifecycle == Lifecycle::Startup;
+            let cleared = self.expect_clear && signal.lifecycle == Lifecycle::Clear;
+            if !signal.child
+                && packet.stamp > self.stamp
+                && (first || cleared)
+                && self.retired.as_ref() != Some(&signal.session)
+            {
+                self.lost();
+                self.resolved_dialog = false;
+                self.pending_dialog = true;
+                self.session = Some(signal.session);
+                self.expect_clear = false;
+                self.stamp = packet.stamp;
+                self.last = Some(now);
+            }
+            return None;
+        }
+        if self.session.as_ref() != Some(&signal.session) {
+            return None;
+        }
+        // A display is delivered in parallel with the tool hooks. It can prove that
+        // work continued, but it must not reorder the tool and resolution events.
+        if signal.event == Event::MessageDisplay {
+            if !signal.child && packet.stamp > self.stamp.max(self.display_stamp) {
+                self.display_stamp = packet.stamp;
+                self.last = Some(now);
+                self.settle = None;
+                if self.waiting.is_none() {
+                    self.state = State::Working;
+                }
+            }
+            return None;
+        }
+        if packet.stamp == 0 || packet.stamp < self.stamp {
+            self.lost();
+            return None;
+        }
+        self.stamp = packet.stamp;
+
+        if signal.event == Event::Notification && signal.dialog == Some(Dialog::Permission) {
+            // Resolution invalidates the old notification, even if it is delivered later.
+            if !self.pending_dialog || self.waiting.is_some() {
+                return None;
+            }
+            self.last = Some(now);
+            self.settle = None;
+            let kind = if self.children.is_empty() && !signal.child && self.tools.len() == 1 {
+                let (id, question) = self.tools.iter().next().expect("one tool");
+                self.wait_tool = Some(id.clone());
+                if *question {
+                    Kind::Question
+                } else {
+                    Kind::Permission
+                }
+            } else {
+                Kind::Confirmation
+            };
+            self.waiting = Some(Wait {
+                kind,
+                number: Waiting::next_number(),
+                since: now,
+            });
+            return match kind {
+                Kind::Permission => Some(forest_news::Kind::Permission),
+                Kind::Question => Some(forest_news::Kind::Question),
+                // The live news list can show this without changing the saved history schema.
+                Kind::Confirmation => None,
+            };
+        }
+        if signal.event == Event::Notification {
+            if signal.dialog == Some(Dialog::Idle) && self.state == State::Resting {
+                self.last = Some(now);
+            }
+            return None;
+        }
+
+        match signal.event {
+            Event::SubagentStart => {
+                if let Some(id) = signal.scope.filter(|_| self.children.len() < ITEM_LIMIT) {
+                    self.children.insert(id);
+                    self.pending_dialog = true;
+                    self.settle = None;
+                } else {
+                    self.lost();
+                }
+                return None;
+            }
+            Event::SubagentStop => {
+                if let Some(id) = signal.scope {
+                    self.children.remove(&id);
+                }
+                if self.waiting.is_none() {
+                    self.pending_dialog = false;
+                }
+                return None;
+            }
+            Event::PostToolUse | Event::PostToolUseFailure
+                if signal.child
+                    && self
+                        .waiting
+                        .is_some_and(|wait| wait.kind == Kind::Confirmation) =>
+            {
+                self.end_wait();
+                self.state = State::Unknown;
+                self.pending_dialog = !self.tools.is_empty();
+                self.resolved_dialog = true;
+                return None;
+            }
+            _ if signal.child => return None,
+            _ => {}
+        }
+
+        self.last = Some(now);
+        match signal.event {
+            Event::UserPromptSubmit => {
+                self.reset_turn(State::Working);
+                self.pending_dialog = !self.resolved_dialog;
+            }
+            Event::PreToolUse => {
+                self.settle = None;
+                self.state = State::Working;
+                if let Some(id) = signal.tool.filter(|_| self.tools.len() < ITEM_LIMIT) {
+                    self.tools.insert(id, signal.question);
+                    self.pending_dialog = true;
+                } else {
+                    self.lost();
+                }
+            }
+            Event::PostToolUse | Event::PostToolUseFailure => {
+                self.settle = None;
+                let completed = signal
+                    .tool
+                    .as_ref()
+                    .is_some_and(|id| self.tools.remove(id).is_some());
+                let bound = self.wait_tool.is_some();
+                if bound && self.wait_tool != signal.tool {
+                    return None;
+                }
+                self.pending_dialog = !self.tools.is_empty();
+                self.resolved_dialog = true;
+                if self.waiting.is_some() {
+                    self.end_wait();
+                    self.state = if completed && bound {
+                        State::Working
+                    } else {
+                        State::Unknown
+                    };
+                }
+            }
+            Event::PostToolBatch => {
+                self.settle = None;
+                if self.tools.is_empty() && self.waiting.is_none() {
+                    self.state = State::Working;
+                }
+            }
+            Event::Stop => {
+                let resting = self.state == State::Resting;
+                self.reset_turn(State::Unknown);
+                match signal.background {
+                    Some(0) if self.display_stamp > packet.stamp => self.state = State::Working,
+                    Some(0) if resting => self.state = State::Resting,
+                    Some(0) => {
+                        self.settle = Some(now + SETTLE);
+                    }
+                    Some(count) if count > 0 => self.state = State::Working,
+                    _ => {}
+                }
+            }
+            Event::StopFailure => {
+                self.reset_turn(State::Error);
+                return Some(forest_news::Kind::Error);
+            }
+            Event::Interrupt => {
+                self.reset_turn(State::Interrupted);
+                return Some(forest_news::Kind::Interrupted);
+            }
+            Event::SessionEnd => {
+                self.lost();
+                self.retired = self.session.take();
+                self.expect_clear = signal.lifecycle == Lifecycle::Clear;
+            }
+            Event::Notification
+            | Event::MessageDisplay
+            | Event::SessionStart
+            | Event::SubagentStart
+            | Event::SubagentStop => unreachable!(),
+        }
+        None
+    }
+
+    fn tick(&mut self, now: Instant) -> Option<forest_news::Kind> {
+        if self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) >= LEASE)
+        {
+            self.last = None;
+            self.lost();
+        }
+        if self.settle.is_some_and(|settle| now >= settle) {
+            self.settle = None;
+            self.state = State::Resting;
+            return Some(forest_news::Kind::Finished);
+        }
+        None
+    }
+
+    fn snapshot(&self, now: Instant) -> (Option<Report>, Option<Waiting>, Option<u64>) {
+        let report = match self.state {
+            State::Unknown => None,
+            State::Working => Some(Report::Working),
+            State::Resting => Some(Report::Done),
+            State::Interrupted => Some(Report::Interrupted),
+            State::Error => Some(Report::Error),
+        };
+        (
+            report,
+            self.waiting.map(|wait| wait.snapshot(now)),
+            self.ended_wait,
+        )
+    }
+}
+
+pub struct Activity {
+    tracker: Arc<Mutex<Tracker>>,
+    // Removing this private directory removes both the socket address and launch settings.
+    _folder: tempfile::TempDir,
+}
+
+impl Activity {
+    pub fn attach(command: &mut CommandBuilder, news: Option<Reporter>) -> io::Result<Self> {
+        let folder = tempfile::Builder::new()
+            .prefix("mossband-claude-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let socket_path = folder.path().join("s");
+        let socket = UnixDatagram::bind(&socket_path)?;
+        socket.set_read_timeout(Some(POLL))?;
+        let settings = folder.path().join("settings.json");
+        let helper = std::env::current_exe()?;
+        let hook = [
+            shell_word(helper.as_os_str())?,
+            HOOK_FLAG.into(),
+            shell_word(socket_path.as_os_str())?,
+        ]
+        .join(" ");
+        let hooks: serde_json::Map<_, _> = Event::HOOKS
+            .iter()
+            .map(|&event| {
+                (
+                    event.to_owned(),
+                    serde_json::json!([{"hooks":[{"type":"command","command":hook,"timeout":1}]}]),
+                )
+            })
+            .collect();
+        std::fs::write(
+            &settings,
+            serde_json::to_vec(&serde_json::json!({ "hooks": hooks }))?,
+        )?;
+
+        let tracker = Arc::new(Mutex::new(Tracker::default()));
+        let shared = Arc::downgrade(&tracker);
+        thread::Builder::new()
+            .name("claude-activity".into())
+            .spawn(move || {
+                let mut bytes = [0; PACKET_LIMIT];
+                loop {
+                    let received = socket.recv(&mut bytes);
+                    let Some(tracker) = shared.upgrade() else {
+                        break;
+                    };
+                    let Ok(mut tracker) = tracker.lock() else {
+                        break;
+                    };
+                    let now = Instant::now();
+                    let before = tracker.waiting.map(|wait| wait.number);
+                    let note = match received {
+                        Ok(size) if size < bytes.len() => {
+                            match serde_json::from_slice(&bytes[..size]) {
+                                Ok(packet) => tracker.apply(packet, now),
+                                Err(_) => {
+                                    tracker.lost();
+                                    None
+                                }
+                            }
+                        }
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            None
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        _ => {
+                            tracker.lost();
+                            break;
+                        }
+                    };
+                    let finished = tracker.tick(now);
+                    let changed = before != tracker.waiting.map(|wait| wait.number);
+                    drop(tracker);
+                    if let (Some(news), Some(note)) = (&news, note) {
+                        news.note(note);
+                    }
+                    if let (Some(news), Some(note)) = (&news, finished) {
+                        news.note(note);
+                    }
+                    #[cfg(target_os = "macos")]
+                    if changed {
+                        crate::nudge::changed();
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = changed;
+                }
+                #[cfg(target_os = "macos")]
+                crate::nudge::changed();
+            })?;
+        command.arg("--settings");
+        command.arg(settings);
+        Ok(Self {
+            tracker,
+            _folder: folder,
+        })
+    }
+
+    pub fn snapshot(&self) -> (Option<Report>, Option<Waiting>, Option<u64>) {
+        self.tracker.lock().map_or((None, None, None), |tracker| {
+            tracker.snapshot(Instant::now())
+        })
+    }
+}
+
+fn shell_word(word: &OsStr) -> io::Result<String> {
+    let word = word
+        .to_str()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+    Ok(format!("'{}'", word.replace('\'', "'\\''")))
+}
+
+#[cfg(test)]
+mod tests;

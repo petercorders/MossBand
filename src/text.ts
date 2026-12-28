@@ -196,6 +196,7 @@ const ko = {
   waits: {
     permission: { mark: "승인 필요", reason: "승인을 기다리는 중" },
     question: { mark: "답변 필요", reason: "답변을 기다리는 중" },
+    confirmation: { mark: "확인 필요", reason: "사용자 확인을 기다리는 중" },
   },
   waited: (hours: number, minutes: number) =>
     hours ? `${hours}시간${minutes ? ` ${minutes}분` : ""}째` : minutes ? `${minutes}분째` : "방금",
@@ -216,6 +217,7 @@ const ko = {
     tool: "도구 사용 중",
     done: "응답을 마치고 대기 중",
     interrupted: "중단되어 대기 중",
+    error: "응답 중 오류가 발생했습니다.",
     quiet: "새 활동 신호 없음",
     checking: "확인 중…",
     failed: "확인할 수 없음",
@@ -1138,6 +1140,7 @@ const en: Sentences = {
   waits: {
     permission: { mark: "Needs approval", reason: "Waiting for approval" },
     question: { mark: "Needs an answer", reason: "Waiting for an answer" },
+    confirmation: { mark: "Needs attention", reason: "Waiting for your attention" },
   },
   waited: (hours, minutes) =>
     hours ? `${hours} hr${minutes ? ` ${minutes} min` : ""}` : minutes ? `${minutes} min` : "just now",
@@ -1158,6 +1161,7 @@ const en: Sentences = {
     tool: "Using a tool",
     done: "Finished answering",
     interrupted: "Interrupted, now idle",
+    error: "An error interrupted the response.",
     quiet: "No recent signal",
     checking: "Checking…",
     failed: "Could not check",

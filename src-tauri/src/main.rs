@@ -3,6 +3,7 @@ mod agent;
 #[cfg(target_os = "macos")]
 mod appkit;
 mod attention;
+mod claude_activity;
 mod codex;
 mod conversation;
 mod diagnostics;
@@ -1400,6 +1401,12 @@ fn main() {
         .is_some_and(|flag| flag == commit::HELPER_FLAG)
     {
         return commit::run_helper();
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|flag| flag == claude_activity::HOOK_FLAG)
+    {
+        return claude_activity::run_hook();
     }
     if std::env::args_os()
         .nth(1)
