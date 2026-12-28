@@ -87,6 +87,7 @@ const waitingList = element("waiting-list");
 // A worktree keeps the seat it earned after its PTY or the app closes.
 const seatsKey = "agent-office.resident-seats";
 const seatNotesKey = "agent-office.resident-seat-notes";
+const craftNotesKey = "agent-office.resident-craft-notes";
 // Which waits were told or taken down stays true while their PTYs live.
 const waitsKey = "agent-office.waits";
 const stillKey = "agent-office.still";
@@ -137,12 +138,19 @@ let scene: OfficeScene | undefined;
 let editor: import("./editor").WorktreeEditor | undefined;
 
 function readSeats() {
-  const read = (storage: Storage) => {
+  const persistentCraftNotes = () => {
+    try { return localStorage.getItem(craftNotesKey); }
+    catch { return null; }
+  };
+  const read = (storage: Storage, backup?: () => string | null) => {
     const saved = storage.getItem(seatsKey);
-    return saved === null ? undefined : parseReservations(saved, storage.getItem(seatNotesKey));
+    if (saved === null) return undefined;
+    // A six-kind version may have had to write to session storage while leaving the newer notes on disk.
+    const craftNotes = storage.getItem(craftNotesKey) ?? backup?.() ?? null;
+    return parseReservations(saved, storage.getItem(seatNotesKey), craftNotes);
   };
   try {
-    const saved = read(sessionStorage);
+    const saved = read(sessionStorage, persistentCraftNotes);
     if (saved) return saved;
   } catch { /* Persistent storage may still be available. */ }
   try {
@@ -153,10 +161,10 @@ function readSeats() {
 }
 
 function writeSeats() {
-  const { seats, notes } = describeReservations(reservations);
+  const { seats, notes, craftNotes } = describeReservations(reservations);
   const write = (storage: Storage) => {
     // A note without its seat means nothing, but a seat without its note would change its work.
-    for (const [key, saved] of [[seatNotesKey, notes], [seatsKey, seats]]) {
+    for (const [key, saved] of [[craftNotesKey, craftNotes], [seatNotesKey, notes], [seatsKey, seats]]) {
       if (storage.getItem(key) !== saved) storage.setItem(key, saved);
     }
   };
@@ -171,6 +179,7 @@ function writeSeats() {
   try {
     sessionStorage.removeItem(seatsKey);
     sessionStorage.removeItem(seatNotesKey);
+    sessionStorage.removeItem(craftNotesKey);
   } catch { /* This window may disallow session storage. */ }
 }
 

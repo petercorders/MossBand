@@ -21,6 +21,8 @@ export const workSites = {
   chop: { worker: [2.86, 0], target: [1.93, 0.42] },
   haul: { worker: [3.02, 0], target: [0.98, 0] },
   water: { worker: [2.36, 0], target: [1.05, 0] },
+  mushroom: { worker: [2.48, 0], target: [1.56, -0.27] },
+  basket: { worker: [2.44, 0], target: [1.55, -0.26] },
 } as const satisfies Partial<Record<WorkKind, { worker: Point; target: Point }>>;
 
 // Distances from the middle of the site. The berry bushes stand around the residents, who come in between

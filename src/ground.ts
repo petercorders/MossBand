@@ -51,6 +51,8 @@ const workAreas: Record<Exclude<WorkKind, "fish">, { side: number; front: number
   water: { side: 2.7, front: -1.75, rear: -5.35 },
   gather: { side: 2.8, front: -1.4, rear: -5 },
   cook: { side: 2.95, front: -1.95, rear: -4.6 },
+  mushroom: { side: 2.85, front: -1.75, rear: -5.33 },
+  basket: { side: 2.85, front: -1.65, rear: -5.25 },
 };
 
 export type Landmark = WorkKind | "bridge" | "shelter" | "bank" | "trail";

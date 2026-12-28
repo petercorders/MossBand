@@ -133,6 +133,7 @@ const ko = {
   places: {
     trail: "숲길", bridge: "다리 위", bank: "개울 건너 숲길", shelter: "쉼터 앞", chop: "장작 패는 일터", haul: "장작 나르는 일터",
     water: "화단", fish: "낚시터", gather: "베리밭", cook: "모닥불 옆",
+    mushroom: "버섯 통나무", basket: "바구니 공방",
   },
   spotsAndResidents: "숲 자리와 주민",
   spots: "숲 자리 목록",
@@ -1054,6 +1055,7 @@ const en: Sentences = {
     trail: "the forest path", bridge: "the bridge", bank: "the path across the creek", shelter: "the shelter",
     chop: "the wood-chopping worksite", haul: "the log-carrying worksite", water: "the flower bed", fish: "the fishing spot",
     gather: "the berry patch", cook: "the campfire",
+    mushroom: "the mushroom logs", basket: "the basketry clearing",
   },
   spotsAndResidents: "Spots and residents",
   spots: "List of spots",

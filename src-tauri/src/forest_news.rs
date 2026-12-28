@@ -45,6 +45,8 @@ pub enum Place {
     Gather,
     Cook,
     Fish,
+    Mushroom,
+    Basket,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -464,6 +466,31 @@ mod tests {
             place: None,
             commit: None,
         }
+    }
+
+    #[test]
+    fn mushroom_and_basket_places_survive_on_the_board_after_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let mut store = Store::open(path.clone(), at);
+        for place in ["mushroom", "basket"] {
+            let action = serde_json::from_value(serde_json::json!({
+                "kind": "places", "places": { "worktree": place },
+            }))
+            .unwrap();
+            store.view(action);
+            assert!(store.note(row(0, at, Kind::Question)));
+        }
+        store.flush();
+        let reopened = Store::open(path, at).view(Action::Read);
+        assert_eq!(reopened.entries.len(), 2);
+        let places = reopened
+            .entries
+            .iter()
+            .map(|entry| serde_json::to_value(entry.place).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(places, ["basket", "mushroom"].map(serde_json::Value::from));
     }
 
     #[test]

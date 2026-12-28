@@ -309,7 +309,7 @@ export async function newWorkKeepsSeatsForOlderVersions() {
   await ok("everybody has a seat", async () => (await read())[0]?.length, 12);
   const [seats, notes] = await read();
   assert(seats.every(({ kind }) => known.includes(kind)));
-  assert.deepEqual(notes.map(({ kind }) => kind).sort(), ["cook", "cook", "gather", "gather"]);
+  assert.deepEqual(notes.map(({ kind }) => kind).sort(), ["cook", "gather"]);
   for (const { id, site } of notes) assert(seats.some((one) => one.id === id && one.site === site));
   await page.reload();
   await page.waitForSelector(".worksite:not([hidden])");

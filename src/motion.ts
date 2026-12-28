@@ -242,7 +242,7 @@ const stretches = {
   cook: [[stirringCycle, calm]],
   // The user's own resident rests longer between two pours.
   leisure: [[0.224, still], [2.41, calm], [pourAndRest, still]],
-} satisfies Record<WorkKind | "leisure", Stretch[]>;
+} satisfies Record<Exclude<WorkKind, "mushroom" | "basket"> | "leisure", Stretch[]>;
 
 // The seconds from `at` until the picture has to change: when it has lasted long enough, or earlier
 // when something quicker begins.
@@ -266,15 +266,19 @@ export function nextWorkPicture(kind: WorkKind, index: number, started: number, 
   const elapsed = drawn - started;
   const role = workRole(kind, index % seatsPerSite);
   if (hasToolLoop(role)) return drawn + nextToolChange(role, elapsed, calm);
-  const own = stretches[kind];
-  if (kind === "chop") return drawn + lasts(own, chopPhase(elapsed, index) * chopCycle);
-  if (kind === "water") return drawn + lasts(own, wateringPhase(elapsed, index) * wateringCycle);
-  if (kind === "fish") return drawn + lasts(own, fishingTime(elapsed, index));
-  if (kind === "haul") return Math.max(drawn + lasts(own, drawn % haulCycle), firstHaul(started));
-  if (kind === "cook") return drawn + calm;
-  // Their own pace makes the rests longer, not the pictures.
-  const left = lasts(own, inCycle(elapsed, index, gatheringCycle));
-  return Math.max(started + ownStart(index), drawn + (left > calm ? left * ownPace(index) : left));
+  switch (role) {
+    case "split": return drawn + lasts(stretches.chop, chopPhase(elapsed, index) * chopCycle);
+    case "pour": return drawn + lasts(stretches.water, wateringPhase(elapsed, index) * wateringCycle);
+    case "cast": return drawn + lasts(stretches.fish, fishingTime(elapsed, index));
+    case "carry": return Math.max(drawn + lasts(stretches.haul, drawn % haulCycle), firstHaul(started));
+    case "stir": return drawn + calm;
+    case "pick": {
+      // Their own pace makes the rests longer, not the pictures.
+      const left = lasts(stretches.gather, inCycle(elapsed, index, gatheringCycle));
+      return Math.max(started + ownStart(index), drawn + (left > calm ? left * ownPace(index) : left));
+    }
+    default: return Infinity;
+  }
 }
 
 // The same for the raised hand of somebody who waits.

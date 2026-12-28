@@ -8,6 +8,8 @@ const jobs = {
   water: ["pour", "weed", "sow", "harvest"],
   gather: ["pick", "prune", "sift", "pack"],
   fish: ["cast", "handline", "net", "bait"],
+  mushroom: ["mist", "turnLog", "pickCaps", "gradeCaps"],
+  basket: ["trimWillow", "weaveBase", "raiseSides", "fitHandle"],
 } as const satisfies Record<WorkKind, readonly [string, string, string, string]>;
 
 type Role = (typeof jobs)[keyof typeof jobs][number];
@@ -81,6 +83,32 @@ const netSweep = pose(0.12, 0.86, 0.56, 0.43, 0.39, 0.67, -0.09);
 const baitTin = pose(-0.05, 0.84, 0.40, 0.22, 0.35, -0.20, 0, 0.55);
 const hookDown = pose(0.04, 0.70, 0.53, 0.57, 0.60, 0.08, 0.12);
 const checkHook = pose(0.06, 1.02, 0.43, 0.20, 0.26, -0.30, -0.13, 1);
+const mistReady = pose(0.05, 1.02, 0.34, 0.16);
+const mistHigh = pose(0.04, 1.13, 0.48, 0.35, 0, 0.55, -0.08, 1);
+const mistLow = pose(-0.08, 1.03, 0.49, 0.38, 0.12, 0.79, 0.14, 1);
+const mistLowered = pose(-0.08, 1.03, 0.49, 0.38, 0.12, 0.79, 0.14);
+const logLow = pose(0, 0.57, 0.59, 0.68, 0.77, -0.08, 0.15);
+const logLifted = pose(0, 0.94, 0.44, 0.20, 0.11, -0.12, 0.69);
+const logTurned = pose(0.03, 0.90, 0.45, 0.23, 0.13, 0.38, -0.60);
+const capsReach = pose(-0.02, 0.94, 0.54, 0.50, 0.20, 0.36, -0.13);
+const capsPlucked = pose(-0.08, 0.99, 0.48, 0.34, 0.08, -0.12, 0.16, 1);
+const capsDown = pose(0.07, 0.74, 0.47, 0.42, 0.38, 0.56, -0.09, 2);
+const capPluckedAt = 1.12, capBasketAt = 3.4;
+const gradeInspect = pose(0.05, 1.07, 0.44, 0.23, 0.11, -0.22, 0.12);
+const gradeShake = pose(-0.08, 1.02, 0.49, 0.34, 0.11, 0.20, -0.28);
+const gradeTip = pose(0.09, 0.82, 0.54, 0.55, 0.35, 0.58, 0.39);
+const trimReady = pose(0, 0.91, 0.42, 0.39, 0.32, -0.16, 0.12);
+const trimCut = pose(0.06, 0.84, 0.47, 0.48, 0.32, 0.11, -0.12, 1);
+const trimSlide = pose(-0.07, 0.86, 0.51, 0.49, 0.36, 0.13, 0.21, 0.35);
+const baseNear = pose(0, 0.66, 0.45, 0.63, 0.85, -0.12, 0.08);
+const baseThread = pose(-0.06, 0.66, 0.49, 0.69, 0.85, 0.08, -0.18, 1);
+const basePress = pose(0.05, 0.63, 0.48, 0.66, 0.88, 0.21, 0.17, 0.54);
+const sidesLow = pose(-0.05, 0.79, 0.44, 0.51, 0.50, 0.12, -0.10);
+const sidesUp = pose(0.01, 0.87, 0.49, 0.46, 0.45, 0.08, 0.30, 1);
+const sidesTuck = pose(-0.04, 0.80, 0.52, 0.56, 0.51, -0.22, -0.20, 0.35);
+const handleAlign = pose(-0.06, 0.90, 0.43, 0.36, 0.31, 0.06, -0.20);
+const handleSeat = pose(-0.04, 0.84, 0.51, 0.49, 0.38, 0.17, 0.17, 1);
+const handleCheck = pose(0.03, 1.02, 0.45, 0.22, 0.09, -0.31, 0.07, 1);
 
 const actions: Record<ToolLoopRole, Action> = {
   saw: { still: sawBack, keys: [
@@ -148,6 +176,31 @@ const actions: Record<ToolLoopRole, Action> = {
   bait: { still: baitTin, keys: [
     [0, baitTin], [1.17, hookDown], [2.61, checkHook], [3.50, checkHook], [4.89, baitTin], [9.8, baitTin],
   ] },
+  mist: { still: mistHigh, keys: [
+    [0, mistReady], [1.03, mistHigh], [2.25, mistLow], [3.05, mistLowered], [4.01, mistReady], [6.4, mistReady],
+  ] },
+  turnLog: { still: logLifted, keys: [
+    [0, logLow], [1.15, logLow], [2.10, logLifted], [3.26, logTurned], [4.45, logLow], [7.2, logLow],
+  ] },
+  pickCaps: { still: capsPlucked, keys: [
+    [0, capsReach], [0.75, capsReach], [1.7, capsPlucked], [2.34, capsPlucked], [capBasketAt, capsDown], [4.15, capsDown],
+    [5.4, capsReach], [6.0, capsReach],
+  ] },
+  gradeCaps: { still: gradeInspect, keys: [
+    [0, gradeInspect], [1.0, gradeShake], [1.7, gradeInspect], [2.55, gradeShake], [3.55, gradeTip], [4.22, gradeTip], [5.35, gradeInspect], [7.4, gradeInspect],
+  ] },
+  trimWillow: { still: trimReady, keys: [
+    [0, trimReady], [1.2, trimSlide], [1.62, trimCut], [2.31, trimSlide], [2.7, trimCut], [3.76, trimReady], [6.3, trimReady],
+  ] },
+  weaveBase: { still: baseThread, keys: [
+    [0, baseNear], [0.86, baseThread], [1.65, basePress], [2.37, baseNear], [3.28, baseThread], [4.10, basePress], [4.89, baseNear], [6.8, baseNear],
+  ] },
+  raiseSides: { still: sidesUp, keys: [
+    [0, sidesLow], [1.1, sidesUp], [1.82, sidesTuck], [2.5, sidesLow], [3.6, sidesUp], [4.39, sidesTuck], [5.21, sidesLow], [7.0, sidesLow],
+  ] },
+  fitHandle: { still: handleCheck, keys: [
+    [0, handleAlign], [1.3, handleSeat], [2.21, handleSeat], [3.48, handleCheck], [4.55, handleCheck], [5.63, handleAlign], [8, handleAlign],
+  ] },
 };
 
 export function hasToolLoop(role: Role | undefined): role is ToolLoopRole {
@@ -163,6 +216,8 @@ const toolSounds = {
   weed: ["brush", [1.14, 2.53]], sow: ["brush", [2.16, 3.70]], harvest: ["brush", [1.64, 2.45]],
   prune: ["brush", [1.31, 3.81]], sift: ["brush", [0.28, 1.19, 2.02, 2.91]], pack: ["wood", [3.71]],
   handline: ["splash", [7.49]], net: ["splash", [1.52]], bait: ["brush", [1.19]],
+  mist: ["pour", [1.03]], turnLog: ["wood", [4.45]], pickCaps: ["brush", [capPluckedAt, capBasketAt]], gradeCaps: ["brush", [1.0, 3.55]],
+  trimWillow: ["brush", [1.62, 2.70]], weaveBase: ["brush", [1.65, 4.1]], raiseSides: ["brush", [1.82, 4.39]], fitHandle: ["wood", [1.3]],
 } satisfies Record<ToolLoopRole, [WorkSound, number[]]>;
 
 export function toolWorkSound(role: ToolLoopRole) {
@@ -181,6 +236,11 @@ const phaseOf = (keys: readonly Key[], elapsed: number) => Math.max(0, elapsed) 
 export function fallingHerbs(elapsed: number) {
   const time = phaseOf(actions.season.keys, elapsed);
   return time >= firstHerb && time < lastHerb ? (time - firstHerb) / (lastHerb - firstHerb) : undefined;
+}
+
+export function carryingCap(elapsed: number, steady: boolean) {
+  const time = phaseOf(actions.pickCaps.keys, elapsed);
+  return steady || (time >= capPluckedAt && time < capBasketAt);
 }
 
 export function toolPose(role: ToolLoopRole, elapsed: number, steady: boolean): Pose {

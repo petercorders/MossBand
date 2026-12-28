@@ -1,12 +1,13 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight } from "./forest";
+import { capColors, mushroomCap, strawColor, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
 import { departmentColors, potRing, wateringFlower, type WorkSlot } from "./commons";
 import {
   armLength, chopLift, crouched, fishingPose, gatheringPose, hips, ladle, shoulders, stirringPose, thighLength, wateringPose, waveSwing,
   type Glance, type Reach, type ResidentPosition,
 } from "./motion";
-import { fallingHerbs, hasToolLoop, toolPose, workRole, type ToolLoopRole } from "./work-roles";
+import { carryingCap, fallingHerbs, hasToolLoop, toolPose, workRole, type ToolLoopRole } from "./work-roles";
 
 export const fabric = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
 fabric.emissive.setHex(0xffffff);
@@ -59,13 +60,15 @@ function armful(group: T.Group) {
   part(group, "armful", pieces);
 }
 
+const canPieces: Piece[] = [
+  [cylinder, canPaint, [0.164, 0.25, 0.14], [0, -0.20, 0.075]],
+  [canHandle, canPaint, [1, 0.77, 0.9], [0, -0.108, 0.075]],
+  [cylinder, canPaint, [0.045, 0.33, 0.048], [0, -0.13, 0.27], 1.14],
+  [cylinder, steel, [0.076, 0.045, 0.068], [0, -0.062, 0.43], 1.14],
+];
+
 export function wateringCan(group: T.Group) {
-  part(group, "wateringCan", [
-    [cylinder, canPaint, [0.164, 0.25, 0.14], [0, -0.20, 0.075]],
-    [canHandle, canPaint, [1, 0.77, 0.9], [0, -0.108, 0.075]],
-    [cylinder, canPaint, [0.045, 0.33, 0.048], [0, -0.13, 0.27], 1.14],
-    [cylinder, steel, [0.076, 0.045, 0.068], [0, -0.062, 0.43], 1.14],
-  ], gear).castShadow = true;
+  part(group, "wateringCan", canPieces, gear).castShadow = true;
 }
 
 const berry = 0xc23f45;
@@ -115,7 +118,75 @@ const greens: Piece[] = [-0.17, 0, 0.17].flatMap((x, n): Piece[] => [
   [oval, 0xcf7848, [0.058, 0.069, 0.058], [x * 0.71, 0.035, 0.13]],
 ]);
 
+const reed = wick.clone().rotateZ(Math.PI / 2);
+const handCap: Piece[] = [
+  [wick, 0xe8cfa7, [0.035, 0.12, 0.035], [0, 0.043, 0]],
+  [wick, 0xe8cfa7, [0.098, 0.023, 0.082], [0, 0.109, 0]],
+  [mushroomCap, capColors[1], [0.116, 0.072, 0.094], [0, 0.114, 0]],
+];
+
+function handBasket(radius: number, height: number): Piece[] {
+  return [
+    [wickerShell, strawColor, [radius, height, radius * 0.78], [0, -height, 0.05]],
+    [wickerBand, cloth, [radius, 0.31, radius * 0.78], [0, 0, 0.05]],
+    [wickerBand, paleWood, [radius * 0.88, 0.26, radius * 0.69], [0, -height * 0.65, 0.05]],
+  ];
+}
+
+const craftGrips: Partial<Record<ToolLoopRole, Piece[]>> = {
+  pickCaps: handCap,
+  trimWillow: [
+    [reed, woodHandle, [0.145, 0.045, 0.045], [0, 0, 0]],
+    [box, steel, [0.145, 0.028, 0.065], [-0.13, 0, 0.016], 0.33],
+  ],
+  weaveBase: [[reed, cloth, [0.34, 0.02, 0.02], [-0.10, 0, 0.035], 0.17]],
+  raiseSides: [[reed, willowColor, [0.33, 0.026, 0.023], [-0.10, 0, 0.046], -0.29]],
+  fitHandle: [[wickerHandle, cloth, [0.24, 0.26, 0.20], [-0.24, 0, 0]]],
+};
+
 const choreTools: Record<ToolLoopRole, Tool> = {
+  mist: { hands: [[-0.02, 0, 0.075], [0.142, -0.15, 0.078]], pieces: canPieces },
+  turnLog: {
+    hands: [[-0.21, 0, -0.11], [0.21, 0, -0.11]],
+    pieces: [
+      ...logPieces,
+      [mushroomCap, capColors[2], [0.116, 0.066, 0.11], [-0.18, 0.12, 0.04]],
+      [mushroomCap, capColors[0], [0.137, 0.072, 0.12], [0, 0.12, 0.048]],
+      [wick, 0xe8cfa7, [0.046, 0.08, 0.065], [0, 0.101, 0.045]],
+    ],
+  },
+  pickCaps: { hands: [[-0.20, -0.065, 0.045], [0, 0, 0]], pieces: handBasket(0.20, 0.14) },
+  gradeCaps: {
+    hands: [[-0.28, -0.02, 0.05], [0.28, -0.02, 0.05]],
+    pieces: [
+      ...handBasket(0.29, 0.095),
+      ...[[-0.14, 0.02], [0, 0.12], [0.13, 0.005]].map(([x, z], i): Piece =>
+        [mushroomCap, capColors[i], [0.10, 0.095, 0.095], [x, -0.025, z]]),
+    ],
+  },
+  trimWillow: {
+    hands: [[-0.19, 0, 0], [0, 0, 0]],
+    pieces: [
+      [reed, willowColor, [0.79, 0.027, 0.026], [0, 0, 0]],
+      [reed, paleWood, [0.63, 0.019, 0.019], [-0.059, 0.029, 0.052]],
+      [reed, leaves, [0.16, 0.017, 0.016], [0.29, 0.014, 0.054], -0.21],
+    ],
+  },
+  weaveBase: {
+    hands: [[-0.21, 0, 0.045], [0, 0, 0]],
+    pieces: [
+      ...handBasket(0.23, 0.051),
+      ...[-0.13, -0.04, 0.06, 0.16].map((z): Piece => [reed, willowColor, [0.47, 0.021, 0.024], [0, 0.009, z]]),
+    ],
+  },
+  raiseSides: {
+    hands: [[-0.22, -0.022, 0.05], [0, 0, 0]],
+    pieces: [
+      ...handBasket(0.23, 0.18),
+      ...[-0.17, -0.06, 0.06, 0.17].map((x): Piece => [wick, willowColor, [0.019, 0.21, 0.019], [x, 0.063, 0.19], -0.21]),
+    ],
+  },
+  fitHandle: { hands: [[-0.23, -0.042, 0.045], [0, 0, 0]], pieces: handBasket(0.25, 0.22) },
   saw: {
     hands: [[-0.14, 0, 0.04], [0.065, 0, 0.02]],
     pieces: [
@@ -451,7 +522,7 @@ function fishingHandline(root: T.Group, tool: T.Group, distance: number) {
 const dropCount = 6;
 
 // The water between the can and the flower. `landing` is given from the feet.
-export function wateringDrops(root: T.Group, upper: T.Group, tool: T.Group, landing: T.Vector3) {
+export function wateringDrops(root: T.Group, upper: T.Group | undefined, tool: T.Group, landing: T.Vector3) {
   const drops = new T.InstancedMesh(oval, water, dropCount);
   drops.instanceMatrix.setUsage(T.DynamicDrawUsage);
   drops.frustumCulled = false;
@@ -464,8 +535,8 @@ export function wateringDrops(root: T.Group, upper: T.Group, tool: T.Group, land
     pose(flow: number, time: number) {
       drops.visible = flow > 0.03;
       if (!drops.visible) return;
-      spout.set(0, -0.062, 0.43).applyEuler(tool.rotation).add(tool.position)
-        .applyEuler(upper.rotation).add(upper.position);
+      spout.set(0, -0.062, 0.43).applyEuler(tool.rotation).add(tool.position);
+      if (upper) spout.applyEuler(upper.rotation).add(upper.position);
       for (let index = 0; index < dropCount; index++) {
         const fall = (time * 3.25 + index / dropCount) % 1;
         const size = (0.016 + 0.010 * fall) * flow;
@@ -637,6 +708,12 @@ export function buildResident(slot: WorkSlot) {
   else if (role === "pick") berryBasket(tool);
   else if (role === "stir") soupLadle(tool);
   else if (chore) part(tool, chore === "sort" ? "stack" : chore, choreTools[chore].pieces);
+  const handPiece = chore && craftGrips[chore];
+  const craftGrip = handPiece ? joint(tool, 0, 0, 0) : undefined;
+  if (craftGrip && handPiece) {
+    craftGrip.name = "craft grip";
+    part(craftGrip, `${chore} in hand`, handPiece);
+  }
   const cropGrip = role === "harvest" ? joint(tool, 0, 0, 0) : undefined;
   const settledCrop = cropGrip ? part(tool, "carrot in trug", [
     [oval, 0xcf7848, [0.041, 0.038, 0.099], [0, 0, 0.009], 0.19],
@@ -689,7 +766,7 @@ export function buildResident(slot: WorkSlot) {
   const tackle = role === "cast" ? fishingTackle(root, upper, tool, -0.22) : undefined;
   const handline = role === "handline" ? fishingHandline(root, tool, targetDistance) : undefined;
   const landing = new T.Vector3();
-  const drops = role === "pour" ? wateringDrops(root, upper, tool, landing) : undefined;
+  const drops = role === "pour" || role === "mist" ? wateringDrops(root, role === "pour" ? upper : undefined, tool, landing) : undefined;
   const stem = wateringFlower(slot);
   const stemHeight = patchFlowerHeight(slot.index, stem.stem);
   const droplet = new T.Matrix4();
@@ -844,8 +921,19 @@ export function buildResident(slot: WorkSlot) {
             heldHook.position.set(-0.009 + detail * 0.225, 0.13 + detail * 0.17, 0.045 - detail * 0.03);
             heldHook.rotation.z = detail * -0.45;
           }
+          if (craftGrip) {
+            const drawIn = Math.min(1, detail);
+            const dropCap = Math.max(0, detail - 1);
+            craftGrip.position.set(0.24 - 0.03 * drawIn - 0.15 * dropCap, 0.11 - 0.06 * drawIn - 0.10 * dropCap, 0.12 - 0.06 * drawIn);
+            craftGrip.rotation.z = (1 - drawIn) * 0.43;
+            craftGrip.visible = chore !== "pickCaps" || carryingCap(time - started, steady);
+          }
           grip(left, blades?.[0], hands[0]);
-          grip(right, blades?.[1] ?? cropGrip ?? heldLid ?? heldHook, hands[1]);
+          grip(right, blades?.[1] ?? cropGrip ?? heldLid ?? heldHook ?? craftGrip, hands[1]);
+          if (chore === "mist" && !steady) {
+            landing.set(x * 1.5, 0.71 + drop, targetDistance + back);
+            drops?.pose(detail, time - started);
+          }
           handline?.pose(back, drop);
           if (chore === "tend") sway = steady ? 0 : 0.7 * (forward - 0.34);
           if (herbs && !steady) {

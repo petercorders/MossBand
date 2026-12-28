@@ -14,6 +14,7 @@ const { armLength, fishingPose, gatheringCycle, Glance, Grove, ladle, leisurePos
 const { buildSelf } = await import("../src/self.ts");
 const { Ground } = await import("../src/ground.ts");
 const { seasonAt } = await import("../src/forest-season.ts");
+const { workKinds } = await import("../src/seats.ts");
 const summer = seasonAt(new Date(2026, 6, 26));
 
 // A resident at work, and where the hands and what they hold really end up in the forest.
@@ -105,7 +106,7 @@ const glanceAt = (face, toward, seconds, free = false) => {
 };
 
 test("a resident who is talked to looks up and nods while the work stays where it is", () => {
-  for (const kind of ["chop", "haul", "water", "fish", "gather", "cook"]) {
+  for (const kind of workKinds) {
     for (let seat = 0; seat < 4; seat++) {
       const { face } = workPlace(workSlot({ kind, site: 0, seat }));
       for (const turn of [0.9, -0.9]) {
@@ -198,7 +199,7 @@ function shift(before, after) {
 }
 
 test("bringing a crew to a worksite and taking it away leave the first worker in the same pose", () => {
-  for (const kind of ["chop", "haul", "water", "fish", "gather", "cook"]) {
+  for (const kind of workKinds) {
     const crew = Array.from({ length: 4 }, (_, seat) => ({
       id: `r${seat}`, slot: workSlot({ kind, site: 2, seat }), state: "running", resting: false,
     }));
@@ -227,6 +228,8 @@ const workRoles = {
   water: ["pour", "weed", "sow", "harvest"],
   gather: ["pick", "prune", "sift", "pack"],
   fish: ["cast", "handline", "net", "bait"],
+  mushroom: ["mist", "turnLog", "pickCaps", "gradeCaps"],
+  basket: ["trimWillow", "weaveBase", "raiseSides", "fitHandle"],
 };
 
 const gripPoints = {
@@ -248,6 +251,14 @@ const gripPoints = {
   handline: [[-0.14, 0, 0], [0.14, 0, 0]],
   net: [[-0.065, 0, -0.17], [0.065, 0, -0.045]],
   bait: [[-0.15, 0, 0], [0, 0, 0]],
+  mist: [[-0.02, 0, 0.075], [0.142, -0.15, 0.078]],
+  turnLog: [[-0.21, 0, -0.11], [0.21, 0, -0.11]],
+  pickCaps: [[-0.20, -0.065, 0.045], [0, 0, 0]],
+  gradeCaps: [[-0.28, -0.02, 0.05], [0.28, -0.02, 0.05]],
+  trimWillow: [[-0.19, 0, 0], [0, 0, 0]],
+  weaveBase: [[-0.21, 0, 0.045], [0, 0, 0]],
+  raiseSides: [[-0.22, -0.022, 0.05], [0, 0, 0]],
+  fitHandle: [[-0.23, -0.042, 0.045], [0, 0, 0]],
 };
 
 const movingGrips = {
@@ -255,6 +266,11 @@ const movingGrips = {
   prune: ["left shears grip", "right shears grip"],
   pack: [null, "crock lid grip"],
   bait: [null, "bait hook grip"],
+  pickCaps: [null, "craft grip"],
+  trimWillow: [null, "craft grip"],
+  weaveBase: [null, "craft grip"],
+  raiseSides: [null, "craft grip"],
+  fitHandle: [null, "craft grip"],
 };
 
 function workCrew(kind, roles) {
@@ -344,6 +360,38 @@ test("small tools open, close and lift independently of the larger tool or baske
   const tops = new Box3().setFromObject(garden.getObjectByName("carrot tops"));
   pose(1.66);
   assert(tops.distanceToPoint(place(tool.getObjectByName("harvest grip"))) < 0.045);
+});
+
+test("the mushroom and basket crews each use four distinct moving poses and four distinct still poses", () => {
+  for (const kind of ["mushroom", "basket"]) {
+    const resident = workRoles[kind].map((_, seat) => at(kind, seat));
+    for (const steady of [true, false]) {
+      const signatures = resident.map(({ pose, tool }) => {
+        const frames = [0.25, 1.15, 2.2, 3.44, 4.75].map((time) => {
+          pose(time, steady);
+          return [...tool.position.toArray(), ...tool.rotation.toArray().slice(0, 3)].map((value) => value.toFixed(3)).join(",");
+        });
+        assert.equal(new Set(frames).size === 1, steady, tool.name);
+        return frames.join(" ");
+      });
+      assert.equal(new Set(signatures).size, 4, kind);
+      for (const { pose, tool } of resident) {
+        pose(1.5, steady, true);
+        assert(!tool.visible, `${tool.name} puts the tool down when waving`);
+      }
+    }
+  }
+  const { tool, pose } = at("mushroom", 2);
+  const cap = tool.getObjectByName("craft grip");
+  pose(0.4);
+  assert(!cap.visible, "the hand reaches for a mushroom");
+  pose(1.9);
+  assert(cap.visible, "the hand brings a mushroom to the basket");
+  pose(4.8);
+  assert(!cap.visible, "the hand is empty after depositing the mushroom");
+  assert.equal(drawn("mushroom", 0, 1.6).waters, true);
+  assert.equal(drawn("mushroom", 0, 1.6, { waving: true }).waters, false);
+  assert.equal(drawn("mushroom", 0, 1.6, { steady: true }).waters, false);
 });
 
 test("the stacker's log settles on top of the pile", () => {
@@ -575,6 +623,19 @@ test("one resident opens the same clearing as a full crew", () => {
       buildWorkArea(single, [slot], "summer");
       assert.deepEqual(paintOf(single), expected, `${kind} seat ${slot.seat}`);
     }
+  }
+});
+
+test("the mushroom and basket supplies use only the static batches, including in winter", () => {
+  for (const kind of ["mushroom", "basket"]) for (const season of ["summer", "winter"]) {
+    const single = new Group();
+    const plants = buildWorkArea(single, [workSlot({ kind, site: 2, seat: 0 })], season);
+    assert.equal(plants.size, 0);
+    const before = single.children.length;
+    const { group, shapes } = batchStatic(single, plants);
+    assert(before > 20);
+    assert.equal(group.children.length, 2, `${kind} in ${season} splits only by shadow casting`);
+    assert.equal(shapes.length, 2);
   }
 });
 
