@@ -7,7 +7,8 @@ const lower = (p) => p.page.locator("#robot-lower");
 
 async function start(options) {
   const p = await open(options);
-  await p.page.waitForTimeout(600);
+  if (options?.controlledTime === "paused") await p.page.clock.runFor(600);
+  else await p.page.waitForTimeout(600);
   return Object.assign(p, {
     choose: async (id) => {
       await p.page.locator(`.worksite[data-desk=${id}]`).click();
@@ -183,14 +184,14 @@ export async function loweredRaces() {
 }
 
 export async function stoppedMovement() {
-  const p = await start({ seats: [
+  const p = await start({ controlledTime: "paused", seats: [
     { id: "w0", project: "숲", kind: "mushroom", site: 0, seat: 0 },
     { id: "w6", project: "숲", kind: "mushroom", site: 0, seat: 1 },
     { id: "w3", project: "숲", kind: "fish", site: 1, seat: 0 },
   ] });
   const { page } = p;
   const still = page.locator("#still");
-  const moves = async () => { const a = await p.stage(); await page.waitForTimeout(700); return !a.equals(await p.stage()); };
+  const moves = async () => { const a = await p.stage(); await page.clock.runFor(700); return !a.equals(await p.stage()); };
   await p.wait(0, "permission", 5);
   await p.wait(6, "question", 5);
   await p.ok("raised", p.mark(6), "답변 필요");
@@ -199,17 +200,19 @@ export async function stoppedMovement() {
   await still.click();
   await page.mouse.move(0, 0);
   assert.equal(await still.getAttribute("aria-pressed"), "true");
-  await page.waitForTimeout(300);
+  await page.clock.runFor(300);
   assert.equal(await moves(), false);
   assert.deepEqual([await p.mark(0)(), await p.mark(6)()], ["승인 필요", "답변 필요"]);
   // New states are still shown, and nobody walks to a seat.
   await p.set(3, "done");
   await p.until(3, (seen) => seen.log && !seen.out);
+  // Let the frame that reflects the new state reach the canvas before comparing pictures.
+  await page.clock.runFor(32);
   assert.equal(await moves(), false);
   await p.shot("still-1");
   await page.reload();
   await page.waitForSelector(".resident:not([hidden])", { state: "attached" });
-  await page.waitForTimeout(800);
+  await page.clock.runFor(800);
   assert.equal(await still.getAttribute("aria-pressed"), "true");
   assert.equal(await moves(), false);
   await still.click();
@@ -220,7 +223,7 @@ export async function stoppedMovement() {
   assert.equal(await moves(), false);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await still.click();
-  await page.waitForTimeout(300);
+  await page.clock.runFor(300);
   assert.equal(await moves(), false);
 }
 

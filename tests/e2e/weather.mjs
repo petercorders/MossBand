@@ -139,7 +139,7 @@ export async function weatherHidesAndWakes() {
 
 export async function weatherSessionChanges() {
   const { page, wait, see, until, set, shot } = await open({
-    forestTime: rainDay, forestSeed: 41, locale: "en-US", names, seats: seatsFor(names),
+    controlledTime: "paused", forestTime: rainDay, forestSeed: 41, locale: "en-US", names, seats: seatsFor(names),
   });
   await set(1, "done");
   await until(1, (one) => one.out && !one.log && !one.hidden);
