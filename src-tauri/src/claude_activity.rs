@@ -607,6 +607,10 @@ impl Tracker {
             {
                 // A rejected submit can become idle without ever sending a Stop.
                 self.task_missing_response = true;
+                if !self.task_received && self.turn_started && self.children.is_empty() {
+                    self.state = State::Unknown;
+                    self.pending_dialog = false;
+                }
             }
             if signal.dialog == Some(Dialog::Idle)
                 && !signal.child

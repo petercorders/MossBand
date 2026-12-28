@@ -1091,3 +1091,14 @@ fn a_child_exit_does_not_hide_an_open_root_permission() {
     replay.event(wait_signal());
     assert_eq!(replay.wait(), Some(Kind::Permission));
 }
+
+#[test]
+fn a_rejected_idle_task_is_no_longer_working() {
+    let mut replay = task_replay();
+    begin_task(&mut replay);
+    replay.tick(60_000);
+    replay.event(json!({"hook_event_name":"Notification","session_id":"s1","notification_type":"idle_prompt","prompt_id":TASK_PROMPT}));
+    assert_eq!(replay.state(), None);
+    assert!(replay.task().unconfirmed);
+    assert_finished(&replay, 0);
+}
