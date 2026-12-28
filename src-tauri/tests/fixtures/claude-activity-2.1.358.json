@@ -151,6 +151,22 @@
       {"ms": 15018, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
       {"ms": 19311, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
     ],
+    "background_shell_idle": [
+      {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+      {"ms": 1306, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 1401, "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 1402, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m1", "index": 0, "final": true},
+      {"ms": 1437, "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash"},
+      {"ms": 2901, "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1"},
+      {"ms": 2926, "hook_event_name": "PostToolBatch", "session_id": "s1"},
+      {"ms": 2956, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn1", "message_id": "m2", "index": 0, "final": true},
+      {"ms": 2960, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 1},
+      {"ms": 63094, "hook_event_name": "Notification", "session_id": "s1", "notification_type": "idle_prompt"},
+      {"ms": 103084, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+      {"ms": 103214, "hook_event_name": "MessageDisplay", "session_id": "s1", "turn_id": "turn2", "message_id": "m3", "index": 0, "final": true},
+      {"ms": 103222, "hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": false, "background_count": 0},
+      {"ms": 117250, "hook_event_name": "SessionEnd", "session_id": "s1", "reason": "prompt_input_exit"}
+    ],
     "background_during_dialog": [
       {"ms": 0, "hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
       {"ms": 1237, "hook_event_name": "UserPromptSubmit", "session_id": "s1"},

@@ -359,12 +359,209 @@ fn missing_signals_foreign_generations_reordering_and_exit_withdraw_claims() {
         assert_eq!(replay.wait(), None, "{event}");
         assert!(replay.tracker.ended_wait.is_some(), "{event}");
     }
+}
+
+const HOURS: u64 = 4 * 60 * 60 * 1_000;
+
+#[test]
+fn open_dialogs_keep_the_same_wait_for_hours() {
+    for (case, kind) in [
+        ("approval_allowed", Kind::Permission),
+        ("question_answered", Kind::Question),
+        ("parallel_approvals", Kind::Confirmation),
+    ] {
+        let mut replay = Replay::new();
+        for row in fixture(case) {
+            replay.event(row);
+            if replay.wait().is_some() {
+                break;
+            }
+        }
+        assert_eq!(replay.wait(), Some(kind));
+        let before = replay.tracker.waiting.unwrap().number;
+        assert_eq!(replay.tracker.ended_wait, None);
+        replay.tick(HOURS);
+        let (_, wait, ended) = replay
+            .tracker
+            .snapshot(replay.base + Duration::from_millis(replay.at));
+        assert_eq!(replay.wait(), Some(kind));
+        let wait = wait.unwrap();
+        assert_eq!(wait.number(), before);
+        assert_eq!(
+            serde_json::to_value(wait).unwrap()["seconds"],
+            HOURS / 1_000
+        );
+        assert_eq!(ended, None);
+        replay.event(root("Interrupt"));
+        assert_eq!(replay.wait(), None);
+        assert_eq!(replay.tracker.ended_wait, Some(before));
+    }
+}
+
+#[test]
+fn a_settled_answer_stays_resting_for_hours_until_new_work() {
+    let mut replay = Replay::new();
+    for row in fixture("normal")
+        .into_iter()
+        .take_while(|row| row["hook_event_name"] != "Notification")
+    {
+        replay.event(row);
+    }
+    replay.tick(3_000);
+    assert_eq!(replay.state(), Some(Report::Done));
+    replay.tick(HOURS);
+    assert_eq!(replay.state(), Some(Report::Done));
+    assert_finished(&replay, 1);
+    replay.event(root("UserPromptSubmit"));
+    assert_eq!(replay.state(), Some(Report::Working));
+}
+
+#[test]
+fn interrupt_and_api_error_remain_visible_for_hours() {
+    for (case, stop, report) in [
+        ("interrupt", "Interrupt", Report::Interrupted),
+        ("api_error", "StopFailure", Report::Error),
+    ] {
+        let mut replay = Replay::new();
+        for row in fixture(case) {
+            let ended = row["hook_event_name"] == stop;
+            replay.event(row);
+            if ended {
+                break;
+            }
+        }
+        replay.tick(HOURS);
+        assert_eq!(replay.state(), Some(report));
+        replay.event(root("UserPromptSubmit"));
+        assert_eq!(replay.state(), Some(Report::Working));
+    }
+}
+
+#[test]
+fn a_known_open_tool_or_subagent_stays_working_for_hours() {
+    for (case, event, tools, children) in [
+        ("approval_allowed", "PreToolUse", 1, 0),
+        ("subagent", "PostToolUse", 0, 1),
+    ] {
+        let mut replay = Replay::new();
+        for row in fixture(case) {
+            let opened = row["hook_event_name"] == event;
+            replay.event(row);
+            if opened {
+                break;
+            }
+        }
+        assert_eq!(replay.tracker.tools.len(), tools, "{case}");
+        assert_eq!(replay.tracker.children.len(), children, "{case}");
+        replay.tick(HOURS);
+        assert_eq!(replay.state(), Some(Report::Working), "{case}");
+    }
+}
+
+#[test]
+fn silent_work_without_a_tool_or_subagent_is_quiet_until_processing_resumes() {
+    let mut replay = start();
+    replay.tick(QUIET.as_millis() as u64 - 1);
+    assert_eq!(replay.state(), Some(Report::Working));
+    replay.tick(1);
+    assert_eq!(replay.state(), Some(Report::Quiet));
+    replay.tick(HOURS);
+    assert_eq!(replay.state(), Some(Report::Quiet));
+    assert_finished(&replay, 0);
+    replay.event(root("MessageDisplay"));
+    assert_eq!(replay.state(), Some(Report::Working));
+}
+
+#[test]
+fn real_background_shell_reaches_idle_then_completion_starts_a_new_turn() {
+    let mut replay = Replay::new();
+    let mut heard_idle = false;
+    let mut resumed = false;
+    for row in fixture("background_shell_idle") {
+        let event = row["hook_event_name"].as_str().unwrap().to_owned();
+        if event == "SessionEnd" {
+            break;
+        }
+        let background = row["background_count"].as_u64();
+        replay.event(row.clone());
+        match event.as_str() {
+            "Stop" if background == Some(1) => {
+                replay.tick(59_000);
+                assert_eq!(replay.state(), Some(Report::Working));
+                assert_finished(&replay, 0);
+            }
+            "Notification" => {
+                assert_eq!(row["notification_type"], "idle_prompt");
+                assert_eq!(replay.state(), Some(Report::Done));
+                assert_finished(&replay, 1);
+                replay.at += 1;
+                replay.packet(row, replay.at + 1);
+                assert_finished(&replay, 1);
+                heard_idle = true;
+            }
+            "UserPromptSubmit" if heard_idle => {
+                assert_eq!(replay.state(), Some(Report::Working));
+                assert_finished(&replay, 1);
+                resumed = true;
+            }
+            "Stop" if background == Some(0) => {
+                replay.tick(3_000);
+                assert_eq!(replay.state(), Some(Report::Done));
+                assert_finished(&replay, 2);
+            }
+            _ => {}
+        }
+    }
+    assert!(heard_idle && resumed);
+    assert_finished(&replay, 2);
+    replay.tick(HOURS);
+    assert_eq!(replay.state(), Some(Report::Done));
+    assert_finished(&replay, 2);
+}
+
+#[test]
+fn background_idle_requires_the_same_root_and_no_new_processing_or_open_tool() {
+    let mut stop = root("Stop");
+    stop["background_count"] = json!(1);
+    let mut idle = root("Notification");
+    idle["notification_type"] = json!("idle_prompt");
+    let mut pre = root("PreToolUse");
+    pre["tool_use_id"] = json!("open-tool");
+    for before in [false, true] {
+        let mut replay = start();
+        if before {
+            replay.event(pre.clone());
+        }
+        replay.event(stop.clone());
+        if !before {
+            replay.event(pre.clone());
+        }
+        replay.event(idle.clone());
+        assert_eq!(replay.state(), Some(Report::Working));
+        assert_finished(&replay, 0);
+    }
 
     let mut replay = start();
-    replay.event(wait_signal());
-    replay.tick(LEASE.as_millis() as u64);
-    assert_eq!(replay.wait(), None);
+    replay.event(stop.clone());
+    let mut foreign = idle.clone();
+    foreign["session_id"] = json!("other");
+    replay.event(foreign);
+    let mut child = idle.clone();
+    child["agent_id"] = json!("child");
+    replay.event(child);
+    assert_eq!(replay.state(), Some(Report::Working));
+    assert_finished(&replay, 0);
+    replay.event(root("MessageDisplay"));
+    replay.event(idle.clone());
+    assert_eq!(replay.state(), Some(Report::Working));
+    assert_finished(&replay, 0);
+
+    let mut replay = start();
+    replay.event(stop);
+    replay.event(root("SessionEnd"));
+    replay.event(idle);
     assert_eq!(replay.state(), None);
+    assert_finished(&replay, 0);
 }
 
 #[test]
