@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { advanceUntil, capture, floorDrawn, open, pauseClock, waitForFloor } from "./harness.mjs";
+import { advanceUntil, floorDrawn, open, pauseClock, waitForFloor } from "./harness.mjs";
 
 const names = Array.from({ length: 24 }, (_, i) => `Grove ${i + 1}`);
 const noon = new Date("2026-07-26T12:00:00Z");
@@ -35,8 +35,8 @@ export async function wildlifeYieldsToWait() {
     width: area.width * 0.16, height: area.height * 0.30 };
   // Hide the overlay only in the captured pixels. The nameplates keep their layout and visibility state.
   const forestOnly = { style: "#placards { opacity: 0 !important; }" };
-  const flowerPicture = () => capture(page, { clip, ...forestOnly });
-  const floorPicture = () => capture(page, { clip: area, ...forestOnly });
+  const flowerPicture = () => page.screenshot({ clip, ...forestOnly });
+  const floorPicture = () => page.screenshot({ clip: area, ...forestOnly });
   const flowers = await flowerPicture();
   const caller = await floorPicture();
   await advanceUntil(page, async () => !(await floorPicture()).equals(caller), 1000, "waiting resident continues to move");

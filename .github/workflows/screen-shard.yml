@@ -37,21 +37,16 @@ jobs:
           MOSSBAND_E2E_JOBS: 1
           MOSSBAND_E2E_SOFTWARE_GPU: ${{ runner.os == 'Linux' && '1' || '0' }}
           MOSSBAND_E2E_REPORT_GPU: 1
+          # Software Chromium can stall waiting for the new screenshot surface to be presented.
+          PLAYWRIGHT_LEGACY_SCREENSHOT: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
           export MOSSBAND_PLAYWRIGHT="$RUNNER_TEMP/mossband-playwright"
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/mossband-browsers"
           export MOSSBAND_SHOTS="$RUNNER_TEMP/mossband-screens"
           npm install --prefix "$MOSSBAND_PLAYWRIGHT" --no-save --no-package-lock playwright-core@1.66.1
-          if [ "$RUNNER_OS" = Linux ] && [ "$SHARD" = 1 ]; then
-            export MOSSBAND_TRIAL_HEADLESS_SHELL=1
-            node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --only-shell chromium
-          else
-            node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --no-shell chromium
-          fi
+          node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --no-shell chromium
           if [ "$RUNNER_OS" = macOS ]; then
             node tests/e2e/run.mjs
           else
-            if [ "$SHARD" = 2 ]; then export MOSSBAND_TRIAL_WEBGL_ONLY=1; fi
-            if [ "$SHARD" = 3 ]; then export MOSSBAND_TRIAL_VIEW_CAPTURE=1; fi
-            node tests/e2e/run.mjs strollYield strollPastimes weatherPictures wildlifeYieldsToWait
+            node tests/e2e/run.mjs --ci-shard "$SHARD"
           fi

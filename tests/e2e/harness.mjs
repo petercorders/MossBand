@@ -21,11 +21,10 @@ export async function launch({ reportRenderer = false } = {}) {
   fs.mkdirSync(shots, { recursive: true });
   const software = process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1";
   browser = await chromium.launch({
-    channel: process.env.MOSSBAND_CHROMIUM || process.env.MOSSBAND_TRIAL_HEADLESS_SHELL ? undefined : "chromium",
+    channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
     executablePath: process.env.MOSSBAND_CHROMIUM,
     args: software
-      ? ["--use-gl=angle", process.env.MOSSBAND_TRIAL_WEBGL_ONLY ? "--use-angle=swiftshader-webgl" : "--use-angle=swiftshader",
-          "--enable-unsafe-swiftshader"]
+      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
       : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
   });
   if (process.platform === "linux") {
@@ -85,23 +84,6 @@ export async function launch({ reportRenderer = false } = {}) {
   });
 }
 const korean = ["이끼", "물레", "여울", "고사리", "바위", "개울", "솔잎", "버섯", "안개", "도토리", "나루", "이슬"];
-
-export async function capture(page, options) {
-  if (process.env.MOSSBAND_TRIAL_VIEW_CAPTURE && options?.path) {
-    const session = await page.context().newCDPSession(page);
-    try {
-      const { data } = await session.send("Page.captureScreenshot", { format: "png", fromSurface: false });
-      const png = Buffer.from(data, "base64");
-      const viewport = page.viewportSize();
-      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [viewport.width, viewport.height]);
-      fs.writeFileSync(options.path, png);
-      return png;
-    } finally {
-      await session.detach();
-    }
-  }
-  return page.screenshot(options);
-}
 
 // A browser keeps only so many 3D views alive and drops the oldest, so a scenario holds one page at
 // a time: opening the next one closes it, and so does ending the scenario.
@@ -918,7 +900,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         await page.waitForTimeout(100);
       }
     },
-    shot: (name) => capture(page, { path: path.join(shots, `${name}.png`) }),
+    shot: (name) => page.screenshot({ path: path.join(shots, `${name}.png`) }),
   };
   return p;
 }
