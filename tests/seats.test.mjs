@@ -59,6 +59,19 @@ test("the fifth resident of each kind opens the clearing next door and leaves th
   assertSites(saved);
 });
 
+test("the fifth resident of a new craft takes the nearer clearing on the other side", () => {
+  for (const kind of ["beekeeping", "pottery"]) {
+    const crew = worktrees(4, "crew").map(({ id, project }, seat) => ({ id, project, kind, site: 2, seat }));
+    const neighbors = workKinds.filter((other) => other !== kind).map((kind, index) => ({
+      id: `neighbor-${index}`, project: "app", kind, site: 3 + index, seat: 0,
+    }));
+    const saved = [...crew, ...neighbors];
+    const next = byId(reserveSeats(saved, [...saved, ...worktrees(1)].map((room) => ({ ...room, state: "running" })), true));
+    assert.deepEqual(next.get("app-0"), [kind, 1, 0]);
+    for (const [id, seat] of byId(saved)) assert.deepEqual(next.get(id), seat);
+  }
+});
+
 test("no site exceeds four and no seat moves while many projects grow in turn", () => {
   let saved = [];
   let all = [];
