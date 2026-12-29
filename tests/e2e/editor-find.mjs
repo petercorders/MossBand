@@ -230,7 +230,10 @@ export async function editorSearchCurrentFileAtByteLimit() {
   await p.openSearch();
   await p.query.fill("x");
   await p.showReplace();
-  await p.ok("uncapped large count", () => p.panel.locator("#editor-search-count").textContent(),
+  const count = p.panel.locator("#editor-search-count");
+  // The scan yields to the UI between batches. Check its result after the busy state ends.
+  await count.filter({ hasText: "Searching this file…" }).waitFor({ state: "hidden" });
+  assert.equal(await count.textContent(),
     "1 of " + (1024 * 1024 - text.length - 4).toLocaleString("en"));
   await p.query.fill("HEAD");
   await p.count("1 of 1");

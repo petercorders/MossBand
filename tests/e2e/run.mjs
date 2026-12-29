@@ -56,8 +56,11 @@ const shardCount = 7;
 // Move the longest Ubuntu scenarios onto shards with room in their measured runtimes.
 const preferredShards = new Map([
   ["editorAppearanceContrast", 2],
+  ["editorLanguageSyntax", 0],
+  ["seasonPictures", 1],
   ["signals", 2],
   ["notebookFirstCatchAndClear", 6],
+  ["strollWorksiteDisappears", 4],
   ["wildlifeYieldsToWait", 6],
 ]);
 const shards = Array.from({ length: shardCount }, () => []);
