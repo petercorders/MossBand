@@ -341,6 +341,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   pointer-events: none;
 }
 #self-sign[data-talk] { border-width: 2px; background: #eef5dc; z-index: 2001; }
+#self-sign[data-self]:not([data-self=""])::before { content: attr(data-self) " · "; }
 #sign-preview {
   position: absolute;
   inset: 0 auto auto 0;
