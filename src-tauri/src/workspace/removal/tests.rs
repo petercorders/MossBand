@@ -211,6 +211,32 @@ fn keeps_commits_that_no_branch_has() {
 }
 
 #[test]
+fn private_worktree_refs_are_included_in_the_removal_review() {
+    let lab = Lab::new();
+    let before = lab.look();
+    let commit = git(
+        &lab.tree.path,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture",
+            "commit-tree",
+            "HEAD^{tree}",
+            "-m",
+            "private work",
+        ],
+        CHECKING,
+    )
+    .unwrap();
+    let hash = std::str::from_utf8(&commit).unwrap().trim();
+    lab.git(&["update-ref", "refs/worktree/saved", hash]);
+    let after = lab.look();
+    assert!(after.commits.iter().any(|commit| commit.hash == hash));
+    assert_ne!(before.stamp, after.stamp);
+}
+
+#[test]
 fn keeps_a_worktree_with_a_git_operation_under_way() {
     let lab = Lab::new();
     lab.commit();

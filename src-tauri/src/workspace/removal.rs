@@ -265,10 +265,7 @@ impl Worktree {
     /// Git resolves the surviving refs and both endpoints of surviving reflog entries.
     /// Put --single-worktree first, as it controls how --all and --reflog expand.
     fn lost_commits(&self) -> Result<Vec<Commit>, Fault> {
-        let lost = self.head_log()?;
-        if lost.is_empty() {
-            return Ok(Vec::new());
-        }
+        let mut lost = self.head_log()?;
         let git_dir = &self.project.git_dir;
         let roots = |admin: &Path| -> Result<BTreeSet<String>, Fault> {
             let dir = format!("--git-dir={}", admin.to_str().ok_or(Code::PathUnsupported)?);
@@ -288,6 +285,7 @@ impl Worktree {
                 .map(|hash| commit_hash(hash).map(str::to_owned))
                 .collect()
         };
+        lost.extend(roots(&self.admin)?);
         let mut kept = roots(git_dir)?;
         for admin in fs::read_dir(git_dir.join("worktrees")).map_err(storage_error)? {
             let admin = admin.map_err(storage_error)?;
