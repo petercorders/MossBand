@@ -119,7 +119,7 @@ export function alone(scenario) {
 // The window speaks Korean unless `locale` says otherwise, and `names` are what its worktrees are called.
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
 // `damage` is what `projects_damage` says about a list that was damaged before the start.
-export async function open({ first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false, previewPolicy,
+export async function open({ desktopPlatform, first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false, previewPolicy,
   forestTime, forestSeed, initPage, controlledTime = false, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
@@ -127,10 +127,13 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   if (own) own.context = context;
   const page = await context.newPage();
   const cpuRate = process.env.MOSSBAND_E2E_CPU_RATE;
+  if (desktopPlatform) {
+    await page.addInitScript((platform) => Object.defineProperty(navigator, "platform", { get: () => platform }), desktopPlatform);
+  }
   if (macIdentity || cpuRate) {
     const session = await context.newCDPSession(page);
     // Set the Mac key map before the app, CodeMirror and xterm read the browser identity.
-    if (macIdentity) await session.send("Emulation.setUserAgentOverride", macIdentity);
+    if (macIdentity && !desktopPlatform) await session.send("Emulation.setUserAgentOverride", macIdentity);
     if (cpuRate) {
       const rate = Number(cpuRate);
       if (!Number.isFinite(rate) || rate < 1) throw new Error("MOSSBAND_E2E_CPU_RATE must be at least 1");
@@ -871,7 +874,9 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   const ready = storageLost || damage ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });
-  if (macIdentity) {
+  if (desktopPlatform) {
+    assert.equal(await page.evaluate(() => navigator.platform), desktopPlatform);
+  } else if (macIdentity) {
     assert.deepEqual(await page.evaluate(() => ({
       userAgent: navigator.userAgent,
       platform: navigator.platform,

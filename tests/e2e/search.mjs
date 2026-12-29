@@ -275,3 +275,43 @@ export async function searchPaint24() {
   await p.ok("visible bubble", () => page.locator("#robot-bubble").isVisible());
   assert.equal(await p.focus(), "robot-open");
 }
+
+export async function linuxShortcutsPreserveTerminalInput() {
+  const p = await start({
+    desktopPlatform: "Linux x86_64",
+    sessions: { w0: { id: 20, state: "running", queue: ["PTY"], input: "" } },
+  });
+  const { page } = p;
+  const button = page.locator("#search-worktrees");
+  const terminal = page.locator("#terminal-panel");
+  const typing = () => page.evaluate(() => document.activeElement.classList.contains("xterm-helper-textarea"));
+  assert.equal(await button.getAttribute("aria-keyshortcuts"), "Control+F");
+  assert.match(await button.getAttribute("title"), /Ctrl\+F/);
+  await button.focus();
+  await page.keyboard.press("Control+f");
+  await p.ok("Ctrl+F opens search outside the terminal", p.visible);
+  await page.keyboard.press("Escape");
+  await p.ok("search closed", p.visible, false);
+  await page.locator(".worksite[data-desk=w0]").click();
+  await page.click("#robot-open");
+  await p.ok("typing in xterm", typing);
+  await page.keyboard.press("Control+f");
+  await page.keyboard.press("Control+q");
+  await page.keyboard.press("Control+1");
+  assert.equal(await p.visible(), false);
+  assert.equal(await typing(), true, "Ctrl+1 keeps terminal focus");
+  assert.equal(await terminal.isVisible(), true);
+  assert.equal(await terminal.locator(".terminal-shortcut kbd").textContent(), "Ctrl+1");
+  await p.ok("the PTY received Ctrl+F and Ctrl+Q", () => page.evaluate(() =>
+    fake.writes.flatMap(({ bytes }) => bytes).filter((byte) => byte === 6 || byte === 17)), [6, 17]);
+  const find = page.locator("#terminal-find");
+  assert.equal(await find.isVisible(), false);
+  await page.keyboard.press("Control+Shift+f");
+  await p.ok("Ctrl+Shift+F opens terminal search", () => find.isVisible());
+  await page.keyboard.press("Escape");
+  await p.ok("terminal search closes", () => find.isVisible(), false);
+  await page.locator("#terminal-close").focus();
+  await page.keyboard.press("Control+1");
+  await p.ok("Ctrl+1 returns focus to the forest outside xterm", () => page.evaluate(() =>
+    document.activeElement.getAttribute("data-desk")), "w0");
+}

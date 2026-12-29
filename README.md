@@ -16,13 +16,15 @@
   <img src="docs/assets/readme/en/hero.webp" alt="Codex residents at several worksites by a creek in daylight. One raises a hand beneath a Needs approval nameplate. Your own resident, in a straw hat, rests on a log bench." width="960" />
 </p>
 
-Mossband is an open-source macOS app available in English and Korean. The screenshots use sample projects.
+Mossband is an open-source desktop app available in English and Korean. The screenshots use sample projects.
 
 ## Before you start
 
 Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases). To install from a ZIP, open the archive, move **Mossband.app** to **Applications**, then open the app. You can also [build from source](#build-from-source).
 
-Mossband targets macOS 14 or newer on Apple Silicon. Intel build and runtime verification are pending. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
+Mossband targets macOS 14 or newer on Apple Silicon and Intel, and Ubuntu 24.04 x64. The PR checks include separate Intel and Ubuntu packaging jobs. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
+
+On Ubuntu, install Git and the CLI you want to use. Mossband uses system Git (`/usr/bin/git`) and requires the URL reset behavior from Git 2.46 for remote checks, pulls and pushes. The forest uses Ctrl+F for search and Ctrl+1 through Ctrl+4 for navigation. The PTY keeps Ctrl keys while terminal input has focus. Linux keeps local records in `${XDG_DATA_HOME:-~/.local/share}/io.github.petercorders.mossband` and shows waits in the forest. Repository registration requires filesystem birth times. Editor replacement requires an atomic exchange on a local ext4 or XFS volume and refuses files with extended attributes or special inode policies. Mossband keeps old pull archives when it cannot verify that every file is closed.
 
 If you used the earlier app with the identifier `local.agentoffice.desktop`, copy any outstanding task text and quit it first. On first launch, the release build imports supported records if the new data folder has no records and copies WebKit storage if its destination is absent. This skips saved tasks and Claude Code conversation IDs. Old worktrees stay in their original folder. Keep it while those worktrees are in use. macOS manages notification permission separately for the new app.
 
@@ -147,7 +149,7 @@ Open **About** (ⓘ) to see what Mossband stores on your Mac and to read its ope
 
 ## Privacy
 
-Mossband keeps project names and paths, repository and conversation identifiers, editing drafts and recovery copies, forest news, and preferences on your Mac. Records for recovering commits, pulls, and pushes can include commit messages, patches, hook output, destinations, and commit IDs. Pull recovery can leave copies of files and the index inside the repository’s Git administration directory. WebKit stores your appearance and sound preferences, change notes that can include selected code, commit message drafts, and Git operation status. **About** describes local storage. Mossband has no automatic usage reporting or diagnostics upload.
+Mossband keeps project names and paths, repository and conversation identifiers, editing drafts and recovery copies, forest news, and preferences on your computer. Records for recovering commits, pulls, and pushes can include commit messages, patches, hook output, destinations, and commit IDs. Pull recovery can leave copies of files and the index inside the repository’s Git administration directory. WebKit stores your appearance and sound preferences, change notes that can include selected code, commit message drafts, and Git operation status. **About** describes local storage. Mossband has no automatic usage reporting or diagnostics upload.
 
 Mossband saves first tasks locally in `assignments`. It removes the saved text for an attempt after confirming receipt by the selected tool. Task text may appear in the process list. Leave out secrets. The app also records tool choices in `worktree-agents.json` and Claude Code conversation IDs in `claude-conversations.json`.
 
@@ -164,6 +166,15 @@ npm ci
 npm run tauri -- build --bundles app --no-sign
 open "${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle/macos/Mossband.app"
 ```
+
+On Ubuntu 24.04, use Node.js 24, Rust, and the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux). Build the AppImage and deb with:
+
+```sh
+npm ci
+npm run tauri -- build --bundles appimage,deb -- --locked
+```
+
+Run the executable AppImage from `src-tauri/target/release/bundle/appimage`, or install the deb from the neighboring `deb` folder with Apt. For Intel macOS, use `bash scripts/release/macos.sh adhoc x86_64` with an installed Intel Rust target.
 
 ## Your first resident
 

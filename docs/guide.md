@@ -6,20 +6,22 @@
 
 ## 시작하기
 
-Mossband는 macOS 14 이상에서 Git 워크트리와 터미널을 한곳에 보여 줍니다. 워크트리는 같은 저장소의 파일을 별도 폴더에서 작업할 수 있게 해 줍니다. 워크트리의 세션을 시작하면 숲에 주민이 나타납니다. 숲의 움직임은 연출입니다. 실제 작업 결과와 승인 요청은 터미널에서 확인하세요.
+Mossband는 macOS 14 이상의 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64에서 Git 워크트리와 터미널을 한곳에 보여 줍니다. 워크트리는 같은 저장소의 파일을 별도 폴더에서 작업할 수 있게 해 줍니다. 워크트리의 세션을 시작하면 숲에 주민이 나타납니다. 숲의 움직임은 연출입니다. 실제 작업 결과와 승인 요청은 터미널에서 확인하세요.
 
 [다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하거나 [소스에서 직접 빌드](readme/README.ko.md#소스에서-빌드하기)하세요. ZIP 파일의 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮긴 다음 실행하세요. Apple Silicon 버전에는 macOS 14 이상이 필요합니다.
 
 ### 도구 준비와 프로젝트 등록
 
-1. 터미널에서 `/usr/bin/git --version`을 실행합니다. Git이 없으면 Apple 명령어 라인 도구를 설치합니다. **시작 전 준비** 카드에도 설치 명령이 나옵니다. Git만 있어도 프로젝트를 등록하고 파일을 편집할 수 있습니다.
+1. 터미널에서 `/usr/bin/git --version`을 실행합니다. Git이 없으면 macOS에서는 Apple 명령어 라인 도구를, Ubuntu에서는 패키지 관리자로 Git을 설치합니다. **시작 전 준비** 카드에도 설치 명령이 나옵니다. Git만 있어도 프로젝트를 등록하고 파일을 편집할 수 있습니다.
 2. 세션을 쓰려면 [Codex CLI](https://developers.openai.com/codex/cli)나 [Claude Code](https://code.claude.com/docs/en/setup)를 설치합니다. 터미널에서 `codex --version`이나 `claude --version`을 실행해 확인합니다. 두 도구를 함께 설치해도 됩니다.
 3. 첫 화면에서 **다시 확인**을 누르거나 앱으로 돌아오면 버전을 다시 확인합니다. Codex가 준비됐고 Claude Code가 없으면 Claude Code 줄은 숨겨집니다. 로그인은 각 도구에서 합니다. Mossband는 로그인 여부를 확인하지 않습니다.
 4. 카드의 **Git 프로젝트 등록**이나 창 위의 **프로젝트 등록**을 누릅니다. Git 워크트리의 최상위 폴더를 고르세요. 아직 세션을 시작하지 않은 워크트리는 지도 아래 **시작 전** 줄에 놓입니다.
 
-터미널에서는 실행되는데 Mossband가 도구를 찾지 못한다면 설치 위치를 확인하세요. 앱은 실행할 때 받은 PATH의 절대 경로와 `~/.local/bin`, `~/.volta/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`에서 실행 파일을 찾습니다. Codex는 `~/.codex/bin`도 확인합니다.
+터미널에서는 실행되는데 Mossband가 도구를 찾지 못한다면 설치 위치를 확인하세요. 앱은 실행할 때 받은 PATH의 절대 경로와 `~/.local/bin`, `~/.volta/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`에서 실행 파일을 찾습니다. macOS에서는 `/opt/homebrew/bin`도 확인합니다. Codex는 `~/.codex/bin`도 확인합니다.
 
 Claude Code 연동은 격리된 환경에서 2.1.358로만 확인했습니다. 실제 계정으로 세션을 실행해 보지는 않았습니다. 다른 버전이나 관리 설정에 따라 활동 표시, 이어가기, 첫 요청의 수신 확인이 달라질 수 있습니다.
+
+Linux에서는 앱 단축키의 ⌘ 대신 Ctrl을 누릅니다. 터미널에 포커스가 있으면 Ctrl 키 조합은 세션 입력으로 전달됩니다. 세션 패널의 버튼으로 숲에 돌아갈 수 있습니다.
 
 ### 세션 열기와 전환
 

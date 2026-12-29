@@ -16,17 +16,19 @@
   <img src="../assets/readme/hero.webp" alt="낮의 개울가 여러 일터에 Codex 주민들이 모여 있다. 주민 한 명이 승인 필요 이름표 아래에서 손을 든다. 밀짚모자를 쓴 내 주민은 통나무 의자에 앉아 쉰다." width="960" />
 </p>
 
-Mossband는 한국어와 영어를 지원하는 macOS용 오픈소스 앱입니다. 화면 사진은 예시 프로젝트를 열어 찍었습니다.
+Mossband는 한국어와 영어를 지원하는 오픈소스 데스크톱 앱입니다. 화면 사진은 예시 프로젝트를 열어 찍었습니다.
 
 ## 시작 전 준비
 
 [다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하세요. ZIP 파일의 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮긴 다음 실행하세요. [소스에서 직접 빌드](#소스에서-빌드하기)할 수도 있습니다.
 
-macOS 14 이상 Apple Silicon Mac을 대상으로 합니다. Intel 빌드와 실행은 확인이 남았습니다. Git을 쓰려면 Apple 명령어 라인 도구(`xcode-select --install`)를 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요.
+macOS 14 이상 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64를 대상으로 합니다. macOS에서는 Apple 명령어 라인 도구(`xcode-select --install`)를, Ubuntu에서는 패키지 관리자로 Git을 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요.
 
-이전 앱(`local.agentoffice.desktop`)을 썼다면 보관한 할 일을 따로 복사하고 앱을 종료하세요. 릴리스 빌드를 처음 열 때 새 데이터 폴더에 기록이 없으면 지원하는 기록을 복사합니다. WebKit 저장소의 대상 폴더가 없으면 해당 설정도 복사합니다. 보관한 할 일과 Claude Code 대화 ID는 옮기지 않습니다. 이전 앱에서 만든 워크트리는 원래 위치를 그대로 사용하므로 그 폴더를 남겨 두세요. macOS 알림 권한은 새 앱의 알림 설정에서 다시 허용할 수 있습니다.
+Ubuntu 빌드 절차는 [영문 README](../../README.md#build-from-source)에 있습니다. Ubuntu에서는 Ctrl+F로 검색합니다. 터미널에 포커스가 있으면 Ctrl 키 조합을 세션에 보냅니다. 앱 데이터는 `$XDG_DATA_HOME/io.github.petercorders.mossband`에 저장하며, 기본 경로는 `~/.local/share/io.github.petercorders.mossband`입니다.
 
-제거할 때는 앱을 종료하고 응용 프로그램의 **Mossband.app**을 휴지통으로 옮깁니다. 기록과 설정까지 지우려면 `~/Library/Application Support/io.github.petercorders.mossband`와 `~/Library/WebKit/io.github.petercorders.mossband`를 확인합니다. 기록 폴더를 지우기 전에 작업 중인 Git 워크트리와 초안을 보관합니다. 이전 앱의 기록은 `local.agentoffice.desktop` 이름으로 남아 있을 수 있습니다. 대화 기록은 각 도구가 관리합니다.
+이전 macOS 앱(`local.agentoffice.desktop`)을 썼다면 보관한 할 일을 따로 복사하고 앱을 종료하세요. 릴리스 빌드를 처음 열 때 새 데이터 폴더에 기록이 없으면 지원하는 기록을 복사합니다. WebKit 저장소의 대상 폴더가 없으면 해당 설정도 복사합니다. 보관한 할 일과 Claude Code 대화 ID는 옮기지 않습니다. 이전 앱에서 만든 워크트리는 원래 위치를 그대로 사용하므로 그 폴더를 남겨 두세요. macOS 알림 권한은 새 앱의 알림 설정에서 다시 허용할 수 있습니다.
+
+macOS에서 제거할 때는 앱을 종료하고 응용 프로그램의 **Mossband.app**을 휴지통으로 옮깁니다. 기록과 설정까지 지우려면 `~/Library/Application Support/io.github.petercorders.mossband`와 `~/Library/WebKit/io.github.petercorders.mossband`를 확인합니다. 기록 폴더를 지우기 전에 작업 중인 Git 워크트리와 초안을 보관합니다. 이전 앱의 기록은 `local.agentoffice.desktop` 이름으로 남아 있을 수 있습니다. 대화 기록은 각 도구가 관리합니다.
 
 ## 개인정보
 

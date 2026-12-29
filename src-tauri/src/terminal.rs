@@ -1614,9 +1614,17 @@ test "$CODEX_HOME" = fixture
 
     #[test]
     fn shell_is_interactive_respects_cwd_and_is_reaped_on_close() {
+        #[cfg(target_os = "macos")]
         let mut shell = CommandBuilder::new("/bin/zsh");
+        #[cfg(target_os = "macos")]
         shell.args(["-f", "-i"]);
-        let pty = Pty::spawn(shell, Path::new("/private/tmp"), grid(80, 24).unwrap()).unwrap();
+        #[cfg(target_os = "linux")]
+        let mut shell = CommandBuilder::new("/bin/sh");
+        #[cfg(target_os = "linux")]
+        shell.arg("-i");
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path().canonicalize().unwrap();
+        let pty = Pty::spawn(shell, &cwd, grid(80, 24).unwrap()).unwrap();
         let pid = pty.child.process_id().unwrap() as libc::pid_t;
         pty.master
             .as_ref()
@@ -1625,7 +1633,7 @@ test "$CODEX_HOME" = fixture
             .unwrap();
         pty.write(b"test -t 0 && printf '\\nPWD=%s size=%s\\n' \"$(pwd)\" \"$(stty size)\"\r")
             .unwrap();
-        read_until(&pty, "PWD=/private/tmp size=19 73");
+        read_until(&pty, &format!("PWD={} size=19 73", cwd.display()));
         drop(pty);
         // SAFETY: signal 0 only reports whether the PID exists.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
@@ -1790,7 +1798,8 @@ test "$CODEX_HOME" = fixture
     #[test]
     fn endless_output_stays_whole_for_a_window_that_keeps_reading_and_ends_with_the_pty() {
         let endless = shell("stty raw; exec yes 0123456");
-        let pty = Pty::spawn(endless, Path::new("/private/tmp"), grid(80, 24).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let pty = Pty::spawn(endless, dir.path(), grid(80, 24).unwrap()).unwrap();
         let mut output = Vec::new();
         let mut from = 0;
         while output.len() < 6_000_000 {

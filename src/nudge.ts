@@ -1,3 +1,4 @@
+import { mac } from "./platform";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { onLanguage } from "./language";
@@ -105,7 +106,7 @@ function settings() {
 }
 
 export function lowerOutside(worktreeId: string, number: number) {
-  if (isTauri()) void invoke("nudge_lower", { worktreeId, number }).catch(() => { /* The forest can still lower its hand. */ });
+  if (isTauri() && mac) void invoke("nudge_lower", { worktreeId, number }).catch(() => { /* The forest can still lower its hand. */ });
 }
 
 export function canOpenNudge() {
@@ -113,7 +114,7 @@ export function canOpenNudge() {
 }
 
 export function watchNudges(open: (target: Target | null) => Promise<boolean>) {
-  if (!isTauri() || !navigator.platform.toLowerCase().includes("mac")) return;
+  if (!isTauri() || !mac) return;
   settings();
   let reading = false;
   let again = false;

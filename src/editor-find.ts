@@ -1,3 +1,4 @@
+import { editorShortcutAria, mac } from "./platform";
 import { invoke } from "@tauri-apps/api/core";
 import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
@@ -16,7 +17,7 @@ export interface FindTarget {
 
 export function findShortcut(event: KeyboardEvent): Mode | undefined {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey ||
-      event.metaKey === event.ctrlKey) return;
+      event.metaKey === event.ctrlKey || (!mac && event.metaKey)) return;
   if (event.code === "KeyP" && !event.shiftKey) return "files";
   if (event.code === "KeyF" && event.shiftKey) return "contents";
 }
@@ -50,8 +51,8 @@ export class EditorFind {
       </header>
       <div class="editor-find-tools">
         <div class="editor-find-modes">
-          <button type="button" data-mode="files" data-t="editorFindFiles" aria-keyshortcuts="Meta+P Control+P"></button>
-          <button type="button" data-mode="contents" data-t="editorFindContents" aria-keyshortcuts="Meta+Shift+F Control+Shift+F"></button>
+          <button type="button" data-mode="files" data-t="editorFindFiles" aria-keyshortcuts="${editorShortcutAria("P")}"></button>
+          <button type="button" data-mode="contents" data-t="editorFindContents" aria-keyshortcuts="${editorShortcutAria("Shift+F")}"></button>
         </div>
         <input id="editor-find-query" type="search" role="combobox" aria-autocomplete="list"
           aria-expanded="false" aria-controls="editor-find-results" maxlength="256" autocomplete="off" spellcheck="false" autofocus>

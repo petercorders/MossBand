@@ -1133,7 +1133,12 @@ fn directory(path: &Path) -> Result<(PathBuf, Identity), Fault> {
     {
         return Err(Code::PathUnsupported.into());
     }
-    Ok((canonical, Identity::of(&metadata)))
+    let identity = Identity::of(&metadata);
+    #[cfg(target_os = "linux")]
+    if identity.created.is_none() {
+        return Err(Code::FileIdentityUnsupported.into());
+    }
+    Ok((canonical, identity))
 }
 
 fn small_file(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
@@ -1513,7 +1518,8 @@ pub mod tests {
             .arg("-h")
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(129));
+        // Direct help exits successfully in Git 2.56 and with usage status in older Git.
+        assert!(matches!(output.status.code(), Some(0 | 129)), "{output:?}");
         String::from_utf8_lossy(&output.stdout).contains(option)
             || String::from_utf8_lossy(&output.stderr).contains(option)
     }
@@ -2509,7 +2515,10 @@ pub mod tests {
             }
         });
         assert_eq!(asked, 0);
-        // A commit changes no worktree.
+        // A commit changes no worktree. Newer Git may prune stray files from .git/worktrees
+        // in the maintenance that follows a commit, which is a change of its own.
+        fixture_git(&f.repo, &["config", "maintenance.auto", "false"]);
+        workspace.snapshot(false).unwrap();
         fs::write(f.repo.join("readme.txt"), "second\n").unwrap();
         fixture_git(&f.repo, &["commit", "-qam", "second", "--no-gpg-sign"]);
         assert_eq!(runs(|| workspace.snapshot(false).unwrap()).1, 0);

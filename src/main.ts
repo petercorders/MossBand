@@ -1,3 +1,4 @@
+import { mac, primaryShortcut, shortcutLabel, shortcutModifier } from "./platform";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
@@ -639,9 +640,18 @@ function focusSession() {
   else terminal.focus();
 }
 
-// Captured before the terminal sees them. Tab and Escape stay with Codex.
+for (const [id, key] of [["search-worktrees", "F"], ["forest-news", "3"], ["forest-notebook", "4"]]) {
+  element(id).setAttribute("aria-keyshortcuts", `${shortcutModifier}+${key}`);
+}
+if (!mac) element("information-nudges").hidden = true;
+for (const key of document.querySelectorAll<HTMLElement>("[data-primary-key]")) {
+  key.textContent = shortcutLabel(key.dataset.primaryKey!);
+}
+
+// Let the PTY receive Ctrl chords while the terminal has focus on Linux.
 window.addEventListener("keydown", (event) => {
-  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (!primaryShortcut(event) || event.altKey || event.shiftKey) return;
+  if (!mac && (event.target as Element | null)?.closest?.(".xterm")) return;
   if (!["Digit1", "Digit2", "Digit3", "Digit4"].includes(event.code)) return;
   if (event.target instanceof Element && event.target.closest("dialog.editor[open]")) return;
   event.preventDefault();

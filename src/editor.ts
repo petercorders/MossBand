@@ -1,3 +1,4 @@
+import { editorShortcutAria, mac, primaryShortcut, shortcutLabel } from "./platform";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, Text, Transaction } from "@codemirror/state";
@@ -110,8 +111,8 @@ const editorMarkup = `
       <p id="editor-path"></p>
     </div>
     <div class="editor-actions">
-      <button type="button" id="editor-read" hidden aria-controls="editor-content" aria-keyshortcuts="Meta+Shift+V Control+Shift+V"></button>
-      <button type="button" id="editor-save" class="editor-primary" aria-keyshortcuts="Meta+S Control+S"><span data-t="editorSave"></span> <kbd>⌘S</kbd></button>
+      <button type="button" id="editor-read" hidden aria-controls="editor-content" aria-keyshortcuts="${editorShortcutAria("Shift+V")}"></button>
+      <button type="button" id="editor-save" class="editor-primary" aria-keyshortcuts="${editorShortcutAria("S")}"><span data-t="editorSave"></span> <kbd>${shortcutLabel("S")}</kbd></button>
       <button type="button" id="editor-close" data-t="close"></button>
     </div>
   </header>
@@ -119,8 +120,8 @@ const editorMarkup = `
     <nav class="editor-files" data-t-label="editorFiles">
       <div class="editor-file-tools">
         <div class="editor-find-launch">
-          <button id="editor-find-files" type="button" data-t="editorFindFiles" aria-keyshortcuts="Meta+P Control+P"></button>
-          <button id="editor-find-contents" type="button" data-t="editorFindContents" aria-keyshortcuts="Meta+Shift+F Control+Shift+F"></button>
+          <button id="editor-find-files" type="button" data-t="editorFindFiles" aria-keyshortcuts="${editorShortcutAria("P")}"></button>
+          <button id="editor-find-contents" type="button" data-t="editorFindContents" aria-keyshortcuts="${editorShortcutAria("Shift+F")}"></button>
         </div>
         <div class="editor-folder-row">
           <button id="editor-up" type="button" data-t-label="editorUp" data-t-title="editorUp">↑</button>
@@ -138,7 +139,7 @@ const editorMarkup = `
         <button id="editor-tabs-back" class="editor-tabs-scroll" type="button" data-t-label="editorTabsBack" hidden>‹</button>
         <div id="editor-tabs" role="tablist" data-t-label="editorTabs" aria-orientation="horizontal"></div>
         <button id="editor-tabs-forward" class="editor-tabs-scroll" type="button" data-t-label="editorTabsForward" hidden>›</button>
-        <button id="editor-search-open" type="button" data-t="editorSearchFile" aria-controls="editor-search" aria-keyshortcuts="Meta+F Control+F"></button>
+        <button id="editor-search-open" type="button" data-t="editorSearchFile" aria-controls="editor-search" aria-keyshortcuts="${editorShortcutAria("F")}"></button>
         <button id="editor-line" type="button" data-t="editorGoLine" aria-keyshortcuts="Control+G"></button>
       </div>
       <div id="editor-alert" class="editor-alert" hidden>
@@ -475,7 +476,8 @@ export class WorktreeEditor {
     this.dialog.addEventListener("keydown", (event) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || this.inComposition ||
           this.fileSearch.inComposition) return;
-      if (event.metaKey !== event.ctrlKey && event.shiftKey && !event.altKey && event.code === "KeyV" &&
+      const shortcut = event.metaKey !== event.ctrlKey && (mac || event.ctrlKey);
+      if (shortcut && event.shiftKey && !event.altKey && event.code === "KeyV" &&
           !this.readButton.hidden && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) {
         event.preventDefault();
         if (!event.repeat) this.toggleReading();
@@ -487,7 +489,7 @@ export class WorktreeEditor {
         if (!event.repeat) this.openFind(mode, document.activeElement as HTMLElement);
         return;
       }
-      if (event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyF") {
+      if (shortcut && !event.altKey && !event.shiftKey && event.code === "KeyF") {
         event.preventDefault();
         if (!event.repeat && !this.transitioning) this.openSearch();
         return;
@@ -499,7 +501,7 @@ export class WorktreeEditor {
         return;
       }
       if (this.tabShortcut(event)) return;
-      if (event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyS") {
+      if (shortcut && !event.altKey && !event.shiftKey && event.code === "KeyS") {
         event.preventDefault();
         if (!event.repeat && !this.transitioning) void this.save();
       }
@@ -1135,7 +1137,7 @@ export class WorktreeEditor {
     this.readButton.hidden = !buffer?.reading || !!buffer.picture;
     this.readButton.disabled = this.transitioning || this.worktreeMissing;
     this.readButton.textContent = buffer?.reading?.active ? t.editorSource : t.editorRead;
-    this.readButton.title = this.readButton.textContent + " (⌘⇧V)";
+    this.readButton.title = this.readButton.textContent + ` (${shortcutLabel("V", true)})`;
     this.saveButton.hidden = !!buffer?.picture;
     this.check.hidden = !!buffer?.picture;
     this.copy.hidden = !!buffer?.picture;
@@ -1254,7 +1256,7 @@ export class WorktreeEditor {
       target = tabs[(index + step + tabs.length) % tabs.length];
     } else if (onTab && !event.ctrlKey && !event.metaKey && !event.altKey && ["Home", "End"].includes(event.key)) {
       target = event.key === "Home" ? tabs[0] : tabs.at(-1);
-    } else if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
+    } else if (primaryShortcut(event) && !event.altKey && !event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
       const number = Number(event.code.at(-1));
       target = number === 9 ? tabs.at(-1) : tabs[number - 1];
     } else if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey && event.code === "KeyW") {

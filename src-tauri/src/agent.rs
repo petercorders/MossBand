@@ -167,7 +167,9 @@ pub(crate) fn paths(agent: Agent) -> Vec<PathBuf> {
         }
         paths.push(home.join(".volta/bin"));
     }
-    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    #[cfg(target_os = "macos")]
+    paths.push(PathBuf::from("/opt/homebrew/bin"));
+    paths.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     paths
 }
 
