@@ -243,7 +243,7 @@ const stretches = {
   cook: [[stirringCycle, calm]],
   // The user's own resident rests longer between two pours.
   leisure: [[0.224, still], [2.41, calm], [pourAndRest, still]],
-} satisfies Record<Exclude<WorkKind, "mushroom" | "basket"> | "leisure", Stretch[]>;
+} satisfies Record<Exclude<WorkKind, "mushroom" | "basket" | "beekeeping" | "pottery"> | "leisure", Stretch[]>;
 
 // The seconds from `at` until the picture has to change: when it has lasted long enough, or earlier
 // when something quicker begins.

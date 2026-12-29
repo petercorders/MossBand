@@ -5,6 +5,7 @@ import {
   logBench, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, skyMat, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, winterFire, workPlace, workSlot, type WorkSlot,
 } from "./commons";
 import { seasonFor, type Season, type SeasonSample } from "./forest-season";
+import { celadon, clayPot, combCell, honey, jar, terracotta } from "./craft-shapes";
 import { capColors, mushroomCap, strawColor, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
 import { seatsPerSite } from "./seats";
 import { workRole } from "./work-roles";
@@ -561,6 +562,8 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[], season: Season
   else if (kind === "cook") hearth(parent, x, z, site, plants);
   else if (kind === "mushroom") mushroomGrove(parent, site, season);
   else if (kind === "basket") basketClearing(parent, site, season);
+  else if (kind === "beekeeping") blossomHives(parent, site, season);
+  else if (kind === "pottery") potteryYard(parent, site, season);
   else piece(parent, clearingShape, workGround, [3.62, 1, 2.02], [x, y + 0.012, z], false);
   if (kind === "chop") woodStore(parent, x, z, 3);
   else if (kind === "haul") {
@@ -587,6 +590,140 @@ export function buildWorkArea(parent: T.Group, slots: WorkSlot[], season: Season
     }
   }
   return plants;
+}
+
+const amber = matte(honey);
+const clay = matte(terracotta);
+const glaze = matte(celadon);
+const cream = matte(0xffe4a4);
+const rose = matte(0xe98e94);
+const blush = matte(0xffc5b9);
+const coal = matte(0x382b30);
+const kilnDome = new T.LatheGeometry([
+  new T.Vector2(1, 0), new T.Vector2(0.99, 0.46), new T.Vector2(0.88, 0.7),
+  new T.Vector2(0.62, 0.9), new T.Vector2(0.25, 1), new T.Vector2(0, 1),
+], 12);
+
+function hive(parent: T.Group, x: number, z: number, turn: number, color: T.Material, winter: boolean) {
+  const home = new T.Group();
+  home.position.set(x, forestFloor + 0.015, z);
+  home.rotation.y = turn;
+  parent.add(home);
+  for (const side of [-1, 1]) {
+    piece(home, box, timber, [0.14, 0.28, 0.71], [side * 0.31, 0.14, 0]);
+    piece(home, box, color, [0.73, 0.105, 1.04], [side * 0.31, 1.16, 0]).rotation.z = -side * 0.38;
+    if (winter) piece(home, box, snow, [0.72, 0.066, 1.04], [side * 0.31, 1.24, 0], false).rotation.z = -side * 0.38;
+  }
+  piece(home, box, wicker, [0.65, 0.65, 0.81], [0, 0.84, 0]).rotation.z = Math.PI / 4;
+  for (let row = 0; row < 3; row++) {
+    const y = 0.39 + row * 0.235;
+    piece(home, box, row === 1 ? cream : wicker, [0.99, 0.225, 0.84], [0, y, 0]);
+    piece(home, box, timber, [0.26, 0.052, 0.026], [0, y, 0.426], false);
+  }
+  piece(home, box, bark, [1.09, 0.081, 1.03], [0, 0.245, 0.063]);
+  piece(home, box, coal, [0.44, 0.078, 0.038], [0, 0.32, 0.432], false);
+  piece(home, box, wood, [0.61, 0.045, 0.23], [0, 0.275, 0.527]);
+  piece(home, combCell, amber, [0.15, 0.15, 0.047], [0, 0.9, 0.445]);
+  piece(home, combCell, cream, [0.086, 0.086, 0.048], [0, 0.9, 0.45], false);
+}
+
+function blossomHives(parent: T.Group, site: number, season: Season) {
+  const { z } = siteCenter;
+  const y = forestFloor;
+  const winter = season === "winter";
+  piece(parent, clearingShape, bank, [2.86, 1, 1.82], [0, y + 0.012, z], false);
+  const tree = new T.Group();
+  tree.name = "blossom tree";
+  tree.position.set(0, y, z - 1.35);
+  parent.add(tree);
+  twig(tree, [0.13, 0, 0], [-0.14, 2.18, 0.08], 0.145, bark, true, bareBranch);
+  for (const [x, h, depth, radius] of [[-0.97, 2.83, 0.12, 0.86], [0.95, 3.06, 0, 0.94], [0, 3.51, 0.05, 1.08]]) {
+    twig(tree, [-0.1, 1.71, 0.06], [x, h, depth], 0.095, timber, true, bareBranch);
+    piece(tree, stone, winter ? winterBirch : rose, [radius, 0.55, 0.76], [x, h, depth]);
+    for (let i = 0; i < 5; i++) {
+      const angle = i * 1.26;
+      piece(tree, stone, winter ? snow : i === 2 ? rose : blush, [0.46, 0.34, 0.44],
+        [x + radius * 0.63 * Math.sin(angle), h + 0.29 * Math.cos(angle) + (winter ? 0.19 : 0), depth + 0.37], false);
+    }
+  }
+  hive(parent, -0.92, z - 0.05, -0.28, glaze, winter);
+  hive(parent, 0.55, z - 0.37, 0.19, clay, winter);
+  const { target } = workSlot({ kind: "beekeeping", site, seat: 3 });
+  for (const [x, depth, size] of [[0.48, z + 1.08, 0.23], [0.97, z + 0.95, 0.20],
+    [0.74, z + 0.68, 0.25], [target.x - 0.12, target.z, 0.22], [target.x - 0.5, target.z - 0.17, 0.19]]) {
+    piece(parent, jar, amber, [size, size * 1.94, size], [x, y + 0.022, depth]);
+    piece(parent, cylinder, cream, [size * 1.01, size * 0.41, size * 1.01], [x, y + size * 0.92, depth], false);
+    piece(parent, wick, x > 0.9 ? clay : glaze, [size, 0.084, size], [x, y + size * 1.93, depth]);
+  }
+  for (const [x, h, dz] of [[-0.88, 0.68, 0.78], [-0.38, 1.31, 0.64], [0.31, 1.63, 0.03], [1.15, 0.79, 0.32]]) {
+    piece(parent, stone, amber, [0.103, 0.065, 0.062], [x, y + h, z + dz], false);
+    piece(parent, stone, coal, [0.036, 0.07, 0.066], [x, y + h, z + dz], false);
+    for (const side of [-1, 1]) piece(parent, stone, drift, [0.037, 0.068, 0.03],
+      [x + side * 0.036, y + h + 0.076, z + dz], false).rotation.z = -side * 0.57;
+  }
+  for (const [x, dz] of [[-1.34, 1.08], [-0.35, 1.28], [1.52, -0.25]]) {
+    if (winter) piece(parent, stone, snow, [0.33, 0.061, 0.28], [x, y + 0.04, z + dz], false);
+    else for (const side of [-1, 0, 1]) {
+      const h = side ? 0.22 : 0.34;
+      piece(parent, wick, willow, [0.025, h, 0.025], [x + side * 0.17, y + h / 2, z + dz], false);
+      piece(parent, stone, side ? cream : rose, [0.106, 0.082, 0.11], [x + side * 0.17, y + h, z + dz], false);
+    }
+  }
+}
+
+function potteryYard(parent: T.Group, site: number, season: Season) {
+  const { z } = siteCenter;
+  const y = forestFloor;
+  piece(parent, clearingShape, workGround, [2.85, 1, 1.79], [0, y + 0.012, z], false);
+  const kiln = new T.Group();
+  kiln.position.set(-0.31, y, z - 0.39);
+  kiln.rotation.y = -0.23;
+  parent.add(kiln);
+  piece(kiln, cylinder, bark, [1.06, 0.18, 1.06], [0, 0.105, 0]);
+  piece(kiln, kilnDome, clay, [1.01, 1.43, 1.01], [0, 0.18, 0]);
+  piece(kiln, wick, timber, [0.32, 0.91, 0.32], [0, 1.85, -0.16]);
+  piece(kiln, cylinder, clay, [0.32, 0.16, 0.32], [0, 2.29, -0.16]);
+  piece(kiln, cylinder, coal, [0.235, 0.02, 0.235], [0, 2.37, -0.16], false);
+  // The arched firebox faces the trail, with alternating bricks around the mouth.
+  piece(kiln, oval, coal, [0.53, 0.56, 0.15], [0, 0.48, 0.96], false);
+  piece(kiln, box, coal, [0.95, 0.41, 0.18], [0, 0.28, 1], false);
+  for (let i = -5; i <= 5; i++) {
+    const angle = i * Math.PI / 10;
+    piece(kiln, box, i % 2 ? wood : wicker, [0.19, 0.18, 0.24],
+      [0.56 * Math.sin(angle), 0.49 + 0.56 * Math.cos(angle), 1.005]).rotation.z = -angle;
+  }
+  for (const side of [-1, 1]) {
+    piece(kiln, box, wood, [0.18, 0.31, 0.25], [side * 0.56, 0.25, 1]);
+    firewood(kiln, side * 0.16, 0.22, 1.15, 0.58, 0.093, side * 0.25);
+    piece(kiln, pineTier, clay, [0.17, 0.4, 0.10], [side * 0.17, 0.43, 1.13], false).rotation.z = side * 0.18;
+  }
+  piece(kiln, pineTier, amber, [0.19, 0.56, 0.11], [0, 0.53, 1.155], false).rotation.z = -0.16;
+  piece(kiln, pineTier, cream, [0.095, 0.31, 0.06], [0, 0.39, 1.225], false);
+  // Stoking port on the side of the dome, in line with the back row's armful.
+  const stoker = workSlot({ kind: "pottery", site, seat: 2 });
+  const { target } = stoker;
+  const port = new T.Group();
+  port.position.set(target.x + 0.15, y + 0.62, target.z + 0.045);
+  port.rotation.y = workPlace(stoker).face;
+  parent.add(port);
+  piece(port, cylinder, timber, [0.285, 0.4, 0.285], [0, 0, 0.19]).rotation.x = Math.PI / 2;
+  piece(port, cylinder, coal, [0.217, 0.032, 0.217], [0, 0, -0.02], false).rotation.x = Math.PI / 2;
+  port.name = "stoking port";
+  for (const [dx, h] of [[0, 0.15], [0.28, 0.15], [0.14, 0.38]]) {
+    firewood(parent, target.x + dx, y + h, z + 0.85, 0.77, 0.138, -0.24);
+  }
+  for (const [x, dz, r, height, color] of [
+    [0.60, 1.13, 0.25, 0.45, glaze], [1.24, 0.72, 0.34, 0.71, clay],
+    [1.12, 1.31, 0.23, 0.31, cream], [1.40, -0.64, 0.32, 0.59, glaze], [1.03, -1.18, 0.27, 0.78, clay],
+  ] as const) {
+    piece(parent, clayPot, color, [r, height, r], [x, y + 0.025, z + dz]);
+    piece(parent, wickerBand, color === cream ? glaze : cream, [r, 0.61, r], [x, y + height * 0.42 + 0.025, z + dz], false);
+    piece(parent, wickerBand, color === clay ? glaze : clay, [r * 0.65, 0.52, r * 0.65], [x, y + height + 0.02, z + dz], false);
+  }
+  for (const dx of [-1.57, 1.67]) {
+    if (season === "winter") piece(parent, stone, snow, [0.38, 0.068, 0.29], [dx, y + 0.036, z], false);
+    else fern(parent, dx, z, 0.72, site + dx);
+  }
 }
 
 function cap(parent: T.Group, x: number, y: number, z: number, size: number, color: number) {

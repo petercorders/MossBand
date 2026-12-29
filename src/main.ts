@@ -94,6 +94,7 @@ const waitingList = element("waiting-list");
 const seatsKey = "agent-office.resident-seats";
 const seatNotesKey = "agent-office.resident-seat-notes";
 const craftNotesKey = "agent-office.resident-craft-notes";
+const groveNotesKey = "agent-office.resident-grove-notes";
 // Which waits were told or taken down stays true while their PTYs live.
 const waitsKey = "agent-office.waits";
 const stillKey = "agent-office.still";
@@ -144,19 +145,19 @@ let scene: OfficeScene | undefined;
 let editor: import("./editor").WorktreeEditor | undefined;
 
 function readSeats() {
-  const persistentCraftNotes = () => {
-    try { return localStorage.getItem(craftNotesKey); }
+  const persistentNotes = (key: string) => {
+    try { return localStorage.getItem(key); }
     catch { return null; }
   };
-  const read = (storage: Storage, backup?: () => string | null) => {
+  const read = (storage: Storage, backup?: (key: string) => string | null) => {
     const saved = storage.getItem(seatsKey);
     if (saved === null) return undefined;
-    // A six-kind version may have had to write to session storage while leaving the newer notes on disk.
-    const craftNotes = storage.getItem(craftNotesKey) ?? backup?.() ?? null;
-    return parseReservations(saved, storage.getItem(seatNotesKey), craftNotes);
+    // Older versions may write seats to this session while leaving newer notes on disk.
+    const notes = (key: string) => storage.getItem(key) ?? backup?.(key) ?? null;
+    return parseReservations(saved, storage.getItem(seatNotesKey), notes(craftNotesKey), notes(groveNotesKey));
   };
   try {
-    const saved = read(sessionStorage, persistentCraftNotes);
+    const saved = read(sessionStorage, persistentNotes);
     if (saved) return saved;
   } catch { /* Persistent storage may still be available. */ }
   try {
@@ -167,10 +168,10 @@ function readSeats() {
 }
 
 function writeSeats() {
-  const { seats, notes, craftNotes } = describeReservations(reservations);
+  const { seats, notes, craftNotes, groveNotes } = describeReservations(reservations);
   const write = (storage: Storage) => {
     // A note without its seat means nothing, but a seat without its note would change its work.
-    for (const [key, saved] of [[craftNotesKey, craftNotes], [seatNotesKey, notes], [seatsKey, seats]]) {
+    for (const [key, saved] of [[groveNotesKey, groveNotes], [craftNotesKey, craftNotes], [seatNotesKey, notes], [seatsKey, seats]]) {
       if (storage.getItem(key) !== saved) storage.setItem(key, saved);
     }
   };
@@ -186,6 +187,7 @@ function writeSeats() {
     sessionStorage.removeItem(seatsKey);
     sessionStorage.removeItem(seatNotesKey);
     sessionStorage.removeItem(craftNotesKey);
+    sessionStorage.removeItem(groveNotesKey);
   } catch { /* This window may disallow session storage. */ }
 }
 

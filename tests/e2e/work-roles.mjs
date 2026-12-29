@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { open } from "./harness.mjs";
 
-const kinds = ["chop", "haul", "cook", "water", "gather", "fish", "mushroom", "basket"];
+const kinds = ["chop", "haul", "cook", "water", "gather", "fish", "mushroom", "basket", "beekeeping", "pottery"];
 
 export async function workRolesFollowTheSession() {
   const seats = kinds.flatMap((kind, site) => Array.from({ length: 4 }, (_, seat) => ({
@@ -66,16 +66,17 @@ export async function worksiteSignsLeaveRoomForTheCrew() {
 export async function newCraftSeatsSurviveSixKindSave() {
   const p = await open({ project: "Grove", locale: "en-US", reducedMotion: "reduce" });
   const { page } = p;
-  const keys = ["agent-office.resident-seats", "agent-office.resident-seat-notes", "agent-office.resident-craft-notes"];
+  const keys = ["agent-office.resident-seats", "agent-office.resident-seat-notes", "agent-office.resident-craft-notes", "agent-office.resident-grove-notes"];
   const read = () => page.evaluate((keys) => keys.map((key) => JSON.parse(localStorage.getItem(key))), keys);
   await p.ok("all twelve residents have seats", async () => (await read())[0]?.length, 12);
-  const [seats, , craftNotes] = await read();
+  const [seats, , craftNotes, groveNotes] = await read();
   assert.deepEqual(craftNotes.map(({ id, kind }) => [id, kind]), [["w6", "mushroom"], ["w7", "basket"]]);
+  assert.deepEqual(groveNotes.map(({ id, kind }) => [id, kind]), [["w8", "beekeeping"], ["w9", "pottery"]]);
   const places = () => page.evaluate(() => fake.newsActions?.findLast(({ kind }) => kind === "places")?.places);
-  await p.ok("mushroom and basket places reach the news board", async () => {
+  await p.ok("craft places reach the news board", async () => {
     const current = await places();
-    return [current?.w6, current?.w7];
-  }, ["mushroom", "basket"]);
+    return [current?.w6, current?.w7, current?.w8, current?.w9];
+  }, ["mushroom", "basket", "beekeeping", "pottery"]);
 
   // The previous release keeps the seats as water and haul and rewrites only its own kind notes.
   const standIns = ["chop", "haul", "water", "fish"];
@@ -84,29 +85,31 @@ export async function newCraftSeatsSurviveSixKindSave() {
   await page.reload();
   await p.ok("new kinds restored after reload", async () => {
     const current = await places();
-    return [current?.w6, current?.w7];
-  }, ["mushroom", "basket"]);
-  const [kept, , recoveredNotes] = await read();
+    return [current?.w6, current?.w7, current?.w8, current?.w9];
+  }, ["mushroom", "basket", "beekeeping", "pottery"]);
+  const [kept, , recoveredNotes, recoveredGrove] = await read();
   assert.deepEqual(kept, seats);
   assert.deepEqual(recoveredNotes, craftNotes);
+  assert.deepEqual(recoveredGrove, groveNotes);
 
   // The old fallback writes its seats and notes to this window and leaves the newer notes on disk.
   await page.evaluate((keys) => {
     sessionStorage.setItem(keys[0], localStorage.getItem(keys[0]));
     sessionStorage.setItem(keys[1], "[]");
     sessionStorage.removeItem(keys[2]);
+    sessionStorage.removeItem(keys[3]);
   }, keys);
   await page.reload();
   await p.ok("the fallback uses the craft notes too", async () => {
     const current = await places();
-    return [current?.w6, current?.w7];
-  }, ["mushroom", "basket"]);
+    return [current?.w6, current?.w7, current?.w8, current?.w9];
+  }, ["mushroom", "basket", "beekeeping", "pottery"]);
 }
 
 export async function craftWaitsInRainAndKeepsItsNameInBothLanguages() {
-  const names = ["Fern", "Willow"];
+  const names = ["Fern", "Willow", "Hazel", "Clay"];
   const project = "Grove";
-  const seats = ["mushroom", "basket"].map((kind, i) => ({ id: `w${i}`, kind, site: i, seat: 0, project }));
+  const seats = ["mushroom", "basket", "beekeeping", "pottery"].map((kind, i) => ({ id: `w${i}`, kind, site: i, seat: 0, project }));
   const p = await open({ controlledTime: "paused", seats, names, project, locale: "en-US", forestSeed: 41,
     forestTime: new Date("2026-07-22T10:30:00Z") });
   const { page } = p;
@@ -115,6 +118,8 @@ export async function craftWaitsInRainAndKeepsItsNameInBothLanguages() {
     localStorage.setItem("fixture.forest-news", JSON.stringify({ seen: 0, storage: "ready", entries: [
       { number: 1, kind: "finished", place: "mushroom", at: Date.now(), resident: { id: "w0", checkout: "0", name: "Fern", project: "Grove" } },
       { number: 2, kind: "finished", place: "basket", at: Date.now(), resident: { id: "w1", checkout: "1", name: "Willow", project: "Grove" } },
+      { number: 3, kind: "finished", place: "beekeeping", at: Date.now(), resident: { id: "w2", checkout: "2", name: "Hazel", project: "Grove" } },
+      { number: 4, kind: "finished", place: "pottery", at: Date.now(), resident: { id: "w3", checkout: "3", name: "Clay", project: "Grove" } },
     ] }));
     newsChanged();
   });
@@ -122,13 +127,18 @@ export async function craftWaitsInRainAndKeepsItsNameInBothLanguages() {
   const news = page.locator("#forest-news-entries");
   await news.getByText(/the mushroom logs/).waitFor();
   await news.getByText(/the basketry clearing/).waitFor();
+  await news.getByText(/the blossom hives/).waitFor();
+  await news.getByText(/the wood-fired kiln/).waitFor();
   await page.evaluate(() => chooseLanguage("ko"));
   await news.getByText(/버섯 통나무/).waitFor();
   await news.getByText(/바구니 공방/).waitFor();
+  await news.getByText(/꽃나무 벌통/).waitFor();
+  await news.getByText(/장작 가마/).waitFor();
   await page.keyboard.press("Escape");
   await page.evaluate(() => chooseLanguage("en"));
 
   for (const [i, name] of names.entries()) {
+    await page.selectOption("#room-select", `w${i}`);
     await p.wait(i, "permission");
     await p.until(i, ({ mark, hidden, out }) => mark === "Needs approval" && !hidden && !out);
     const sign = page.locator(`.worksite[data-desk=w${i}]`);

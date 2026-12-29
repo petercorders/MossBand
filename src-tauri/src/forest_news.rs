@@ -47,6 +47,8 @@ pub enum Place {
     Fish,
     Mushroom,
     Basket,
+    Beekeeping,
+    Pottery,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -146,6 +148,39 @@ fn valid_commit(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+// Older readers reject the entire news board on an unknown place. Leave the optional
+// place empty there and keep only its label, sequence number and time in a companion list.
+// A missing or unreadable list must never prevent reading or clearing the news itself.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceNote {
+    number: u64,
+    at: u64,
+    place: Place,
+}
+
+fn place_notes(path: &Path) -> PathBuf {
+    path.with_file_name("forest-news-places.json")
+}
+
+fn restore_places(path: &Path, record: &mut Record) {
+    let Ok(notes) = record_file::read::<Vec<PlaceNote>>(&place_notes(path)) else {
+        return;
+    };
+    if notes.newer() || notes.content.len() > LIMIT {
+        return;
+    }
+    for note in notes.content {
+        if matches!(note.place, Place::Beekeeping | Place::Pottery) {
+            if let Some(entry) = record.entries.iter_mut().find(|entry| {
+                entry.number == note.number && entry.at == note.at && entry.place.is_none()
+            }) {
+                entry.place = Some(note.place);
+            }
+        }
+    }
+}
+
 fn load(path: &Path) -> io::Result<Record> {
     let saved = record_file::read::<Record>(path)?;
     if saved.newer() || !saved.content.valid() {
@@ -160,8 +195,33 @@ fn save(path: &Path, record: &Record) -> io::Result<()> {
     load(path)?;
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
+    let mut board = record.clone();
+    let mut notes = Vec::new();
+    for entry in &mut board.entries {
+        if let Some(place @ (Place::Beekeeping | Place::Pottery)) = entry.place {
+            notes.push(PlaceNote {
+                number: entry.number,
+                at: entry.at,
+                place,
+            });
+            entry.place = None;
+        }
+    }
+    replace_json(path, &board)?;
+    let labels = place_notes(path);
+    if let Ok(old) = record_file::read::<Vec<PlaceNote>>(&labels) {
+        if !old.newer() && (!notes.is_empty() || !old.content.is_empty()) {
+            // If only these labels fail to save, the history itself was still written.
+            let _ = replace_json(&labels, &notes);
+        }
+    }
+    Ok(())
+}
+
+fn replace_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut file = NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(file.as_file_mut(), record)?;
+    serde_json::to_writer(file.as_file_mut(), value)?;
     file.flush()?;
     file.as_file().sync_all()?;
     file.persist(path)?;
@@ -209,6 +269,7 @@ impl Store {
             Err(_) => (Record::default(), Storage::Protected),
         };
         let dirty = record.trim(at);
+        restore_places(&path, &mut record);
         let commits = record
             .entries
             .iter()
@@ -466,6 +527,58 @@ mod tests {
             place: None,
             commit: None,
         }
+    }
+
+    #[test]
+    fn new_places_survive_restart_without_blocking_older_news_readers() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let mut store = Store::open(path.clone(), at);
+        for place in [Place::Beekeeping, Place::Pottery, Place::Water] {
+            store.places.insert("worktree".into(), place);
+            assert!(store.note(row(0, at, Kind::Question)));
+        }
+        store.flush();
+        let mut older = load(&path).unwrap();
+        assert!(matches!(older.entries[0].place, Some(Place::Water)));
+        assert!(older.entries[1..].iter().all(|entry| entry.place.is_none()));
+        // An older release marks the news read and rewrites its own file.
+        older.seen = 3;
+        replace_json(&path, &older).unwrap();
+        let mut reopened = Store::open(path.clone(), at);
+        let view = reopened.view(Action::Read);
+        assert_eq!(view.seen, 3);
+        assert!(matches!(view.entries[1].place, Some(Place::Pottery)));
+        assert!(matches!(view.entries[2].place, Some(Place::Beekeeping)));
+        reopened.view(Action::Clear);
+        assert_eq!(fs::read_to_string(place_notes(&path)).unwrap(), "[]");
+    }
+
+    #[test]
+    fn stale_or_unreadable_place_notes_do_not_change_the_board() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let mut store = Store::open(path.clone(), at);
+        assert!(store.note(row(0, at, Kind::Question)));
+        store.flush();
+        let labels = place_notes(&path);
+        let stale = PlaceNote {
+            number: 1,
+            at: at - 1,
+            place: Place::Pottery,
+        };
+        replace_json(&labels, &[stale]).unwrap();
+        let view = Store::open(path.clone(), at).view(Action::Read);
+        assert!(view.entries[0].place.is_none());
+        fs::write(&labels, "{unfamiliar").unwrap();
+        let mut next = Store::open(path, at);
+        assert!(next.note(row(0, at, Kind::Finished)));
+        let view = next.view(Action::Read);
+        assert!(view.storage == Storage::Ready);
+        assert_eq!(view.entries.len(), 2);
+        assert_eq!(fs::read_to_string(labels).unwrap(), "{unfamiliar");
     }
 
     #[test]

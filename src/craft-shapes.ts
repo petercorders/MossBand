@@ -18,3 +18,18 @@ export const wickerShell = new LatheGeometry([
 ], 10);
 export const wickerBand = new TorusGeometry(1, 0.042, 4, 10).rotateX(-Math.PI / 2);
 export const wickerHandle = new TorusGeometry(1, 0.132, 5, 10, Math.PI);
+
+// A shoulder catches the light below the neck. The mouth has a lip and a recessed inside.
+export const clayPot = new LatheGeometry([
+  new Vector2(0, 0), new Vector2(0.62, 0), new Vector2(1, 0.41), new Vector2(0.91, 0.68),
+  new Vector2(0.56, 0.86), new Vector2(0.66, 1), new Vector2(0.49, 1),
+  new Vector2(0.46, 0.78), new Vector2(0, 0.67),
+], 10);
+export const terracotta = 0xc76e49;
+export const celadon = 0x45958a;
+export const honey = 0xe99422;
+export const jar = new LatheGeometry([
+  new Vector2(0, 0), new Vector2(0.86, 0), new Vector2(1, 0.13),
+  new Vector2(1, 0.7), new Vector2(0.78, 0.83), new Vector2(0.78, 1), new Vector2(0, 1),
+], 8);
+export const combCell = new CylinderGeometry(1, 1, 1, 6).rotateX(Math.PI / 2);
