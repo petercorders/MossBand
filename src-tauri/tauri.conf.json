@@ -19,7 +19,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEzQjcyRTY0NkQxRTJBNTgKUldSWUtoNXRaQzYzRTJKcnlCazk2OGljZnhHVHMwbWVZU0Q4c3ByN1Q5NkVTWFp4QlBtVGFOT0gK",
       "endpoints": ["https://github.com/petercorders/MossBand/releases/latest/download/latest.json"],
       "requireSignedVersion": true
     }
