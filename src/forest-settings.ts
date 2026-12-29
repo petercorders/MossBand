@@ -1,6 +1,6 @@
 import { defaultForestAudio, forestAudioKey, ForestAudio, readForestAudio, type ForestAudioStatus, type ForestSoundScene } from "./forest-audio";
 import { onLanguage } from "./language";
-import { openModal } from "./modal";
+import { focusIfLost, openModal } from "./modal";
 import { t } from "./text";
 import "./forest-settings.css";
 
@@ -63,7 +63,7 @@ export function forestSettings(apply: Record<"always-day" | "always-clear" | "so
   const choices = () => [inputs[0].checked, inputs[1].checked, inputs[2].checked] as const;
   opener.addEventListener("click", () => openModal(dialog));
   dialog.addEventListener("close", () => {
-    if (!opener.hidden) opener.focus({ preventScroll: true });
+    if (!opener.hidden) focusIfLost(opener);
   });
   return {
     choices,
