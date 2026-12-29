@@ -78,7 +78,7 @@ const robotTask = element("robot-task");
 const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
-const robotLower = element<HTMLButtonElement>("robot-lower");
+let robotLower = element<HTMLButtonElement>("robot-lower");
 const searchButton = element<HTMLButtonElement>("search-worktrees");
 const hiddenSigns = element("hidden-sign-count");
 const still = element<HTMLButtonElement>("still");
@@ -120,6 +120,7 @@ let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
 let selectedResident: HTMLButtonElement | undefined;
+let lowerNumber: number | undefined;
 let lastCard: { button: HTMLElement; size: string; origin: number; place: CardPlace } | undefined;
 let searchFocus: { id: string; from: Element | null } | undefined;
 // The bubble was opened from the list, so closing it leads back there.
@@ -535,9 +536,15 @@ function placeBubble(): SignBox | undefined {
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
   robotTask.title = waiting ? "" : work.hint;
   const again = !!waiting && lowered.returned(section.room.id, waiting);
-  // It keeps its place and the focus when pressed, and the bubble takes the focus after it: a second
-  // press must never open the session, where it could answer the request.
-  if (!waiting && document.activeElement === robotLower) bubble.focus({ preventScroll: true });
+  // Keep the button for this wait, including when it goes down. A different wait gets its
+  // own button so releasing a mouse press or Space cannot activate the replacement.
+  if (lowerNumber !== waiting?.number) {
+    lowerNumber = waiting?.number;
+    if (document.activeElement === robotLower) bubble.focus({ preventScroll: true });
+    const replacement = robotLower.cloneNode(false) as HTMLButtonElement;
+    robotLower.replaceWith(replacement);
+    robotLower = replacement;
+  }
   robotLower.hidden = !waiting;
   robotLower.ariaDisabled = String(!!section.desk.lowered);
   setText(robotLower, section.desk.lowered ? t.lowered : again ? t.lowerAgain : t.lower);
@@ -637,15 +644,14 @@ robotOpen.addEventListener("click", () => {
   if (section) terminal.open(section.room, section.desk);
 });
 // Held down, it would take down the next question too, or go on into the session of whoever was talked to.
-for (const button of [robotOpen, robotLower]) {
-  button.addEventListener("keydown", (event) => {
-    if (event.repeat) event.preventDefault();
-  });
-}
-robotLower.addEventListener("click", () => {
+bubble.addEventListener("keydown", (event) => {
+  if (event.repeat && (event.target === robotOpen || event.target === robotLower)) event.preventDefault();
+});
+bubble.addEventListener("click", (event) => {
+  if (event.target !== robotLower || bubble.hidden) return;
   const id = selectedId;
   const waiting = id && activity.waiting(id);
-  if (!id || !waiting || lowered.has(id, waiting)) return;
+  if (!id || !waiting || waiting.number !== lowerNumber || lowered.has(id, waiting)) return;
   lowered.lower(id, waiting);
   lowerOutside(id, waiting.number);
   renderActivity();

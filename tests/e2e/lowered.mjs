@@ -175,6 +175,7 @@ export async function loweredRaces() {
   assert.equal((await p.see(3)).mark, undefined);
   await p.wait(3, "question", 0);
   await p.ok("next question", p.mark(3), "답변 필요");
+  await lower(p).focus();
   await page.keyboard.down("Enter");
   await page.keyboard.up("Enter");
   assert.equal((await p.see(3)).mark, "답변 필요");
@@ -195,6 +196,37 @@ export async function loweredRaces() {
   await page.evaluate(() => release());
   await p.ok("over", p.count, null);
   assert.equal((await p.see(3)).mark, undefined);
+
+  // Start an activation on one displayed request and release it over its replacement.
+  for (const input of ["pointer", "Space"]) {
+    await p.wait(3, "permission", 70);
+    await p.ok("old request shown", () => label(p), "확인 필요 · 1분째");
+    await lower(p).focus();
+    const before = await page.evaluate(() => fake.nudgeLowered.length);
+    if (input === "pointer") {
+      const { x, y, width, height } = await lower(p).boundingBox();
+      const point = { x: x + width / 2, y: y + height / 2 };
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      await p.wait(3, "permission", 0);
+      await p.ok("new request under the pointer", () => label(p), "확인 필요 · 방금");
+      assert(await lower(p).evaluate((button, { x, y }) => button.contains(document.elementFromPoint(x, y)), point));
+      await page.mouse.up();
+    } else {
+      await page.keyboard.down(input);
+      await p.wait(3, "permission", 0);
+      await p.ok("new request during Space", () => label(p), "확인 필요 · 방금");
+      await page.keyboard.up(input);
+    }
+    assert.equal((await p.see(3)).mark, "승인 필요", input);
+    assert.equal(await page.evaluate(() => fake.nudgeLowered.length), before, input);
+    assert.equal(await p.focus(), "robot-bubble", input);
+
+    // A fresh activation on the new button is still accepted.
+    if (input === "pointer") await lower(p).click();
+    else await lower(p).press(input);
+    assert.equal((await p.see(3)).mark, undefined, input);
+  }
 }
 
 export async function stoppedMovement() {
