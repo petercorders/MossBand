@@ -615,12 +615,12 @@ async function notesFixture(options) {
   await show(page);
   await page.click("#terminal-changes");
   await page.locator(`${list}[data-path="a.txt"]`).click();
-  await page.locator(`${preview} button[data-line="3"]`).waitFor();
+  await page.locator(`${preview} [data-line="3"]`).waitFor();
   return p;
 }
 
 async function writeNote(page, text, fileNote = false) {
-  await page.click(fileNote ? "#changes-note-file" : `${preview} button[data-line="3"]`);
+  await page.click(fileNote ? "#changes-note-file" : `${preview} [data-line="3"]`);
   if (!fileNote) await page.click("#changes-note-add");
   await page.locator("#change-note-text").fill(text);
   await page.click("#change-note-close");
@@ -801,7 +801,7 @@ export async function changeNotesDropVanishedTarget() {
 async function noteTheme(colorScheme) {
   const p = await notesFixture({ colorScheme, viewport: { width: 485, height: 760 } });
   const { page } = p;
-  await page.click(`${preview} button[data-line="3"]`);
+  await page.click(`${preview} [data-line="3"]`);
   await page.click("#changes-note-add");
   await page.locator("#change-note-text").fill("이 조건에서는 빈 경로를 먼저 확인해 주세요.\n오류 메시지도 같이 보여 주세요.");
   await page.screenshot({ path: path.join(shots, `notes-${colorScheme}-write.png`) });
@@ -941,4 +941,158 @@ export async function pullRecoveryShowsBackupsAndRequiresConfirmation() {
   assert.deepEqual(await page.evaluate(() => fake.pushes.map(({ action }) => action.kind)),
     ["check", "acknowledgePull", "check"]);
   assert.equal(await page.evaluate(() => fake.pushes[1].action.attempt), attempt);
+}
+
+async function reviewExample(options) {
+  const p = await open({ reducedMotion: "reduce", ...options });
+  const { page } = p;
+  const first = file("숲/인사.ts", "modified", { version: "one", added: 4, removed: 3 });
+  const second = file("숲/색상.ts", "renamed", { previous: "숲/계절.ts", version: "two" });
+  const code = "@@ -1,6 +1,7 @@\n export function greet(name: string) {\n-  const time = 'morning';\n-  const title = '좋은 아침';\n+  const time = 'evening';\n+  const title = '편안한 저녁';\n+  log(time);\n   return title + name;\n }\n-export const limit = 12;\n+export const limit = 24;\n";
+  await install(page, { w0: { pending: view([first, second, file("나무.png", "added", { added: null, removed: null, notice: "binaryOrLarge" }),
+    file(".env", "modified", { added: null, removed: null, notice: "hidden" })], {
+    [first.path]: patch(first.path, code), [second.path]: patch(second.path, firstPatch),
+  }) } });
+  await show(page);
+  await page.click("#terminal-changes");
+  await p.ok("review files", () => page.locator(list).count(), 4);
+  await page.keyboard.press("Alt+ArrowRight");
+  await p.ok("first file", () => page.locator(preview).textContent(), code);
+  return p;
+}
+
+async function copied(page, from, to) {
+  return page.evaluate(([from, to]) => {
+    const patch = document.querySelector("#changes-patch");
+    const start = patch.querySelector(from), end = patch.querySelector(to);
+    const selection = getSelection();
+    selection.setBaseAndExtent(start, 0, end, end.childNodes.length);
+    const clipboardData = new DataTransfer();
+    patch.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+    selection.removeAllRanges();
+    return clipboardData.getData("text/plain");
+  }, [from, to]);
+}
+
+export async function changesReading() {
+  const p = await reviewExample();
+  const { page } = p;
+  const dialog = page.locator("#changes-dialog");
+  const shot = (name) => dialog.screenshot({ path: path.join(shots, `diff-${name}.png`) });
+  const line = (n) => `[data-line="${n}"]`;
+  assert.deepEqual(await page.locator(`${preview} mark`).allTextContents(),
+    ["morning", "좋은", "아침", "evening", "편안한", "저녁", "12", "24"]);
+  assert.equal(await copied(page, line(2), line(3)), "  const time = 'morning';\n  const title = '좋은 아침';\n");
+  await shot("light");
+  await page.check("#changes-split");
+  await page.locator(".changes-pair").first().waitFor();
+  assert.equal(await copied(page, line(4), line(6)), "  const time = 'evening';\n  const title = '편안한 저녁';\n  log(time);\n");
+  assert.equal(await copied(page, line(2), line(3)), "  const time = 'morning';\n  const title = '좋은 아침';\n");
+  assert.equal(await copied(page, line(4) + " mark", line(4) + " mark"), "evening");
+  const focus = () => page.evaluate(() => document.activeElement.dataset.line);
+  await page.keyboard.press("Alt+ArrowDown");
+  assert.equal(await focus(), "2");
+  await page.keyboard.press("Alt+ArrowDown");
+  assert.equal(await focus(), "9");
+  await page.keyboard.press("Alt+ArrowUp");
+  assert.equal(await focus(), "2");
+  await shot("split");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await shot("dark");
+  await page.keyboard.press("Shift+ArrowDown");
+  assert.equal(await focus(), "3");
+  assert.equal(await page.locator(line(3)).getAttribute("role"), "button");
+  await page.keyboard.press("Space");
+  assert.match(await page.locator("#change-note-target").textContent(), /이전 2–3줄/);
+  await page.fill("#change-note-text", "시간대 확인");
+  await page.keyboard.press("Alt+ArrowRight");
+  assert.equal(await p.focus(), "change-note-text");
+  assert.equal(await page.locator("#changes-path").textContent(), "숲/인사.ts");
+  await page.click("#change-note-close");
+  const card = page.locator(".changes-pair").filter({ has: page.locator(line(3)) }).locator(".changes-note-content");
+  await p.ok("inline on original side", () => card.textContent(), "시간대 확인");
+  assert.equal(await card.evaluate((note) => getComputedStyle(note.closest(".changes-note-card")).gridColumn), "1");
+  await page.setViewportSize({ width: 480, height: 780 });
+  await p.ok("narrow", () => page.locator(".changes-pair").count(), 0);
+  assert.equal(await page.isChecked("#changes-split"), true);
+  assert.equal(await page.locator(line(3)).getAttribute("aria-pressed"), "true");
+  assert.equal(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth), true);
+  await shot("narrow");
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await p.ok("split restored", () => card.isVisible());
+  await page.evaluate(() => document.documentElement.toggleAttribute("data-large-text", true));
+  await shot("large");
+  await page.click("#changes-read");
+  assert.equal(await page.isVisible(preview), false);
+  assert.equal(await page.isVisible("#changes-expand"), true);
+  await page.keyboard.press("Alt+ArrowRight");
+  await p.ok("next file", () => page.locator("#changes-path").textContent(), "숲/색상.ts");
+  await page.keyboard.press("Alt+ArrowLeft");
+  await p.ok("still folded", () => page.isVisible("#changes-expand"));
+  await page.click("#changes-expand");
+  await p.ok("note visible again", () => card.isVisible());
+  await page.evaluate(() => { fake.changes.w0.pending.files[0].version = "changed"; });
+  await page.click("#changes-refresh");
+  await p.ok("read mark cleared", () => page.locator("#changes-read").textContent(), "읽음 표시");
+}
+
+export async function changesCopyWithoutSourceLeavesClipboardAlone() {
+  const { page } = await reviewExample();
+  const copySelection = (selector) => page.locator(preview).evaluate((patch, selector) => {
+    const selection = getSelection();
+    selection.selectAllChildren(patch.querySelector(selector));
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "previous clipboard text");
+    const unhandled = patch.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+    selection.removeAllRanges();
+    return { unhandled, text: clipboardData.getData("text/plain") };
+  }, selector);
+  const unchanged = { unhandled: true, text: "previous clipboard text" };
+  assert.deepEqual(await copySelection(".changes-hunk"), unchanged);
+  await page.check("#changes-split");
+  await page.locator(".changes-pair").first().waitFor();
+  assert.deepEqual(await copySelection(".changes-pair .changes-marker"), unchanged);
+}
+
+export async function changesPreferencesStayInTheWindow() {
+  const p = await reviewExample({ locale: "en-US" });
+  const { page } = p;
+  const changes = await page.evaluate(() => fake.changes);
+  await page.getByRole("checkbox", { name: "Side by side" }).check();
+  await page.getByRole("button", { name: "Mark as read", exact: true }).click();
+  await page.reload();
+  await install(page, changes);
+  await show(page);
+  await page.click("#terminal-changes");
+  await p.ok("list ready after reload", () => page.locator(list).count(), 4);
+  await page.keyboard.press("Alt+ArrowRight");
+  await p.ok("read mark persisted", () => page.getByRole("button", { name: /Read · Show changes/ }).isVisible());
+  assert.equal(await page.getByRole("checkbox", { name: "Side by side" }).isChecked(), true);
+  await page.getByRole("button", { name: /Read · Show changes/ }).click();
+  await p.ok("split restored", () => page.getByText("Before", { exact: true }).isVisible());
+}
+
+export async function changesReadIgnoresSupersededRefresh() {
+  const p = await reviewExample();
+  const { page } = p;
+  await page.click("#changes-read");
+  await page.evaluate(() => {
+    const pending = fake.changes.w0.pending;
+    pending.files[0].version = "old-edit";
+    pending.patches["숲/인사.ts"].patch = "@@ -1 +1 @@\n-previous\n+outdated\n";
+    gate("changes:w0");
+  });
+  const count = () => page.evaluate(() => fake.changeReads.length);
+  const before = await count();
+  await page.click("#changes-refresh");
+  await p.ok("older refresh started", count, before + 1);
+  await page.evaluate(() => {
+    const pending = fake.changes.w0.pending;
+    pending.files[0].version = "one";
+    pending.patches["숲/인사.ts"].patch = "@@ -1 +1 @@\n-before\n+current\n";
+  });
+  await page.click("#changes-refresh");
+  await page.evaluate(() => fake.release["changes:w0"]());
+  await p.ok("queued refresh won", () => page.locator(preview).textContent(), "@@ -1 +1 @@\n-before\n+current\n");
+  assert.equal(await page.isVisible("#changes-expand"), true);
 }

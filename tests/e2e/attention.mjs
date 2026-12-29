@@ -1,6 +1,6 @@
 // Residents that wait for the user: the raised hand, the list, the bubble and the panel.
 import assert from "node:assert/strict";
-import { advanceUntil, open, pauseClock } from "./harness.mjs";
+import { advanceUntil, open, waitForFloor } from "./harness.mjs";
 
 const nothingOpened = async (p) => assert.deepEqual(await p.page.evaluate(() => fake.log.filter((c) => c.startsWith("terminal_"))), []);
 export async function list() {
@@ -42,9 +42,8 @@ export async function panel() {
 
 }
 export async function signals() {
-  const p = await open({ controlledTime: true });
+  const p = await open({ controlledTime: "paused" });
   const { page } = p;
-  await pauseClock(page);
   const resident = (i, match, description) => advanceUntil(page, async () => match(await p.see(i)), 15000, description);
   // Rest after an answer, called back by a question, then rest again.
   await p.set(3, "done"); await resident(3, (s) => s.log, "rests after answering");
@@ -54,17 +53,16 @@ export async function signals() {
   await resident(3, (s) => !s.out && !s.log, "returns to work for the question");
   await p.wait(3, null);
   await resident(3, (s) => s.log && !s.mark && s.label.includes("응답 완료"), "rests when the wait ends");
-  await page.clock.resume();
-  for (const r of ["interrupted", "quiet", "none", null, "done", "request"]) { await p.set(6, r); await p.page.waitForTimeout(1150); assert.equal((await p.see(6)).mark, undefined, String(r)); assert.equal(await p.count(), null); }
-  await p.wait(6, "auth", 3); await p.page.waitForTimeout(1200); assert.equal(await p.count(), null);
+  for (const r of ["interrupted", "quiet", "none", null, "done", "request"]) { await p.set(6, r); await page.clock.runFor(1150); assert.equal((await p.see(6)).mark, undefined, String(r)); assert.equal(await p.count(), null); }
+  await p.wait(6, "auth", 3); await page.clock.runFor(1200); assert.equal(await p.count(), null);
   await p.wait(6, "permission", 3); await p.ok("one", p.count, "확인 필요 1");
   await p.page.evaluate(() => { fake.fail = true; }); await p.ok("failed read", p.count, null); await p.page.evaluate(() => { fake.fail = false; }); await p.ok("again", p.count, "확인 필요 1");
   // The process ends while its wait is still in a late answer.
   await p.page.evaluate(() => { fake.heldActivityCall = null; fake.hold = new Promise((ok) => { window.release = ok; }); });
   await p.ok("the old answer is pending", () => page.evaluate(() => Number.isInteger(fake.heldActivityCall)));
   await p.page.evaluate(() => { fake.states[6] = "exited"; }); await p.page.click("#refresh"); await p.ok("ended", p.count, null);
-  await p.page.evaluate(() => { fake.states[6] = "running"; fake.reports[6] = "none"; fake.waits[6] = null; }); await p.page.click("#refresh"); await p.page.waitForTimeout(200);
-  await p.page.evaluate(() => { fake.hold = null; release(); }); await p.page.waitForTimeout(500); assert.equal(await p.count(), null, "late answer");
+  await p.page.evaluate(() => { fake.states[6] = "running"; fake.reports[6] = "none"; fake.waits[6] = null; }); await p.page.click("#refresh"); await page.clock.runFor(200);
+  await p.page.evaluate(() => { fake.hold = null; release(); }); await page.clock.runFor(500); assert.equal(await p.count(), null, "late answer");
 
 }
 // The next question follows without a release, reads fail around the answer, and an old answer is late.
@@ -91,10 +89,16 @@ export async function sequences() {
 export async function offscreen() {
   const p = await open({ controlledTime: "paused" });
   await p.page.evaluate(() => { window.draws = 0; for (const name of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"]) { const real = WebGL2RenderingContext.prototype[name]; WebGL2RenderingContext.prototype[name] = function (...args) { window.draws++; return real.apply(this, args); }; } });
-  const drawn = async (ms) => { const from = await p.page.evaluate(() => window.draws); await p.page.clock.runFor(ms); return (await p.page.evaluate(() => window.draws)) - from; };
-  await p.ok("drawing", async () => (await drawn(300)) > 0);
-  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = "translateX(-10000px)"; }); await p.ok("still", () => drawn(500), 0);
-  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = ""; }); await p.ok("again", async () => (await drawn(300)) > 0);
+  const draws = () => p.page.evaluate(() => window.draws);
+  await p.ok("drawing", async () => (await draws()) > 0);
+  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = "translateX(-10000px)"; });
+  await waitForFloor(p.page, false);
+  const before = await draws();
+  await p.page.clock.runFor(500);
+  assert.equal(await draws(), before, "still");
+  await p.page.evaluate(() => { document.querySelector("#floor").style.transform = ""; });
+  await waitForFloor(p.page, true);
+  await p.ok("again", async () => (await draws()) > before);
 }
 export async function reduced() {
   const p = await open({ reducedMotion: "reduce", seats: [

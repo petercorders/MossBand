@@ -3,7 +3,12 @@ import { test } from "node:test";
 
 test("only keys pressed in the forest can repeat there", async () => {
   const handlers = new EventTarget();
-  const map = Object.assign(new EventTarget(), { hidden: false, focus: () => { document.activeElement = map; } });
+  const map = Object.assign(new EventTarget(), {
+    hidden: false,
+    focus: () => { document.activeElement = map; },
+    toggleAttribute: (_name, force) => force,
+    removeAttribute: () => {},
+  });
   const editor = new EventTarget();
   const terminal = new EventTarget();
   for (const element of [map, editor, terminal]) element.matches = () => false;

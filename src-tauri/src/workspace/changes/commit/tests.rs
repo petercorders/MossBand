@@ -175,6 +175,32 @@ fn blocks_changes_while_the_ref_is_prepared_and_releases_its_own_locks() {
 }
 
 #[test]
+fn future_commit_receipts_block_reconciliation() {
+    for native in [false, true] {
+        let repo = Repo::new(false);
+        if native {
+            hook(&repo, "pre-commit", "exit 0");
+        }
+        repo.write("readme.txt", "shown\n");
+        let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+        repo.commit(&review).unwrap();
+        let path = repo
+            .fixture
+            .data
+            .join("commit-attempts")
+            .join(format!("{}.json", repo.tree.checkout().unwrap()));
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        json["format"] = 2.into();
+        let future = serde_json::to_vec(&json).unwrap();
+        fs::write(&path, &future).unwrap();
+        let result = repo.action(Action::Status);
+        assert_eq!(result.unwrap_err().code, Code::CommitUnknown);
+        assert_eq!(fs::read(path).unwrap(), future);
+    }
+}
+
+#[test]
 fn reopening_finishes_the_index_after_the_ref_write_without_replaying() {
     let repo = Repo::new(false);
     repo.write("readme.txt", "shown\n");
@@ -376,6 +402,20 @@ fn tells_why_partly_staged_protected_filtered_binary_and_special_files_are_block
 }
 
 #[test]
+fn legacy_crlf_attribute_cannot_bypass_the_conversion_check() {
+    let repo = Repo::new(false);
+    repo.write(".gitattributes", "*.txt crlf=input\n");
+    repo.write("readme.txt", "changed\r\n");
+    repo.perform(&["add", "--", "readme.txt"]);
+    assert_eq!(repo.git(&["show", ":readme.txt"]), b"changed\n");
+    repo.perform(&["restore", "--staged", "readme.txt"]);
+    assert_eq!(
+        repo.prepare("readme.txt").unwrap_err().code,
+        Code::CommitFilter
+    );
+}
+
+#[test]
 fn permits_text_attributes_when_they_leave_the_reviewed_bytes_alone() {
     let repo = Repo::new(false);
     repo.write(".gitattributes", "*.txt text=auto\n");
@@ -572,6 +612,33 @@ fn native_partial_commit_matches_terminal_hooks_and_reports_tree_and_message_cha
             }
         ));
         assert_eq!(log(&app), log(&terminal));
+    }
+}
+
+#[test]
+fn hook_url_credentials_are_absent_from_the_error_and_saved_report() {
+    let repo = Repo::new(false);
+    repo.write("readme.txt", "reviewed\n");
+    hook(
+        &repo,
+        "pre-commit",
+        "echo 'failed https://test:hook-password@example.test/repo?token=hook-query' >&2\nexit 1",
+    );
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    let error = repo.commit(&review).unwrap_err();
+    assert_eq!(error.code, Code::CommitHookFailed);
+    let report = repo
+        .fixture
+        .data
+        .join("commit-attempts")
+        .join(format!("{}.report.json", repo.tree.checkout().unwrap()));
+    for output in [
+        serde_json::to_string(&error).unwrap(),
+        fs::read_to_string(report).unwrap(),
+    ] {
+        assert!(output.contains("failed"));
+        assert!(!output.contains("hook-password"));
+        assert!(!output.contains("hook-query"));
     }
 }
 
@@ -861,7 +928,7 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
     let (review, _) = reviewed(repo.prepare("new.txt").unwrap());
     std::thread::scope(|scope| {
         let result = scope.spawn(|| repo.commit(&review));
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let setup_deadline = std::time::Instant::now() + Duration::from_secs(30);
         let pid = loop {
             if let Some(pid) = fs::read_to_string(repo.tree.path.join("child-pid"))
                 .ok()
@@ -869,9 +936,13 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
             {
                 break pid;
             }
-            assert!(std::time::Instant::now() < deadline, "hook did not start");
+            assert!(
+                std::time::Instant::now() < setup_deadline,
+                "hook did not start"
+            );
             std::thread::sleep(Duration::from_millis(15));
         };
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
         struct Cleanup(libc::pid_t);
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -1092,10 +1163,10 @@ fn ssh_signing_uses_an_isolated_unlocked_agent_and_refuses_a_missing_key() {
             .spawn()
             .unwrap(),
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let setup_deadline = std::time::Instant::now() + Duration::from_secs(30);
     while !socket.exists() {
         assert!(
-            std::time::Instant::now() < deadline,
+            std::time::Instant::now() < setup_deadline,
             "test SSH agent did not start"
         );
         thread::sleep(Duration::from_millis(15));

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
@@ -14,18 +15,33 @@ const dist = process.env.MOSSBAND_DIST ?? path.join(root, "dist");
 export const shots = process.env.MOSSBAND_SHOTS ?? path.join(root, "src-tauri/target/qa/e2e");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 
-let server, url, browser;
+let server, url, browser, macIdentity;
 export async function launch({ reportRenderer = false } = {}) {
   const { chromium } = createRequire(path.join(process.env.MOSSBAND_PLAYWRIGHT ?? root, "/"))("playwright-core");
   fs.mkdirSync(shots, { recursive: true });
   const software = process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1";
+  // Use SwiftShader for WebGL without putting Chromium's compositor on the same ANGLE driver.
+  const softwareAngle = process.platform === "linux" ? "swiftshader-webgl" : "swiftshader";
   browser = await chromium.launch({
     channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
     executablePath: process.env.MOSSBAND_CHROMIUM,
     args: software
-      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+      ? ["--use-gl=angle", `--use-angle=${softwareAngle}`, "--enable-unsafe-swiftshader"]
       : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
   });
+  if (process.platform === "linux") {
+    const version = browser.version();
+    const major = version.split(".")[0];
+    macIdentity = {
+      userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
+      platform: "MacIntel",
+      userAgentMetadata: {
+        brands: [{ brand: "Chromium", version: major }],
+        fullVersionList: [{ brand: "Chromium", version }],
+        platform: "macOS", platformVersion: "10.15.7", architecture: "x86", bitness: "64", model: "", mobile: false,
+      },
+    };
+  }
   server = http.createServer((request, response) => {
     const file = path.join(dist, request.url === "/" ? "index.html" : request.url);
     if (!fs.existsSync(file)) return response.writeHead(404).end();
@@ -105,14 +121,48 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
-  if (process.env.MOSSBAND_E2E_CPU_RATE) {
-    const rate = Number(process.env.MOSSBAND_E2E_CPU_RATE);
-    if (!Number.isFinite(rate) || rate < 1) throw new Error("MOSSBAND_E2E_CPU_RATE must be at least 1");
+  const cpuRate = process.env.MOSSBAND_E2E_CPU_RATE;
+  if (macIdentity || cpuRate) {
     const session = await context.newCDPSession(page);
-    await session.send("Emulation.setCPUThrottlingRate", { rate });
+    // Set the Mac key map before the app, CodeMirror and xterm read the browser identity.
+    if (macIdentity) await session.send("Emulation.setUserAgentOverride", macIdentity);
+    if (cpuRate) {
+      const rate = Number(cpuRate);
+      if (!Number.isFinite(rate) || rate < 1) throw new Error("MOSSBAND_E2E_CPU_RATE must be at least 1");
+      await session.send("Emulation.setCPUThrottlingRate", { rate });
+    }
   }
-  if (controlledTime) await page.clock.install({ time: forestTime ?? new Date("2026-07-26T12:00:00Z") });
-  else if (forestTime) await page.clock.setFixedTime(forestTime);
+  if (controlledTime) {
+    await page.clock.install({ time: forestTime ?? new Date("2026-07-26T12:00:00Z") });
+    await page.addInitScript(() => {
+      const NativeIntersectionObserver = window.IntersectionObserver;
+      const floorObservers = new Map();
+      window.floorInView = (visible) => floorObservers.size > 0 &&
+        Array.from(floorObservers.values()).every((state) => state === visible);
+      window.IntersectionObserver = class extends NativeIntersectionObserver {
+        constructor(callback, options) {
+          super((entries, observer) => {
+            callback(entries, observer);
+            for (const entry of entries) {
+              if (entry.target.id === "floor") floorObservers.set(observer, entry.isIntersecting);
+            }
+          }, options);
+        }
+        observe(target) {
+          super.observe(target);
+          if (target.id === "floor") floorObservers.set(this, undefined);
+        }
+        unobserve(target) {
+          super.unobserve(target);
+          if (target.id === "floor") floorObservers.delete(this);
+        }
+        disconnect() {
+          super.disconnect();
+          floorObservers.delete(this);
+        }
+      };
+    });
+  } else if (forestTime) await page.clock.setFixedTime(forestTime);
   else await page.addInitScript(() => {
     // Default to a clear forest, while epoch timestamps (for example notification expiry) use the real clock.
     window.Date = new Proxy(Date, {
@@ -128,7 +178,6 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
   await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]) => {
-    Object.defineProperty(navigator, "platform", { value: "MacIntel" });
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const fake = window.fake = {
       reduceTransparency,
@@ -812,6 +861,17 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   const ready = storageLost || damage ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });
+  if (macIdentity) {
+    assert.deepEqual(await page.evaluate(() => ({
+      userAgent: navigator.userAgent,
+      platform: navigator.platform,
+      clientPlatform: navigator.userAgentData?.platform,
+    })), {
+      userAgent: macIdentity.userAgent,
+      platform: macIdentity.platform,
+      clientPlatform: macIdentity.userAgentMetadata.platform,
+    }, "Chromium must expose the Mac identity to the page");
+  }
   await page.evaluate(() => { fake.found = true; });
   // Scenes that wait for animation can advance the browser clock while polling their assertions.
   const paused = controlledTime === "paused";
@@ -867,14 +927,33 @@ export async function pauseClock(page, time = new Date("2026-07-26T12:00:00Z")) 
   // Anchor the clock explicitly so the transport delay cannot make the pause time past.
   await page.clock.setSystemTime(time);
   await page.clock.pauseAt(new Date(time.getTime() + 1000));
+  await waitForFloor(page, true);
 }
 
+// Playwright polls on native frames. Wait for the app's observers before driving
+// the paused scene or measuring that it stays still.
+export async function waitForFloor(page, visible) {
+  await page.waitForFunction((visible) => window.floorInView(visible), visible, { timeout: 6000 });
+}
+
+export const floorDrawn = (page) => page.locator("#floor").evaluate((canvas) => {
+  const scale = Math.min(devicePixelRatio, 1.75);
+  return canvas.width === Math.floor(canvas.clientWidth * scale) &&
+    canvas.height === Math.floor(canvas.clientHeight * scale);
+});
+
 export async function advanceUntil(page, predicate, ms, description) {
-  for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+  let previousPoll = -Infinity;
+  for (let elapsed = 0; ; elapsed += 100) {
+    // Give the browser time to deliver native work between virtual steps.
+    const remaining = 10 - (performance.now() - previousPoll);
+    if (remaining > 0) await wait(remaining);
+    previousPoll = performance.now();
     if (await predicate()) return;
+    if (elapsed >= ms) break;
     await page.clock.runFor(Math.min(100, ms - elapsed));
   }
-  if (!await predicate()) assert.fail(typeof description === "function" ? description() : description);
+  assert.fail(typeof description === "function" ? description() : description);
 }
 
 // A forest where nothing has been started yet, so that every session is one the scenario starts.

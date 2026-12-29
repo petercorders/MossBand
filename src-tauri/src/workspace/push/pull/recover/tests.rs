@@ -144,6 +144,11 @@ fn retention_removes_only_expired_owned_unchanged_archives() {
     let recent = archive("recent", Outcome::Applied, now - KEEP_FOR.as_secs() + 1);
     let changed = archive("changed", Outcome::Applied, 1);
     fs::write(changed.join("old/0"), "more bytes from an editor").unwrap();
+    let replaced = archive("replaced", Outcome::Applied, 1);
+    let metadata = replaced.join("checkout.txt");
+    fs::remove_file(&metadata).unwrap();
+    fs::create_dir(&metadata).unwrap();
+    fs::write(metadata.join("notes"), "keep me").unwrap();
     let open = archive("open", Outcome::Applied, 1);
     let held = File::open(open.join("old/0")).unwrap();
     let unknown = archive("unknown", Outcome::Unknown, 1);
@@ -161,7 +166,8 @@ fn retention_removes_only_expired_owned_unchanged_archives() {
     for path in [&recent, &changed, &open, &unknown, &foreign] {
         assert!(path.exists(), "{}", path.display());
     }
-    for path in [&changed, &open, &unknown] {
+    assert_eq!(fs::read(metadata.join("notes")).unwrap(), b"keep me");
+    for path in [&changed, &open, &unknown, &replaced] {
         assert!(noted
             .iter()
             .any(|entry| entry.folder.as_deref() == path.to_str()));

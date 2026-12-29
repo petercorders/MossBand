@@ -294,7 +294,8 @@ export async function strollView() {
   assert(with1.seen && with1.x - with1.view < width * 0.9 && with1.x - with1.view > width / 2, JSON.stringify(with1));
   await page.mouse.move(400, 400);
   await page.mouse.wheel(-3000, 0);
-  await p.ok("moved by hand", async () => (await p.at()).view, 0);
+  // Chromium delivers the wheel scroll independently of the paused clock.
+  await page.waitForFunction(() => document.querySelector("#map").scrollLeft === 0, undefined, { timeout: 6000 });
   // The key repeats while it is held.
   for (let i = 0; i < 7; i++) {
     await page.clock.runFor(100);
@@ -308,12 +309,17 @@ export async function strollView() {
   await p.advance(100);
   await page.keyboard.up("ArrowRight");
   await p.ok("a new step does", async () => (await p.at()).view > 60);
-  // The buttons under the forest know where that is.
+  // Three evenly spaced worksites span the scroll range. Aim at the center of
+  // the middle one so the camera can finish following after the key is released.
+  const siteSpacing = await page.locator("#map").evaluate((map) => (map.scrollWidth - map.clientWidth) / 2);
+  const count = () => page.locator("#map-position").textContent();
+  assert.equal(await count(), "1 / 12");
   await page.keyboard.down("ArrowRight");
-  await p.ok("at the next worksite", () => page.locator("#map-position").textContent().then((text) => text !== "1 / 12"), false, 100);
-  await p.ok("far enough", async () => (await p.at()).view > 520, true, 20000);
+  await p.ok("follows to the middle worksite", async () => (await p.at()).view >= siteSpacing, true, 20000);
   await page.keyboard.up("ArrowRight");
-  await p.ok("counted", () => page.locator("#map-position").textContent(), "5 / 12");
+  const { view } = await p.rests();
+  assert(Math.abs(view - siteSpacing) < siteSpacing / 2, `stopped at ${view} with worksites ${siteSpacing}px apart`);
+  await p.ok("counted the middle worksite", count, "5 / 12");
 }
 
 export async function strollStill() {
@@ -651,7 +657,7 @@ export async function strollPastimesStill() {
     if (at[0] === 0.41) await p.ground(0.42, 0.88);
     await p.ground(...at);
     const there = await p.at();
-    assert.equal(there.sign, "You");
+    assert.equal(there.sign, begin === "↵ Fish here" ? "↵ Reel in the line" : "You");
     await advanceUntil(page, async () => (await p.news()).includes(taken), 1000, `${begin}: told`);
     // The one picture of it.
     await p.advance(200);

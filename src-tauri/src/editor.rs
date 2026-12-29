@@ -488,8 +488,12 @@ pub(crate) fn read_preview(root: Root<'_>, path: &str, limit: usize) -> Result<S
 }
 
 pub(crate) fn preview_size(root: Root<'_>, path: &str) -> Result<u64, Fault> {
+    Ok(preview_stat(root, path)?.st_size as u64)
+}
+
+pub(crate) fn preview_stat(root: Root<'_>, path: &str) -> Result<rustix::fs::Stat, Fault> {
     let (parent, name) = file_target(root, path)?;
-    Ok(preview_entry(&parent, name)?.st_size as u64)
+    preview_entry(&parent, name)
 }
 
 fn preview_entry(parent: &File, name: &str) -> Result<rustix::fs::Stat, Fault> {
@@ -597,12 +601,19 @@ impl Editor {
 }
 
 fn write_version(dir: &File, name: &str, original: &Snapshot, text: &str) -> Result<(), Fault> {
-    let mut replacement = File::from(fs::openat(
+    write_version_into(new_version(dir, name)?, original, text)
+}
+
+fn new_version(dir: &File, name: &str) -> Result<File, Fault> {
+    Ok(File::from(fs::openat(
         dir,
         name,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
-    )?);
+    )?))
+}
+
+fn write_version_into(mut replacement: File, original: &Snapshot, text: &str) -> Result<(), Fault> {
     replacement.write_all(text.as_bytes())?;
     // Preserve mode, ownership, ACL and extended attributes while the file is private.
     if unsafe {

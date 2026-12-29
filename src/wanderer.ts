@@ -114,6 +114,10 @@ export class Wanderer {
     return !settled || settled === "log" ? undefined : Math.max(0, nextPastimePicture(settled, this.drawn) - this.clock);
   }
 
+  get fishingClock() { return this.settled === "fish" ? this.clock : undefined; }
+
+  get fishingNook() { return this.settled === "fish" ? this.nook : undefined; }
+
   // What the user asked for is not done yet. Making room for others is not that.
   get led() {
     return !!(this.direction || this.linger > 0 || this.goal || (this.nook && !this.settled));

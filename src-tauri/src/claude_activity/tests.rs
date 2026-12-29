@@ -213,7 +213,8 @@ fn the_first_final_display_and_stop_can_arrive_in_either_order() {
             }
             replay.tick(2_998);
         }
-        assert!(replay.tracker.task_first_display.is_some());
+        assert_ne!(replay.tracker.display_stamp, 0);
+        assert!(replay.tracker.stopped_prompt.is_none());
         assert_eq!(replay.state(), Some(Report::Working));
         assert!(replay.task().active);
         assert_finished(&replay, 0);
@@ -262,7 +263,7 @@ impl Replay {
         if let Some(news) = self.tracker.apply(
             Packet {
                 stamp,
-                signal: hook.signal(),
+                signal: hook.signal_for(None),
             },
             self.base + Duration::from_millis(self.at),
         ) {
@@ -1080,4 +1081,131 @@ fn an_api_failure_and_an_interrupt_clear_completion_with_distinct_reports() {
         assert_eq!(replay.state(), Some(report));
         assert_finished(&replay, 0);
     }
+}
+
+#[test]
+fn a_child_exit_does_not_hide_an_open_root_permission() {
+    let mut replay = start();
+    replay.event(json!({"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"child"}));
+    replay.event(json!({"hook_event_name":"PreToolUse","session_id":"s1","tool_use_id":"root"}));
+    replay.event(json!({"hook_event_name":"SubagentStop","session_id":"s1","agent_id":"child"}));
+    replay.event(wait_signal());
+    assert_eq!(replay.wait(), Some(Kind::Permission));
+}
+
+#[test]
+fn a_rejected_idle_task_is_no_longer_working() {
+    let mut replay = task_replay();
+    begin_task(&mut replay);
+    replay.tick(60_000);
+    replay.event(json!({"hook_event_name":"Notification","session_id":"s1","notification_type":"idle_prompt","prompt_id":TASK_PROMPT}));
+    assert_eq!(replay.state(), None);
+    assert!(replay.task().unconfirmed);
+    assert_finished(&replay, 0);
+}
+
+#[test]
+fn matching_final_after_stop_saves_the_conversation_and_settles() {
+    for resume in [false, true] {
+        for order in ["stop-first", "display-first", "older-display"] {
+            let mut case = ConversationReplay::new(resume);
+            let source = if resume {
+                json!({"source":"fork","seconds_since_last_response":1})
+            } else {
+                json!({"source":"startup"})
+            };
+            case.event("SessionStart", FORKED, source);
+            case.event("UserPromptSubmit", FORKED, json!({"prompt_id":TASK_PROMPT}));
+            let stop = json!({"hook_event_name":"Stop","session_id":FORKED,"background_tasks":[],"prompt_id":TASK_PROMPT});
+            let display = json!({"hook_event_name":"MessageDisplay","session_id":FORKED,"final":true,"prompt_id":TASK_PROMPT});
+            case.replay.at = 20;
+            match order {
+                "display-first" => {
+                    case.replay.packet(display, 12);
+                    case.replay.packet(stop, 11);
+                }
+                _ => {
+                    case.replay.packet(stop, 11);
+                    case.replay
+                        .packet(display, if order == "older-display" { 10 } else { 12 });
+                }
+            }
+            case.replay.tick(3_000);
+            assert_eq!(case.saved().as_deref(), Some(FORKED), "{order}");
+            assert_eq!(case.replay.state(), Some(Report::Done), "{order}");
+            assert_finished(&case.replay, 1);
+        }
+    }
+}
+
+#[test]
+fn a_confirmed_task_survives_quit_before_any_frontend_poll() {
+    use crate::{agent, task, workspace::tests::Fixture, Office};
+    use std::fs;
+    let fixture = Fixture::new(true);
+    let room = fixture.register();
+    let workspace = fixture.workspace();
+    let tree = workspace.resolve(&room.id).unwrap();
+    agent::select(&workspace, &tree, agent::Agent::ClaudeCode).unwrap();
+    let bin = fixture.dir.path().join("test-bin");
+    fs::create_dir(&bin).unwrap();
+    let cli = bin.join("claude");
+    fs::write(
+        &cli,
+        b"#!/bin/sh\nprintf '%s\\n' \"$2\" \"$4\" > launch.tmp && /bin/mv launch.tmp launch\nread -r line\n",
+    )
+    .unwrap();
+    fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
+    agent::TEST_PATHS.set(Some(vec![bin]));
+    let office = Office::default();
+    let assignment =
+        serde_json::from_value(json!({"kind":"new","id":ORIGINAL,"text":"fixture"})).unwrap();
+    office
+        .start_assignment(
+            &workspace,
+            tree.clone(),
+            assignment,
+            None,
+            false,
+            (80, 24),
+            Some(agent::Agent::ClaudeCode),
+        )
+        .unwrap();
+    let setup_deadline = Instant::now() + Duration::from_secs(30);
+    let launch = loop {
+        if let Ok(data) = fs::read_to_string(tree.path.join("launch")) {
+            break data;
+        }
+        assert!(Instant::now() < setup_deadline, "fake Claude did not start");
+        thread::sleep(Duration::from_millis(10));
+    };
+    let (session, settings) = launch.trim().split_once('\n').unwrap();
+    let socket = Path::new(settings).with_file_name("s");
+    let sender = UnixDatagram::unbound().unwrap();
+    for (index, fields) in [
+        json!({"hook_event_name":"SessionStart","source":"startup","cwd":tree.path}),
+        json!({"hook_event_name":"UserPromptSubmit","prompt":"fixture"}),
+        json!({"hook_event_name":"MessageDisplay","final":true}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = fields;
+        row["session_id"] = json!(session);
+        row["prompt_id"] = json!(TASK_PROMPT);
+        let hook: Hook = serde_json::from_value(row).unwrap();
+        let packet = Packet {
+            stamp: index as u64 + 1,
+            signal: hook.signal_for(Some(&task_fingerprint("fixture"))),
+        };
+        sender
+            .send_to(&serde_json::to_vec(&packet).unwrap(), &socket)
+            .unwrap();
+    }
+    office.stop_terminals();
+    let saved = task::Assignments::default().list(workspace.data()).unwrap();
+    assert!(
+        saved.is_empty(),
+        "confirmed task remained after clean shutdown"
+    );
 }

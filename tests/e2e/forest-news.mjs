@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { floorDrawn, open } from "./harness.mjs";
 
 const names = ["Alder", "Mallow", "Moss", "Violet", "Sedge", "Sorrel", "Larch", "Jasmine"];
 const seats = names.map((_, i) => ({ id: "w" + i, project: "p0", site: Math.floor(i / 4), kind: i < 4 ? "chop" : "water", seat: i % 4 }));
@@ -154,8 +154,7 @@ export async function forestNewsFromThePath() {
     const dialog = page.getByRole("dialog", { name: "Forest news" });
     const resident = page.locator(".resident[data-desk=w0]");
     // Layout can show resident buttons before the renderer sizes the canvas and places the board.
-    await ok("the clearing is drawn", async () => await resident.isVisible() &&
-      await floor.evaluate((canvas) => canvas.width === canvas.clientWidth && canvas.height === canvas.clientHeight));
+    await ok("the clearing is drawn", async () => await resident.isVisible() && await floorDrawn(page));
     const box = await floor.boundingBox();
     // The board face, then a point on the ground in front of its two posts.
     const at = (x, y) => page.mouse.click(box.x + x * box.width, box.y + y * box.height);

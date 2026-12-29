@@ -19,6 +19,8 @@ import {
 import { workSlot } from "./commons";
 import { keepFocus, usable } from "./focus";
 import { ForestNews, type NewsResident, type NewsTarget } from "./forest-news";
+import { ForestNotebook } from "./forest-notebook";
+import { dressingRoom } from "./dressing-room";
 import { forestSettings } from "./forest-settings";
 import "./information";
 import { Lowered } from "./lowered";
@@ -77,7 +79,7 @@ const robotTask = element("robot-task");
 const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
-const robotLower = element<HTMLButtonElement>("robot-lower");
+let robotLower = element<HTMLButtonElement>("robot-lower");
 const searchButton = element<HTMLButtonElement>("search-worktrees");
 const hiddenSigns = element("hidden-sign-count");
 const still = element<HTMLButtonElement>("still");
@@ -119,6 +121,7 @@ let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
 let selectedResident: HTMLButtonElement | undefined;
+let lowerNumber: number | undefined;
 let lastCard: { button: HTMLElement; size: string; origin: number; place: CardPlace } | undefined;
 let searchFocus: { id: string; from: Element | null } | undefined;
 // The bubble was opened from the list, so closing it leads back there.
@@ -359,6 +362,7 @@ const activity = new ActivityWatch(
 );
 
 const forestNews = new ForestNews(visitForestNews, (unread) => scene?.showNewsPaper(unread));
+const forestNotebook = new ForestNotebook();
 
 function newsResident({ id, checkoutKey, name, project }: Room): NewsResident | undefined {
   return checkoutKey ? { id, checkout: checkoutKey, name, project } : undefined;
@@ -533,9 +537,15 @@ function placeBubble(): SignBox | undefined {
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
   robotTask.title = waiting ? "" : work.hint;
   const again = !!waiting && lowered.returned(section.room.id, waiting);
-  // It keeps its place and the focus when pressed, and the bubble takes the focus after it: a second
-  // press must never open the session, where it could answer the request.
-  if (!waiting && document.activeElement === robotLower) bubble.focus({ preventScroll: true });
+  // Keep the button for this wait, including when it goes down. A different wait gets its
+  // own button so releasing a mouse press or Space cannot activate the replacement.
+  if (lowerNumber !== waiting?.number) {
+    lowerNumber = waiting?.number;
+    if (document.activeElement === robotLower) bubble.focus({ preventScroll: true });
+    const replacement = robotLower.cloneNode(false) as HTMLButtonElement;
+    robotLower.replaceWith(replacement);
+    robotLower = replacement;
+  }
   robotLower.hidden = !waiting;
   robotLower.ariaDisabled = String(!!section.desk.lowered);
   setText(robotLower, section.desk.lowered ? t.lowered : again ? t.lowerAgain : t.lower);
@@ -616,14 +626,18 @@ function focusSession() {
 // Captured before the terminal sees them. Tab and Escape stay with Codex.
 window.addEventListener("keydown", (event) => {
   if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-  if (!["Digit1", "Digit2", "Digit3"].includes(event.code)) return;
+  if (!["Digit1", "Digit2", "Digit3", "Digit4"].includes(event.code)) return;
   if (event.target instanceof Element && event.target.closest("dialog.editor[open]")) return;
   event.preventDefault();
   event.stopPropagation();
   if (document.querySelector("dialog[open]")) return;
   if (event.code === "Digit1") focusForest();
   else if (event.code === "Digit2") focusSession();
-  else forestNews.open(document.activeElement instanceof HTMLElement ? document.activeElement : map);
+  else {
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : map;
+    if (event.code === "Digit3") forestNews.open(from);
+    else forestNotebook.open(from);
+  }
 }, true);
 
 robotOpen.addEventListener("click", () => {
@@ -631,15 +645,14 @@ robotOpen.addEventListener("click", () => {
   if (section) terminal.open(section.room, section.desk);
 });
 // Held down, it would take down the next question too, or go on into the session of whoever was talked to.
-for (const button of [robotOpen, robotLower]) {
-  button.addEventListener("keydown", (event) => {
-    if (event.repeat) event.preventDefault();
-  });
-}
-robotLower.addEventListener("click", () => {
+bubble.addEventListener("keydown", (event) => {
+  if (event.repeat && (event.target === robotOpen || event.target === robotLower)) event.preventDefault();
+});
+bubble.addEventListener("click", (event) => {
+  if (event.target !== robotLower || bubble.hidden) return;
   const id = selectedId;
   const waiting = id && activity.waiting(id);
-  if (!id || !waiting || lowered.has(id, waiting)) return;
+  if (!id || !waiting || waiting.number !== lowerNumber || lowered.has(id, waiting)) return;
   lowered.lower(id, waiting);
   lowerOutside(id, waiting.number);
   renderActivity();
@@ -691,6 +704,7 @@ function setFallback(enabled: boolean) {
   renderNotice();
 }
 
+const wardrobe = dressingRoom(forestNotebook.finds, () => scene);
 const forestOptions = forestSettings({
   "always-day": (enabled) => scene?.setAlwaysDay(enabled),
   "always-clear": (enabled) => scene?.setAlwaysClear(enabled),
@@ -707,20 +721,25 @@ try {
       renderSelection();
     }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0,
     ...forestOptions.choices(),
-    forestListens, ({ beside, nook, place }) => {
+    forestListens, ({ beside, nook, place, reel }) => {
       const name = findSection(beside)?.room.name;
       const text = () => {
         const { taken, left, free } = t.nooks[nook?.kind ?? "log"];
         return [
           ...nook?.is === "taken" ? [taken] : nook?.is === "left" ? [left] : [],
           ...name ? [t.stoppedBeside(name)] : nook?.is === "free" ? [free] : nook ? [] : [t.stoppedAt(t.places[place])],
+          ...reel ? [t.notebookReelHelp] : [],
         ].join(" ");
       };
       // Small steps at one place are no news.
       if (text() === lastStop) return;
       lastStop = text();
       announcer.say(text, "stop");
-    }, () => forestNews.open(map));
+    }, () => forestNews.open(map), forestNotebook.finds, (id, announce) => {
+      const fresh = forestNotebook.discover(id);
+      if (fresh && announce) announcer.sayOnce(t.notebookFound(t.notebookFinds[id].name));
+      return fresh;
+    }, wardrobe.current);
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);

@@ -529,7 +529,12 @@ impl Drafts {
             return Ok(());
         };
         active.version = new.into();
-        active.sequence = active.sequence.max(stamp.sequence);
+        if active.sequence > stamp.sequence {
+            // The disk advanced, but this save did not include the newer checkpoint.
+            active.show_claimed = true;
+            return Err(Code::DraftChanged.into());
+        }
+        active.sequence = stamp.sequence;
         if !durable {
             active.show_claimed = true;
             return Ok(());

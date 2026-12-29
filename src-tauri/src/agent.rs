@@ -94,7 +94,7 @@ pub(super) fn reserve_creation(
     agent: Agent,
 ) -> Result<(), Fault> {
     let _lock = workspace
-        .lock("worktree-agents.lock")
+        .try_lock("worktree-agents.lock")
         .map_err(|_| Code::AgentSettings)?;
     let mut choices = read(workspace)?;
     let value = serde_json::to_value(agent).map_err(|_| Code::AgentSettings)?;
@@ -108,7 +108,7 @@ pub(super) fn cancel_creation(
     path: &Path,
 ) -> Result<(), Fault> {
     let _lock = workspace
-        .lock("worktree-agents.lock")
+        .try_lock("worktree-agents.lock")
         .map_err(|_| Code::AgentSettings)?;
     let mut choices = read(workspace)?;
     if choices
@@ -128,7 +128,7 @@ fn store(workspace: &Workspace, choices: &Choices) -> Result<(), Fault> {
 
 pub fn select(workspace: &Workspace, tree: &Worktree, agent: Agent) -> Result<(), Fault> {
     let _lock = workspace
-        .lock("worktree-agents.lock")
+        .try_lock("worktree-agents.lock")
         .map_err(|_| Code::AgentSettings)?;
     let key = tree.checkout()?;
     let mut choices = read(workspace)?;
@@ -331,5 +331,30 @@ mod tests {
         };
         assert_eq!(choice_at(&moved), Some(Agent::ClaudeCode));
         assert_eq!(choice_at(&room.path), Some(Agent::Codex));
+    }
+
+    #[test]
+    fn a_locked_agent_record_does_not_block_terminal_operations() {
+        use std::{sync::mpsc, thread, time::Duration};
+        let fixture = crate::workspace::tests::Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&main.id).unwrap();
+        let guard = workspace.try_lock("worktree-agents.lock").unwrap();
+        thread::scope(|scope| {
+            let (send, receive) = mpsc::channel();
+            scope.spawn(move || {
+                let selected = select(&workspace, &tree, Agent::ClaudeCode);
+                let reserved =
+                    reserve_creation(&workspace, tree.project_id(), &tree.path, Agent::ClaudeCode);
+                let cancelled = cancel_creation(&workspace, tree.project_id(), &tree.path);
+                let _ = send.send([selected, reserved, cancelled]);
+            });
+            let result = receive.recv_timeout(Duration::from_secs(2));
+            drop(guard);
+            for operation in result.unwrap() {
+                assert_eq!(operation.unwrap_err().code, Code::AgentSettings);
+            }
+        });
     }
 }

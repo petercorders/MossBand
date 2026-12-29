@@ -82,6 +82,7 @@ impl Recovery {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Record {
     original: PathBuf,
     fingerprint: String,
@@ -1048,8 +1049,9 @@ impl Drop for Stage {
 }
 
 pub(super) fn copy_version(dir: &File, source: &Snapshot, baseline: &str) -> Result<String, Fault> {
+    let pending = super::new_version(dir, "pending")?;
     let result = (|| {
-        super::write_version(dir, "pending", source, &source.document.text)?;
+        super::write_version_into(pending, source, &source.document.text)?;
         let copy = snapshot(dir, "pending", OFlags::RDONLY)?;
         let permissions =
             |metadata: &std::fs::Metadata| (metadata.mode(), metadata.uid(), metadata.gid());
@@ -1079,6 +1081,7 @@ pub(super) struct Watch {
     backup: File,
     deadline: Instant,
     last_copy: String,
+    last_backup: Option<String>,
     observed: Option<(i64, i64)>,
 }
 
@@ -1089,6 +1092,7 @@ impl Watch {
             backup,
             deadline: Instant::now() + WATCH_AGE,
             last_copy,
+            last_backup: None,
             observed: None,
         }
     }
@@ -1124,7 +1128,37 @@ impl Watch {
         let source = super::snapshot_open(self.source.try_clone()?, meta.nlink())?;
         let current = fingerprint(&source)?;
         if current != self.last_copy {
-            copy_version(&self.backup, &source, &current)?;
+            let record = read_record(&self.backup)?.ok_or(Code::RecoveryUnavailable)?;
+            let saved = snapshot(&self.backup, PREVIOUS, OFlags::RDONLY)?;
+            let expected = self.last_backup.as_ref().unwrap_or(&record.fingerprint);
+            let copied = if fingerprint(&saved)? == *expected {
+                copy_version(&self.backup, &source, &current)?
+            } else {
+                // Someone edited the recovery file. Keep that inode and archive the
+                // late write in another entry. The caller already holds the scan turn.
+                let parent = File::from(fs::openat(&self.backup, "..", DIRECTORY, Mode::empty())?);
+                let store = Store {
+                    path: directory_path(&parent).ok_or(Code::RecoveryUnavailable)?,
+                    dir: check_private(parent)?,
+                };
+                let mut stage = Stage::create(&store, SAVE, false)?;
+                fs::flock(&stage.dir, FlockOperation::LockExclusive)?;
+                let copied = copy_version(&stage.dir, &source, &current)?;
+                stage.record(
+                    &record.original,
+                    copied.clone(),
+                    record.replacement,
+                    record.prepared,
+                    None,
+                    record.checkout.as_deref(),
+                )?;
+                let backup = stage.dir.try_clone()?;
+                stage.keep();
+                fs::flock(&stage.dir, FlockOperation::Unlock)?;
+                self.backup = backup;
+                copied
+            };
+            self.last_backup = Some(copied);
             self.last_copy = current;
         }
         self.observed = Some((source.metadata.ctime(), source.metadata.ctime_nsec()));
@@ -1336,6 +1370,31 @@ pub mod tests {
     }
 
     #[test]
+    fn unfamiliar_recovery_records_survive_automatic_pruning() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        std::fs::write(path.join("file.txt"), "original").unwrap();
+        let root = Root::fixture(&path);
+        let version = crate::editor::read(root, "file.txt").unwrap().version;
+        let editor = Editor::default();
+        editor
+            .save(data.path(), root, "file.txt", &version, "saved")
+            .unwrap();
+        let kept = editor.recoveries(data.path()).unwrap().entries.remove(0);
+        let previous = kept.path.unwrap();
+        let record = previous.with_file_name(RECORD);
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        json["format"] = 2.into();
+        std::fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
+        let checkout = File::open(path).unwrap();
+        let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
+        store.sweep(SystemTime::now() + AGE_LIMIT, true).unwrap();
+        assert_eq!(std::fs::read_to_string(previous).unwrap(), "original");
+    }
+
+    #[test]
     fn a_read_misses_nothing_while_another_goes_through_the_history() {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -1430,6 +1489,37 @@ pub mod tests {
     }
 
     #[test]
+    fn late_writes_preserve_an_independently_edited_recovery_copy() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let checkout = File::open(root.path()).unwrap();
+        let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
+        let path = root.path().join("old.txt");
+        std::fs::write(&path, "initial").unwrap();
+        let source = snapshot(&checkout, "old.txt", OFlags::RDONLY).unwrap();
+        let baseline = fingerprint(&source).unwrap();
+        let mut stage = store.stage(true).unwrap();
+        let copy = copy_version(&stage.dir, &source, &baseline).unwrap();
+        stage
+            .record(&path, copy, (0, 0), String::new(), None, None)
+            .unwrap();
+        stage.keep();
+        let previous = store.path.join(stage.name.to_str().unwrap()).join(PREVIOUS);
+        let mut watch = Watch::new(source.file, stage.dir.try_clone().unwrap(), baseline);
+        drop(stage);
+
+        std::fs::write(&previous, "recovery edit").unwrap();
+        std::fs::write(&path, "late write").unwrap();
+        watch.refresh();
+        assert_eq!(std::fs::read_to_string(previous).unwrap(), "recovery edit");
+        let history = store.sweep(SystemTime::now(), true).unwrap();
+        assert!(history.iter().any(|entry| entry
+            .path
+            .as_ref()
+            .is_some_and(|path| { std::fs::read_to_string(path).unwrap() == "late write" })));
+    }
+
+    #[test]
     fn keeps_the_verified_copy_if_the_source_changes_before_the_next_copy_finishes() {
         let source = tempfile::tempdir().unwrap();
         let backup = tempfile::tempdir().unwrap();
@@ -1452,6 +1542,18 @@ pub mod tests {
             "verified copy",
         );
         assert!(!backup.path().join("pending").exists());
+    }
+
+    #[test]
+    fn a_failed_copy_cannot_delete_a_foreign_pending_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        std::fs::write(root.path().join("old.txt"), "initial").unwrap();
+        let source = snapshot(&dir, "old.txt", OFlags::RDONLY).unwrap();
+        let pending = root.path().join("pending");
+        std::fs::write(&pending, "other work").unwrap();
+        assert!(copy_version(&dir, &source, &fingerprint(&source).unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(pending).unwrap(), "other work");
     }
 
     #[test]

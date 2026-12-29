@@ -209,7 +209,19 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   container-type: inline-size;
   scrollbar-color: #a2936c #e1d6b7;
 }
-.village-map:focus-visible { outline-offset: -4px; }
+.village-map:focus-visible { outline: none; }
+/* The picture would cover an outline of the map itself. Dark beside light stands out at noon, at night
+   and on snow. */
+.village-map:focus-visible:not([data-ring-seen]) .map-view::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 3px solid #12291f;
+  outline: 3px solid #fffdf4;
+  outline-offset: -6px;
+  pointer-events: none;
+}
 #map-track { height: 100%; }
 .map-view { position: sticky; left: 0; width: 100cqw; height: 100%; }
 #floor { position: absolute; width: 100%; height: 100%; inset: 0; display: block; }
@@ -329,6 +341,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   pointer-events: none;
 }
 #self-sign[data-talk] { border-width: 2px; background: #eef5dc; z-index: 2001; }
+#self-sign[data-self]:not([data-self=""])::before { content: attr(data-self) " · "; }
 #sign-preview {
   position: absolute;
   inset: 0 auto auto 0;
@@ -677,7 +690,7 @@ kbd {
 @media (max-width: 760px) {
   /* A long status wraps, and stays inside the bar. */
   .connection { gap: 8px; }
-  .connection > :is(#register, #projects) { flex: 0 1 auto; white-space: normal; line-height: 1.15; }
+  .connection > :is(#register, #projects) { flex: 0 1 auto; white-space: normal; line-height: 1; }
   :root:not([data-large-text]) body:not(:has(#terminal-panel:not([hidden]))) .office-actions { flex-wrap: wrap; justify-content: end; }
   .tip { display: none; }
   .floor-footer { grid-template-columns: 1fr auto; }
@@ -699,6 +712,9 @@ kbd {
   }
   :root:not([data-large-text]) body:has(#terminal-panel:not([hidden])):has(#waiting:not([hidden])) {
     grid-template-rows: 58px var(--forest-row, minmax(260px, 55fr)) var(--terminal-row, minmax(200px, 45fr));
+  }
+  :root:not([data-large-text]) body:has(#terminal-panel:not([hidden])):has(#waiting:not([hidden])):has(#attention:not([hidden])) {
+    grid-template-rows: 58px var(--forest-row, minmax(275px, 58fr)) var(--terminal-row, minmax(185px, 42fr));
   }
   #terminal-panel { border-inline-start: 0; border-top: 1px solid #5a7162; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar { padding-block: 6px; }

@@ -111,6 +111,7 @@
         <div id="legend" class="legend" role="group" data-t-label="sessionStates"></div>
         <nav class="map-controls" data-t-label="mapControls">
           <button id="forest-news" type="button" data-t-label="forestNews" data-t-title="forestNews" aria-haspopup="dialog" aria-controls="forest-news-dialog" aria-keyshortcuts="Meta+3"><span data-t="forestNews"></span></button>
+          <button id="forest-notebook" type="button" aria-haspopup="dialog" aria-controls="forest-notebook-dialog" aria-keyshortcuts="Meta+4"><span class="notebook-icon" aria-hidden="true"></span><span class="notebook-label" data-t="forestNotebook"></span></button>
           <button id="forest-settings" type="button" data-t="forestSettings" aria-haspopup="dialog" aria-controls="forest-settings-dialog"></button>
           <button id="still" class="icon-button" type="button" data-t-label="still" data-t-title="still" aria-pressed="false">❚❚</button>
           <button id="previous" class="icon-button" type="button" data-t-label="previous">‹</button>
@@ -180,6 +181,9 @@
           <label><input type="radio" name="changes-scope" id="changes-all"><span data-t="changesAll"></span></label>
         </fieldset>
         <button id="changes-refresh" type="button" data-t="refresh"></button>
+        <label><input id="changes-split" type="checkbox" aria-describedby="changes-narrow"><span data-t="changesSplit"></span></label>
+        <span id="changes-narrow" role="status"></span>
+        <span id="changes-keys" data-t="changesKeys"></span>
         <p id="changes-base"></p>
       </div>
       <section id="changes-remote" data-t-label="pushTitle">
@@ -200,18 +204,21 @@
             <span id="changes-count"></span>
           </header>
           <p id="changes-list-note" role="status"></p>
-          <ul id="changes-list"></ul>
+          <ul id="changes-list" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" aria-describedby="changes-keys"></ul>
         </section>
         <section class="changes-detail" aria-labelledby="changes-path">
           <header>
             <h3 id="changes-path"></h3>
             <div class="changes-actions">
+              <button id="changes-read" type="button" hidden></button>
               <button id="changes-edit" type="button" data-t="changesEdit" hidden></button>
               <button id="changes-note-file" type="button" data-t="noteFile" hidden></button>
             </div>
           </header>
           <p id="changes-preview-note" role="status"></p>
-          <div id="changes-patch" tabindex="0" aria-labelledby="changes-path" hidden></div>
+          <button id="changes-expand" type="button" aria-controls="changes-patch" data-t="changesExpand" hidden></button>
+          <div id="changes-columns" hidden><span data-t="changesBefore"></span><span data-t="changesAfter"></span></div>
+          <div id="changes-patch" tabindex="0" role="region" aria-labelledby="changes-path" aria-describedby="changes-keys" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" hidden></div>
           <div id="changes-file-notes" hidden></div>
         </section>
       </div>
@@ -374,6 +381,33 @@
         <button id="change-review-send" type="button" data-t="noteSend"></button>
       </div>
     </dialog>
+    <dialog id="forest-notebook-dialog" class="forest-news-dialog" aria-labelledby="forest-notebook-title">
+      <header>
+        <h2 id="forest-notebook-title" data-t="forestNotebook" tabindex="-1"></h2>
+        <button id="forest-notebook-close" type="button" data-t="close"></button>
+      </header>
+      <div id="forest-notebook-body" tabindex="0" role="region" data-t-label="notebookEntries">
+        <p id="forest-notebook-intro" data-t="notebookIntro"></p>
+        <section id="forest-notebook-discoveries" aria-labelledby="forest-notebook-discoveries-title" hidden>
+          <h3 id="forest-notebook-discoveries-title" data-t="notebookDiscoveries"></h3>
+          <ul id="forest-notebook-entries" role="list"></ul>
+        </section>
+        <section id="forest-notebook-traces" aria-labelledby="forest-notebook-traces-title">
+          <h3 id="forest-notebook-traces-title" data-t="notebookTraces"></h3>
+          <ul id="forest-notebook-hints" role="list"></ul>
+        </section>
+      </div>
+      <footer><p id="forest-notebook-status" role="status"></p></footer>
+      <div class="visually-hidden" role="log" data-t-label="notebookDiscoveries"></div>
+    </dialog>
+    <dialog id="forest-notebook-confirm" class="forest-news-dialog" aria-labelledby="forest-notebook-confirm-title" aria-describedby="forest-notebook-confirm-help">
+      <header><h2 id="forest-notebook-confirm-title" data-t="notebookClear"></h2></header>
+      <p id="forest-notebook-confirm-help" data-t="notebookClearHelp"></p>
+      <footer>
+        <button id="forest-notebook-confirm-cancel" type="button" data-t="cancel"></button>
+        <button id="forest-notebook-confirm-clear" type="button" data-t="notebookClear"></button>
+      </footer>
+    </dialog>
     <dialog id="forest-news-dialog" class="forest-news-dialog" aria-labelledby="forest-news-title">
       <header>
         <h2 id="forest-news-title" data-t="forestNews" tabindex="-1"></h2>
@@ -431,7 +465,26 @@
           <button id="forest-sound-retry" type="button" data-t="forestSoundRetry" hidden></button>
         </div>
       </div>
-      <form method="dialog"><button data-t="close"></button></form>
+      <form method="dialog">
+        <button type="button" id="outfit-open" data-t="myResident" aria-haspopup="dialog" aria-controls="outfit-dialog"></button>
+        <button data-t="close"></button>
+      </form>
+      <p role="status" id="outfit-status"></p>
+    </dialog>
+    <dialog id="outfit-dialog" aria-labelledby="outfit-title" aria-describedby="outfit-note">
+      <h2 id="outfit-title" data-t="myResident" tabindex="-1"></h2>
+      <div class="outfit-body">
+        <div class="outfit-mirror">
+          <canvas id="outfit-preview" width="480" height="360" role="img"></canvas>
+          <p id="outfit-note"></p>
+        </div>
+        <div id="outfit-options"></div>
+      </div>
+      <div class="outfit-actions">
+        <button type="button" id="outfit-reset" data-t="outfitReset"></button>
+        <button type="button" id="outfit-cancel" data-t="cancel"></button>
+        <button type="button" id="outfit-wear" data-t="outfitWear"></button>
+      </div>
     </dialog>
     <dialog id="information-dialog" aria-labelledby="information-title">
       <h2 id="information-title" tabindex="-1"></h2>
@@ -455,9 +508,11 @@
             <li data-t="informationGitRecords"></li>
             <li data-t="informationNudges"></li>
             <li data-t="informationForestNews"></li>
+            <li data-t="informationNotebook"></li>
             <li data-t="informationInstance"></li>
           </ul>
           <p id="forest-news-clear-status" role="status"></p>
+          <p id="forest-notebook-clear-status" role="status"></p>
           <p data-t="informationWebkit"></p>
           <p data-t="informationEditor"></p>
           <p data-t="informationHooks"></p>
@@ -487,6 +542,7 @@
       <p id="information-status" role="status"></p>
       <div class="information-actions information-footer">
         <button id="forest-news-clear" type="button" aria-haspopup="dialog" aria-controls="forest-news-confirm" data-t="forestNewsClear"></button>
+        <button id="forest-notebook-clear" type="button" aria-haspopup="dialog" aria-controls="forest-notebook-confirm" data-t="notebookClear"></button>
         <button id="information-diagnostics" type="button" data-t="diagnostics"></button>
         <button id="information-notices" type="button" data-t="openSourceNotices"></button>
         <button id="information-back" type="button" data-t="informationBack" hidden></button>
