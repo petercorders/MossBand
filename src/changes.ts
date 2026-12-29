@@ -565,7 +565,12 @@ export class WorktreeChanges {
     }
     for (const card of this.patch.querySelectorAll(".changes-note-card")) card.remove();
     for (const [row, cards] of inline) {
-      if (row >= 0) this.patch.querySelector(`[data-row="${row}"]`)?.parentElement?.append(...cards);
+      if (row < 0) continue;
+      const code = this.patch.querySelector<HTMLElement>(`[data-row="${row}"]`);
+      for (const card of cards) {
+        if (code?.dataset.side) card.dataset.side = code.dataset.side;
+        code?.parentElement?.append(card);
+      }
     }
     this.noteCards.replaceChildren(...inline.get(-1) ?? []);
     this.noteCards.hidden = !this.noteCards.childElementCount;

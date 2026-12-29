@@ -171,9 +171,11 @@
   background-color: var(--changes-code);
 }
 #changes-patch .changes-pair .changes-note-card { grid-column: 1 / -1; }
-#changes-patch .changes-pair [data-side="next"] { grid-column: 2; border-inline-start: 1px solid var(--changes-rule); }
-#changes-patch .changes-pair [data-side="next"]::before { content: attr(data-next); width: 5ch; }
-#changes-patch .changes-pair [data-side="old"]::before { content: attr(data-old); width: 5ch; }
+#changes-patch .changes-pair [data-side="old"] { grid-column: 1; }
+#changes-patch .changes-pair [data-side="next"] { grid-column: 2; }
+#changes-patch .changes-pair .changes-code-line[data-side="next"] { border-inline-start: 1px solid var(--changes-rule); }
+#changes-patch .changes-pair .changes-code-line[data-side="next"]::before { content: attr(data-next); width: 5ch; }
+#changes-patch .changes-pair .changes-code-line[data-side="old"]::before { content: attr(data-old); width: 5ch; }
 #changes-patch .changes-pair .changes-marker, #changes-patch .changes-code-line::before { text-indent: 0; }
 #changes-patch .changes-row > button {
   border: 0;

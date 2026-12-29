@@ -949,8 +949,8 @@ async function reviewExample(options) {
   const first = file("숲/인사.ts", "modified", { version: "one", added: 4, removed: 3 });
   const second = file("숲/색상.ts", "renamed", { previous: "숲/계절.ts", version: "two" });
   const code = "@@ -1,6 +1,7 @@\n export function greet(name: string) {\n-  const time = 'morning';\n-  const title = '좋은 아침';\n+  const time = 'evening';\n+  const title = '편안한 저녁';\n+  log(time);\n   return title + name;\n }\n-export const limit = 12;\n+export const limit = 24;\n";
-  await install(page, { w0: { pending: view([first, second, file("나무.png", "added", { notice: "binaryOrLarge" }),
-    file(".env", "modified", { notice: "hidden" })], {
+  await install(page, { w0: { pending: view([first, second, file("나무.png", "added", { added: null, removed: null, notice: "binaryOrLarge" }),
+    file(".env", "modified", { added: null, removed: null, notice: "hidden" })], {
     [first.path]: patch(first.path, code), [second.path]: patch(second.path, firstPatch),
   }) } });
   await show(page);
@@ -1010,6 +1010,7 @@ export async function changesReading() {
   await page.click("#change-note-close");
   const card = page.locator(".changes-pair").filter({ has: page.locator(line(3)) }).locator(".changes-note-content");
   await p.ok("inline on original side", () => card.textContent(), "시간대 확인");
+  assert.equal(await card.evaluate((note) => getComputedStyle(note.closest(".changes-note-card")).gridColumn), "1");
   await page.setViewportSize({ width: 480, height: 780 });
   await p.ok("narrow", () => page.locator(".changes-pair").count(), 0);
   assert.equal(await page.isChecked("#changes-split"), true);
@@ -1032,6 +1033,24 @@ export async function changesReading() {
   await page.evaluate(() => { fake.changes.w0.pending.files[0].version = "changed"; });
   await page.click("#changes-refresh");
   await p.ok("read mark cleared", () => page.locator("#changes-read").textContent(), "읽음 표시");
+}
+
+export async function changesPreferencesStayInTheWindow() {
+  const p = await reviewExample({ locale: "en-US" });
+  const { page } = p;
+  const changes = await page.evaluate(() => fake.changes);
+  await page.getByRole("checkbox", { name: "Side by side" }).check();
+  await page.getByRole("button", { name: "Mark as read", exact: true }).click();
+  await page.reload();
+  await install(page, changes);
+  await show(page);
+  await page.click("#terminal-changes");
+  await p.ok("list ready after reload", () => page.locator(list).count(), 4);
+  await page.keyboard.press("Alt+ArrowRight");
+  await p.ok("read mark persisted", () => page.getByRole("button", { name: /Read · Show changes/ }).isVisible());
+  assert.equal(await page.getByRole("checkbox", { name: "Side by side" }).isChecked(), true);
+  await page.getByRole("button", { name: /Read · Show changes/ }).click();
+  await p.ok("split restored", () => page.getByText("Before", { exact: true }).isVisible());
 }
 
 export async function changesReadIgnoresSupersededRefresh() {
