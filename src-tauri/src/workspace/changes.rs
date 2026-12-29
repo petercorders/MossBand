@@ -789,6 +789,19 @@ fn look(tree: &Worktree, scope: Scope, selected: Option<&str>) -> Result<View, F
     })
 }
 
+fn review_file_metadata(s: &rustix::fs::Stat) -> impl Serialize {
+    // A remount can assign a different device number to the same file.
+    (
+        s.st_ino,
+        s.st_mode,
+        s.st_size,
+        s.st_ctime,
+        s.st_ctime_nsec,
+        s.st_mtime,
+        s.st_mtime_nsec,
+    )
+}
+
 fn count_lines(
     git: &ReadGit<'_>,
     root: editor::Root<'_>,
@@ -826,18 +839,7 @@ fn count_lines(
             &item.new_object,
             &item.old_mode,
             &item.new_mode,
-            entry.as_ref().map(|s| {
-                (
-                    s.st_dev,
-                    s.st_ino,
-                    s.st_mode,
-                    s.st_size,
-                    s.st_ctime,
-                    s.st_ctime_nsec,
-                    s.st_mtime,
-                    s.st_mtime_nsec,
-                )
-            }),
+            entry.as_ref().map(review_file_metadata),
         ))
         .ok();
         if item.status() == Status::Untracked {

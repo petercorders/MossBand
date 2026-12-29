@@ -8,7 +8,7 @@ export function patchElements(rows: PatchRow[], comparison: ReturnType<typeof co
     const { raw, line } = rows[index];
     const source = line || rows[index].hunk >= 0 && /^[ +\-]/.test(raw);
     const changed = line && raw[0] !== " ";
-    const code = document.createElement(target && changed ? "button" : "span");
+    const code = document.createElement("span");
     code.className = "changes-code-line";
     code.dataset.row = String(index);
     if (side) code.dataset.side = side;
@@ -38,8 +38,9 @@ export function patchElements(rows: PatchRow[], comparison: ReturnType<typeof co
       });
       code.append("\n");
     } else code.append(raw.slice(1));
-    if (code instanceof HTMLButtonElement && target && line) {
-      code.type = "button";
+    if (target && changed) {
+      // WebKit does not start text selection inside native buttons.
+      code.setAttribute("role", "button");
       code.tabIndex = -1;
       code.dataset.line = String(index);
       code.ariaPressed = "false";
@@ -83,6 +84,7 @@ export function copyPatch(event: ClipboardEvent, patch: HTMLElement) {
     if (part.compareBoundaryPoints(Range.END_TO_END, range) > 0) part.setEnd(range.endContainer, range.endOffset);
     text += part.toString();
   }
+  if (!text) return;
   event.preventDefault();
   event.clipboardData.setData("text/plain", text);
 }

@@ -193,11 +193,25 @@ export class WorktreeChanges {
     });
     this.edit.addEventListener("click", () => void this.editFile());
     this.patch.addEventListener("keydown", (event) => this.moveLineFocus(event));
+    const activateLine = (event: KeyboardEvent) => {
+      const line = event.target as HTMLElement;
+      if (!line.matches("[data-line]") || event.isComposing || event.altKey || event.metaKey || event.ctrlKey
+        || (event.key !== "Enter" && event.key !== " ")) return;
+      event.preventDefault();
+      if (!event.repeat && event.type === (event.key === "Enter" ? "keydown" : "keyup")) line.click();
+    };
+    this.patch.addEventListener("keydown", activateLine);
+    this.patch.addEventListener("keyup", activateLine);
     this.dialog.addEventListener("copy", (event) => copyPatch(event, this.patch));
+    let press: { x: number; y: number } | undefined;
+    this.patch.addEventListener("pointerdown", (event) => { press = { x: event.clientX, y: event.clientY }; });
     this.patch.addEventListener("click", (event) => {
-      const code = (event.target as Element).closest<HTMLButtonElement>("button[data-line]");
-      if (!code || event.detail && !event.shiftKey && !window.getSelection()?.isCollapsed) return;
+      const code = (event.target as Element).closest<HTMLElement>("[data-line]");
+      const moved = press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 3;
+      press = undefined;
+      if (!code || event.detail > 1 || (event.detail === 1 && moved)) return;
       const index = Number(code.dataset.line);
+      if (event.detail === 1) window.getSelection()?.removeAllRanges();
       code.focus({ preventScroll: true });
       if (event.detail !== 0 || this.picked?.last !== index) this.pick(index, event.shiftKey);
       if (event.detail === 0) this.openNote(code, true);
@@ -372,7 +386,7 @@ export class WorktreeChanges {
       const line = Number(target.dataset.line ?? -1);
       const at = starts.findIndex((index) => step > 0 ? index > line : index >= line);
       const index = step > 0 ? starts[at < 0 ? 0 : at] : starts[at < 1 ? starts.length - 1 : at - 1];
-      const button = this.patch.querySelector<HTMLButtonElement>(`button[data-line="${index}"]`);
+      const button = this.patch.querySelector<HTMLElement>(`[data-line="${index}"]`);
       this.picked = undefined;
       this.updateSelection();
       button?.focus({ preventScroll: true });
@@ -581,7 +595,7 @@ export class WorktreeChanges {
         button.closest<HTMLElement>("[data-note]")?.dataset.note === focusedCard && button.textContent === focusedAction);
       (next ?? this.reviewNotes).focus({ preventScroll: true });
     } else if (focusedRow && hadFocus) {
-      (this.patch.querySelector<HTMLButtonElement>(`button[data-line="${focusedRow}"]`) ?? this.patch).focus({ preventScroll: true });
+      (this.patch.querySelector<HTMLElement>(`[data-line="${focusedRow}"]`) ?? this.patch).focus({ preventScroll: true });
     }
   }
 
@@ -589,9 +603,9 @@ export class WorktreeChanges {
     if (event.altKey) return;
     const keys = ["ArrowUp", "ArrowDown", "Home", "End"];
     if (!keys.includes(event.key) || !(event.target === this.patch || (event.target as HTMLElement).dataset.line)) return;
-    const buttons = [...this.patch.querySelectorAll<HTMLButtonElement>("button[data-line]")]
+    const buttons = [...this.patch.querySelectorAll<HTMLElement>("[data-line]")]
       .sort((a, b) => Number(a.dataset.line) - Number(b.dataset.line));
-    const at = buttons.indexOf(event.target as HTMLButtonElement);
+    const at = buttons.indexOf(event.target as HTMLElement);
     if (!buttons.length || at < 0 && event.key === "ArrowUp") return;
     let index = at + (event.key === "ArrowUp" ? -1 : 1);
     if (event.key === "Home") index = 0;
@@ -617,7 +631,7 @@ export class WorktreeChanges {
   private updateSelection() {
     const picked = this.picked;
     const anchor = picked && anchorLines(this.patchRows, picked.first, picked.last);
-    for (const button of this.patch.querySelectorAll<HTMLButtonElement>("button[data-line]")) {
+    for (const button of this.patch.querySelectorAll<HTMLElement>("[data-line]")) {
       const at = Number(button.dataset.line);
       const selected = picked && at >= Math.min(picked.first, picked.last) && at <= Math.max(picked.first, picked.last);
       if (button.ariaPressed !== String(!!selected)) button.ariaPressed = String(!!selected);

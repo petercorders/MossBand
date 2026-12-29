@@ -615,12 +615,12 @@ async function notesFixture(options) {
   await show(page);
   await page.click("#terminal-changes");
   await page.locator(`${list}[data-path="a.txt"]`).click();
-  await page.locator(`${preview} button[data-line="3"]`).waitFor();
+  await page.locator(`${preview} [data-line="3"]`).waitFor();
   return p;
 }
 
 async function writeNote(page, text, fileNote = false) {
-  await page.click(fileNote ? "#changes-note-file" : `${preview} button[data-line="3"]`);
+  await page.click(fileNote ? "#changes-note-file" : `${preview} [data-line="3"]`);
   if (!fileNote) await page.click("#changes-note-add");
   await page.locator("#change-note-text").fill(text);
   await page.click("#change-note-close");
@@ -801,7 +801,7 @@ export async function changeNotesDropVanishedTarget() {
 async function noteTheme(colorScheme) {
   const p = await notesFixture({ colorScheme, viewport: { width: 485, height: 760 } });
   const { page } = p;
-  await page.click(`${preview} button[data-line="3"]`);
+  await page.click(`${preview} [data-line="3"]`);
   await page.click("#changes-note-add");
   await page.locator("#change-note-text").fill("이 조건에서는 빈 경로를 먼저 확인해 주세요.\n오류 메시지도 같이 보여 주세요.");
   await page.screenshot({ path: path.join(shots, `notes-${colorScheme}-write.png`) });
@@ -1001,7 +1001,8 @@ export async function changesReading() {
   await shot("dark");
   await page.keyboard.press("Shift+ArrowDown");
   assert.equal(await focus(), "3");
-  await page.keyboard.press("Enter");
+  assert.equal(await page.locator(line(3)).getAttribute("role"), "button");
+  await page.keyboard.press("Space");
   assert.match(await page.locator("#change-note-target").textContent(), /이전 2–3줄/);
   await page.fill("#change-note-text", "시간대 확인");
   await page.keyboard.press("Alt+ArrowRight");
@@ -1033,6 +1034,24 @@ export async function changesReading() {
   await page.evaluate(() => { fake.changes.w0.pending.files[0].version = "changed"; });
   await page.click("#changes-refresh");
   await p.ok("read mark cleared", () => page.locator("#changes-read").textContent(), "읽음 표시");
+}
+
+export async function changesCopyWithoutSourceLeavesClipboardAlone() {
+  const { page } = await reviewExample();
+  const copySelection = (selector) => page.locator(preview).evaluate((patch, selector) => {
+    const selection = getSelection();
+    selection.selectAllChildren(patch.querySelector(selector));
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "previous clipboard text");
+    const unhandled = patch.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+    selection.removeAllRanges();
+    return { unhandled, text: clipboardData.getData("text/plain") };
+  }, selector);
+  const unchanged = { unhandled: true, text: "previous clipboard text" };
+  assert.deepEqual(await copySelection(".changes-hunk"), unchanged);
+  await page.check("#changes-split");
+  await page.locator(".changes-pair").first().waitFor();
+  assert.deepEqual(await copySelection(".changes-pair .changes-marker"), unchanged);
 }
 
 export async function changesPreferencesStayInTheWindow() {

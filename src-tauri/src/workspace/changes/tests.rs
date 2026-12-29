@@ -10,6 +10,19 @@ fn row<'a>(view: &'a View, name: &str) -> &'a ChangedFile {
 }
 
 #[test]
+fn review_version_metadata_ignores_the_mount_device() {
+    let fixture = Fixture::new(true);
+    let tree = fixture.workspace().resolve(&fixture.register().id).unwrap();
+    let stat = editor::preview_stat(editor::Root::worktree(&tree), "readme.txt").unwrap();
+    let mut remounted = stat;
+    remounted.st_dev = remounted.st_dev.wrapping_add(1);
+    assert_eq!(
+        key(&review_file_metadata(&stat)).unwrap(),
+        key(&review_file_metadata(&remounted)).unwrap()
+    );
+}
+
+#[test]
 fn review_versions_follow_edits_outside_the_selected_preview() {
     let fixture = Fixture::new(true);
     let tree = fixture.workspace().resolve(&fixture.register().id).unwrap();

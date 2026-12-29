@@ -177,15 +177,6 @@
 #changes-patch .changes-pair .changes-code-line[data-side="next"]::before { content: attr(data-next); width: 5ch; }
 #changes-patch .changes-pair .changes-code-line[data-side="old"]::before { content: attr(data-old); width: 5ch; }
 #changes-patch .changes-pair .changes-marker, #changes-patch .changes-code-line::before { text-indent: 0; }
-#changes-patch .changes-row > button {
-  border: 0;
-  border-radius: 0;
-  min-height: 0;
-  text-align: start;
-  font: inherit;
-  cursor: pointer;
-  color: inherit;
-}
 #changes-patch .changes-code-line::before {
   content: attr(data-old) " " attr(data-next);
   display: inline-block;
@@ -197,13 +188,13 @@
 #changes-patch .changes-code-line.changes-plus { background: var(--changes-added-bg); }
 #changes-patch .changes-code-line.changes-minus { background: var(--changes-removed-bg); }
 #changes-patch .changes-hunk { color: var(--changes-muted); background: var(--changes-hunk); }
-#changes-patch button.changes-plus { color: var(--changes-added); }
-#changes-patch button.changes-minus { color: var(--changes-removed); }
-#changes-patch button:focus-visible, #changes-patch button[aria-pressed="true"] {
+#changes-patch [data-line].changes-plus { color: var(--changes-added); }
+#changes-patch [data-line].changes-minus { color: var(--changes-removed); }
+#changes-patch :is([data-line], button):focus-visible, #changes-patch [data-line][aria-pressed="true"] {
   outline: 2px solid var(--changes-focus);
   outline-offset: -2px;
 }
-#changes-patch button[aria-pressed="true"] { background: var(--changes-selection); }
+#changes-patch [data-line][aria-pressed="true"] { background: var(--changes-selection); }
 #changes-notice { padding: 8px 14px; border-top: 1px solid var(--changes-rule); }
 
 .changes-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; align-items: center; }
