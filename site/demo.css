@@ -1,0 +1,9 @@
+/* The demo label belongs to this wrapper. The rest of the window uses app CSS. */
+.demo-label {
+  color: var(--muted);
+  font: 600 .75rem system-ui, sans-serif;
+  margin-inline-start: .65rem;
+}
+@media (max-width: 55rem) {
+  .demo-label { margin-inline-start: .2rem; max-width: 12ch; line-height: 1.1 }
+}

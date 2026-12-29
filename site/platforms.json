@@ -1,0 +1,10 @@
+[
+  {"id":"mac-arm64","name":"macOS","detail":["Apple Silicon","Apple Silicon"],"state":"preparing","asset":"(?:aarch64|arm64).*\\.dmg$"},
+  {"id":"mac-x64","name":"macOS","detail":["Intel","Intel"],"state":"preparing","asset":"(?:x86_64|x64|intel).*\\.dmg$"},
+  {"id":"win-x64","name":"Windows","detail":["x64","x64"],"state":"preparing","asset":"(?:x86_64|x64).*(?:-setup\\.exe|\\.msi)$"},
+  {"id":"win-arm64","name":"Windows","detail":["ARM64","ARM64"],"state":"preparing","asset":"(?:aarch64|arm64).*(?:-setup\\.exe|\\.msi)$"},
+  {"id":"linux","name":"Linux","detail":["AppImage","AppImage"],"state":"preparing","asset":"\\.AppImage$"},
+  {"id":"brew","name":"Homebrew","detail":["macOS cask","macOS용 cask"],"state":"preparing"},
+  {"id":"ios","name":"iOS","detail":["iPhone and iPad","iPhone 및 iPad"],"state":"preparing"},
+  {"id":"android","name":"Android","detail":["Android devices","Android 기기"],"state":"preparing","asset":"\\.apk$"}
+]
