@@ -294,7 +294,7 @@ pub fn list(root: Root<'_>, path: &str) -> Result<Listing, Fault> {
         if directory
             || (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
                 && stat.st_nlink == 1
-                && stat.st_size <= preview::listing_limit(name) as _)
+                && stat.st_size <= preview::listing_limit(name) as i64)
         {
             entries.push(Entry {
                 name: name.into(),
@@ -505,7 +505,7 @@ pub(crate) fn preview_text(bytes: Vec<u8>) -> Result<String, Fault> {
 pub(crate) fn read_preview(root: Root<'_>, path: &str, limit: usize) -> Result<String, Fault> {
     let (parent, name) = file_target(root, path)?;
     let entry = preview_entry(&parent, name)?;
-    if entry.st_size > limit as _ {
+    if entry.st_size > limit as i64 {
         return Err(Code::FileTooLarge.into());
     }
     let text = snapshot(&parent, name, OFlags::RDONLY)?.document.text;

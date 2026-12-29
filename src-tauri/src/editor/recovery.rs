@@ -11,7 +11,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd},
+        fd::{AsFd, BorrowedFd},
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Path, PathBuf},
@@ -1196,7 +1196,10 @@ pub(super) fn check_private(dir: File) -> Result<File, Fault> {
 }
 
 #[cfg(target_os = "macos")]
-use std::ffi::{c_int, c_void};
+use std::{
+    ffi::{c_int, c_void},
+    os::fd::AsRawFd,
+};
 
 #[cfg(target_os = "macos")]
 fn has_acl(file: &File) -> io::Result<bool> {
