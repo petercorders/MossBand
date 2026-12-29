@@ -1,7 +1,7 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight } from "./forest";
-import { capColors, mushroomCap, strawColor, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
+import { capColors, celadon, clayPot, combCell, honey, jar, mushroomCap, strawColor, terracotta, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
 import { departmentColors, potRing, wateringFlower, type WorkSlot } from "./commons";
 import {
   armLength, chopLift, crouched, fishingPose, gatheringPose, hips, ladle, shoulders, stirringPose, thighLength, wateringPose, waveSwing,
@@ -133,7 +133,30 @@ function handBasket(radius: number, height: number): Piece[] {
   ];
 }
 
+const combFrame: Piece[] = [
+  [box, honey, [0.41, 0.26, 0.046], [0, 0, 0]],
+  ...[-1, 1].flatMap((side): Piece[] => [
+    [box, paleWood, [0.55, 0.047, 0.074], [0, side * 0.15, 0]],
+    [box, woodHandle, [0.048, 0.28, 0.065], [side * 0.225, 0, 0]],
+  ]),
+  ...[-1, 0, 1].flatMap((i): Piece[] => [-1, 1].map((side): Piece =>
+    [combCell, i ? 0xffcc53 : 0xb96923, [0.064, 0.064, 0.014], [i * 0.116, i ? 0.02 : -0.046, side * 0.027]])),
+];
+
 const craftGrips: Partial<Record<ToolLoopRole, Piece[]>> = {
+  brushBees: [
+    [reed, woodHandle, [0.32, 0.021, 0.022], [-0.08, 0, 0]],
+    [box, linen, [0.18, 0.088, 0.053], [-0.16, -0.052, 0]],
+  ],
+  jarHoney: [
+    [reed, paleWood, [0.32, 0.022, 0.022], [-0.086, 0, 0]],
+    ...[-0.26, -0.22, -0.18].map((x): Piece => [heldLog, honey, [0.031, 0.058, 0.058], [x, 0, 0]]),
+  ],
+  shapeClay: [[oval, paleWood, [0.038, 0.093, 0.078], [-0.057, 0, 0]]],
+  paintPot: [
+    [reed, woodHandle, [0.29, 0.021, 0.021], [0, 0, 0]],
+    [oval, linen, [0.075, 0.041, 0.041], [-0.15, 0, 0]],
+  ],
   pickCaps: handCap,
   trimWillow: [
     [reed, woodHandle, [0.145, 0.045, 0.045], [0, 0, 0]],
@@ -145,6 +168,56 @@ const craftGrips: Partial<Record<ToolLoopRole, Piece[]>> = {
 };
 
 const choreTools: Record<ToolLoopRole, Tool> = {
+  smokeHive: {
+    hands: [[-0.14, 0, 0], [0.14, 0, 0]],
+    pieces: [
+      [cylinder, 0x637475, [0.144, 0.31, 0.144], [0, 0, 0]],
+      [cylinder, 0xbf7a42, [0.151, 0.052, 0.151], [0, -0.11, 0]],
+      [wick, steel, [0.155, 0.094, 0.155], [0, 0.17, 0]],
+      [wick, steel, [0.067, 0.20, 0.071], [0, 0.25, 0.085], 0.87],
+      [box, woodHandle, [0.12, 0.22, 0.21], [0.17, 0, 0]],
+    ],
+  },
+  inspectComb: { hands: [[-0.25, 0, 0], [0.25, 0, 0]], pieces: combFrame },
+  brushBees: { hands: [[-0.22, 0, 0], [0, 0, 0]], pieces: combFrame },
+  jarHoney: {
+    hands: [[-0.16, 0, 0], [0, 0, 0]],
+    pieces: [
+      [jar, honey, [0.17, 0.31, 0.17], [0, -0.18, 0]],
+      [cylinder, linen, [0.174, 0.085, 0.174], [0, -0.055, 0]],
+      [cylinder, paleWood, [0.146, 0.034, 0.146], [0, 0.12, 0]],
+    ],
+  },
+  shapeClay: {
+    hands: [[-0.22, 0, 0], [0, 0, 0]],
+    pieces: [
+      [cylinder, woodHandle, [0.255, 0.052, 0.255], [0, -0.092, 0]],
+      [clayPot, terracotta, [0.19, 0.26, 0.19], [0, -0.066, 0]],
+    ],
+  },
+  paintPot: {
+    hands: [[-0.18, 0, 0], [0, 0, 0]],
+    pieces: [
+      [clayPot, celadon, [0.18, 0.36, 0.18], [0, -0.18, 0]],
+      [wickerBand, linen, [0.18, 0.44, 0.18], [0, -0.018, 0]],
+    ],
+  },
+  feedKiln: {
+    hands: [[-0.08, 0, 0.12], [0.08, 0, -0.10]],
+    pieces: [
+      [box, woodHandle, [0.17, 0.14, 0.96], [0, 0, 0.215]],
+      [box, paleWood, [0.175, 0.14, 0.023], [0, 0, 0.70]],
+      [box, 0x643b28, [0.17, 0.043, 0.96], [0, -0.08, 0.215]],
+    ],
+  },
+  liftPot: {
+    hands: [[-0.21, 0, 0], [0.21, 0, 0]],
+    pieces: [
+      [clayPot, terracotta, [0.218, 0.42, 0.218], [0, -0.19, 0]],
+      [wickerBand, linen, [0.21, 0.63, 0.21], [0, 0.04, 0]],
+      [wickerBand, celadon, [0.139, 0.64, 0.139], [0, 0.22, 0]],
+    ],
+  },
   mist: { hands: [[-0.02, 0, 0.075], [0.142, -0.15, 0.078]], pieces: canPieces },
   turnLog: {
     hands: [[-0.21, 0, -0.11], [0.21, 0, -0.11]],
@@ -709,6 +782,11 @@ export function buildResident(slot: WorkSlot) {
   else if (role === "pick") berryBasket(tool);
   else if (role === "stir") soupLadle(tool);
   else if (chore) part(tool, chore === "sort" ? "stack" : chore, choreTools[chore].pieces);
+  const smoke = chore === "smokeHive" ? part(tool, "smoker puff", [
+    [oval, 0xd6d8cd, [0.069, 0.062, 0.071], [0, 0, 0]],
+    [oval, 0xe9eadb, [0.098, 0.082, 0.092], [0.029, 0.12, 0.072]],
+  ]) : undefined;
+  if (smoke) smoke.name = "smoker puff";
   const handPiece = chore && craftGrips[chore];
   const craftGrip = handPiece ? joint(tool, 0, 0, 0) : undefined;
   if (craftGrip && handPiece) {
@@ -924,7 +1002,23 @@ export function buildResident(slot: WorkSlot) {
             heldHook.position.set(-0.009 + detail * 0.225, 0.13 + detail * 0.17, 0.045 - detail * 0.03);
             heldHook.rotation.z = detail * -0.45;
           }
-          if (craftGrip) {
+          if (smoke) {
+            // The puff shares the bellows stroke and disappears before the long hold.
+            smoke.visible = detail > 0 && detail < 2;
+            smoke.position.set(0, 0.32 + detail * 0.12, 0.16 + detail * 0.16);
+            smoke.scale.setScalar(Math.min(detail, 2 - detail));
+          }
+          if (craftGrip && chore === "jarHoney") {
+            craftGrip.position.set(0.23, 0.14 + detail * 0.205, 0);
+            craftGrip.rotation.z = 0.25 - detail * 0.14;
+          } else if (craftGrip && chore === "brushBees") {
+            craftGrip.position.set(0.23 - 0.10 * detail, 0.18 - detail * 0.24, 0.074);
+          } else if (craftGrip && chore === "shapeClay") {
+            craftGrip.position.set(0.24 - detail * 0.053, 0.135 * detail, 0);
+          } else if (craftGrip && chore === "paintPot") {
+            craftGrip.position.set(0.28 - detail * 0.12, 0.048 - detail * 0.058, 0.14 + detail * 0.039);
+            craftGrip.rotation.z = 0.4 - detail * 0.37;
+          } else if (craftGrip) {
             const drawIn = Math.min(1, detail);
             const dropCap = Math.max(0, detail - 1);
             craftGrip.position.set(0.24 - 0.03 * drawIn - 0.15 * dropCap, 0.11 - 0.06 * drawIn - 0.10 * dropCap, 0.12 - 0.06 * drawIn);

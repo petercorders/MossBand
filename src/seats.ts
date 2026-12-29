@@ -1,7 +1,7 @@
 import type { SessionState } from "./model";
 
 export const seatsPerSite = 4;
-export const workKinds = ["chop", "haul", "water", "fish", "gather", "cook", "mushroom", "basket"] as const;
+export const workKinds = ["chop", "haul", "water", "fish", "gather", "cook", "mushroom", "basket", "beekeeping", "pottery"] as const;
 export type WorkKind = typeof workKinds[number];
 
 export interface Seat {
@@ -17,7 +17,7 @@ export interface Reservation extends Seat {
 
 // A release that doesn't recognize a kind would give up the seat. Save a kind it knows in the
 // seat list, with a note that the current release uses to recover the real kind.
-const standIns: Partial<Record<WorkKind, WorkKind>> = { gather: "water", cook: "chop", mushroom: "water", basket: "haul" };
+const standIns: Partial<Record<WorkKind, WorkKind>> = { gather: "water", cook: "chop", mushroom: "water", basket: "haul", beekeeping: "water", pottery: "chop" };
 
 type Note = Pick<Reservation, "id" | "site" | "kind">;
 
@@ -36,17 +36,23 @@ export function describeReservations(reservations: Reservation[]) {
   const notes: Note[] = [];
   // The six-kind release rewrites its notes. Keep newer notes under their own storage key.
   const craftNotes: Note[] = [];
+  // The eight-kind release also rewrites craftNotes.
+  const groveNotes: Note[] = [];
   const seats = reservations.map((entry) => {
     const standIn = standIns[entry.kind];
     if (!standIn) return entry;
     const { id, site, kind } = entry;
-    (kind === "gather" || kind === "cook" ? notes : craftNotes).push({ id, site, kind });
+    const list = kind === "gather" || kind === "cook" ? notes
+      : kind === "mushroom" || kind === "basket" ? craftNotes : groveNotes;
+    list.push({ id, site, kind });
     return { ...entry, kind: standIn };
   });
-  return { seats: JSON.stringify(seats), notes: JSON.stringify(notes), craftNotes: JSON.stringify(craftNotes) };
+  return { seats: JSON.stringify(seats), notes: JSON.stringify(notes), craftNotes: JSON.stringify(craftNotes), groveNotes: JSON.stringify(groveNotes) };
 }
 
-export function parseReservations(json: string | null, notes: string | null = null, craftNotes: string | null = null): Reservation[] {
+export function parseReservations(
+  json: string | null, notes: string | null = null, craftNotes: string | null = null, groveNotes: string | null = null,
+): Reservation[] {
   const saved = parseList(json) as (Partial<Reservation> | null)[];
   const ids = new Set<string>();
   const taken = new Set<string>();
@@ -65,7 +71,7 @@ export function parseReservations(json: string | null, notes: string | null = nu
   });
   // A note counts while the resident it names still has a seat there. An older version may have seated
   // others beside them since, and they all do the same work.
-  for (const note of [...parseList(notes), ...parseList(craftNotes)] as (Partial<Note> | null)[]) {
+  for (const note of [...parseList(notes), ...parseList(craftNotes), ...parseList(groveNotes)] as (Partial<Note> | null)[]) {
     if (!note?.kind || !Object.hasOwn(standIns, note.kind)) continue;
     const { id, site, kind } = note;
     if (reservations.some((entry) => entry.id === id && entry.site === site && entry.kind === standIns[kind])) {

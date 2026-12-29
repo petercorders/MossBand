@@ -4,7 +4,13 @@ import { advanceUntil, open, waitForFloor } from "./harness.mjs";
 
 const nothingOpened = async (p) => assert.deepEqual(await p.page.evaluate(() => fake.log.filter((c) => c.startsWith("terminal_"))), []);
 export async function list() {
-  const p = await open(); await p.page.waitForTimeout(800);
+  // Keep the caller tested by Home offscreen as the order of new jobs changes.
+  const sites = [[0, "chop"], [2, "haul"], [4, "water"], [1, "fish"], [6, "gather"], [8, "cook"], [10, "mushroom"], [12, "basket"]];
+  const seats = Array.from({ length: 12 }, (_, index) => {
+    const [site, kind] = sites[index % sites.length];
+    return { id: `w${index}`, project: "숲", kind, site, seat: Math.floor(index / sites.length) };
+  });
+  const p = await open({ seats }); await p.page.waitForTimeout(800);
   assert.equal(await p.count(), null); await p.page.focus("#room-select");
   await p.wait(3, "permission", 10); await p.wait(10, "question", 7500); await p.wait(2, "permission", 200);
   await p.ok("count", p.count, "확인 필요 3"); assert.equal(await p.focus(), "room-select", "focus was taken");

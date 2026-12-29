@@ -239,6 +239,8 @@ const workRoles = {
   fish: ["cast", "handline", "net", "bait"],
   mushroom: ["mist", "turnLog", "pickCaps", "gradeCaps"],
   basket: ["trimWillow", "weaveBase", "raiseSides", "fitHandle"],
+  beekeeping: ["smokeHive", "inspectComb", "brushBees", "jarHoney"],
+  pottery: ["shapeClay", "paintPot", "feedKiln", "liftPot"],
 };
 
 const gripPoints = {
@@ -268,6 +270,14 @@ const gripPoints = {
   weaveBase: [[-0.21, 0, 0.045], [0, 0, 0]],
   raiseSides: [[-0.27, -0.022, 0.05], [0, 0, 0]],
   fitHandle: [[-0.25, -0.042, 0.045], [0, 0, 0]],
+  smokeHive: [[-0.14, 0, 0], [0.14, 0, 0]],
+  inspectComb: [[-0.25, 0, 0], [0.25, 0, 0]],
+  brushBees: [[-0.22, 0, 0], [0, 0, 0]],
+  jarHoney: [[-0.16, 0, 0], [0, 0, 0]],
+  shapeClay: [[-0.22, 0, 0], [0, 0, 0]],
+  paintPot: [[-0.18, 0, 0], [0, 0, 0]],
+  feedKiln: [[-0.08, 0, 0.12], [0.08, 0, -0.10]],
+  liftPot: [[-0.21, 0, 0], [0.21, 0, 0]],
 };
 
 const movingGrips = {
@@ -280,6 +290,10 @@ const movingGrips = {
   weaveBase: [null, "craft grip"],
   raiseSides: [null, "craft grip"],
   fitHandle: [null, "craft grip"],
+  brushBees: [null, "craft grip"],
+  jarHoney: [null, "craft grip"],
+  shapeClay: [null, "craft grip"],
+  paintPot: [null, "craft grip"],
 };
 
 function workCrew(kind, roles) {
@@ -373,8 +387,8 @@ test("small tools open, close and lift independently of the larger tool or baske
   assert(tops.distanceToPoint(place(tool.getObjectByName("harvest grip"))) < 0.045);
 });
 
-test("the mushroom and basket crews each use four distinct moving poses and four distinct still poses", () => {
-  for (const kind of ["mushroom", "basket"]) {
+test("the craft crews each use four distinct moving poses and four distinct still poses", () => {
+  for (const kind of ["mushroom", "basket", "beekeeping", "pottery"]) {
     const resident = workRoles[kind].map((_, seat) => at(kind, seat));
     for (const steady of [true, false]) {
       const signatures = resident.map(({ pose, tool }) => {
@@ -403,6 +417,46 @@ test("the mushroom and basket crews each use four distinct moving poses and four
   assert.equal(drawn("mushroom", 0, 1.6).waters, true);
   assert.equal(drawn("mushroom", 0, 1.6, { waving: true }).waters, false);
   assert.equal(drawn("mushroom", 0, 1.6, { steady: true }).waters, false);
+});
+
+test("the smoker lets one puff drift away and the stoker reaches the side port", () => {
+  const smoker = at("beekeeping", 0);
+  const puff = smoker.tool.getObjectByName("smoker puff");
+  smoker.pose(1.15);
+  assert(puff.visible);
+  const first = puff.position.clone();
+  smoker.pose(1.8);
+  assert(puff.visible && puff.position.y > first.y && puff.position.z > first.z);
+  smoker.pose(3.2);
+  assert(!puff.visible);
+  const stoker = at("pottery", 2);
+  const area = new Group();
+  buildWorkArea(area, [stoker.slot], "summer");
+  const port = area.getObjectByName("stoking port").getWorldPosition(new Vector3());
+  const gap = (time) => {
+    stoker.pose(time);
+    return stoker.tool.localToWorld(new Vector3(0, 0, 0.70)).distanceTo(port);
+  };
+  assert(gap(0) > 0.22);
+  assert(gap(1.52) < 0.10);
+});
+
+test("beekeepers and potters step back to wave and return to the same work spot", () => {
+  for (const kind of ["beekeeping", "pottery"]) for (const steady of [false, true]) {
+    const { grove, crew, models } = workCrew(kind, workRoles[kind]);
+    const byId = (id, time) => grove.position(id, time, steady);
+    const starts = crew.map(({ id }) => byId(id, 0));
+    grove.update(crew.map((one) => ({ ...one, waiting: true })), 1, steady);
+    for (const [i, { id, model, tool, slot }] of models.entries()) {
+      const waiting = byId(id, 4);
+      assert.equal(waiting.action, "wave", id);
+      assert((waiting.x - starts[i].x) * Math.sign(slot.worker.x) > 0.45, id);
+      model.pose(waiting, 4, 1, steady, true);
+      assert.equal(tool.visible, false, id);
+    }
+    grove.update(crew, 5, steady);
+    for (const [i, { id }] of crew.entries()) assert.deepEqual(byId(id, 9), starts[i], id);
+  }
 });
 
 test("the stacker's log settles on top of the pile", () => {
@@ -443,17 +497,18 @@ test("a wait interrupts each job and returning to work restores the same tool", 
       assert(!float || (float.visible && line.visible));
       grove.update(withState({ waiting: true }), start, false);
       assert.deepEqual(neighbors(start), beforeWait, `${id} waits while the others keep working`);
-      const up = kind === "basket" ? start + 1 : start;
+      const up = ["basket", "beekeeping", "pottery"].includes(kind) ? start + 1 : start;
       const waiting = grove.position(id, up);
       assert.equal(waiting.action, id === "carry" ? "walk" : "wave", id);
       model.pose(waiting, up, grove.workStarted(id), false, true);
       assert(!tool.visible, `${id} puts the tool away`);
       assert(!float || (!float.visible && !line.visible));
       assert(arms[1].rotation.z > 2, `${id} waves`);
-      const beforeReturn = neighbors(start + 0.15);
-      grove.update(crew, start + 0.15, false);
-      assert.deepEqual(neighbors(start + 0.15), beforeReturn, `${id} returns while the others keep working`);
-      for (let time = start + 0.15; time <= 10; time += 0.035) grove.advance(time, () => true);
+      const reply = up + 0.15;
+      const beforeReturn = neighbors(reply);
+      grove.update(crew, reply, false);
+      assert.deepEqual(neighbors(reply), beforeReturn, `${id} returns while the others keep working`);
+      for (let time = reply; time <= 10; time += 0.035) grove.advance(time, () => true);
       const back = grove.position(id, 10, true);
       assert.equal(back.action, "work", id);
       model.pose(back, 10, grove.workStarted(id), true);
@@ -546,7 +601,9 @@ test("the mushroom canopy leaves the rack caps and the rear work in sight", () =
 });
 
 test("a role stops asking for pictures while its tool and hands are still", () => {
-  for (const [kind, seat, moving, holding] of [["chop", 2, 0.5, 4.4], ["haul", 3, 0.5, 5.5], ["cook", 1, 1.6, 4.3]]) {
+  for (const [kind, seat, moving, holding] of [["chop", 2, 0.5, 4.4], ["haul", 3, 0.5, 5.5], ["cook", 1, 1.6, 4.3],
+    ...["beekeeping", "pottery"].flatMap((kind) => [0, 1, 2, 3].map((seat) => [kind, seat, 0.5, 5.6])),
+  ]) {
     const { index } = workSlot({ kind, site: 2, seat });
     const started = 12;
     assert(nextWorkPicture(kind, index, started, started + moving) - started - moving < 0.06);
@@ -558,7 +615,8 @@ test("a role stops asking for pictures while its tool and hands are still", () =
 
 // At the usual size of the window a resident is about 90 pixels tall, so 0.01 is half a pixel.
 test("the picture of somebody at work rests only while they do not move, and quick movements have every picture", () => {
-  for (const [kind, seconds, most] of [["chop", 7.2, 18], ["haul", 12, 28.5], ["water", 5.6, 13], ["fish", 24, 11], ["gather", 24, 14], ["cook", 12, 16]]) {
+  for (const [kind, seconds, most] of [["chop", 7.2, 18], ["haul", 12, 28.5], ["water", 5.6, 13], ["fish", 24, 11], ["gather", 24, 14], ["cook", 12, 16],
+    ["beekeeping", 16, 14], ["pottery", 16, 14]]) {
     for (let seat = 0; seat < 4; seat++) {
       const slot = workSlot({ kind, site: 0, seat });
       const grove = new Grove(() => 0.5);
@@ -693,15 +751,15 @@ test("one resident opens the same clearing as a full crew", () => {
   }
 });
 
-test("the mushroom and basket supplies use only the static batches, including in winter", () => {
-  for (const kind of ["mushroom", "basket"]) for (const season of ["summer", "winter"]) {
+test("the craft supplies use only the static batches, including in winter", () => {
+  for (const kind of ["mushroom", "basket", "beekeeping", "pottery"]) for (const season of ["summer", "winter"]) {
     const single = new Group();
     const plants = buildWorkArea(single, [workSlot({ kind, site: 2, seat: 0 })], season);
     assert.equal(plants.size, 0);
     const before = single.children.length;
     const { group, shapes } = batchStatic(single, plants);
     assert(before > 20);
-    assert.equal(group.children.length, 2, `${kind} in ${season} splits only by shadow casting`);
+    assert.equal(group.children.length, kind === "pottery" ? 3 : 2, `${kind} in ${season} batches its scenery and any kiln flame`);
     assert.equal(shapes.length, 2);
   }
 });
