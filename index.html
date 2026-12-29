@@ -162,10 +162,45 @@
         </label>
         <button id="terminal-resume" type="button" data-t="resumeCodex" hidden></button>
         <button id="terminal-start" type="button" hidden></button>
+        <button id="terminal-find-open" type="button" data-t="terminalFind" data-t-title="terminalFindShortcut" aria-keyshortcuts="Meta+F" aria-controls="terminal-find" hidden></button>
+        <button id="terminal-path-open" type="button" aria-controls="terminal-path" aria-keyshortcuts="Meta+Shift+O" data-t="terminalOpenPath" data-t-title="terminalPathShortcut" hidden></button>
         <button id="terminal-check" type="button" data-t="checkWorktree" hidden></button>
       </div>
-      <div id="terminal-output" role="group" data-t-label="worktreeTerminal"></div>
+      <div class="terminal-content">
+        <div id="terminal-output" role="group" data-t-label="worktreeTerminal"></div>
+        <div id="terminal-find" class="terminal-tools" role="search" data-t-label="terminalFind" hidden>
+          <div class="terminal-tool-row">
+            <input type="search" maxlength="256" spellcheck="false" autocomplete="off"
+              data-t-label="terminalFindQuery" data-t-placeholder="terminalFindQuery">
+            <button id="terminal-find-prev" type="button" aria-keyshortcuts="Shift+Enter" data-t-label="editorSearchPrev" data-t-title="editorSearchPrev">↑</button>
+            <button id="terminal-find-next" type="button" aria-keyshortcuts="Enter" data-t-label="editorSearchNext" data-t-title="editorSearchNext">↓</button>
+            <button id="terminal-find-close" type="button" data-t-label="terminalFindClose">×</button>
+          </div>
+          <div class="terminal-tool-options">
+            <label><input type="checkbox"> <span data-t="editorFindCase"></span></label>
+            <span role="status"></span>
+          </div>
+        </div>
+        <form id="terminal-path" class="terminal-tools" hidden>
+          <div class="terminal-tool-row">
+            <input type="text" maxlength="1024" spellcheck="false" autocomplete="off"
+              data-t-label="terminalPath" data-t-placeholder="terminalPathExample">
+            <button type="submit" data-t="terminalOpenFile"></button>
+            <button type="button" data-t-label="terminalPathClose">×</button>
+          </div>
+          <span role="status"></span>
+        </form>
+        <div id="terminal-link-preview" hidden aria-hidden="true"><span>⌘</span> <bdi dir="ltr"></bdi></div>
+      </div>
     </aside>
+    <dialog id="terminal-link-confirm" class="editor-prompt editor-owned" aria-labelledby="terminal-link-title">
+      <form method="dialog">
+        <h2 id="terminal-link-title" data-t="terminalOpenWeb"></h2>
+        <p><bdi dir="ltr"></bdi></p>
+        <button value="cancel" autofocus data-t="cancel"></button>
+        <button value="open" data-t="terminalOpenWebButton"></button>
+      </form>
+    </dialog>
     <dialog id="changes-dialog" aria-labelledby="changes-title">
       <header class="changes-heading">
         <div>

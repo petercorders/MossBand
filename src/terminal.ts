@@ -9,6 +9,8 @@ import { errorText, isFault, type Agent, type Desk, type Room, type Said, type S
 import { draftStage, instruction, outcomeUnknown, taskDrafts, taskIssue, taskUnknown, writingTask, type AssignmentDraft } from "./task";
 import { language, t } from "./text";
 import { reviewConnection } from "./terminal-review";
+import { TerminalFind } from "./terminal-find";
+import { TerminalLinks, type TerminalFile } from "./terminal-links";
 
 interface Opened {
   id: number;
@@ -88,6 +90,10 @@ export class WorktreeTerminal {
   private readonly cwd = byId("terminal-cwd");
   private readonly status = byId("terminal-status");
   private readonly output = byId("terminal-output");
+  private readonly find = new TerminalFind();
+  private readonly links: TerminalLinks;
+  private readonly findButton = byId<HTMLButtonElement>("terminal-find-open");
+  private readonly pathButton = byId<HTMLButtonElement>("terminal-path-open");
   private readonly closeButton = byId<HTMLButtonElement>("terminal-close");
   private readonly filesButton = byId<HTMLButtonElement>("terminal-files");
   private readonly changesButton = byId<HTMLButtonElement>("terminal-changes");
@@ -124,7 +130,24 @@ export class WorktreeTerminal {
     openRemove: (room: Room) => void,
     private readonly changed: (fresh?: boolean) => void,
     openChanges: (room: Room, isCurrent: () => boolean) => void,
+    openFile: (room: Room, file: TerminalFile, isCurrent: () => boolean) => Promise<void>,
   ) {
+    this.links = new TerminalLinks(openFile);
+    this.findButton.addEventListener("click", () => this.findOutput());
+    this.pathButton.addEventListener("click", () => this.openPath());
+    this.panel.addEventListener("keydown", (event) => {
+      if (!event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented
+          || event.isComposing || event.keyCode === 229 || this.composingTask()) return;
+      const find = event.code === "KeyF" && !event.shiftKey;
+      const path = event.code === "KeyO" && event.shiftKey;
+      const session = this.visibleSession();
+      if ((!find && !path) || !session || !this.terminalCurrent(session)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (find) this.findOutput();
+      else this.openPath();
+    }, true);
     this.closeButton.addEventListener("click", () => this.close());
     this.panel.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || event.isComposing || this.composingTask()
@@ -222,7 +245,34 @@ export class WorktreeTerminal {
       terminal.textarea?.setAttribute("aria-label", t.terminalInput);
       this.labelOutput(terminal);
     }
+    this.find.render();
     this.render();
+  }
+
+  private terminalCurrent(session: Session) {
+    return !!this.selection?.verified && this.visibleSession() === session && !session.unavailable
+      && session.host.parentElement === this.output;
+  }
+
+  private findOutput() {
+    const session = this.visibleSession();
+    if (!session || !this.terminalCurrent(session)) return;
+    this.links.reset();
+    this.find.open(session.terminal);
+  }
+
+  private openPath() {
+    const selection = this.selection;
+    const session = this.visibleSession();
+    if (!selection || !session || !this.terminalCurrent(session)) return;
+    this.find.close();
+    this.links.openPath(session.terminal, selection.room, () =>
+      this.selection === selection && this.terminalCurrent(session));
+  }
+
+  private resetTools() {
+    this.find.reset();
+    this.links.reset();
   }
 
   private labelOutput(terminal: Terminal) {
@@ -264,6 +314,7 @@ export class WorktreeTerminal {
   open(room: Room, desk: Desk) {
     if (this.selection?.room.id === room.id) return this.focus();
     const selection = { room, desk, checking: true, openingFiles: false, verified: false };
+    this.resetTools();
     this.selection = selection;
     this.taskInput.value = "";
     this.output.replaceChildren();
@@ -345,6 +396,7 @@ export class WorktreeTerminal {
   close() {
     const selection = this.selection;
     if (!selection) return;
+    this.resetTools();
     this.selection = undefined;
     this.taskInput.value = "";
     this.output.replaceChildren();
@@ -383,6 +435,9 @@ export class WorktreeTerminal {
     if (!selection) return;
     const session = this.visibleSession();
     const busy = selection.checking || selection.choosing || (selection.verified && this.starts.has(selection.room.id));
+    const toolsAvailable = !!session && this.terminalCurrent(session);
+    if (!toolsAvailable && !this.findButton.hidden) this.resetTools();
+    this.findButton.hidden = this.pathButton.hidden = !toolsAvailable;
     this.filesButton.hidden = this.createButton.hidden = this.changesButton.hidden = !selection.verified;
     this.removeButton.hidden = !selection.verified || !!selection.room.main;
     this.filesButton.ariaBusy = String(selection.openingFiles);
@@ -673,6 +728,7 @@ export class WorktreeTerminal {
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 3000,
+      allowProposedApi: true, // xterm's decoration API for the active find match.
       screenReaderMode: true,
       disableStdin: true,
       linkHandler: { activate: () => undefined },
@@ -693,6 +749,7 @@ export class WorktreeTerminal {
       pending: [], pendingBytes: 0, writing: false, resizing: 0,
     };
     this.sessions.set(roomId, session);
+    this.links.connect(terminal, room, () => this.terminalCurrent(session));
     terminal.onResize(({ cols, rows }) => this.sendSize(session, cols, rows));
     terminal.onData((data) => this.queue(session, new TextEncoder().encode(data)));
     terminal.onBinary((data) => this.queue(session, Uint8Array.from(data, (byte) => byte.charCodeAt(0))));
@@ -715,6 +772,8 @@ export class WorktreeTerminal {
       this.labelOutput(session.terminal);
       this.listenForInsertedText(session.terminal);
     }
+    // Include the tools before fitting, since the toolbar may wrap in a narrow panel.
+    if (this.visibleSession() === session) this.render();
     this.fit(session);
   }
 
@@ -830,7 +889,10 @@ export class WorktreeTerminal {
       this.retryAfterSnapshot(room, error);
       this.report(session, error);
       if (isFault(error) && error.code === "outputUnreadable") this.finish(session);
-      else this.suspend(session);
+      else {
+        this.suspend(session);
+        if (this.visibleSession() === session) this.render();
+      }
     } finally {
       session.reading = false;
       this.scheduleRead(session, nextRead);
@@ -878,6 +940,7 @@ export class WorktreeTerminal {
   }
 
   private suspend(session: Session) {
+    if (this.visibleSession() === session) this.resetTools();
     session.unavailable = true;
     this.allowInput(session);
     clearTimeout(session.timer);
@@ -886,8 +949,8 @@ export class WorktreeTerminal {
   }
 
   private release(session: Session) {
-    this.sessions.delete(session.roomId);
     this.suspend(session);
+    this.sessions.delete(session.roomId);
     session.terminal.dispose();
   }
 

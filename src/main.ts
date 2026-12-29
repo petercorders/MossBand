@@ -288,7 +288,13 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
 }, openCreate, (room) => removal.open(room), (recheck = false) => {
   fresh ||= recheck;
   void update();
-}, (room, current) => changes.open(room, current));
+}, (room, current) => changes.open(room, current), async (room, { path, line, column }, current) => {
+  const editor = await getEditor();
+  if (current()) {
+    editor.showRecoveries(recovery.entries, recovery.fault);
+    editor.open(room, path, line ? { line, column } : undefined);
+  }
+});
 const changes = new WorktreeChanges(async (room, path, current) => {
   const editor = await getEditor();
   if (current()) {
