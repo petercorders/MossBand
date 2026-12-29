@@ -1304,7 +1304,11 @@ for (const button of [projectsButton, noticeProjects]) {
     projects.open();
   });
 }
-const removal = new RemoveQuestion(update, (room, forgotten) => {
+const conversationRecords: Record<Agent, string> = {
+  codex: "conversations.json, conversations-in-progress",
+  "claude-code": "claude-conversations.json",
+};
+const removal = new RemoveQuestion(update, (room, uncleared) => {
   if (snapshot) {
     snapshot = { ...snapshot, rooms: snapshot.rooms.filter(({ id }) => id !== room.id) };
     renderSnapshot(snapshot);
@@ -1312,7 +1316,12 @@ const removal = new RemoveQuestion(update, (room, forgotten) => {
   // Warnings about others keep the seats of what is missing, and this one is known to be gone.
   reservations = reservations.filter(({ id }) => id !== room.id);
   writeSeats();
-  eventMessage = () => [t.removed(room.name), forgotten ? "" : t.removedRemembered].filter(Boolean).join(" ");
+  eventMessage = () => {
+    const removed = t.removed(room.name);
+    if (!uncleared.length) return removed;
+    const records = uncleared.map((agent) => `${agentName(agent)} (${conversationRecords[agent]})`);
+    return `${removed} ${t.removedRemembered(new Intl.ListFormat(language).format(records))}`;
+  };
   renderNotice();
   terminal.forgetWorktree(room.id);
   focusForest(room.id);

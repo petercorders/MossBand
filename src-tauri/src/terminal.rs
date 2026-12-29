@@ -2100,7 +2100,7 @@ test "$CODEX_HOME" = fixture
             self.office.removal(&self.workspace, &self.tree.id).unwrap()
         }
 
-        fn remove(&self) -> Result<bool, Fault> {
+        fn remove(&self) -> Result<Vec<Agent>, Fault> {
             let stamp = self.look().stamp;
             self.office
                 .remove_worktree(&self.workspace, &self.tree.id, &stamp)
@@ -2202,7 +2202,7 @@ test "$CODEX_HOME" = fixture
                 assert_eq!(start(&office, &lab.tree), Ok(()));
                 std::fs::remove_file(lab.tree.path.join("late.txt")).unwrap();
             } else {
-                assert_eq!(removed, Ok(true));
+                assert_eq!(removed, Ok(Vec::new()));
                 assert!(start(&office, &lab.tree).is_err());
             }
         }
@@ -2252,48 +2252,75 @@ test "$CODEX_HOME" = fixture
         lab.keeps(blocks[0].clone());
     }
 
-    #[test]
-    fn what_was_remembered_of_a_removed_worktree_goes_with_it() {
-        const ID: &str = "00000000-0005-7a92-a615-7a479eff6fb1";
-        for readable in [true, false] {
-            let lab = Finished::new();
-            let data = lab.workspace.data();
-            let keys = [&lab.tree, &lab.other].map(|tree| tree.checkout().unwrap());
-            let record = data.join("conversations.json");
-            if readable {
-                let known: HashMap<_, _> = keys.iter().map(|key| (key, ID)).collect();
-                std::fs::write(&record, serde_json::to_string(&known).unwrap()).unwrap();
-            } else {
-                std::fs::create_dir(&record).unwrap();
-            }
-            for tree in [&lab.tree, &lab.other] {
-                let id = lab.run(tree, "printf done");
-                lab.wait(tree, id);
-            }
-            let marks = data.join("conversations-in-progress");
-            std::fs::create_dir_all(&marks).unwrap();
-            for key in &keys {
-                std::fs::write(marks.join(key), ID).unwrap();
-            }
+    fn check_removed_conversation_links(codex_fails: bool, claude_fails: bool, expected: &[&str]) {
+        use serde_json::json;
 
-            // The worktree is gone either way, and what could not be cleared is not kept quiet.
-            assert_eq!(lab.remove(), Ok(readable));
-            assert!(!lab.tree.path.exists());
-            let sessions = &lab.office.terminal().unwrap().sessions;
-            assert_eq!(sessions.keys().collect::<Vec<_>>(), [&lab.other.id]);
-            assert_eq!(
-                keys.each_ref().map(|key| marks.join(key).exists()),
-                [false, true]
-            );
-            if readable {
-                let left = std::fs::read_to_string(&record).unwrap();
-                assert_eq!(
-                    keys.each_ref().map(|key| left.contains(key.as_str())),
-                    [false, true]
-                );
+        const ID: &str = "00000000-0005-7a92-a615-7a479eff6fb1";
+        let lab = Finished::new();
+        let data = lab.workspace.data();
+        let [own, other] = [&lab.tree, &lab.other].map(|tree| tree.checkout().unwrap());
+        let codex = data.join("conversations.json");
+        let claude = data.join("claude-conversations.json");
+        let mut codex_records = json!({ (&own): ID, (&other): ID });
+        let [first_thread, second_thread] =
+            [(); 2].map(|_| crate::claude_conversation::new_id().unwrap());
+        let mut claude_records = json!({ "checkouts": {
+            (&own): { "last": first_thread, "known": [first_thread] },
+            (&other): { "last": second_thread, "known": [second_thread] },
+        } });
+        // A later format prevents cleanup while preserving the actual links on disk.
+        for (path, records, fails) in [
+            (&codex, &mut codex_records, codex_fails),
+            (&claude, &mut claude_records, claude_fails),
+        ] {
+            if fails {
+                records["format"] = json!(999);
             }
-            assert!(lab.fixture.repo.exists());
+            std::fs::write(path, records.to_string()).unwrap();
         }
+        for tree in [&lab.tree, &lab.other] {
+            let id = lab.run(tree, "printf done");
+            lab.wait(tree, id);
+        }
+        let marks = data.join("conversations-in-progress");
+        std::fs::create_dir_all(&marks).unwrap();
+        for key in [&own, &other] {
+            std::fs::write(marks.join(key), ID).unwrap();
+        }
+
+        let removed = lab.remove().unwrap();
+        assert!(!lab.tree.path.exists());
+        assert!(lab.fixture.repo.exists());
+        let sessions = &lab.office.terminal().unwrap().sessions;
+        assert_eq!(sessions.keys().collect::<Vec<_>>(), [&lab.other.id]);
+        assert!(!marks.join(&own).exists());
+        assert!(marks.join(&other).exists());
+        for (path, fails) in [(&codex, codex_fails), (&claude, claude_fails)] {
+            let left = std::fs::read_to_string(path).unwrap();
+            assert_eq!(left.contains(&own), fails);
+            assert!(left.contains(&other));
+        }
+        assert_eq!(serde_json::to_value(removed).unwrap(), json!(expected));
+    }
+
+    #[test]
+    fn removed_conversation_links_only_codex_fails() {
+        check_removed_conversation_links(true, false, &["codex"]);
+    }
+
+    #[test]
+    fn removed_conversation_links_only_claude_fails() {
+        check_removed_conversation_links(false, true, &["claude-code"]);
+    }
+
+    #[test]
+    fn removed_conversation_links_both_fail() {
+        check_removed_conversation_links(true, true, &["codex", "claude-code"]);
+    }
+
+    #[test]
+    fn removed_conversation_links_neither_fails() {
+        check_removed_conversation_links(false, false, &[]);
     }
 
     #[test]

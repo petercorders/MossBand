@@ -189,13 +189,53 @@ export async function removeSaysWhatIsLeft() {
   await p.ok("said", () => p.text("#remove-error"), ko.faults.worktreeRecordLeft("/x/4"));
   await page.keyboard.press("Escape");
   await p.ok("said outside", () => p.text("#notice-text"), ko.faults.worktreeRecordLeft("/x/4"));
+}
 
-  // A worktree that is gone and whose conversation could not be forgotten.
-  await page.evaluate(() => { fake.keepsRecord = true; });
-  await p.ask(5);
-  await p.ok("ready", p.off, false);
-  await page.click("#remove-agree");
-  await p.ok("said", () => p.text("#notice-text"), `${ko.removed("개울")} ${ko.removedRemembered}`);
+export async function removeReportsConversationLinks() {
+  const cases = [
+    { name: "codex", agents: ["codex"], records: ["conversations.json"] },
+    { name: "claude", agents: ["claude-code"], records: ["claude-conversations.json"] },
+    { name: "both", agents: ["codex", "claude-code"], records: ["conversations.json", "claude-conversations.json"] },
+    { name: "neither", agents: [], records: [] },
+  ];
+  for (const language of ["ko", "en"]) {
+    const p = await start({ viewport: { width: 720, height: 560 } });
+    const { page } = p;
+    const t = sentences[language];
+    await page.evaluate((language) => chooseLanguage(language), language);
+    for (const [i, { name, agents, records }] of cases.entries()) {
+      const room = i + 2;
+      await page.evaluate(([id, agents]) => {
+        fake.agentChoices[id] = agents.at(-1) ?? "codex";
+        fake.offers[id] = agents.includes("codex") ? "ready" : "none";
+        fake.claudeOffers[id] = agents.includes("claude-code") ? "ready" : "none";
+        fake.unclearedConversations = agents;
+      }, [`w${room}`, agents]);
+      if (name === "neither") await p.finds(`w${room}`, { branch: null });
+      await p.ask(room);
+      await p.ok("ready", p.off, false);
+      assert.match(await p.text("#remove-text"), language === "ko"
+        ? /세션 도구에 저장된 대화 기록\(있는 경우\)/
+        : /any conversation history saved by session tools/);
+      await p.shot(`remove-conversation-dialog-${language}-${name}`);
+
+      const worktree = (await p.text("#remove-target")).split("\n")[0];
+      await page.click("#remove-agree");
+      await p.ok("closed after removal", () => p.visible("#remove-dialog"), false);
+      await p.ok("worktree off the list", () => page.locator(`#room-select option[value=w${room}]`).count(), 0);
+      const notice = await p.text("#notice-text");
+      const success = t.removed(worktree);
+      assert(notice.startsWith(success), notice);
+      assert.deepEqual(notice.match(/(?:claude-)?conversations\.json/g) ?? [], records);
+      if (records.length) {
+        for (const tool of agents) assert(notice.includes(tool === "codex" ? "Codex" : "Claude Code"), notice);
+        assert(notice.includes(t.informationTitle), notice);
+        await p.shot(`remove-conversation-warning-${language}-${name}`);
+      } else {
+        assert.equal(notice, success);
+      }
+    }
+  }
 }
 
 export async function removeAnswersForTheOneOnScreen() {

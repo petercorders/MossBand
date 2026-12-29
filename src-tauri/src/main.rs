@@ -422,13 +422,13 @@ impl Office {
     }
 
     /// Everything is looked at again, and `expected` names what the user agreed to lose. Answers
-    /// whether what Mossband remembered of the worktree is gone too.
+    /// which tools' saved conversation links could not be cleared after removal.
     fn remove_worktree(
         &self,
         workspace: &Workspace,
         id: &str,
         expected: &str,
-    ) -> Result<bool, Fault> {
+    ) -> Result<Vec<Agent>, Fault> {
         let tree = workspace.resolve(id)?;
         let _no_session = self.terminal()?.begin_removal(&tree)?;
         let _pull = workspace::push::pull::share(&tree, workspace.data())?;
@@ -442,14 +442,19 @@ impl Office {
         let conversations = self
             .terminal()
             .map(|mut terminals| terminals.forget_worktree(&tree));
-        Ok(conversations
+        let uncleared = conversations
             .and_then(|(codex, claude)| {
                 let key = tree.checkout()?;
-                let codex = codex.forget(workspace.data(), &key).map_err(Fault::from);
-                let claude = claude.forget(workspace.data(), &key);
-                codex.and(claude)
+                let codex = codex.forget(workspace.data(), &key).is_err();
+                let claude = claude.forget(workspace.data(), &key).is_err();
+                Ok([(Agent::Codex, codex), (Agent::ClaudeCode, claude)]
+                    .into_iter()
+                    .filter_map(|(agent, failed)| failed.then_some(agent))
+                    .collect())
             })
-            .is_ok())
+            // Neither record could be checked if we couldn't get the stores or the key.
+            .unwrap_or_else(|_| vec![Agent::Codex, Agent::ClaudeCode]);
+        Ok(uncleared)
     }
 }
 
@@ -834,7 +839,7 @@ async fn worktree_remove(
     diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
     expected: String,
-) -> Result<bool, Fault> {
+) -> Result<Vec<Agent>, Fault> {
     let removed = blocking(move || {
         app.state::<Office>()
             .remove_worktree(&workspace(&app)?, &worktree_id, &expected)
