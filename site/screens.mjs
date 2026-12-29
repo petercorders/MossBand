@@ -16,7 +16,12 @@ const angle = process.platform === "linux" ? "swiftshader-webgl" : "swiftshader"
 const chromeArgs = software ? ["--use-gl=angle", "--use-angle=" + angle, "--enable-unsafe-swiftshader"] :
   ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"];
 const { server, origin } = await preview();
-const browser = await chromium.launch({ executablePath: process.env.MOSSBAND_CHROMIUM, args: chromeArgs });
+const browser = await chromium.launch({
+  // The checks install full Chromium without the separate headless shell.
+  channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
+  executablePath: process.env.MOSSBAND_CHROMIUM,
+  args: chromeArgs,
+});
 console.log("Chromium " + browser.version() + ", CPU rate " + cpu + "x, " + (software ? "software WebGL" : "default WebGL"));
 const home = origin + "/MossBand/";
 const show = (page, lang, name) => page.goto(home + route(lang, name));
