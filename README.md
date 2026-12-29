@@ -87,7 +87,7 @@ You live in the forest too: look for the straw hat, the backpack, and the word *
 
 ### Open a session
 
-Open the worktree's session panel to start Codex. If Claude Code is installed, choose it under **Session tool**. Mossband remembers the choice per worktree. Claude Code opens a fresh interactive terminal. Session-only hooks let its resident work, raise a hand for input, and rest after a response. If the hooks are disabled or their signals cannot be confirmed, activity is shown as unavailable. Claude conversation resume and automatic first-task delivery are unavailable. Type or paste requests in the terminal. The session continues when you close the panel, and Mossband keeps its final output when it ends.
+Open the worktree's session panel to start Codex. If Claude Code is installed, choose it under **Session tool**. Mossband remembers the choice per worktree. After Mossband sees a completed Claude Code response, **Resume conversation** opens a copy of that worktree's conversation. You can also choose **Start new**. Session-only hooks let the resident work, raise a hand for input, and rest after a response. If the hooks are disabled or their signals cannot be confirmed, activity is shown as unavailable. Automatic first-task delivery is still available only for Codex. Type or paste Claude Code requests in the terminal. The session continues when you close the panel, and Mossband keeps its final output when it ends.
 
 For Codex, if Mossband can identify the previous conversation for that worktree, choose **Resume conversation** or **Start new**. Resuming a long conversation can use more of your Codex plan.
 

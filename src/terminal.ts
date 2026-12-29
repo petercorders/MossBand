@@ -398,9 +398,9 @@ export class WorktreeTerminal {
     this.taskBox.hidden = !startable || claude;
     this.taskInput.readOnly = !!selection.taskUncertain;
     this.startButton.disabled = this.resumeButton.disabled = !!issue || (!claude && !!selection.taskUncertain);
-    this.startButton.textContent = claude ? t.startClaude : assigning ? t.taskStart
+    this.startButton.textContent = claude ? (known ? t.newCodex : t.startClaude) : assigning ? t.taskStart
       : known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
-    this.resumeButton.hidden = claude || !startable || !resumable(offer);
+    this.resumeButton.hidden = !startable || !resumable(offer);
     this.resumeButton.textContent = assigning ? t.taskResume : t.resumeCodex;
     this.taskRecover.hidden = !selection.taskUncertain && (!selection.savedTask || assigning);
     this.taskRecover.textContent = assigning ? t.taskReviewAgain : t.taskRecover;
@@ -409,7 +409,7 @@ export class WorktreeTerminal {
     const taskMessage = issue || taskState;
     if (this.taskError.textContent !== taskMessage) this.taskError.textContent = taskMessage;
     // Why there is one button or two.
-    const choice = startable && known ? (offer === "ready" ? t.resumeReady
+    const choice = startable && known ? (offer === "ready" ? (claude ? t.claudeResumeReady : t.resumeReady)
       : typeof offer === "object" ? this.recoveryMessage(offer)
       : offer === "unwritten" ? t.faults.conversationNotSaved
       : offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure) : "";
@@ -417,7 +417,7 @@ export class WorktreeTerminal {
       running: selection.desk.activityMessage
         ? `Claude Code · ${selection.desk.activityMessage}`
         : t.claudeRunning,
-      exited: session.drained ? t.claudeExited : t.claudeDraining,
+      exited: !session.drained ? t.claudeDraining : session.failed ? t.claudeResumeFailed : t.claudeExited,
       unknown: t.claudeUnknown,
     }[session.state] : {
       running: t.codexRunning,
@@ -482,14 +482,16 @@ export class WorktreeTerminal {
     const room = this.worktrees.get(selection.room.id);
     if (!room) return;
     const asked = ++this.asked;
-    const current = () => this.selection === selection && this.worktrees.get(selection.room.id) === room && asked === this.asked;
-    selection.offer = selection.choice?.agent === "codex" ? undefined : "none";
+    const agent = selection.choice?.agent;
+    const current = () => this.selection === selection && this.worktrees.get(selection.room.id) === room
+      && selection.choice?.agent === agent && asked === this.asked;
+    selection.offer = agent ? undefined : "none";
     this.render();
-    if (selection.choice?.agent !== "codex") return;
+    if (!agent) return;
     while (current()) {
       let offer: Offer = "none";
       try {
-        offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.room.id });
+        offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.room.id, expectedAgent: agent });
       } catch (error) {
         if (!current()) return;
         if (this.retryAfterSnapshot(room, error)) {
@@ -571,10 +573,9 @@ export class WorktreeTerminal {
   private start(resume: boolean) {
     const selection = this.selection;
     const agent = selection?.choice?.agent;
-    if (!selection || !agent || !this.startable(selection)) return;
+    if (!selection || !agent || !this.startable(selection) || (resume && !resumable(selection.offer))) return;
     if (agent === "codex" && (selection.taskUncertain || this.composingTask()
-        || taskIssue(this.taskInput.value) || (resume && !resumable(selection.offer)))) return;
-    if (agent === "claude-code" && resume) return;
+        || taskIssue(this.taskInput.value))) return;
     const room = this.worktrees.get(selection.room.id);
     if (!room) return;
     this.closeButton.focus({ preventScroll: true });
