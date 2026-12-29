@@ -30,6 +30,8 @@ To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove se
 
 ## Life in the forest
 
+Open the **Forest notebook** below the forest or press **⌘4** to revisit fish you caught and wildlife you met. The notebook keeps your first discoveries on this Mac.
+
 ### One resident per session
 
 Start Codex in a worktree and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, or stir the pot over the campfire. When Codex finishes a reply, the resident can sit or take a walk.
@@ -85,7 +87,7 @@ You live in the forest too: look for the straw hat, the backpack, and the word *
 
 ### Open a session
 
-Open the worktree's session panel to start Codex. If Claude Code is installed, choose it under **Session tool**. Mossband remembers the choice per worktree. Claude Code opens a fresh interactive terminal. Session-only hooks let its resident work, raise a hand for input, and rest after a response. If the hooks are disabled or their signals cannot be confirmed, activity is shown as unavailable. Claude conversation resume and automatic first-task delivery are unavailable. Type or paste requests in the terminal. The session continues when you close the panel, and Mossband keeps its final output when it ends.
+Open the worktree's session panel to start Codex. If Claude Code is installed, choose it under **Session tool**. Mossband remembers the choice per worktree. After Mossband sees a completed Claude Code response, **Resume conversation** opens a copy of that worktree's conversation. You can also choose **Start new**. Session-only hooks let the resident work, raise a hand for input, and rest after a response. If the hooks are disabled or their signals cannot be confirmed, activity is shown as unavailable. Use **Assign to Claude Code** in the session panel to send a reviewed first task to a new or resumed conversation. Mossband keeps the task available for recovery until it confirms receipt. Process arguments can be visible to other processes of the same user. Send later requests and change notes through the terminal. The session continues when you close the panel, and Mossband keeps its final output when it ends.
 
 For Codex, if Mossband can identify the previous conversation for that worktree, choose **Resume conversation** or **Start new**. Resuming a long conversation can use more of your Codex plan.
 
@@ -97,7 +99,9 @@ For Codex, if Mossband can identify the previous conversation for that worktree,
 
 Press <kbd>⌘F</kbd> or click the magnifying glass to search by name, branch, or project. The results include worktrees where Codex hasn’t started. To create one, choose **Add a spot** in the forest or **New worktree** in a session. Enter a branch name and confirm its starting branch and commit.
 
-When you add a spot, you can give its resident a first task at the same time.
+When both Codex and Claude Code are ready, **Session tool** defaults to Codex and lets you choose Claude Code. With one ready tool, Mossband selects it for you. Mossband saves the choice for the new worktree even when you leave **Task** empty.
+
+Add a first task to open the selected tool as soon as the worktree and its choice are saved. If startup fails, open the new spot’s session panel to load the saved text for that tool. If Mossband cannot confirm creation or delivery, check the spots and **Saved tasks** in **Information** before trying again.
 
 In a crowded or narrow window, selected, focused, and waiting residents get priority for nameplates. Hover or use the keyboard to read a shortened name in full. The number beside the magnifying glass shows how many nameplates are hidden. Search still finds them by their full names.
 

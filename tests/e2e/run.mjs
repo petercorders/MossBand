@@ -12,6 +12,7 @@ import * as editorFind from "./editor-find.mjs";
 import * as editorLanguages from "./editor-languages.mjs";
 import * as forestAudio from "./forest-audio.mjs";
 import * as forestNews from "./forest-news.mjs";
+import * as forestNotebook from "./forest-notebook.mjs";
 import * as hidden from "./hidden.mjs";
 import * as information from "./information.mjs";
 import * as keyboard from "./keyboard.mjs";
@@ -40,15 +41,33 @@ import * as wildlife from "./wildlife.mjs";
 import * as workRoles from "./work-roles.mjs";
 import * as weather from "./weather.mjs";
 
-const all = { ...access, ...assignment, ...attention, ...changes, ...create, ...daylight, ...display, ...editor, ...editorFind, ...editorLanguages, ...forestAudio, ...forestNews, ...hidden, ...information, ...keyboard, ...language, ...layout, ...lowered, ...many, ...narrow, ...nudge, ...output, ...projects, ...quit, ...remove, ...residentColors, ...restore, ...resume, ...search, ...season, ...sessions, ...setup, ...stroll, ...terminal, ...walking, ...wildlife, ...workRoles, ...weather };
+const scenarios = [
+  access, assignment, attention, changes, create, daylight, display, editor, editorFind, editorLanguages,
+  forestAudio, forestNews, forestNotebook, hidden, information, keyboard, language, layout, lowered, many, narrow,
+  nudge, output, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
+  setup, stroll, terminal, walking, wildlife, workRoles, weather,
+].flatMap((suite) => Object.entries(suite));
+const all = Object.fromEntries(scenarios);
 const names = Object.keys(all);
-const performanceTests = new Map([
-  ["evenFrames", "requires a stable display cadence to sample enough real animation frames"],
-  ["workDrawsOnlyWhatMoves", "measures real rendering throughput on a local Mac"],
+assert.equal(names.length, scenarios.length, "Screen scenario names must be unique across suites");
+const performanceTests = new Set(["evenFrames", "workDrawsOnlyWhatMoves"]);
+assert([...performanceTests].every((name) => names.includes(name)), "Unknown performance scenario");
+const shardCount = 7;
+// Move the longest Ubuntu scenarios onto shards with room in their measured runtimes.
+const preferredShards = new Map([
+  ["editorAppearanceContrast", 2],
+  ["editorLanguageSyntax", 0],
+  ["seasonPictures", 1],
+  ["signals", 2],
+  ["notebookFirstCatchAndClear", 6],
+  ["strollWorksiteDisappears", 4],
+  ["wildlifeYieldsToWait", 6],
 ]);
-assert([...performanceTests.keys()].every((name) => names.includes(name)), "Unknown performance scenario");
-const shardCount = 2;
-const shards = Array.from({ length: shardCount }, (_, shard) => names.filter((_, index) => index % shardCount === shard));
+const shards = Array.from({ length: shardCount }, () => []);
+for (const [index, name] of names.entries()) {
+  const shard = preferredShards.get(name) ?? index % shardCount;
+  shards[shard].push(name);
+}
 assert(shards.every((group) => group.length > 0), "Empty screen-test shard");
 assert.deepEqual(shards.flat().sort(), names.slice().sort(), "Screen-test shards must cover every scenario exactly once");
 
@@ -57,9 +76,13 @@ if (args.length === 1 && args[0] === "--check-shards") {
   console.log(`${names.length} screen scenarios across ${shards.map((group) => group.length).join(" + ")} jobs`);
   process.exit(0);
 }
+if (args.length === 1 && args[0] === "--shard-matrix") {
+  console.log(JSON.stringify(shards.map((_, index) => index + 1)));
+  process.exit(0);
+}
 let selected = args.length ? args : names;
 const hosted = args[0] === "--ci-shard";
-if (args.length === 1 && args[0] === "--performance") selected = [...performanceTests.keys()];
+if (args.length === 1 && args[0] === "--performance") selected = [...performanceTests];
 if (args[0] === "--shard" || hosted) {
   const shard = Number(args[1]);
   if (args.length !== 2 || !Number.isInteger(shard) || shard < 1 || shard > shardCount) {
@@ -68,11 +91,6 @@ if (args[0] === "--shard" || hosted) {
   selected = shards[shard - 1];
   console.log(`Screen-test shard ${shard}/${shardCount} (${selected.length} scenarios)`);
 }
-if (hosted) selected = selected.filter((name) => {
-  const reason = performanceTests.get(name);
-  if (reason) console.log(`SKIP ${name} (performance): ${reason}`);
-  return !reason;
-});
 assert(selected.length > 0, "No screen scenarios selected");
 for (const name of selected) if (!Object.hasOwn(all, name)) throw new Error(`Unknown scenario: ${name}`);
 const jobs = Number(process.env.MOSSBAND_E2E_JOBS ?? 3);
@@ -82,9 +100,10 @@ async function run(names, jobs) {
   const left = [...names];
   await Promise.all(Array.from({ length: Math.min(jobs, left.length) }, async () => {
     for (let name; (name = left.shift());) {
+      const began = performance.now();
       try {
         await alone(all[name]);
-        console.log("ok  ", name);
+        console.log("ok  ", name, `(${((performance.now() - began) / 1000).toFixed(2)}s)`);
       } catch (error) {
         failed++;
         console.log("FAIL", name, error.stack);

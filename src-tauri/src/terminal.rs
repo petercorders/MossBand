@@ -4,7 +4,7 @@ use crate::{
     activity::{Activity, Report},
     agent::{self, Agent},
     attention::Waiting,
-    claude_activity, codex,
+    claude_activity, claude_conversation, codex,
     conversation::{self, Conversations, Follower, LookupError, Offer, Thread},
     fault::{Code, Fault},
     forest_news::{self, Reporter},
@@ -35,6 +35,8 @@ const MISSING_ENDED_LIMIT: usize = 16;
 #[derive(Default)]
 pub struct Terminals {
     conversations: Conversations,
+    claude_claims: claude_conversation::Claims,
+    claude_records: claude_conversation::Store,
     next_id: u32,
     sessions: HashMap<String, Session>,
     retired: Vec<(Option<Worktree>, thread::JoinHandle<()>)>,
@@ -63,7 +65,7 @@ struct Session {
     assignment: Option<assignment::AssignedWork>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Idle,
@@ -83,8 +85,9 @@ pub struct Opened {
     rows: u16,
     /// The output before this was in a window already, which answered what it asked the terminal.
     sent: u64,
-    /// Codex ended before the earlier conversation was open.
+    /// The CLI ended with an error before the earlier conversation was open.
     failed: bool,
+    task_unconfirmed: bool,
 }
 
 /// What the window may know about a session: fixed names and a number of seconds.
@@ -97,6 +100,7 @@ pub struct Condition {
     waiting: Option<Waiting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assigned_work: Option<String>,
+    task_unconfirmed: bool,
     ended_wait: Option<u64>,
 }
 
@@ -121,6 +125,8 @@ pub struct Start {
     size: PtySize,
     resume: bool,
     conversations: Conversations,
+    claude_claims: claude_conversation::Claims,
+    claude_records: claude_conversation::Store,
     _done: mpsc::Sender<()>,
 }
 
@@ -142,12 +148,14 @@ impl Start {
         &self,
         data: &Path,
         instruction: Option<&crate::task::Draft>,
+        receipt: impl FnOnce(&crate::task::Draft) -> crate::task::OnReceipt,
     ) -> Result<Prepared, Fault> {
         if self.agent == Agent::ClaudeCode {
-            if self.resume || instruction.is_some() {
-                return Err(Code::CodexOnlyAction.into());
-            }
-            return Self::prepare_claude(&agent::paths(self.agent), self.news.clone());
+            return self.prepare_claude_for_task(
+                data,
+                &agent::paths(self.agent),
+                instruction.map(|draft| (draft, receipt(draft))),
+            );
         }
         let home = codex::home();
         let mut prepared = self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
@@ -157,18 +165,64 @@ impl Start {
             let text = &draft.text;
             crate::task::validate(text)?;
             let command = prepared.command.as_mut().expect("prepared launcher");
-            codex::initial_prompt(command, text);
+            crate::task::initial_argument(command, text);
             prepared.assignment = Some(assignment::AssignedWork::new(draft, prepared.thread));
         }
         Ok(prepared)
     }
 
-    fn prepare_claude(paths: &[PathBuf], news: Option<Reporter>) -> Result<Prepared, Fault> {
+    #[cfg(test)]
+    fn prepare_claude(&self, data: &Path, paths: &[PathBuf]) -> Result<Prepared, Fault> {
+        self.prepare_claude_for_task(data, paths, None)
+    }
+
+    fn prepare_claude_for_task(
+        &self,
+        data: &Path,
+        paths: &[PathBuf],
+        task: Option<(&crate::task::Draft, crate::task::OnReceipt)>,
+    ) -> Result<Prepared, Fault> {
+        let instruction = task.as_ref().map(|(draft, _)| *draft);
+        if let Some(draft) = instruction {
+            crate::task::validate_for(&draft.text, Agent::ClaudeCode)?;
+        }
+        let record = self.claude_records.record(data, &self.tree)?;
+        let mut claims = self.claude_claims.for_terminal();
         let mut command = agent::claude_command(paths)?;
-        let claude_activity = claude_activity::Activity::attach(&mut command, news).ok();
+        if self.resume {
+            let source = record.last()?.ok_or(Code::ConversationUnsure)?;
+            claims.take(source)?;
+            command.arg("--resume");
+            command.arg(source.to_string());
+            command.arg("--fork-session");
+        }
+        let id = claude_conversation::new_id()
+            .map_err(|error| Fault::said(Code::ConversationStartUnsafe, error))?;
+        claims.take(id)?;
+        command.arg("--session-id");
+        command.arg(id.to_string());
+        let observation =
+            claude_activity::Observation::new(record, claims, &self.tree.path, id, self.resume);
+        let expected =
+            task.map(|(draft, save)| (claude_activity::task_fingerprint(&draft.text), save));
+        let claude_activity = match claude_activity::Activity::attach_for_task(
+            &mut command,
+            self.news.clone(),
+            observation,
+            expected,
+        ) {
+            Ok(activity) => Some(activity),
+            Err(error) if self.resume => {
+                return Err(Fault::said(Code::ConversationStartUnsafe, error))
+            }
+            Err(_) => None,
+        };
+        if let Some(draft) = instruction {
+            crate::task::initial_argument(&mut command, &draft.text);
+        }
         Ok(Prepared {
             command: Some(command),
-            assignment: None,
+            assignment: instruction.map(|draft| assignment::AssignedWork::new(draft, None)),
             activity: None,
             claude_activity,
             follower: None,
@@ -284,8 +338,37 @@ impl Session {
             cols: size.cols,
             rows: size.rows,
             sent: self.pty.output.sent(),
-            failed: failed && self.resumed && !self.pty.output.progress().0,
+            failed: failed
+                && self.resumed
+                && match self.agent {
+                    Agent::Codex => !self.pty.output.progress().0,
+                    Agent::ClaudeCode => !self
+                        .claude_activity
+                        .as_ref()
+                        .is_some_and(claude_activity::Activity::started),
+                },
+            task_unconfirmed: self.claude_task_unconfirmed(&self.claude_task_status(), state),
         }
+    }
+
+    fn claude_task_status(&self) -> claude_activity::TaskStatus {
+        self.claude_activity.as_ref().map_or(
+            claude_activity::TaskStatus {
+                unconfirmed: true,
+                ..Default::default()
+            },
+            claude_activity::Activity::task_status,
+        )
+    }
+
+    fn claude_task_unconfirmed(&self, task: &claude_activity::TaskStatus, state: Status) -> bool {
+        self.agent == Agent::ClaudeCode
+            && !task.received
+            && (task.unconfirmed || matches!(state, Status::Exited))
+            && self
+                .assignment
+                .as_ref()
+                .is_some_and(assignment::AssignedWork::pending)
     }
 
     /// Notes work that no hook has told about, once `patience` has passed since it began.
@@ -300,7 +383,13 @@ impl Session {
     }
 
     fn finish_hooks(&mut self) {
-        self.claude_activity.take();
+        if let Some(hooks) = self
+            .claude_activity
+            .as_mut()
+            .and_then(claude_activity::Activity::finish)
+        {
+            self.finishing = Some(hooks);
+        }
         let worked = self.pty.output.progress().1.is_some();
         let follower = self.follower.take();
         if let Some(activity) = self.activity.take() {
@@ -338,6 +427,7 @@ impl Terminals {
     fn retire(&mut self, mut session: Session) {
         self.retired.retain(|(_, worker)| !worker.is_finished());
         let tree = (session.activity.is_some()
+            || (session.claude_activity.is_some() && session.finishing.is_none())
             || session.follower.is_some()
             || session
                 .finishing
@@ -409,7 +499,10 @@ impl Terminals {
 
     /// Lets go of the ended sessions of a worktree that was removed. Its conversation is on disk, so
     /// the caller releases the terminal lock before forgetting that.
-    pub fn forget_worktree(&mut self, tree: &Worktree) -> Conversations {
+    pub fn forget_worktree(
+        &mut self,
+        tree: &Worktree,
+    ) -> (Conversations, claude_conversation::Store) {
         let ids: Vec<_> = self
             .sessions
             .iter()
@@ -419,7 +512,11 @@ impl Terminals {
         for id in ids {
             self.remove(&id);
         }
-        self.conversations.clone()
+        (self.conversations.clone(), self.claude_records())
+    }
+
+    pub fn claude_records(&self) -> claude_conversation::Store {
+        self.claude_records.clone()
     }
 
     pub fn check_room(&mut self, room: &mut crate::workspace::Room) {
@@ -628,6 +725,8 @@ impl Terminals {
             size,
             resume,
             conversations: self.conversations.clone(),
+            claude_claims: self.claude_claims.clone(),
+            claude_records: self.claude_records(),
             _done: send,
         })))
     }
@@ -686,17 +785,25 @@ impl Terminals {
             .iter_mut()
             .map(|(id, session)| {
                 session.follow(HOOK_TAKES);
+                let claude_task = session.claude_task_status();
                 let assigned_work = session.assignment.as_mut().and_then(|assignment| {
-                    let activity = session.activity.as_ref();
-                    let report = activity.and_then(Activity::report);
-                    let target = activity.and_then(Activity::review_target);
-                    if let Some(accepted) = assignment.observe(&session.tree.path, target, report) {
-                        self.accepted_tasks.push(accepted);
+                    if session.agent == Agent::ClaudeCode {
+                        assignment.observe_claude(claude_task.received, claude_task.active);
+                    } else {
+                        let activity = session.activity.as_ref();
+                        let report = activity.and_then(Activity::report);
+                        let target = activity.and_then(Activity::review_target);
+                        if let Some(accepted) =
+                            assignment.observe(&session.tree.path, target, report)
+                        {
+                            self.accepted_tasks.push(accepted);
+                        }
                     }
                     assignment.summary().map(str::to_owned)
                 });
                 // Codex cannot take back its last status when it is killed.
-                let running = matches!(session.opened().state, Status::Running);
+                let state = session.opened().state;
+                let running = matches!(state, Status::Running);
                 let (report, waiting, ended_wait) = if session.agent == Agent::ClaudeCode {
                     session
                         .claude_activity
@@ -715,7 +822,11 @@ impl Terminals {
                     report: report.filter(|_| running || session.agent == Agent::Codex),
                     waiting: waiting.filter(|_| running),
                     ended_wait,
-                    assigned_work: assigned_work.filter(|_| running),
+                    assigned_work: assigned_work.filter(|_| {
+                        running
+                            && (session.agent == Agent::Codex || report == Some(Report::Working))
+                    }),
+                    task_unconfirmed: session.claude_task_unconfirmed(&claude_task, state),
                 };
                 (id.clone(), condition)
             })
@@ -768,7 +879,7 @@ impl Terminals {
     /// What the window needs next: flags, the position to ask from after this, and the output.
     /// Flag 1 says the session ended and this was all, flag 2 that no window ever had some output
     /// before this, flag 4 that some is missing here, and flag 8 that an earlier conversation
-    /// could not be opened.
+    /// could not be opened, and flag 16 that an ended Claude task's receipt is unknown.
     pub fn read(
         &mut self,
         worktree_id: &str,
@@ -799,13 +910,25 @@ impl Terminals {
             };
             return Err(Fault::said(code, error));
         }
-        let failed = ended && session.opened().failed;
+        let opened = ended.then(|| session.opened());
+        // Poll again rather than losing an observation already queued when Claude exited.
+        let drained = session.agent != Agent::ClaudeCode
+            || session
+                .finishing
+                .as_ref()
+                .is_none_or(|hooks| hooks.is_finished());
+        let ended = ended && drained;
+        let failed = ended && opened.is_some_and(|opened| opened.failed);
+        let task_unconfirmed = ended
+            && session.agent == Agent::ClaudeCode
+            && session.claude_task_unconfirmed(&session.claude_task_status(), Status::Exited);
         let mut packet = Vec::with_capacity(9 + taken.bytes.len());
         packet.push(
             u8::from(ended)
                 | u8::from(taken.skipped) << 1
                 | u8::from(taken.cut) << 2
-                | u8::from(failed) << 3,
+                | u8::from(failed) << 3
+                | u8::from(task_unconfirmed) << 4,
         );
         packet.extend(taken.next.to_le_bytes());
         packet.extend(taken.bytes);
@@ -1138,7 +1261,7 @@ test "$CODEX_HOME" = fixture
                 .code,
             Code::ConversationChecking
         );
-        let mut prepared = Start::prepare_claude(&[bin], None);
+        let mut prepared = start.prepare_claude(workspace.data(), &[bin]);
         let opened = terminals.finish_start(&start, &mut prepared).unwrap();
         assert_eq!(opened.agent, Agent::ClaudeCode);
         terminals.write(&room.id, opened.id, b"cwd\nosc\n").unwrap();
@@ -1167,6 +1290,80 @@ test "$CODEX_HOME" = fixture
         assert!(conditions[&room.id].report.is_none());
         assert!(!workspace.data().join("conversations.json").exists());
         assert!(!workspace.data().join("conversations-in-progress").exists());
+    }
+
+    #[test]
+    fn failed_claude_resume_keeps_the_output_and_does_not_start_new() {
+        use crate::workspace::tests::Fixture;
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let bin = fixture.dir.path().join("isolated cli");
+        fs::create_dir(&bin).unwrap();
+        let executable = bin.join("claude");
+        fs::write(&executable, include_bytes!("../tests/fixtures/claude")).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let record = claude_conversation::Record::new(workspace.data(), &tree).unwrap();
+        let original = claude_conversation::new_id().unwrap();
+        record.remember(original).unwrap();
+        let mut terminals = Terminals::default();
+        let StartCheck::New(start) = terminals
+            .begin_start(tree.clone(), None, true, 80, 24, Agent::ClaudeCode)
+            .unwrap()
+        else {
+            panic!("expected a new resume attempt");
+        };
+        let draft = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "text": "preserved task", "agent": "claude-code",
+            "created": 0, "name": "fixture", "stage": "starting"
+        }))
+        .unwrap();
+        let mut prepared = start.prepare_claude_for_task(
+            workspace.data(),
+            &[bin],
+            Some((
+                &draft,
+                Box::new(|| panic!("failed resume issued a receipt")),
+            )),
+        );
+        let newer = claude_conversation::new_id().unwrap();
+        record.remember(newer).unwrap();
+        assert_eq!(
+            prepared
+                .as_ref()
+                .unwrap()
+                .command
+                .as_ref()
+                .unwrap()
+                .get_argv()[2]
+                .to_str(),
+            Some(original.to_string().as_str())
+        );
+        let id = terminals.finish_start(&start, &mut prepared).unwrap().id;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut from = 0;
+        let mut output = Vec::new();
+        loop {
+            let packet = terminals.packet(&room.id, id, from, false).unwrap();
+            output.extend_from_slice(&packet[9..]);
+            from = u64::from_le_bytes(packet[1..9].try_into().unwrap());
+            if packet[0] & 1 != 0 {
+                assert_ne!(packet[0] & 8, 0);
+                assert_ne!(packet[0] & 16, 0);
+                assert!(terminals.take_accepted_tasks().is_empty());
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(String::from_utf8_lossy(&output).contains(&format!(
+            "No conversation found with session ID: {original}"
+        )));
+        assert!(!String::from_utf8_lossy(&output).contains("FAKE CLAUDE READY"));
+        assert_eq!(record.last().unwrap(), Some(newer));
     }
 
     fn ended_with_unfinished_hook() -> (
@@ -2943,7 +3140,7 @@ mod assignment_args {
             "hooks=[]",
         ]);
         let task = "- 한글 🌿 'quotes' \"double\" $(literal) && |\nsecond\tline\n  ";
-        codex::initial_prompt(&mut command, task);
+        crate::task::initial_argument(&mut command, task);
         let expected = [
             "codex",
             "resume",

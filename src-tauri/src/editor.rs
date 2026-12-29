@@ -598,12 +598,19 @@ impl Editor {
 }
 
 fn write_version(dir: &File, name: &str, original: &Snapshot, text: &str) -> Result<(), Fault> {
-    let mut replacement = File::from(fs::openat(
+    write_version_into(new_version(dir, name)?, original, text)
+}
+
+fn new_version(dir: &File, name: &str) -> Result<File, Fault> {
+    Ok(File::from(fs::openat(
         dir,
         name,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
-    )?);
+    )?))
+}
+
+fn write_version_into(mut replacement: File, original: &Snapshot, text: &str) -> Result<(), Fault> {
     replacement.write_all(text.as_bytes())?;
     // Preserve mode, ownership, ACL and extended attributes while the file is private.
     if unsafe {

@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
 import { run } from "./perf";
-import { SetupCard } from "./setup";
+import { SetupCard, type Readiness } from "./setup";
 import {
   ActivityWatch, describeActivity, describeChange, describeWait, isResting, longestFirst, standing, waitedText, type Condition,
   type Standing,
@@ -14,11 +14,12 @@ import { watchDisplay } from "./display";
 import { onLanguage } from "./language";
 import {
   agentName, branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState, type Damage,
-  type RecoveryHistory, type Snapshot,
+  type Agent, type RecoveryHistory, type Snapshot,
 } from "./model";
 import { workSlot } from "./commons";
 import { keepFocus, usable } from "./focus";
 import { ForestNews, type NewsResident, type NewsTarget } from "./forest-news";
+import { ForestNotebook } from "./forest-notebook";
 import { forestSettings } from "./forest-settings";
 import "./information";
 import { Lowered } from "./lowered";
@@ -32,7 +33,7 @@ import { WorktreeSearch } from "./search";
 import { describeReservations, parseReservations, reserveSeats, type WorkKind } from "./seats";
 import type { SignBox } from "./signs";
 import { edge, placeCard, widthBeside, type CardPlace, type Side } from "./bubble";
-import { instruction, outcomeUnknown, taskIssue, writingTask } from "./task";
+import { instruction, outcomeUnknown, taskIssue, taskUnknown, writingTask } from "./task";
 import { WorktreeTerminal } from "./terminal";
 import { forestListens, watchWalkKeys } from "./walk-keys";
 import { language, t } from "./text";
@@ -77,14 +78,17 @@ const robotTask = element("robot-task");
 const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
-const robotLower = element<HTMLButtonElement>("robot-lower");
+let robotLower = element<HTMLButtonElement>("robot-lower");
 const searchButton = element<HTMLButtonElement>("search-worktrees");
 const hiddenSigns = element("hidden-sign-count");
 const still = element<HTMLButtonElement>("still");
 const createDialog = element<HTMLDialogElement>("create-dialog");
 const createForm = element<HTMLFormElement>("create-form");
 const createName = element<HTMLInputElement>("create-name");
+const createAgent = element<HTMLSelectElement>("create-agent");
+const createAgentChoice = element("create-agent-choice");
 const createInstruction = element<HTMLTextAreaElement>("create-instruction");
+const createTaskHelp = element("create-task-help");
 const createSubmit = element<HTMLButtonElement>("create-submit");
 const createCancel = element<HTMLButtonElement>("create-cancel");
 const createError = element("create-error");
@@ -116,6 +120,7 @@ let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
 let selectedResident: HTMLButtonElement | undefined;
+let lowerNumber: number | undefined;
 let lastCard: { button: HTMLElement; size: string; origin: number; place: CardPlace } | undefined;
 let searchFocus: { id: string; from: Element | null } | undefined;
 // The bubble was opened from the list, so closing it leads back there.
@@ -132,7 +137,13 @@ let fresh = false;
 let creating = false;
 let createUnknown = false;
 interface WorktreeStart { branch: string | null; commit: string }
-interface CreateBase { room: Room; start?: WorktreeStart }
+interface CreateBase {
+  room: Room;
+  start?: WorktreeStart;
+  agent?: Agent;
+  chooseAgent?: boolean;
+}
+type CreatedSpot = Room & { agentFault?: unknown };
 let createBase: CreateBase | undefined;
 let refreshTimer: number | undefined;
 let problem: Said | undefined;
@@ -350,6 +361,7 @@ const activity = new ActivityWatch(
 );
 
 const forestNews = new ForestNews(visitForestNews, (unread) => scene?.showNewsPaper(unread));
+const forestNotebook = new ForestNotebook();
 
 function newsResident({ id, checkoutKey, name, project }: Room): NewsResident | undefined {
   return checkoutKey ? { id, checkout: checkoutKey, name, project } : undefined;
@@ -514,7 +526,7 @@ function placeBubble(): SignBox | undefined {
   const work = activityUnknown
     ? { text: t.activityUnknown, hint: "" }
     : describeActivity(activity.activity(section.room.id), section.desk.state);
-  const assigned = section.room.agent !== "claude-code" && section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
+  const assigned = section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
   robotTask.hidden = !started;
   const waiting = activity.waiting(section.room.id);
   robotTask.toggleAttribute("data-waiting", !!waiting);
@@ -524,9 +536,15 @@ function placeBubble(): SignBox | undefined {
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
   robotTask.title = waiting ? "" : work.hint;
   const again = !!waiting && lowered.returned(section.room.id, waiting);
-  // It keeps its place and the focus when pressed, and the bubble takes the focus after it: a second
-  // press must never open the session, where it could answer the request.
-  if (!waiting && document.activeElement === robotLower) bubble.focus({ preventScroll: true });
+  // Keep the button for this wait, including when it goes down. A different wait gets its
+  // own button so releasing a mouse press or Space cannot activate the replacement.
+  if (lowerNumber !== waiting?.number) {
+    lowerNumber = waiting?.number;
+    if (document.activeElement === robotLower) bubble.focus({ preventScroll: true });
+    const replacement = robotLower.cloneNode(false) as HTMLButtonElement;
+    robotLower.replaceWith(replacement);
+    robotLower = replacement;
+  }
   robotLower.hidden = !waiting;
   robotLower.ariaDisabled = String(!!section.desk.lowered);
   setText(robotLower, section.desk.lowered ? t.lowered : again ? t.lowerAgain : t.lower);
@@ -607,14 +625,18 @@ function focusSession() {
 // Captured before the terminal sees them. Tab and Escape stay with Codex.
 window.addEventListener("keydown", (event) => {
   if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-  if (!["Digit1", "Digit2", "Digit3"].includes(event.code)) return;
+  if (!["Digit1", "Digit2", "Digit3", "Digit4"].includes(event.code)) return;
   if (event.target instanceof Element && event.target.closest("dialog.editor[open]")) return;
   event.preventDefault();
   event.stopPropagation();
   if (document.querySelector("dialog[open]")) return;
   if (event.code === "Digit1") focusForest();
   else if (event.code === "Digit2") focusSession();
-  else forestNews.open(document.activeElement instanceof HTMLElement ? document.activeElement : map);
+  else {
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : map;
+    if (event.code === "Digit3") forestNews.open(from);
+    else forestNotebook.open(from);
+  }
 }, true);
 
 robotOpen.addEventListener("click", () => {
@@ -622,15 +644,14 @@ robotOpen.addEventListener("click", () => {
   if (section) terminal.open(section.room, section.desk);
 });
 // Held down, it would take down the next question too, or go on into the session of whoever was talked to.
-for (const button of [robotOpen, robotLower]) {
-  button.addEventListener("keydown", (event) => {
-    if (event.repeat) event.preventDefault();
-  });
-}
-robotLower.addEventListener("click", () => {
+bubble.addEventListener("keydown", (event) => {
+  if (event.repeat && (event.target === robotOpen || event.target === robotLower)) event.preventDefault();
+});
+bubble.addEventListener("click", (event) => {
+  if (event.target !== robotLower || bubble.hidden) return;
   const id = selectedId;
   const waiting = id && activity.waiting(id);
-  if (!id || !waiting || lowered.has(id, waiting)) return;
+  if (!id || !waiting || waiting.number !== lowerNumber || lowered.has(id, waiting)) return;
   lowered.lower(id, waiting);
   lowerOutside(id, waiting.number);
   renderActivity();
@@ -698,20 +719,25 @@ try {
       renderSelection();
     }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0,
     ...forestOptions.choices(),
-    forestListens, ({ beside, nook, place }) => {
+    forestListens, ({ beside, nook, place, reel }) => {
       const name = findSection(beside)?.room.name;
       const text = () => {
         const { taken, left, free } = t.nooks[nook?.kind ?? "log"];
         return [
           ...nook?.is === "taken" ? [taken] : nook?.is === "left" ? [left] : [],
           ...name ? [t.stoppedBeside(name)] : nook?.is === "free" ? [free] : nook ? [] : [t.stoppedAt(t.places[place])],
+          ...reel ? [t.notebookReelHelp] : [],
         ].join(" ");
       };
       // Small steps at one place are no news.
       if (text() === lastStop) return;
       lastStop = text();
       announcer.say(text, "stop");
-    }, () => forestNews.open(map));
+    }, () => forestNews.open(map), forestNotebook.finds, (id, announce) => {
+      const fresh = forestNotebook.discover(id);
+      if (fresh && announce) announcer.sayOnce(t.notebookFound(t.notebookFinds[id].name));
+      return fresh;
+    });
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);
@@ -885,6 +911,7 @@ function condition({ id, state, agent }: Room) {
   const activityUnknown = claude && !waiting && !known;
   return {
     activityUnknown,
+    taskObservation: activity.taskObservation(id),
     activityMessage: claude
       ? waiting ? describeWait(waiting.kind).reason : known ? describeActivity(report, state).text : undefined
       : undefined,
@@ -955,12 +982,18 @@ function renderCreate() {
       : createMessage ? room.name : t.createBaseChecking(room.name);
     label.title = start?.commit ?? "";
   }
-  const canAssign = createBase?.room.agent !== "claude-code";
-  createInstruction.hidden = element("create-instruction-label").hidden = element("create-task-help").hidden = !canAssign;
-  const issue = canAssign ? taskIssue(createInstruction.value) : "";
-  createSubmit.textContent = canAssign && createInstruction.value.trim() ? t.taskCreate : t.create;
-  createSubmit.disabled = creating || createUnknown || !createBase?.start || !!issue;
-  setText(createError, issue || createMessage?.() || "");
+  const agent = createBase?.agent;
+  const name = agentName(agent) ?? t.codexName;
+  const showsTool = !!createBase?.chooseAgent || agent === "claude-code";
+  createAgentChoice.hidden = !createBase?.chooseAgent;
+  createAgent.disabled = creating || createUnknown;
+  if (agent) createAgent.value = agent;
+  createTaskHelp.textContent = createBase ? t.taskCreatePrivacy(name) : "";
+  const issue = agent ? taskIssue(createInstruction.value, agent) : "";
+  createSubmit.textContent = agent && createInstruction.value.trim() ? t.taskCreate(name)
+    : showsTool ? t.createFor(name) : t.create;
+  createSubmit.disabled = creating || createUnknown || !createBase?.start || !agent || !!issue;
+  setText(createError, createMessage?.() || issue || (createBase && !agent ? t.setupChecking : ""));
 }
 
 // Before the first answer about the workspace, or without one.
@@ -1106,6 +1139,17 @@ function openCreate(room: Room) {
   openModal(createDialog);
   createName.focus();
   void readCreateStart(base);
+  void readCreateTools(base);
+}
+
+async function readCreateTools(base: CreateBase) {
+  const readiness = await invoke<Readiness>("readiness").catch(() => undefined);
+  if (!createDialog.open || createBase !== base) return;
+  const claude = readiness?.claudeCode?.state === "ready";
+  const codex = readiness?.codex.state === "ready";
+  base.chooseAgent = claude && codex;
+  base.agent = claude && !codex ? "claude-code" : "codex";
+  renderCreate();
 }
 
 async function readCreateStart(base: CreateBase) {
@@ -1138,29 +1182,42 @@ createDialog.addEventListener("close", () => {
   if (createDialog.open) return;
   createBase = undefined;
   createInstruction.value = "";
+  renderCreate();
 });
-const composingCreateTask = writingTask(createInstruction, renderCreate);
+const composingCreateTask = writingTask(createInstruction, () => {
+  if (!creating && !createUnknown && createBase?.start) createMessage = undefined;
+  renderCreate();
+});
+createAgent.addEventListener("change", () => {
+  if (!createBase?.chooseAgent || creating || createUnknown) return;
+  createBase.agent = createAgent.value === "claude-code" ? "claude-code" : "codex";
+  createMessage = undefined;
+  renderCreate();
+});
 createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const base = createBase;
-  const text = base?.room.agent === "claude-code" ? "" : createInstruction.value;
-  if (!base?.start || creating || createUnknown || composingCreateTask() || taskIssue(text)) return;
+  const agent = base?.agent;
+  const text = createInstruction.value;
+  if (!base?.start || !agent || creating || createUnknown || composingCreateTask() || taskIssue(text, agent)) return;
+  const tool = agentName(agent) ?? t.codexName;
+  const showsTool = base.chooseAgent || agent === "claude-code";
   const assign = !!text.trim();
+  const args = { worktreeId: base.room.id, name: createName.value.trim(), expected: base.start, agent };
   creating = true;
   createCancel.disabled = createName.disabled = createInstruction.disabled = createSubmit.disabled = true;
-  createMessage = () => assign ? t.taskCreating : t.creating;
+  createMessage = () => assign ? t.taskCreating(tool) : showsTool ? t.creatingFor(tool) : t.creating;
   renderCreate();
   // The disabled controls drop the focus, and Escape would not reach the listener above.
   createDialog.focus();
   try {
-    const args = { worktreeId: base.room.id, name: createName.value.trim(), expected: base.start };
     const result = assign ? await invoke<{
-      room: Room;
+      room: CreatedSpot;
       launch: { Ok: { id: number; state: Room["state"] } } | { Err: unknown };
     }>("task_create", { ...args, instruction: instruction(text) }) : undefined;
-    const room = result?.room ?? await invoke<Room>("worktree_create", args);
+    const room = result?.room ?? await invoke<CreatedSpot>("worktree_create", args);
     const launched = result && "Ok" in result.launch ? result.launch.Ok : undefined;
-    if (launched) Object.assign(room, { state: launched.state, sessionId: launched.id });
+    if (launched) Object.assign(room, { state: launched.state, sessionId: launched.id, agent });
     createDialog.close();
     terminal.close();
     clearSelection();
@@ -1175,16 +1232,24 @@ createForm.addEventListener("submit", async (event) => {
     };
     renderSnapshot(snapshot);
     const launchError = result && "Err" in result.launch ? result.launch : undefined;
-    eventMessage = launchError ? () => t.taskStartFailed(room.name, errorText(launchError.Err))
-      : launched?.state === "running" ? () => t.taskCreated(room.name)
-      : launched ? () => t.taskStartFailed(room.name, t.taskUnknown)
-      : () => t.created(room.name);
+    eventMessage = room.agentFault ? () => [
+      t.createChoiceFailed(room.name, tool, errorText(room.agentFault)),
+      assign ? t.createChoiceRecover : "",
+    ].filter(Boolean).join(" ")
+      : launchError ? () => t.taskStartFailed(room.name, tool, errorText(launchError.Err))
+      : launched?.state === "running" ? () => t.taskCreated(room.name, tool)
+      : launched ? () => t.taskStartFailed(room.name, tool, taskUnknown(agent))
+      : () => t.created(room.name, tool);
     goToRoom(sections.findIndex(({ room: current }) => current.id === room.id), true);
     selectDesk(room.id);
     void update();
   } catch (error) {
-    createUnknown = assign && outcomeUnknown(error);
-    createMessage = createUnknown ? () => t.taskCreateUnknown : () => errorText(error);
+    createUnknown = outcomeUnknown(error);
+    createMessage = createUnknown ? () => {
+      const message = assign ? t.taskCreateUnknown(tool) : t.createUnknown(tool);
+      return isFault(error) && error.code === "worktreePartlyCreated" ? `${message} ${errorText(error)}` : message;
+    }
+      : () => assign || showsTool ? t.createFailed(tool, errorText(error)) : errorText(error);
     if (isFault(error) && error.code === "worktreeBaseChanged") {
       base.start = undefined;
       renderCreate();
