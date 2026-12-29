@@ -108,7 +108,13 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
             wait("folder location input", lambda n: n.getRole() in (pyatspi.ROLE_TEXT, pyatspi.ROLE_ENTRY)
                  and n.getState().contains(pyatspi.STATE_FOCUSED))
             key("type", str(repo))
-            key("key", "Return")
+            # The first Open can only move the picker into the folder.
+            for _ in range(5):
+                press("Open")
+                time.sleep(1)
+                if not any(node.getRole() == pyatspi.ROLE_FILE_CHOOSER and showing(node)
+                           for node in walk(pyatspi.Registry.getDesktop(0))):
+                    break
             wait("registered sample", lambda n: n.name == "Find a resident or worktree"
                  and n.getState().contains(pyatspi.STATE_SENSITIVE))
             record = data / "io.github.petercorders.mossband" / "projects.json"

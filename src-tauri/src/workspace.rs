@@ -2515,7 +2515,10 @@ pub mod tests {
             }
         });
         assert_eq!(asked, 0);
-        // A commit changes no worktree.
+        // A commit changes no worktree. Newer Git may prune stray files from .git/worktrees
+        // in the maintenance that follows a commit, which is a change of its own.
+        fixture_git(&f.repo, &["config", "maintenance.auto", "false"]);
+        workspace.snapshot(false).unwrap();
         fs::write(f.repo.join("readme.txt"), "second\n").unwrap();
         fixture_git(&f.repo, &["commit", "-qam", "second", "--no-gpg-sign"]);
         assert_eq!(runs(|| workspace.snapshot(false).unwrap()).1, 0);
