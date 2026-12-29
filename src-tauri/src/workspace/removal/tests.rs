@@ -247,7 +247,7 @@ fn keeps_a_worktree_with_a_git_operation_under_way() {
     // Stopped with nothing changed, which Git itself removes.
     lab.git(&[
         "-c",
-        "sequence.editor=sed -i '' s/^pick/edit/",
+        r#"sequence.editor=f() { sed 's/^pick /edit /' "$1" > "$1.edited" && mv "$1.edited" "$1"; }; f"#,
         "rebase",
         "-q",
         "-i",

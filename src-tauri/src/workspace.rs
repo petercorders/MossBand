@@ -1518,7 +1518,8 @@ pub mod tests {
             .arg("-h")
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(129));
+        // Direct help exits successfully in Git 2.56 and with usage status in older Git.
+        assert!(matches!(output.status.code(), Some(0 | 129)), "{output:?}");
         String::from_utf8_lossy(&output.stdout).contains(option)
             || String::from_utf8_lossy(&output.stderr).contains(option)
     }

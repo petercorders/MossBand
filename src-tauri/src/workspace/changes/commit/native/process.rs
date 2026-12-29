@@ -680,6 +680,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(DEADLINE, Duration::from_secs(900));
         let (repo, request) = fixture();
+        // fixture_git supplies identity only to its own commands. The supervised Git
+        // invocation uses the checkout config and runs with global Git config disabled.
+        fixture_git(&repo.repo, &["config", "user.name", "Fixture"]);
+        fixture_git(&repo.repo, &["config", "user.email", "fixture"]);
         let folder = repo.repo.join("slow-hooks");
         fs::create_dir(&folder).unwrap();
         fixture_git(&repo.repo, &["config", "core.hooksPath", "slow-hooks"]);
@@ -692,7 +696,8 @@ mod tests {
             Duration::from_secs(2),
             |_| {},
         );
-        assert_eq!(report.fault().code, Code::CommitRunTimeout);
+        let fault = report.fault();
+        assert_eq!(fault.code, Code::CommitRunTimeout, "{fault:?}");
         assert!(repo.repo.join("started").exists());
         assert!(!repo.repo.join(".git/index.lock").exists());
     }
