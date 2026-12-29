@@ -143,7 +143,11 @@ impl Record {
             return Ok(None);
         };
         match checkout.last {
-            Some(last) if records.owns(&self.checkout, last) => Ok(Some(last)),
+            Some(last)
+                if checkout.known.last() == Some(&last) && records.owns(&self.checkout, last) =>
+            {
+                Ok(Some(last))
+            }
             None if checkout.known.is_empty() => Ok(None),
             _ => Err(Code::ConversationUnsure.into()),
         }
@@ -195,6 +199,7 @@ impl Record {
                     return Err(Code::ConversationUnsure.into());
                 }
                 if checkout.last == Some(id)
+                    && checkout.known.last() == Some(&id)
                     && checkout.folder == self.folder
                     && checkout.known.len() <= HISTORY_LIMIT
                 {
@@ -430,5 +435,27 @@ mod tests {
         });
         assert_eq!(result.iter().filter(|value| value.is_ok()).count(), 1);
         assert!(shared.for_terminal().take(id).is_ok());
+    }
+
+    #[test]
+    fn a_conflicting_history_tail_withholds_resume_until_a_new_observation() {
+        let fixture = crate::workspace::tests::Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let record = Record::new(workspace.data(), &tree).unwrap();
+        let older = new_id().unwrap();
+        record.remember(older).unwrap();
+        record.remember(new_id().unwrap()).unwrap();
+        let mut damaged = read(workspace.data()).unwrap();
+        damaged
+            .checkouts
+            .get_mut(&tree.checkout().unwrap())
+            .unwrap()
+            .last = Some(older);
+        write(workspace.data(), &damaged).unwrap();
+        assert!(matches!(record.offer(), Offer::Unsure));
+        record.remember(older).unwrap();
+        assert_eq!(record.last().unwrap(), Some(older));
     }
 }

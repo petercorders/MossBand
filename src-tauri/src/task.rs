@@ -1,11 +1,12 @@
 //! Keeps instructions that the user confirmed before Git or Codex can change anything.
 
 use crate::{
+    agent::Agent,
     blocking,
     conversation::Thread,
     fault::{Code, Fault},
     terminal::Opened,
-    workspace::{self, Room, Workspace, Worktree},
+    workspace::{self, CreatedSpot, Room, Workspace, Worktree},
     Office,
 };
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,8 @@ pub enum Stage {
 pub struct Draft {
     pub id: String,
     pub text: String,
+    #[serde(default)]
+    pub agent: Agent,
     created: u64,
     name: String,
     worktree: Option<String>,
@@ -72,7 +75,20 @@ pub struct Assignments {
     accepted: HashSet<Thread>,
 }
 
+pub(super) type OnReceipt = Box<dyn FnOnce() + Send>;
+
 impl Office {
+    pub(super) fn claude_receipt(&self, data: &Path, draft: &Draft) -> OnReceipt {
+        let assignments = self.assignments.clone();
+        let data = data.to_owned();
+        let id = draft.id.clone();
+        Box::new(move || {
+            if let Ok(mut assignments) = assignments.lock() {
+                let _ = assignments.accepted(&data, &id);
+            }
+        })
+    }
+
     pub(super) fn assignments(&self) -> Result<MutexGuard<'_, Assignments>, Fault> {
         self.assignments
             .lock()
@@ -87,13 +103,15 @@ impl Office {
         previous_id: Option<u32>,
         resume: bool,
         size: (u16, u16),
+        expected: Option<Agent>,
     ) -> Result<Opened, Fault> {
-        if crate::agent::selected(workspace, &tree)? != Some(crate::agent::Agent::Codex) {
-            return Err(Code::CodexOnlyAction.into());
+        let agent = expected.unwrap_or_default();
+        if crate::agent::selected(workspace, &tree)? != Some(agent) {
+            return Err(Code::AgentSelection.into());
         }
         let draft = self
             .assignments()?
-            .start(workspace.data(), assignment, &tree)?;
+            .start_for(workspace.data(), assignment, &tree, agent)?;
         let result = self.start_terminal(
             workspace,
             tree,
@@ -101,7 +119,7 @@ impl Office {
             resume,
             size,
             Some(&draft),
-            Some(crate::agent::Agent::Codex),
+            Some(agent),
         );
         let stage = match &result {
             Ok(_) => Stage::Uncertain,
@@ -123,7 +141,7 @@ impl Office {
 
 #[derive(serde::Serialize)]
 pub(super) struct CreatedAssignment {
-    room: Room,
+    room: CreatedSpot,
     launch: Result<Opened, Fault>,
 }
 
@@ -134,17 +152,41 @@ pub(super) async fn task_create(
     name: String,
     expected: workspace::Start,
     instruction: Instruction,
+    agent: Option<Agent>,
 ) -> Result<CreatedAssignment, Fault> {
     blocking(move || {
         let workspace = crate::workspace(&app)?;
-        let data = workspace.data();
         let office = app.state::<Office>();
+        office.create_assignment(
+            &workspace,
+            &worktree_id,
+            &name,
+            &expected,
+            instruction,
+            agent,
+        )
+    })
+    .await
+}
+
+impl Office {
+    fn create_assignment(
+        &self,
+        workspace: &Workspace,
+        worktree_id: &str,
+        name: &str,
+        expected: &workspace::Start,
+        instruction: Instruction,
+        agent: Option<Agent>,
+    ) -> Result<CreatedAssignment, Fault> {
+        let data = workspace.data();
         let id = instruction.id.clone();
-        workspace.resolve(&worktree_id)?;
-        let draft = office
+        let chosen = agent.unwrap_or_default();
+        workspace.resolve(worktree_id)?;
+        let draft = self
             .assignments()?
-            .create(data, instruction, name.clone())?;
-        let room = match workspace.create_confirmed(&worktree_id, &name, &expected) {
+            .create(data, instruction, name.to_owned(), chosen)?;
+        let room = match workspace.create_spot(worktree_id, name, expected, agent) {
             Ok(room) => room,
             Err(error) => {
                 let stage = if error.code == Code::WorktreePartlyCreated {
@@ -152,25 +194,28 @@ pub(super) async fn task_create(
                 } else {
                     Stage::Failed
                 };
-                office.assignments()?.created(data, draft, Err(stage))?;
+                self.assignments()?.created(data, draft, Err(stage))?;
                 return Err(error);
             }
         };
         let launch = (|| {
-            office.assignments()?.created(data, draft, Ok(&room))?;
-            let tree = workspace.resolve(&room.id)?;
-            office.start_assignment(
-                &workspace,
+            self.assignments()?.created(data, draft, Ok(&room.room))?;
+            if let Some(fault) = &room.agent_fault {
+                return Err(fault.clone());
+            }
+            let tree = workspace.resolve(&room.room.id)?;
+            self.start_assignment(
+                workspace,
                 tree,
                 Assignment::Created { id },
                 None,
                 false,
                 (80, 24),
+                Some(chosen),
             )
         })();
         Ok(CreatedAssignment { room, launch })
-    })
-    .await
+    }
 }
 
 #[tauri::command]
@@ -206,12 +251,24 @@ pub fn now() -> u64 {
 }
 
 pub fn validate(text: &str) -> Result<(), Fault> {
+    validate_for(text, Agent::Codex)
+}
+
+pub fn initial_argument(command: &mut portable_pty::CommandBuilder, text: &str) {
+    command.arg("--");
+    command.arg(text);
+}
+
+pub fn validate_for(text: &str, agent: Agent) -> Result<(), Fault> {
     if text.len() > MAX_BYTES {
         return Err(Code::TaskTooLarge.into());
     }
     // The TUI interprets a leading bang as a shell command, even in a positional prompt.
-    if text.starts_with('!') {
+    if agent == Agent::Codex && text.starts_with('!') {
         return Err(Code::TaskShellEscape.into());
+    }
+    if agent == Agent::ClaudeCode && text.trim_start().starts_with('/') {
+        return Err(Code::TaskSlashCommand.into());
     }
     // Codex's TUI normalizes CR to LF, and exec cannot accept NUL.
     if text.trim().is_empty() || text.contains(['\0', '\r']) {
@@ -226,9 +283,10 @@ impl Assignments {
         data: &Path,
         input: Instruction,
         branch: String,
+        agent: Agent,
     ) -> Result<Draft, Fault> {
         let attempt = id(&input.id)?;
-        validate(&input.text)?;
+        validate_for(&input.text, agent)?;
         if input.replaces.is_some() {
             return Err(Code::TaskUnavailable.into());
         }
@@ -244,6 +302,7 @@ impl Assignments {
         let draft = Draft {
             id: attempt.to_string(),
             text: input.text,
+            agent,
             created: now(),
             name: branch,
             worktree: None,
@@ -276,21 +335,33 @@ impl Assignments {
         write(data, &draft)
     }
 
-    pub fn start(
+    #[cfg(test)]
+    fn start(
         &mut self,
         data: &Path,
         assignment: Assignment,
         tree: &Worktree,
     ) -> Result<Draft, Fault> {
+        self.start_for(data, assignment, tree, Agent::Codex)
+    }
+
+    fn start_for(
+        &mut self,
+        data: &Path,
+        assignment: Assignment,
+        tree: &Worktree,
+        agent: Agent,
+    ) -> Result<Draft, Fault> {
         let draft = match assignment {
             Assignment::New(input) => {
                 let attempt = id(&input.id)?;
-                validate(&input.text)?;
+                validate_for(&input.text, agent)?;
                 let source = input.replaces.as_deref().map(id).transpose()?;
                 let earlier_delivery_unknown = if let Some(source) = source {
                     let prior = read(data, source)?.ok_or(Code::TaskUnavailable)?;
                     if self.busy.contains(&source)
                         || self.accepted.contains(&source)
+                        || prior.agent != agent
                         || !prior.can_recover_at(tree)?
                     {
                         return Err(Code::TaskUnavailable.into());
@@ -303,6 +374,7 @@ impl Assignments {
                 let mut draft = Draft {
                     id: attempt.to_string(),
                     text: input.text,
+                    agent,
                     created: now(),
                     name: tree.branch.clone().unwrap_or_else(|| {
                         tree.path
@@ -330,13 +402,14 @@ impl Assignments {
                 let mut draft = read(data, attempt)?.ok_or(Code::TaskUnavailable)?;
                 let checkout = tree.checkout()?;
                 if self.busy.contains(&attempt)
+                    || draft.agent != agent
                     || draft.stage != Stage::Ready
                     || draft.checkout.as_deref() != Some(checkout.as_str())
                     || draft.worktree.as_deref() != Some(tree.id.as_str())
                 {
                     return Err(Code::TaskUnavailable.into());
                 }
-                validate(&draft.text)?;
+                validate_for(&draft.text, agent)?;
                 draft.stage = Stage::Starting;
                 write(data, &draft)?;
                 draft
@@ -528,6 +601,7 @@ fn retire(data: &Path, attempt: Thread) -> Result<(), Fault> {
             &Draft {
                 id: attempt.to_string(),
                 text: String::new(),
+                agent: Agent::Codex,
                 created: 0,
                 name: String::new(),
                 worktree: None,
@@ -544,7 +618,10 @@ fn retire(data: &Path, attempt: Thread) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::tests::Fixture;
+    use crate::{
+        agent,
+        workspace::tests::{fixture_git, Fixture, BEFORE_CHECKOUT},
+    };
     use std::os::unix::fs::PermissionsExt;
 
     const ID: &str = "8942016d-018c-430e-a7f9-47baf45974bf";
@@ -556,6 +633,256 @@ mod tests {
             text: TASK.into(),
             replaces: None,
         }
+    }
+
+    #[test]
+    fn creates_with_claude_saves_the_choice_and_delivers_the_literal_task_once() {
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let office = Office::default();
+        let bin = fixture.dir.path().join("test-bin");
+        fs::create_dir(&bin).unwrap();
+        for tool in ["claude", "codex"] {
+            let file = bin.join(tool);
+            fs::write(
+                &file,
+                format!("#!/bin/sh\nfor last do :; done\nprintf '%s\\0%s\\0' '{tool}' \"$last\" >> deliveries\n"),
+            )
+            .unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        agent::TEST_PATHS.set(Some(vec![bin]));
+        let start = workspace.start(&main.id).unwrap();
+        let mut task = instruction();
+        task.text.insert(0, '!');
+        let expected = format!("claude\0{}\0", task.text);
+        let created = office
+            .create_assignment(
+                &workspace,
+                &main.id,
+                "fern",
+                &start,
+                task,
+                Some(Agent::ClaudeCode),
+            )
+            .unwrap();
+        let room = created.room.room;
+        assert!(created.launch.is_ok(), "{:?}", created.launch.err());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deliveries = room.path.join("deliveries");
+        while fs::read_to_string(&deliveries).unwrap_or_default() != expected {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?}",
+                fs::read(&deliveries)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let tree = workspace.resolve(&room.id).unwrap();
+        assert_eq!(
+            agent::selected(&fixture.workspace(), &tree).unwrap(),
+            Some(Agent::ClaudeCode)
+        );
+        let replay = || {
+            office.create_assignment(
+                &workspace,
+                &main.id,
+                "second",
+                &start,
+                instruction(),
+                Some(Agent::ClaudeCode),
+            )
+        };
+        assert_eq!(replay().err().unwrap().code, Code::TaskUnavailable);
+        assert_eq!(workspace.snapshot(true).unwrap().rooms.len(), 2);
+        office
+            .assignments()
+            .unwrap()
+            .accepted(workspace.data(), ID)
+            .unwrap();
+        assert_eq!(replay().err().unwrap().code, Code::TaskUnavailable);
+        assert!(office
+            .assignments()
+            .unwrap()
+            .list(workspace.data())
+            .unwrap()
+            .is_empty());
+        assert_eq!(fs::read_to_string(deliveries).unwrap(), expected);
+    }
+
+    #[test]
+    fn older_drafts_default_to_codex_and_keep_their_original_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let mut live = Assignments::default();
+        let draft = live
+            .create(data, instruction(), "fern".into(), Agent::Codex)
+            .unwrap();
+        let mut legacy = serde_json::to_value(draft).unwrap();
+        legacy.as_object_mut().unwrap().remove("agent");
+        fs::write(
+            folder(data).unwrap().join(format!("{ID}.json")),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+        let saved = Assignments::default().list(data).unwrap().pop().unwrap();
+        assert_eq!(saved.agent, Agent::Codex);
+        assert_eq!(saved.text, TASK);
+        assert_eq!(saved.stage, Stage::CreationUnknown);
+    }
+
+    #[test]
+    fn failed_choice_save_leaves_the_checkout_blocked_and_the_claude_draft_recoverable() {
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let start = workspace.start(&main.id).unwrap();
+        let lock = workspace.data().join("worktree-agents.lock");
+        let blocked = lock.clone();
+        BEFORE_CHECKOUT.set(Some(Box::new(move || {
+            fs::remove_file(&blocked).unwrap();
+            fs::create_dir(blocked).unwrap();
+        })));
+        agent::TEST_PATHS.set(Some(Vec::new()));
+        let office = Office::default();
+        let created = office
+            .create_assignment(
+                &workspace,
+                &main.id,
+                "fern",
+                &start,
+                instruction(),
+                Some(Agent::ClaudeCode),
+            )
+            .unwrap();
+        assert!(created.room.agent_fault.is_some());
+        assert_eq!(created.launch.err(), created.room.agent_fault);
+        let tree = workspace.resolve(&created.room.room.id).unwrap();
+        let reopened = fixture.workspace();
+        assert_eq!(agent::selected(&reopened, &tree).unwrap(), None);
+        assert_eq!(
+            office
+                .start_terminal(&reopened, tree.clone(), None, false, (80, 24), None, None)
+                .err()
+                .unwrap()
+                .code,
+            Code::AgentSelection
+        );
+        let saved = Assignments::default()
+            .list(workspace.data())
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(saved.agent, Agent::ClaudeCode);
+        assert_eq!(saved.stage, Stage::Ready);
+        assert_eq!(saved.text, TASK);
+        assert!(saved.can_recover_at(&tree).unwrap());
+        fs::remove_dir(lock).unwrap();
+        agent::select(&reopened, &tree, Agent::ClaudeCode).unwrap();
+        assert_eq!(
+            agent::selected(&reopened, &tree).unwrap(),
+            Some(Agent::ClaudeCode)
+        );
+    }
+
+    #[test]
+    fn program_disappearance_after_readiness_keeps_the_choice_and_the_task() {
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let start = workspace.start(&main.id).unwrap();
+        let bin = fixture.dir.path().join("isolated-bin");
+        fs::create_dir(&bin).unwrap();
+        let cli = bin.join("claude");
+        fs::write(&cli, b"#!/bin/sh\nprintf 'Claude Code fixture\\n'\n").unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        agent::TEST_PATHS.set(Some(vec![bin]));
+        assert!(matches!(
+            agent::claude_readiness(),
+            crate::setup::Tool::Ready(_)
+        ));
+        BEFORE_CHECKOUT.set(Some(Box::new(move || fs::remove_file(cli).unwrap())));
+        let office = Office::default();
+        let created = office
+            .create_assignment(
+                &workspace,
+                &main.id,
+                "fern",
+                &start,
+                instruction(),
+                Some(Agent::ClaudeCode),
+            )
+            .unwrap();
+        assert_eq!(created.launch.err().unwrap().code, Code::ClaudeMissing);
+        let tree = workspace.resolve(&created.room.room.id).unwrap();
+        assert_eq!(
+            agent::selected(&workspace, &tree).unwrap(),
+            Some(Agent::ClaudeCode)
+        );
+        let saved = Assignments::default()
+            .list(workspace.data())
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(
+            (saved.agent, saved.stage, saved.text.as_str()),
+            (Agent::ClaudeCode, Stage::Failed, TASK)
+        );
+    }
+
+    #[test]
+    fn git_refusal_and_partial_creation_keep_claudes_text() {
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let start = workspace.start(&main.id).unwrap();
+        fixture_git(&fixture.repo, &["branch", "existing"]);
+        let office = Office::default();
+        assert_eq!(
+            office
+                .create_assignment(
+                    &workspace,
+                    &main.id,
+                    "existing",
+                    &start,
+                    instruction(),
+                    Some(Agent::ClaudeCode)
+                )
+                .err()
+                .unwrap()
+                .code,
+            Code::BranchExists
+        );
+        let repo = fixture.repo.clone();
+        BEFORE_CHECKOUT.set(Some(Box::new(move || {
+            fixture_git(&repo, &["branch", "partial"])
+        })));
+        let mut second = instruction();
+        second.id = "8942016d-018c-430e-a7f9-47baf45974c0".into();
+        assert_eq!(
+            office
+                .create_assignment(
+                    &workspace,
+                    &main.id,
+                    "partial",
+                    &start,
+                    second,
+                    Some(Agent::ClaudeCode)
+                )
+                .err()
+                .unwrap()
+                .code,
+            Code::WorktreePartlyCreated
+        );
+        let saved = Assignments::default().list(workspace.data()).unwrap();
+        assert_eq!(
+            saved.iter().map(|draft| draft.stage).collect::<Vec<_>>(),
+            [Stage::Failed, Stage::CreationUnknown]
+        );
+        assert!(saved.iter().all(|draft| draft.agent == Agent::ClaudeCode
+            && draft.text == TASK
+            && draft.checkout.is_none()));
     }
 
     #[test]
@@ -577,19 +904,91 @@ mod tests {
     }
 
     #[test]
+    fn an_approved_claude_task_can_only_be_recovered_for_claude() {
+        let fixture = crate::workspace::tests::Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let data = workspace.data();
+        let mut tasks = Assignments::default();
+        let initial = tasks
+            .start_for(
+                data,
+                Assignment::New(instruction()),
+                &tree,
+                Agent::ClaudeCode,
+            )
+            .unwrap();
+        let original = initial.id.clone();
+        tasks.finish(data, initial, Stage::Uncertain).unwrap();
+        let mut retry = instruction();
+        retry.id = crate::claude_conversation::new_id().unwrap().to_string();
+        retry.replaces = Some(original.clone());
+        assert_eq!(
+            tasks
+                .start_for(data, Assignment::New(retry), &tree, Agent::Codex)
+                .err()
+                .unwrap()
+                .code,
+            Code::TaskUnavailable
+        );
+        let saved = tasks.list(data).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, original);
+        assert_eq!(saved[0].agent, Agent::ClaudeCode);
+    }
+
+    #[test]
+    fn a_claude_attempt_cannot_be_delivered_twice_after_reopening() {
+        let fixture = crate::workspace::tests::Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let data = workspace.data();
+        let mut tasks = Assignments::default();
+        tasks
+            .start_for(
+                data,
+                Assignment::New(instruction()),
+                &tree,
+                Agent::ClaudeCode,
+            )
+            .unwrap();
+        // Reopen after a crash between reserving the attempt and confirming delivery.
+        let mut reopened = Assignments::default();
+        assert!(reopened
+            .start_for(
+                data,
+                Assignment::New(instruction()),
+                &tree,
+                Agent::ClaudeCode
+            )
+            .is_err());
+        let saved = reopened.list(data).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].stage, Stage::Uncertain);
+        assert_eq!(saved[0].text, TASK);
+    }
+
+    #[test]
     fn reserve_before_git_keeps_exact_text_after_interruption_and_refuses_a_replay() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
         let mut live = Assignments::default();
-        assert!(live.create(data, instruction(), "fern".into()).is_ok());
+        assert!(live
+            .create(data, instruction(), "fern".into(), Agent::ClaudeCode)
+            .is_ok());
         assert_eq!(live.list(data).unwrap()[0].stage, Stage::Creating);
-        assert!(live.create(data, instruction(), "fern".into()).is_err());
+        assert!(live
+            .create(data, instruction(), "fern".into(), Agent::ClaudeCode)
+            .is_err());
         assert!(live.discard(data, ID).is_err());
 
         let mut reopened = Assignments::default();
         let mut drafts = reopened.list(data).unwrap();
         let draft = drafts.pop().unwrap();
         assert_eq!(draft.stage, Stage::CreationUnknown);
+        assert_eq!(draft.agent, Agent::ClaudeCode);
         assert_eq!(draft.text.as_bytes(), TASK.as_bytes());
         assert_eq!(
             fs::metadata(folder(data).unwrap().join(format!("{ID}.json")))
@@ -599,11 +998,13 @@ mod tests {
                 & 0o777,
             0o600,
         );
-        assert!(reopened.create(data, instruction(), "fern".into()).is_err());
+        assert!(reopened
+            .create(data, instruction(), "fern".into(), Agent::ClaudeCode)
+            .is_err());
         reopened.discard(data, ID).unwrap();
         assert!(reopened.list(data).unwrap().is_empty());
         assert!(Assignments::default()
-            .create(data, instruction(), "fern".into())
+            .create(data, instruction(), "fern".into(), Agent::ClaudeCode)
             .is_err());
     }
 
@@ -614,7 +1015,9 @@ mod tests {
         let workspace = fixture.workspace();
         let data = workspace.data();
         let mut tasks = Assignments::default();
-        let reserved = tasks.create(data, instruction(), "fern".into()).unwrap();
+        let reserved = tasks
+            .create(data, instruction(), "fern".into(), Agent::Codex)
+            .unwrap();
         let child = workspace.create(&main.id, "fern").unwrap();
         tasks.created(data, reserved, Ok(&child)).unwrap();
         assert_eq!(tasks.list(data).unwrap()[0].stage, Stage::Ready);
@@ -644,12 +1047,15 @@ mod tests {
         let workspace = fixture.workspace();
         let data = workspace.data();
         let mut original = Assignments::default();
-        original.create(data, instruction(), "fern".into()).unwrap();
+        original
+            .create(data, instruction(), "fern".into(), Agent::ClaudeCode)
+            .unwrap();
         let child = workspace.create(&main.id, "fern").unwrap();
 
         let mut reopened = Assignments::default();
         let drafts = reopened.list(data).unwrap();
         assert_eq!(drafts[0].stage, Stage::CreationUnknown);
+        assert_eq!(drafts[0].agent, Agent::ClaudeCode);
         assert_eq!(drafts[0].text, TASK);
         let created = workspace.resolve(&child.id).unwrap();
         assert!(!drafts[0].can_recover_at(&created).unwrap());

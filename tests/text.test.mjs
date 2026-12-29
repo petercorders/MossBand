@@ -125,3 +125,18 @@ test("only Korean gets Korean, and a choice comes before macOS", () => {
   assert.equal(resolve("en", "ko-KR"), "en");
   assert.equal(resolve("ko", "fr-FR"), "ko");
 });
+
+test("the shared first-task warning applies to both tools", () => {
+  assert.match(read("index.html"), /id="terminal-task-help"[^>]*data-t="taskPrivacy"/);
+  for (const { taskPrivacy } of Object.values(sentences)) {
+    assert.doesNotMatch(taskPrivacy, /Codex|Claude/i);
+    assert.match(taskPrivacy, /process list|프로세스 목록/);
+  }
+});
+
+test("an uncertain Claude spot launch never tells the user to check Codex", () => {
+  for (const table of Object.values(sentences)) {
+    const result = table.taskStartFailed("fern", table.claudeName, table.faults.taskUncertain);
+    assert.doesNotMatch(result, /Codex/i);
+  }
+});
