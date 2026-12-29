@@ -108,6 +108,9 @@ fn a_finished_worktree_goes_and_its_branch_and_commits_stay() {
     lab.git(&["push", "-q", "origin", "finished"]);
     lab.write(".env", "KEY=1\n");
     lab.write("build/deep/out.bin", "made\n");
+    lab.write("build/reports/HEAD", "heading\n");
+    lab.write("build/reports/objects", "a report\n");
+    lab.write("build/reports/refs", "another report\n");
     let around = [
         content(&lab.fixture.repo.join(".git/refs")),
         content(&other.path),
@@ -333,6 +336,67 @@ fn keeps_what_is_inside_an_ignored_folder_and_known() {
     lab.workspace.register(&other).unwrap();
     let fault = lab.keeps(Code::WorktreeNested);
     assert_eq!(fault.value.as_deref(), other.to_str());
+}
+
+#[test]
+fn keeps_an_unregistered_repository_in_an_ignored_folder() {
+    let mut outcomes = Vec::new();
+    for (bare, grouped) in [(false, true), (true, true), (true, false)] {
+        let lab = Lab::new();
+        let inner = lab
+            .tree
+            .path
+            .join(if grouped { "build/inner" } else { "archive" });
+        fs::create_dir_all(&inner).unwrap();
+        if bare {
+            fixture_git(
+                &lab.fixture.repo,
+                &["clone", "-q", "--bare", ".", inner.to_str().unwrap()],
+            );
+        } else {
+            fixture_git(&inner, &["init", "-q", "-b", "main"]);
+            lab.write("build/inner/local.txt", "work kept only here\n");
+            fixture_git(&inner, &["add", "--", "local.txt"]);
+            fixture_git(&inner, &["commit", "-qm", "local work"]);
+        }
+        if !grouped {
+            let rules = content(&inner)
+                .into_keys()
+                .filter(|path| path.is_file())
+                .map(|path| {
+                    format!(
+                        "/{}\n",
+                        path.strip_prefix(&lab.tree.path).unwrap().display()
+                    )
+                })
+                .collect::<String>();
+            let info = lab.fixture.repo.join(".git/info");
+            fs::create_dir_all(&info).unwrap();
+            fs::write(info.join("exclude"), rules).unwrap();
+        }
+
+        let look = lab.look();
+        let before = content(&inner);
+        let result = lab.workspace.remove(&lab.tree, &look.stamp);
+        let reason = look
+            .blocks
+            .iter()
+            .find(|block| block.code == Code::WorktreeNested);
+        outcomes.push((
+            (bare, grouped),
+            inner.is_dir() && content(&inner) == before,
+            reason.is_some_and(|block| block.value.as_deref() == inner.to_str()),
+            result.err().map(|fault| fault.code),
+        ));
+    }
+    assert_eq!(
+        outcomes,
+        [
+            ((false, true), true, true, Some(Code::WorktreeNested)),
+            ((true, true), true, true, Some(Code::WorktreeNested)),
+            ((true, false), true, true, Some(Code::WorktreeNested)),
+        ]
+    );
 }
 
 #[test]
