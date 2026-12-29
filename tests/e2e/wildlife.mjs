@@ -29,6 +29,8 @@ export async function wildlifeYieldsToWait() {
   await wait(0, "permission");
   await ok("one resident asks for attention", async () => (await see(0)).mark, "Needs approval");
   await pauseClock(page);
+  // The caller strip resizes the canvas. Its native observer can arrive after the waiting mark.
+  await advanceUntil(page, () => floorDrawn(page), 2000, "the forest redraws below the caller strip");
   const floor = page.locator("#floor");
   const area = await floor.boundingBox();
   const clip = { x: area.x + area.width * 0.55, y: area.y + area.height * 0.24,
@@ -45,7 +47,8 @@ export async function wildlifeYieldsToWait() {
   const raised = await floorPicture();
   await advanceUntil(page, async () => !(await floorPicture()).equals(raised), 1000, "the resident still waves after seven seconds");
   await wait(0, null);
-  await advanceUntil(page, async () => !(await see(0)).mark, 2000, "the resident returns to work");
+  await advanceUntil(page, async () => !(await see(0)).mark && await floorDrawn(page), 2000,
+    "the resident returns to work and the forest redraws without the caller strip");
   const quiet = await flowerPicture();
   await advanceUntil(page, async () => !(await flowerPicture()).equals(quiet), 11_000, "the butterfly visits after the wait");
 }

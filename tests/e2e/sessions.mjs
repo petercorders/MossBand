@@ -26,7 +26,7 @@ export async function chooseClaudeForOneWorktree() {
   await p.ok("Claude launch", () => start.textContent(), "Claude Code 시작");
   await idleHasNoAgent(p);
   assert.equal(await page.locator("#terminal-resume").isVisible(), false);
-  assert.equal(await page.locator("#terminal-task").isVisible(), false);
+  assert.equal(await page.locator("#terminal-task").isVisible(), true);
   await page.click("#terminal-close");
   await p.show(0);
   await p.ok("saved choice", () => chooser.inputValue(), "claude-code");
@@ -84,6 +84,55 @@ export async function claudeActivityShowsConfirmedStates() {
   await step(null, null, "Claude Code 실행 중 · 활동 상태를 확인할 수 없습니다.");
 }
 
+export async function claudeResumeNeedsAnExplicitChoice() {
+  const p = await forest();
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.readiness.claudeCode = { state: "ready", detail: "2.1.358 (Claude Code)" };
+    fake.agentChoices.w0 = "claude-code";
+    fake.claudeOffers.w0 = "ready";
+  });
+  await p.show(0);
+  const resume = page.locator("#terminal-resume");
+  const start = page.locator("#terminal-start");
+  const status = () => page.locator("#terminal-status").textContent();
+  await p.ok("new or resume", () => start.textContent(), "새로 시작");
+  assert.equal(await resume.isVisible(), true);
+  await p.ok("offer names the last saved copy", async () => (await status()).includes("Mossband가 마지막으로 저장한"));
+  assert.deepEqual(await page.evaluate(() => fake.starts), []);
+  await page.evaluate(() => { fake.failsToResume = true; });
+  await resume.click();
+  await p.has("No conversation found");
+  await p.ok("resume failure", async () => /Claude Code가 알린 이유/.test(await status()));
+  assert.deepEqual(await page.evaluate(() => fake.starts.map(start => start.resume)), [true]);
+  await page.evaluate(() => { fake.failsToResume = false; });
+  await resume.click();
+  await p.has("RESUMED w0");
+  assert.deepEqual(await page.evaluate(() => fake.starts.map(start => start.resume)), [true, true]);
+  assert.equal(await page.locator("#terminal-task").isVisible(), false);
+}
+
+export async function claudeResumeExplainsAnUnwrittenConversation() {
+  const p = await forest();
+  const { page } = p;
+  await page.evaluate(() => {
+    fake.readiness.claudeCode = { state: "ready", detail: "2.1.358 (Claude Code)" };
+    fake.agentChoices.w0 = "claude-code";
+    fake.claudeOffers.w0 = "unwritten";
+  });
+  await p.show(0);
+  const status = () => page.locator("#terminal-status").textContent();
+  await p.ok("failed save offers retry instructions", async () => (await status()).includes("최신 대화 ID를 저장하지 못했습니다"));
+  assert.equal(await page.locator("#terminal-resume").isVisible(), false);
+  assert.equal(await page.locator("#terminal-start").textContent(), "새로 시작");
+  await page.evaluate(() => { fake.claudeOffers.w0 = "ready"; });
+  await page.click("#terminal-close");
+  await p.show(0);
+  await page.evaluate(() => chooseLanguage("en"));
+  await p.ok("reopen offers the verified saved copy", async () => (await status()).includes("last Claude Code conversation Mossband saved"));
+  assert.equal(await page.locator("#terminal-resume").isVisible(), true);
+}
+
 export async function sessionAgentSettingsNeedAChoice() {
   const p = await forest();
   const { page } = p;
@@ -112,7 +161,7 @@ export async function sessionAgentSelectorFitsThePanel() {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.evaluate(() => { fake.readiness.claudeCode = { state: "ready", detail: "2.1.42 (Claude Code)" }; });
   await p.show(0);
-  const chooser = page.getByLabel("세션 도구");
+  const chooser = page.locator("#terminal-panel").getByLabel("세션 도구");
   await chooser.selectOption("claude-code");
   await p.ok("ready after choice", () => page.locator("#terminal-start").isVisible());
   const style = await page.evaluate(() => {
