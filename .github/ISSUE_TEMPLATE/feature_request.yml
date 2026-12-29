@@ -3,12 +3,16 @@ description: Propose one improvement to Mossband.
 body:
   - type: markdown
     attributes:
-      value: "한국어 요약 · 하려던 일, 불편한 점, 바라는 동작을 적어 주세요."
+      value: |
+        하려던 일, 불편한 점, 바라는 동작을 적어 주세요. 취약점은 비공개로 신고해 주세요.
+
+        For a security issue, [report it privately](https://github.com/petercorders/MossBand/security/advisories/new).
+        Leave out private code, prompts, credentials and paths.
   - type: textarea
     id: problem
     attributes:
       label: What were you trying to do?
-      description: Describe where you got stuck and any workaround.
+      description: Describe where you got stuck and any workaround. For a session, mention whether you use Codex CLI, Claude Code or both.
     validations:
       required: true
   - type: textarea
