@@ -348,11 +348,12 @@ impl Pushes {
             }
             Action::Pull { .. } => {
                 let (snapshot, plan) = pull_review.ok_or(Code::PullChanged)?;
+                let unresolved = !journal.pending()?.is_empty();
                 let mut view =
                     pull::apply(&tree, workspace.data(), &job, &snapshot, &plan, || {
                         protect(&tree, true)
                     })?;
-                view.unresolved = !journal.pending()?.is_empty();
+                view.unresolved = unresolved;
                 Answer::Pulled { view }
             }
             Action::AcknowledgePull { attempt } => {

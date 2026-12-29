@@ -1015,6 +1015,25 @@ fn fast_forward_matches_git_pull_in_a_linked_checkout() {
 }
 
 #[test]
+fn pull_checks_push_storage_before_changing_files() {
+    if !require_remote_pin() {
+        return;
+    }
+    let lab = Lab::new(true);
+    lab.update_remote(|cwd| fs::write(cwd.join("readme.txt"), "remote").unwrap());
+    let view = lab.check();
+    let journal = Journal::new(&lab.workspace, &lab.tree).unwrap().0;
+    fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    fs::write(&journal, b"{damaged").unwrap();
+    assert_eq!(lab.pull(&view).err().unwrap().code, Code::PushStorage);
+    assert_eq!(fs::read(&journal).unwrap(), b"{damaged");
+    assert_eq!(
+        fs::read(lab.tree.path.join("readme.txt")).unwrap(),
+        b"original\n"
+    );
+}
+
+#[test]
 fn pull_protects_paths_and_makes_changed_reviews_spendable_only_once() {
     if !require_remote_pin() {
         return;
