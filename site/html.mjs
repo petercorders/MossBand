@@ -169,6 +169,7 @@ export function pageContext(lang, page, metadata) {
       '<section class="wrap download-section" id="macos">' + head("desktop", "desktopLead") +
       '<p>' + t("macRequirements") + ' ' + external(github + (lang === "ko" ?
         "/blob/main/docs/readme/README.ko.md#시작-전-준비" : "/blob/main/README.md#before-you-start"), t("macSetup")) + '</p>' +
+      '<p>' + t("firstUpdate") + '</p>' +
       '<div class="row download-nav">' + external(github + "/releases", t("allReleases"), 'class="button secondary"') +
       '<a href="#mobile">' + t("jumpMobile") + '</a></div><div class="grid">' + platforms.slice(0, 2).map(tile).join("") +
       '</div><div class="grid download-row" id="windows">' + platforms.slice(2, 4).map(tile).join("") +

@@ -30,6 +30,8 @@ If you used the earlier app with the identifier `local.agentoffice.desktop`, cop
 
 To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove settings and local records, check `~/Library/Application Support/io.github.petercorders.mossband` and `~/Library/WebKit/io.github.petercorders.mossband`. Move or finish any Git worktrees and save drafts before removing the data folder. Earlier copies may live under `local.agentoffice.desktop`. Each CLI manages its own conversation history.
 
+On macOS, download and install the first release with in-app updates manually if you have Mossband 0.1.0. After that, choose **Check for updates** from the Mossband menu or **About**. Mossband asks before downloading and uses its normal quit questions before installing and restarting.
+
 ## Life in the forest
 
 ### One resident per session
@@ -149,11 +151,13 @@ Open **About** (ⓘ) to see what Mossband stores on your Mac and to read its ope
 
 ## Privacy
 
+On macOS, Mossband checks the public GitHub release listing shortly after startup and at most once a day while it stays open. The request sends no user identifier or project information. Turn automatic checks off in **Forest settings**. Mossband contacts GitHub for the signed archive when you choose **Update**.
+
 Mossband keeps project names and paths, repository and conversation identifiers, editing drafts and recovery copies, forest news, and preferences on your computer. Records for recovering commits, pulls, and pushes can include commit messages, patches, hook output, destinations, and commit IDs. Pull recovery can leave copies of files and the index inside the repository’s Git administration directory. WebKit stores your appearance and sound preferences, change notes that can include selected code, commit message drafts, and Git operation status. **About** describes local storage. Mossband has no automatic usage reporting or diagnostics upload.
 
 Mossband saves first tasks locally in `assignments`. It removes the saved text for an attempt after confirming receipt by the selected tool. Task text may appear in the process list. Leave out secrets. The app also records tool choices in `worktree-agents.json` and Claude Code conversation IDs in `claude-conversations.json`.
 
-Each CLI handles its own requests and history. Depending on its settings, it may send prompts and code to its provider. Trusted Codex hooks and Claude Code session hooks pass activity and conversation identifiers to Mossband through local sockets. Checking, pulling, or pushing contacts the configured Git remote. Pulling downloads remote commits and pushing sends the selected commits. Git can use configured credentials and hooks. Opening a pull request page or choosing **See releases** hands the URL to your browser. Mossband does not check for updates automatically. Optional notifications go to macOS and show the number of waiting residents.
+Each CLI handles its own requests and history. Depending on its settings, it may send prompts and code to its provider. Trusted Codex hooks and Claude Code session hooks pass activity and conversation identifiers to Mossband through local sockets. Checking, pulling, or pushing contacts the configured Git remote. Pulling downloads remote commits and pushing sends the selected commits. Git can use configured credentials and hooks. Opening a pull request page or choosing **See releases** hands the URL to your browser. Optional notifications go to macOS and show the number of waiting residents.
 
 ## Build from source
 

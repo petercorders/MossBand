@@ -40,6 +40,7 @@ import * as setup from "./setup.mjs";
 import * as stroll from "./stroll.mjs";
 import * as terminal from "./terminal.mjs";
 import * as terminalFind from "./terminal-find.mjs";
+import * as update from "./update.mjs";
 import * as walking from "./walking.mjs";
 import * as wildlife from "./wildlife.mjs";
 import * as workRoles from "./work-roles.mjs";
@@ -49,7 +50,7 @@ const scenarios = [
   access, assignment, attention, changes, create, daylight, display, editor, editorFind, editorLanguages,
   forestAudio, forestNews, forestNotebook, garden, hidden, information, keyboard, language, layout, lowered, many, narrow,
   nudge, output, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
-  setup, stroll, terminal, terminalFind, walking, wildlife, workRoles, weather, dressingRoom, editorPreview,
+  setup, stroll, terminal, terminalFind, walking, wildlife, workRoles, weather, dressingRoom, editorPreview, update,
 ].flatMap((suite) => Object.entries(suite));
 const all = Object.fromEntries(scenarios);
 const names = Object.keys(all);

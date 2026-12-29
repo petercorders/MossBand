@@ -5,6 +5,7 @@
 Mossband lets you open a terminal for each Git worktree you want to use. A worktree is a checkout in its own folder. Several worktrees can share a repository while you work on different branches. In the forest, a resident represents a session. You can work directly in the session panel without walking through the forest.
 
 - [Start a session](#start-a-session)
+- [Update Mossband](#update-mossband)
 - [Give a resident a task](#give-a-resident-a-task)
 - [Create a separate worktree](#create-a-separate-worktree)
 - [Return to a conversation](#return-to-a-conversation)
@@ -15,6 +16,14 @@ Mossband lets you open a terminal for each Git worktree you want to use. A workt
 - [Remove a worktree or project](#remove-a-worktree-or-project)
 - [Explore and adjust the forest](#explore-and-adjust-the-forest)
 - [Restore a project list or save diagnostics](#restore-a-project-list-or-save-diagnostics)
+
+## Update Mossband
+
+On macOS, install the first release with in-app updates manually if you are using 0.1.0. In an installed build with updates enabled, a quiet notice appears at the foot of the forest when a newer release is available. Choose **View update** to read what changed. You can also choose **Check for updates** in the Mossband menu or **About**.
+
+Choose **Update** to download and verify the archive. You can cancel during the download. When it is ready, choose **Install and restart** or **Install when I quit**. Mossband asks about unsaved edits and running sessions through the usual quit flow. If you stay, your sessions continue. Installation needs space on the app’s volume and a writable app folder. If you opened Mossband from a disk image, drag it to Applications and open that copy.
+
+Automatic checks read the public GitHub release listing shortly after opening the app, then at most once a day while it stays open. They send no user identifier or project information. Turn them off in **Forest settings** and continue checking manually when you choose.
 
 ## Start a session
 
@@ -241,7 +250,7 @@ Nearby resting residents can sit together around the campfire on clear evenings 
 
 ## Restore a project list or save diagnostics
 
-Open **About** (ⓘ) for the running version, storage details, notification preferences, saved tasks and **Open-source notices**. **See releases** opens the release list in your browser. Mossband does not check for updates automatically. The app data folder is `~/Library/Application Support/io.github.petercorders.mossband`. It contains actual checkouts under `worktrees`. Move or finish them and save your drafts before removing any app data.
+Open **About** (ⓘ) for the running version, storage details, notification preferences, saved tasks and **Open-source notices**. **See releases** opens the release list in your browser. The app data folder is `~/Library/Application Support/io.github.petercorders.mossband`. It contains actual checkouts under `worktrees`. Move or finish them and save your drafts before removing any app data.
 
 ### Restore missing projects
 

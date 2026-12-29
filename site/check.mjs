@@ -6,6 +6,7 @@ import { canonical, languages, route, routes } from "./config.mjs";
 import { cards, comparison, copy, demoViews, faq, features, issueForms, residentStates, tour } from "./content.mjs";
 import { resolvePlatforms, verifyDownloads } from "./releases.mjs";
 import { github } from "./config.mjs";
+import { markdownHTML } from "./markdown.mjs";
 import { githubHandoff } from "./report.js";
 
 function pair(location, value, universal = false) {
@@ -70,6 +71,14 @@ const unrelatedAssets = ["Mossband-0.1.0-macos-arm64.zip.sha256", "Mossband-0.1.
   "Mossband-0.1.0-macos-arm64.app.tar.gz.sig", "latest.json", "Mossband-0.1.0-windows-arm64.zip",
   "Mossband-0.1.0-linux-x64.zip", "OtherApp-0.1.0-macos-arm64.zip"].map(name => macAsset(name));
 assert(resolvePlatforms([{ ...zipRelease, assets: unrelatedAssets }]).every(item => item.state === "preparing" && !item.url));
+const releaseNotes = [
+  `[Installer](${zip.browser_download_url})`,
+  `[Updater archive](${zipReleaseBase}Mossband-0.1.0-macos-arm64.app.tar.gz)`,
+  `[Updater signature](${zipReleaseBase}Mossband-0.1.0-macos-arm64.app.tar.gz.sig?download=1)`,
+  `[Updater manifest](${zipReleaseBase}latest%2Ejson)`,
+].join("\n");
+const releaseHtml = markdownHTML(releaseNotes, {}, null, { remoteLinks: true });
+assert.deepEqual([...releaseHtml.matchAll(/href="([^"]+)"/g)].map(match => match[1]), [zip.browser_download_url]);
 
 const base = github + "/releases/download/v0.4.0/";
 const unsigned = { name: "Mossband_x64-setup.exe", browser_download_url: base + "Mossband_x64-setup.exe", size: 50000, state: "uploaded" };

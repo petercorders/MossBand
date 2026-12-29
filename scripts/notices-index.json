@@ -7,19 +7,19 @@
     "scripts/notice-sources/Mozilla-MPL-2.0.txt": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
     "scripts/notice-sources/SPDX-MIT.txt": "6d7c9e9d7d12c8d3753bdb24417b84819ba4d6c2f025c37948113d86dc81eef9",
     "scripts/notice-sources/alloc-stdlib-0.3.0-LICENSE": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
-    "scripts/notice-sources/index.json": "e866828324e829ba1dd7dfdde9129295577442c951edbe0fbdf23774309630ff",
+    "scripts/notice-sources/index.json": "a1360b9e9b0c37cccbdf0524c5bed709dde74c7f03d3faeee9ee6c928a358d90",
     "scripts/notice-sources/objc2-LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
-    "scripts/notices.mjs": "70aff5dcb05e8537819b59d30664b567f4846ba42b13110692eb028ce7b61967",
+    "scripts/notices.mjs": "f3b8337d7e9bdef7865e58522cf89b1d98dd6e9f89e84202f3bbbe21cabe85c2",
     "scripts/release/email-addresses.mjs": "423880e69ffafcdc11b24ab2f17b6074c41447922be914c5d67da7cffe7c077e",
-    "src-tauri/Cargo.lock": "bf94ee3604472ad1f848ecf968cb2cb2d243d50d55595b32ac4e204206635ac8",
-    "src-tauri/Cargo.toml": "9d0d7ce8fd7b3c7939012d9d7d6bd618703af28ab0d5ca6d861913312ab7ebeb",
+    "src-tauri/Cargo.lock": "5f1bead24e710becb43cef38368cfa622847edc1b8f7cda589224d07726bc40e",
+    "src-tauri/Cargo.toml": "30d99737cce6d383d5b21dd8763c1bad4ea684bd8ace1a0799b1c64aeef85351",
     "src-tauri/icons/icon.icns": "82c48c55282df40217cfae8a53f225a5482cd67923de67dcf2b84ca931cb1946",
     "src-tauri/icons/icon.png": "6274b87854f7fa87895c0dcb8956819b9eb014fc2e39934b3a25c4d6369c395d",
     "src-tauri/icons/mossband.svg": "9de67b3ac68d45b7d0bd0bb25854e4ad9bf0bb203fea12713ef3722800eb3db1",
-    "src-tauri/tauri.conf.json": "01f3e6d8824e952672c9999e633bfe7e7f774f703be49956292cb9f642235dd6",
+    "src-tauri/tauri.conf.json": "cb0529b1ed2fc03df8d23ff79da65662ed66d76607468fe2f7d3dd3116d4b491",
     "vite.config.ts": "603b6bc7d19924388e1eb57d835f10c6a3e8ec054b2d4a80c2ce55198b19dc93"
   },
-  "outputSha256": "6ad7fe942eff069339473f15914d3b57232aa41b2e1682977065bd1f754b403e",
+  "outputSha256": "160942ce79f362f8cfc46fdc8dd8ec844376ad5ae640ebc3beda356f0bb3edd3",
   "entries": [
     {
       "kind": "cargo",
@@ -115,6 +115,29 @@
         {
           "name": "LICENSE-MIT",
           "id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "atomic-waker",
+      "version": "1.1.2",
+      "license": "Apache-2.0 OR MIT",
+      "selectedLicense": "Apache-2.0",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        },
+        {
+          "name": "LICENSE-THIRD-PARTY",
+          "id": "6226d0632e2e1a80c23597e964da9812ae193c535fe058154afb034e94167aa5"
         }
       ]
     },
@@ -1138,6 +1161,25 @@
     },
     {
       "kind": "cargo",
+      "name": "filetime",
+      "version": "0.2.30",
+      "license": "MIT/Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "flate2",
       "version": "1.1.11",
       "license": "MIT OR Apache-2.0",
@@ -1262,6 +1304,139 @@
         {
           "name": "LICENSE-MIT",
           "id": "20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "futures-channel",
+      "version": "0.3.34",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "futures-core",
+      "version": "0.3.34",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "futures-io",
+      "version": "0.3.34",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "futures-macro",
+      "version": "0.3.34",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "futures-sink",
+      "version": "0.3.34",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "futures-task",
+      "version": "0.3.34",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "futures-util",
+      "version": "0.3.34",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
         }
       ]
     },
@@ -1400,6 +1575,36 @@
     },
     {
       "kind": "cargo",
+      "name": "http-body-util",
+      "version": "0.1.5",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "248378d0a3383c173fb925f17141b88e71580b3ba17ddc6ac3d2a344683232ab"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "http-body",
+      "version": "1.1.0",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "248378d0a3383c173fb925f17141b88e71580b3ba17ddc6ac3d2a344683232ab"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "http",
       "version": "1.6.0",
       "license": "MIT OR Apache-2.0",
@@ -1419,6 +1624,25 @@
     },
     {
       "kind": "cargo",
+      "name": "httparse",
+      "version": "1.10.1",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "391a5396cec6230bfabd4ef4eb2350eb895bc5efce377a2218f5702ed020d3e3"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "hybrid-array",
       "version": "0.4.16",
       "license": "MIT OR Apache-2.0",
@@ -1433,6 +1657,55 @@
         {
           "name": "LICENSE-MIT",
           "id": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "hyper-tls",
+      "version": "0.6.0",
+      "license": "MIT/Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "7b033f57f23fffca5bee9406cf453ce31e919c1b867df54bfa7487e73d8c9c1f"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "hyper-util",
+      "version": "0.1.22",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "9e0a97848ea543aef745c98e84fde696a9a3e0735538f6daefdd3cb1942effc1"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "hyper",
+      "version": "1.13.1",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "2d01890414494742ba4a509fcec8efa40f6d8be22cbd72be7cff08d6fda4ec89"
         }
       ]
     },
@@ -1666,6 +1939,25 @@
     },
     {
       "kind": "cargo",
+      "name": "ipnet",
+      "version": "2.12.3",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "87d9feb9238c6bd8e0024fc4733b06cff036f89f36d93b7df1c8a0549bbb7a5b"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "47dc9ff29128ddfb4d6a0435383c9f89120bc374dbcc1dd00b933a0b28aa7865"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "itoa",
       "version": "1.0.19",
       "license": "MIT OR Apache-2.0",
@@ -1875,6 +2167,21 @@
     },
     {
       "kind": "cargo",
+      "name": "minisign-verify",
+      "version": "0.3.2",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "132c29abfda6983b0e0754478b00b29b2653d8fc39e5a0092cfc67075f692f44"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "miniz_oxide",
       "version": "0.8.9",
       "license": "MIT OR Zlib OR Apache-2.0",
@@ -1962,6 +2269,25 @@
         {
           "name": "LICENSE.spdx",
           "id": "b99f9d43803f2ac979c50949df630bd8eeaf2fcd1b9fdb9093710d70f5dfb63d"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "native-tls",
+      "version": "0.2.18",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "f2ad7982ddbfa8c45eb965315718c55b70b9cc311b49afacb50d5fe84173ae2c"
         }
       ]
     },
@@ -2182,6 +2508,28 @@
     },
     {
       "kind": "cargo",
+      "name": "objc2-osa-kit",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "selectedLicense": "Apache-2.0",
+      "missing": [],
+      "sources": [
+        "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
+      ],
+      "documents": [
+        {
+          "name": "objc2-LICENSE.md",
+          "id": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        },
+        {
+          "name": "Apache-LICENSE-2.0.txt",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "objc2-quartz-core",
       "version": "0.3.2",
       "license": "Zlib OR Apache-2.0 OR MIT",
@@ -2324,6 +2672,25 @@
         {
           "name": "LICENSE.txt",
           "id": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "osakit",
+      "version": "0.3.1",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "5fb3573f6e7198ff6c203dbbd58d1da4bec9e8c5a828edefd9e98587d0443471"
         }
       ]
     },
@@ -2696,6 +3063,25 @@
     },
     {
       "kind": "cargo",
+      "name": "reqwest",
+      "version": "0.13.5",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "751963a8b88c0e3a9f27e98933079fbcf09b9998b2c13ac49c2e4d58444520d6"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "dd87e27dfbaa888cb77ea34592648a7743636b8dce07e49543bddda0fcfc73bc"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "rfd",
       "version": "0.18.0",
       "license": "MIT",
@@ -2752,6 +3138,21 @@
         {
           "name": "LICENSE-MIT",
           "id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "rustls-pki-types",
+      "version": "1.16.0",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "Apache-2.0",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "45fd05c4865e7c350b98ad7ac50e1b15462d49af4a91e9b0c9dd933dc9a69742"
         }
       ]
     },
@@ -2824,6 +3225,48 @@
         {
           "name": "LICENSE-MIT",
           "id": "fb77f0a9c53e473abe5103c8632ef9f0f2874d4fb3f17cb2d8c661aab9cee9d7"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "security-framework-sys",
+      "version": "2.17.0",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "91e934255ba3b2f21103d68c5581c23ef34aa95c4628e4405b8c901935e11c69"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "security-framework",
+      "version": "3.7.0",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "91e934255ba3b2f21103d68c5581c23ef34aa95c4628e4405b8c901935e11c69"
+        },
+        {
+          "name": "THIRD_PARTY",
+          "id": "522fccc56dcbadbe90ab5524a17b8127cde3f951c30c17002641caf44959c22a"
         }
       ]
     },
@@ -3219,6 +3662,21 @@
     },
     {
       "kind": "cargo",
+      "name": "slab",
+      "version": "0.4.12",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "8ce0830173fdac609dfb4ea603fdc002c2f4af0dc9b1a005653f5da9cf534b18"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "smallvec",
       "version": "1.16.7",
       "license": "MIT OR Apache-2.0",
@@ -3367,6 +3825,21 @@
     },
     {
       "kind": "cargo",
+      "name": "sync_wrapper",
+      "version": "1.0.3",
+      "license": "Apache-2.0",
+      "selectedLicense": "Apache-2.0",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "synstructure",
       "version": "0.14.0",
       "license": "MIT",
@@ -3396,6 +3869,25 @@
         {
           "name": "LICENSE.spdx",
           "id": "02b6448337b757772d90e5f31caaa0f9e6afaad2221c01771d0a3deaa4d4196c"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "tar",
+      "version": "0.4.47",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "8ca6b96cea9e67c6c5c63f452c31bd396db8bd2406231fdea5d48ef462b48077"
         }
       ]
     },
@@ -3464,6 +3956,29 @@
       "kind": "cargo",
       "name": "tauri-plugin-fs",
       "version": "2.8.0",
+      "license": "Apache-2.0 OR MIT",
+      "selectedLicense": "Apache-2.0",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE.spdx",
+          "id": "eb8a6c84630461b352badcab1dbe5d0168c56d377358b2b8c86b51003272d5ef"
+        },
+        {
+          "name": "LICENSE_APACHE-2.0",
+          "id": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9"
+        },
+        {
+          "name": "LICENSE_MIT",
+          "id": "89ff9689dcf9dd53968785d05a26f7898bb169dbfcada8d032b3e68cf0d55607"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "tauri-plugin-updater",
+      "version": "2.14.1",
       "license": "Apache-2.0 OR MIT",
       "selectedLicense": "Apache-2.0",
       "missing": [],
@@ -3747,6 +4262,36 @@
     },
     {
       "kind": "cargo",
+      "name": "tokio-native-tls",
+      "version": "0.3.1",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "tokio-util",
+      "version": "0.7.20",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "253cd04c6714889df2d32f3f64d669179a1c95c76ac43c40882c52eb06bc3552"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "tokio",
       "version": "1.55.0",
       "license": "MIT",
@@ -3838,6 +4383,96 @@
     },
     {
       "kind": "cargo",
+      "name": "tower-http",
+      "version": "0.6.11",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "5049cf464977eff4b4fcfa7988d84e74116956a3eb9d5f1d451b3f828f945233"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "tower-layer",
+      "version": "0.3.3",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "tower-service",
+      "version": "0.3.3",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "tower",
+      "version": "0.5.3",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "tracing-core",
+      "version": "0.1.37",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "tracing",
+      "version": "0.1.45",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "tray-icon",
       "version": "0.27.0",
       "license": "MIT OR Apache-2.0",
@@ -3856,6 +4491,21 @@
         {
           "name": "LICENSE.spdx",
           "id": "6c1e5d0ccf5e8951401cb964036ae664d52fc8d1148173b53bc54fc534f5d404"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "try-lock",
+      "version": "0.2.5",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "c816a0749cdc6bf062a5111c159723de51b2bfac66a1dac2655abd9e6b1583eb"
         }
       ]
     },
@@ -4067,6 +4717,21 @@
     },
     {
       "kind": "cargo",
+      "name": "want",
+      "version": "0.3.2",
+      "license": "MIT",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE",
+          "id": "a65f5d0a945d267751344c95665945b90c030ea107faf5c85d518929886187da"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "web-time",
       "version": "1.1.0",
       "license": "MIT OR Apache-2.0",
@@ -4181,6 +4846,25 @@
     },
     {
       "kind": "cargo",
+      "name": "xattr",
+      "version": "1.7.0",
+      "license": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
       "name": "yoke-derive",
       "version": "0.8.4",
       "license": "Unicode-3.0",
@@ -4236,6 +4920,25 @@
         {
           "name": "LICENSE",
           "id": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+        }
+      ]
+    },
+    {
+      "kind": "cargo",
+      "name": "zeroize",
+      "version": "1.9.2",
+      "license": "Apache-2.0 OR MIT",
+      "selectedLicense": "Apache-2.0",
+      "missing": [],
+      "sources": [],
+      "documents": [
+        {
+          "name": "LICENSE-APACHE",
+          "id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "name": "LICENSE-MIT",
+          "id": "8c7516d4b27b1e495be5e38b612298b63de48d05f49cdac94f70f3cd70f8864b"
         }
       ]
     },

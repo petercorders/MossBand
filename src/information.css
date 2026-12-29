@@ -61,7 +61,9 @@
     background: #2b3d33;
   }
   #information-dialog .information-actions button:hover:not(:disabled) { background: #3b5144; }
+  #information-dialog .information-actions button:disabled { color: #a0ad9f; }
   #information-dialog .information-body pre { background: #17231d; }
+  #information-dialog #update-later[aria-pressed="true"] { border-color: #96dbb5; }
   #information-dialog #diagnostics-save { background: #3b694f; }
   #information-dialog #diagnostics-save:hover:not(:disabled) { background: #4a795d; }
 }

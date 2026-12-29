@@ -120,7 +120,7 @@ export function alone(scenario) {
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
 // `damage` is what `projects_damage` says about a list that was damaged before the start.
 export async function open({ desktopPlatform, first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false, previewPolicy,
-  forestTime, forestSeed, initPage, controlledTime = false, ...options } = {}) {
+  forestTime, forestSeed, initPage, controlledTime = false, updates, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
@@ -185,7 +185,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
     }, forestSeed);
   }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]) => {
+  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates]) => {
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const fake = window.fake = {
       reduceTransparency,
@@ -249,6 +249,14 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
     const expiring = [];
     const display = [];
     const nudges = [];
+    const updateEvents = {};
+    if (updates) {
+      fake.update = { offer: updates, checks: 0, downloads: 0, cancellations: 0, restarts: 0, approved: null };
+      window.updateEvent = (event, payload) => {
+        const id = updateEvents[event];
+        if (id !== undefined) callbacks[id]({ event, id, payload });
+      };
+    }
     // What the menu bar does when a language is chosen there.
     window.chooseLanguage = (choice) => { for (const id of choosing) callbacks[id]({ event: "language", id, payload: choice }); };
     window.changeDisplay = (reduced) => {
@@ -268,6 +276,30 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
       metadata: { currentWindow: { label: "office" }, currentWebview: { windowLabel: "office", label: "office" } },
       transformCallback: (callback) => callbacks.push(callback) - 1,
       invoke: async (cmd, args) => {
+        if (fake.update && cmd.startsWith("update_")) {
+          if (cmd === "update_check") {
+            fake.update.checks++;
+            return fake.update.offer;
+          }
+          if (cmd === "update_download") {
+            fake.update.downloads++;
+            window.updateEvent("update-progress", { received: 0, total: null });
+            await fake.held.update_download;
+            if (fake.update.fault) throw fake.update.fault;
+            return null;
+          }
+          if (cmd === "update_cancel") {
+            fake.update.cancellations++;
+            fake.update.fault = "cancelled";
+            fake.release.update_download?.();
+            return null;
+          }
+          if (cmd === "update_restart") {
+            fake.update.restarts++;
+            fake.update.approved = fake.agreed;
+            return null;
+          }
+        }
         if (cmd === "worktree_changes") {
           fake.changeReads.push({ ...args });
           const view = structuredClone(fake.changes[args.worktreeId]?.[args.scope]
@@ -328,6 +360,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           return view;
         }
         if (cmd === "plugin:event|listen") {
+          if (fake.update && ["check-for-updates", "update-progress"].includes(args.event)) updateEvents[args.event] = args.handler;
           if (args.event === "forest-news-changed") forestNews.push(args.handler);
           if (args.event === "tauri://close-requested") closing.push(args.handler);
           if (args.event === "quit-expired") expiring.push(args.handler);
@@ -867,7 +900,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         return null;
       },
     };
-  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]);
+  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates]);
   if (initPage) await page.addInitScript(initPage);
   // The selectors below define readiness. Navigation need only deliver the document.
   await page.goto(previewPolicy ? url + "?editor-preview-csp" : url, { waitUntil: "commit" });

@@ -52,7 +52,10 @@ for name, page in pages.items():
         if tag == "base":
             errors.append(f"{name}: unexpected base element")
         href = attrs.get("href", "")
-        suffix = PurePosixPath(urlparse(href).path).suffix.lower()
+        path = unquote(urlparse(href).path).lower()
+        if path.endswith((".app.tar.gz", ".sig")) or PurePosixPath(path).name == "latest.json":
+            errors.append(f"{name}: linked an in-app update file {href!r}")
+        suffix = PurePosixPath(path).suffix
         binary = suffix in {".dmg", ".pkg", ".zip", ".msi", ".exe", ".appimage", ".deb", ".rpm", ".apk", ".ipa"}
         if "data-release-file" in attrs or "download" in attrs or "/releases/download/" in href or binary and urlparse(href).netloc:
             href = attrs.get("href")

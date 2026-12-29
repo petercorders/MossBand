@@ -2,6 +2,7 @@ import { parser, Strikethrough, Table } from "@lezer/markdown";
 import { posix } from "node:path";
 import { canonical, github, route } from "./config.mjs";
 import { escape } from "./html.mjs";
+import { updaterArtifact } from "./releases.mjs";
 
 const markdown = parser.configure([Table, Strikethrough]);
 const inlineTags = { Emphasis: "em", StrongEmphasis: "strong", InlineCode: "code", Strikethrough: "del" };
@@ -23,7 +24,15 @@ export function markdownHTML(source, ctx, file, { skipTitle = true, remoteLinks 
   function dest(url, image = false) {
     if (url === canonical + route("en", "download")) return ctx.href("download", "en");
     if (url === canonical + route("ko", "download")) return ctx.href("download", "ko");
-    if (/^https?:\/\//i.test(url)) return image ? "" : url;
+    if (/^https?:\/\//i.test(url)) {
+      if (image) return "";
+      try {
+        const path = decodeURIComponent(new URL(url).pathname);
+        return updaterArtifact(path) ? "" : url;
+      } catch {
+        return "";
+      }
+    }
     if (url.startsWith("#")) return remoteLinks ? "" : url;
     if (remoteLinks || !file || /^[a-z]+:|^\/|^\\/i.test(url)) return "";
     const [name, section] = url.split("#");

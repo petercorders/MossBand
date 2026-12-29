@@ -5,6 +5,9 @@ edition = "2021"
 description = "A local 3D workspace for Codex sessions"
 license = "MIT"
 
+[features]
+update-test = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -21,6 +24,8 @@ tauri-plugin-dialog = "2"
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Keep the updater's required TLS backend on the system TLS stack.
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSDockTile", "NSWorkspace"] }

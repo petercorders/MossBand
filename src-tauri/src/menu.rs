@@ -12,6 +12,7 @@ use tauri::{
 use tauri::menu::{AboutMetadata, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
 
 pub const QUIT: &str = "office-quit";
+pub const UPDATE: &str = "office-update";
 /// Followed by what the page keeps as its choice.
 pub const LANGUAGE: &str = "language-";
 
@@ -19,6 +20,7 @@ pub const LANGUAGE: &str = "language-";
 #[serde(rename_all = "camelCase")]
 pub struct Words {
     about: String,
+    check_for_updates: String,
     language: String,
     system_language: String,
     korean: String,
@@ -102,6 +104,7 @@ pub fn build(app: &AppHandle, choice: &str, words: &Words) -> tauri::Result<Menu
                 true,
                 &[
                     &Item::about(app, Some(&words.about), Some(about))?,
+                    &MenuItem::with_id(app, UPDATE, &words.check_for_updates, true, None::<&str>)?,
                     &line()?,
                     &Submenu::with_items(
                         app,

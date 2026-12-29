@@ -31,6 +31,7 @@ import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
 import { openModal } from "./modal";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
+import { finishUpdateQuit, installUpdate, showUpdates, stopUpdateDownload, updateQuitAction, updateQuitWarning, willInstallOnQuit } from "./update";
 import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
@@ -321,7 +322,8 @@ const quit = new QuitGuard(
   () => invoke<EndingSession[]>("quit_check"),
   (ids) => invoke<boolean | null>("quit_approve", { ids }),
   undefined,
-  () => changes.quitWarning(),
+  () => [changes.quitWarning(), updateQuitWarning()].filter(Boolean).join("\n"),
+  updateQuitAction,
 );
 
 // The only listener: each one closes the window by itself unless it prevents that. This one always
@@ -343,16 +345,25 @@ if (isTauri()) {
     let destroyed = false;
     try {
       if (!await (editor ? editor.beforeQuit(() => quit.confirm()) : quit.confirm())) return;
+      const installing = willInstallOnQuit();
       try {
-        await invoke("quit_destroy");
+        if (installing) await installUpdate();
+        else {
+          await stopUpdateDownload();
+          await invoke("quit_destroy");
+        }
         destroyed = true;
       } catch {
         await editor?.cancelQuitDiscard();
-        eventMessage = () => t.closeFailed;
-        renderNotice();
+        if (installing) showUpdates();
+        else {
+          eventMessage = () => t.closeFailed;
+          renderNotice();
+        }
       }
     } finally {
       if (!destroyed) await invoke("quit_cancel").catch(() => {});
+      finishUpdateQuit();
       closing = false;
     }
   }).catch(() => {
@@ -781,7 +792,7 @@ try {
 
 // The system's own setting already stops everything, and the list has nothing that moves.
 function renderStill() {
-  forestOptions.hide(gridFallback);
+  forestOptions.hideSceneControls(gridFallback);
   still.hidden = systemStill.matches || gridFallback;
   checkFocus();
 }

@@ -113,8 +113,10 @@ export async function diagnosticsLanguageAndSizes() {
       }), [locale, width, height, view].join(" "));
       const actions = page.locator("#information-dialog button:visible");
       for (const action of await actions.all()) {
+        await action.scrollIntoViewIfNeeded();
         assert(await action.evaluate(controlFits, 28), [locale, width, height, view, await action.getAttribute("id")].join(" "));
       }
+      await page.locator("#information-dialog .information-body").evaluate((body) => { body.scrollTop = 0; });
       await page.screenshot({ path: path.join(shots, ["information", locale, width, height, view].join("-") + ".png") });
     };
     for (const [width, height] of windowSizes) {
@@ -204,12 +206,13 @@ export async function releaseNoticesShowLicenseChoiceAndStandardMit() {
 }
 
 export async function informationReleaseLink() {
-  for (const [locale, colorScheme, name, version] of [
-    ["ko-KR", "light", "릴리스 보기", "현재 버전 0.4.2"],
-    ["en-US", "dark", "See releases", "Running version 0.4.2"],
-    ["ko-KR", "dark", "릴리스 보기", "현재 버전 0.4.2"],
+  for (const [locale, colorScheme, name, version, description, desktopPlatform] of [
+    ["ko-KR", "light", "릴리스 보기", "현재 버전 0.4.2", "브라우저에서 릴리스 목록을 엽니다."],
+    ["en-US", "dark", "See releases", "Running version 0.4.2", "Opens the release list in your browser."],
+    ["ko-KR", "dark", "릴리스 보기", "현재 버전 0.4.2", "브라우저에서 릴리스 목록을 엽니다."],
+    ["en-US", "light", "See releases", "Running version 0.4.2", "Opens the release list in your browser.", "Linux x86_64"],
   ]) {
-    const p = await open({ locale, colorScheme, viewport: { width: 520, height: 650 },
+    const p = await open({ locale, colorScheme, desktopPlatform, viewport: { width: 520, height: 650 },
       initPage: () => { window.__MOSSBAND_VERSION__ = "0.4.2"; } });
     const { page } = p;
     await recordWebLinks(page);
@@ -219,8 +222,19 @@ export async function informationReleaseLink() {
     await page.keyboard.press("Enter");
     const dialog = page.locator("#information-dialog");
     const release = dialog.getByRole("link", { name, exact: true });
-    assert.equal(await dialog.locator("#information-version").textContent(), version);
+    assert.deepEqual(await dialog.getByText("0.4.2").allTextContents(), [version]);
+    assert.equal(await release.getAttribute("aria-describedby"), "information-release-note");
+    assert.equal(await dialog.locator("#information-release-note").textContent(), description);
     assert.equal(await release.isVisible(), true);
+    if (desktopPlatform) {
+      assert.equal(await page.locator("#app-updates").isVisible(), false);
+      await page.locator("#information-close").click();
+      await page.locator("#forest-settings").click();
+      await page.locator("#forest-settings-dialog").waitFor({ state: "visible" });
+      assert.equal(await page.locator("#update-auto").isVisible(), false);
+      await page.keyboard.press("Escape");
+      await page.locator("#information").click();
+    }
     if (colorScheme === "dark") {
       assert.equal(await dialog.evaluate((node) => getComputedStyle(node).colorScheme), "dark");
     }

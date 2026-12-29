@@ -244,7 +244,11 @@ function generate() {
       const { kind, name, version } = pkg;
       const license = typeof pkg.license === "string" ? pkg.license : null;
       const source = upstream(pkg, checked);
-      const docs = [...documents(pkg), ...(source?.originals ?? [])];
+      // The updater's TLS dependency offers either license. Ship its Apache text without
+      // importing the separate MIT notice's contact address into release artifacts.
+      const apachePkiNotice = kind === "cargo" && name === "rustls-pki-types" && license === "MIT OR Apache-2.0";
+      const docs = [...documents(pkg), ...(source?.originals ?? [])]
+        .filter(({ name }) => !apachePkiNotice || name !== "LICENSE-MIT");
       const sources = [...(source?.sources ?? [])];
       const usesStandardMit = source?.repository === "https://github.com/madsmtm/objc2" &&
         license === "MIT" && !docs.some(({ full }) => signatures.MIT.test(full));

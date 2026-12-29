@@ -5,6 +5,10 @@ const definitions = JSON.parse(await readFile(new URL("./platforms.json", import
 const digestPattern = /^sha256:[a-f0-9]{64}$/i;
 const safeFile = /^[\w.-]+$/;
 
+export function updaterArtifact(path) {
+  return /(?:\.app\.tar\.gz|\.sig|(?:^|\/)latest\.json)$/i.test(path);
+}
+
 export async function readGitHub() {
   if (process.argv.includes("--offline")) return { releases: [], stars: null, offline: true };
   async function get(path) {
@@ -41,7 +45,7 @@ export function resolvePlatforms(releases) {
       const pattern = new RegExp(expression, "i");
       return latest.assets.find(item => {
         const expected = github + "/releases/download/" + encodeURIComponent(latest.tag_name) + "/" + item.name;
-        return item.state === "uploaded" && pattern.test(item.name) && safeFile.test(item.name) &&
+        return item.state === "uploaded" && !updaterArtifact(item.name) && pattern.test(item.name) && safeFile.test(item.name) &&
           item.browser_download_url === expected && Number.isSafeInteger(item.size) && item.size > 0 && digestPattern.test(item.digest);
       });
     };

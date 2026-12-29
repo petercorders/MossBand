@@ -26,6 +26,7 @@ mod single;
 mod stuck;
 mod task;
 mod terminal;
+mod update;
 mod workspace;
 
 use agent::Agent;
@@ -67,6 +68,8 @@ struct Office {
     words: Mutex<Option<menu::Words>>,
     /// The window is hidden and about to be destroyed.
     leaving: AtomicBool,
+    #[cfg(target_os = "macos")]
+    restarting: AtomicBool,
     close: Mutex<CloseRequest>,
 }
 
@@ -1103,6 +1106,40 @@ async fn quit_destroy(window: tauri::WebviewWindow) -> Result<(), Fault> {
     .await
 }
 
+#[tauri::command]
+async fn update_restart(
+    window: tauri::WebviewWindow,
+    relaunch: bool,
+) -> Result<(), update::Failure> {
+    #[cfg(target_os = "macos")]
+    return tauri::async_runtime::spawn_blocking(move || {
+        let office = window.state::<Office>();
+        if !office.is_approved() {
+            return Err(update::Failure::Busy);
+        }
+        update::install(window.app_handle())?;
+        office.leaving.store(true, Ordering::SeqCst);
+        office.restarting.store(relaunch, Ordering::SeqCst);
+        if destroy(&window).is_err() {
+            // The replacement has already succeeded. Finish the approved quit even if
+            // WebKit could not close its window the usual way.
+            if let Ok(data) = window.app_handle().path().app_data_dir() {
+                office.drafts.window_closed(&data);
+            }
+            window.app_handle().exit(0);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| update::Failure::Install)?;
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, relaunch);
+        Err(update::Failure::Unavailable)
+    }
+}
+
 fn destroy(window: &tauri::WebviewWindow) -> Result<(), Fault> {
     #[cfg(target_os = "macos")]
     {
@@ -1465,10 +1502,36 @@ fn main() {
     {
         return codex::hook::run_hook();
     }
-    let app = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|flag| flag == "--verify-update")
+    {
+        let args = std::env::args_os().skip(2).collect::<Vec<_>>();
+        let [manifest, archive, target] = args.as_slice() else {
+            std::process::exit(2);
+        };
+        if let Err(failure) = update::verify_release(
+            context,
+            manifest.as_ref(),
+            archive.as_ref(),
+            target.to_str().unwrap_or(""),
+        ) {
+            eprintln!("Update artifact verification failed: {failure:?}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let builder = tauri::Builder::default()
         .manage(Office::default())
         .manage(Diagnostics::default())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .manage(update::Updates::default())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    let app = builder
         .menu(|app| {
             #[cfg(target_os = "linux")]
             return menu::initial(app);
@@ -1479,6 +1542,16 @@ fn main() {
                     // Route the app menu's Quit through the same questions as window close.
                     let quit = application.items()?.len() - 1;
                     application.remove_at(quit)?;
+                    application.insert(
+                        &tauri::menu::MenuItem::with_id(
+                            app,
+                            menu::UPDATE,
+                            "Check for updates",
+                            true,
+                            None::<&str>,
+                        )?,
+                        1,
+                    )?;
                     let quit_label = format!("Quit {}", app.package_info().name);
                     application.append(&menu::quit(app, &quit_label)?)?;
                 }
@@ -1488,6 +1561,9 @@ fn main() {
         .on_menu_event(|app, event| {
             if event.id() == menu::QUIT {
                 request_quit(app);
+            } else if event.id() == menu::UPDATE {
+                bring_forward(app);
+                let _ = app.emit_to("office", "check-for-updates", ());
             } else if let Some(choice) = event.id().as_ref().strip_prefix(menu::LANGUAGE) {
                 // The page changes its language and answers with language_set.
                 let _ = app.emit_to("office", "language", choice);
@@ -1614,9 +1690,13 @@ fn main() {
             quit_approve,
             quit_cancel,
             quit_destroy,
+            update::update_check,
+            update::update_download,
+            update::update_cancel,
+            update_restart,
             language_set
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("initialize Mossband");
     #[cfg(target_os = "macos")]
     let import_legacy = !cfg!(debug_assertions) && app.config().identifier == migration::RELEASE_ID;
@@ -1660,7 +1740,7 @@ fn main() {
     }
     #[cfg(target_os = "macos")]
     nudge::start(app.handle());
-    app.run(|app, event| {
+    let events = |app: &tauri::AppHandle, event| {
         app.state::<Office>().finish_exit(&event);
         #[cfg(target_os = "macos")]
         if matches!(event, RunEvent::Exit) {
@@ -1671,5 +1751,17 @@ fn main() {
         if matches!(event, RunEvent::Reopen { .. }) {
             bring_forward(app);
         }
-    });
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.handle().clone();
+        let code = app.run_return(events);
+        if handle.state::<Office>().restarting.load(Ordering::SeqCst) {
+            // Relaunch only after normal draft, terminal and WebKit shutdown.
+            tauri::process::restart(&handle.env());
+        }
+        std::process::exit(code);
+    }
+    #[cfg(not(target_os = "macos"))]
+    app.run(events);
 }
