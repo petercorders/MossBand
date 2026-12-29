@@ -2,7 +2,7 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   basketSeat, basketStumpHeight, benchSpot, bridgeLift, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, fishingSpots, foregroundTreeX,
-  logBench, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, skyMat, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, winterFire, workPlace, workSlot, type WorkSlot,
+  logBench, nearGarden, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, skyMat, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, winterFire, workPlace, workSlot, type WorkSlot,
 } from "./commons";
 import { seasonFor, type Season, type SeasonSample } from "./forest-season";
 import { capColors, celadon, clayPot, combCell, honey, jar, mushroomCap, strawColor, terracotta, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
@@ -504,7 +504,7 @@ export function buildCommons(parent: T.Group, sample: SeasonSample, fire = sampl
   for (let index = 0; index < 32; index++) {
     const x = -5.5 + random(index * 17) * 11.9;
     const z = southTrailZ(x) + 0.85 + random(index + 4) * 0.85;
-    if (Math.abs(x - benchSpot.x) < 1.6 || Math.abs(x - bridgeX) < 0.85) continue;
+    if (Math.abs(x - benchSpot.x) < 1.6 || Math.abs(x - bridgeX) < 0.85 || nearGarden(x, z)) continue;
     const season = seasonFor(sample, random(index + 64));
     if (season === "winter" || season === "autumn") forestLitter(parent, x, z, 0.85, index, season);
     else if (index % 3 === 0 && season === "summer") fern(parent, x, z, 0.72, index);
@@ -1309,7 +1309,7 @@ export function buildForestEdge(
     }
     if (season === "spring" ? index % 2 === 0 || index % 3 === 0 : season === "summer" && index % 2 === 0) {
       const pz = 6.08 + random(tuft + 3) * 0.50;
-      flower(parent, px + 0.16, forestFloor + 0.18 + random(tuft + 1) * 0.23, pz,
+      if (!nearGarden(origin + px + 0.16, pz)) flower(parent, px + 0.16, forestFloor + 0.18 + random(tuft + 1) * 0.23, pz,
         season === "spring" ? 0.116 : 0.074, Math.abs(index % 4));
     }
   }

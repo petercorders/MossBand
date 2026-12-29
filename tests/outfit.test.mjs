@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultOutfit, outfitKey, Wardrobe, canWearFish } from "../src/outfit.ts";
+import { defaultOutfit, flowerPinKey, outfitKey, Wardrobe, canWearFish, canWearPin } from "../src/outfit.ts";
 import { ForestFinds } from "../src/forest-finds.ts";
 
-const outfit = { hat: "acorn", cloak: "lagoon", pattern: "bands", skin: "deep", hair: "silver", bag: "basket" };
-const record = JSON.stringify({ version: 1, ...outfit });
+const outfit = { pin: "none", hat: "acorn", cloak: "lagoon", pattern: "bands", skin: "deep", hair: "silver", bag: "basket" };
+const { pin, ...base } = outfit;
+const record = JSON.stringify({ version: 1, ...base });
 function shelf(raw = null) {
   return {
-    raw,
-    getItem(key) { assert.equal(key, outfitKey); return this.raw; },
-    setItem(key, value) { assert.equal(key, outfitKey); this.raw = value; },
-    removeItem(key) { assert.equal(key, outfitKey); this.raw = null; },
+    raw, flower: null,
+    getItem(key) { return key === flowerPinKey ? this.flower : this.raw; },
+    setItem(key, value) { if (key === flowerPinKey) this.flower = value; else this.raw = value; },
+    removeItem(key) { if (key === flowerPinKey) this.flower = null; else this.raw = null; },
   };
 }
 
@@ -28,8 +29,8 @@ test("wearing an outfit saves only choices and restoring the original removes th
 
 test("bad or newer data survives changes and reset, even if replaced while trying clothes on", () => {
   for (const raw of ["", "{", "null", "[]", JSON.stringify({ version: 2, ...outfit }),
-    JSON.stringify({ version: 1, ...outfit, extra: true }), ...Object.keys(outfit).flatMap((key) =>
-      [undefined, "toString", ["basket"], null].map((bad) => JSON.stringify({ version: 1, ...outfit, [key]: bad })))]) {
+    JSON.stringify({ version: 1, ...base, extra: true }), ...Object.keys(base).flatMap((key) =>
+      [undefined, "toString", ["basket"], null].map((bad) => JSON.stringify({ version: 1, ...base, [key]: bad })))]) {
     const storage = shelf(raw);
     const wardrobe = new Wardrobe(storage);
     assert.deepEqual(wardrobe.current, defaultOutfit);
@@ -82,3 +83,26 @@ class MapStorage extends Map {
   setItem(key, value) { this.set(key, value); }
   removeItem(key) { this.delete(key); }
 }
+
+
+test("the first flower unlocks an independent pin and a worn pin survives older outfit edits", () => {
+  const storage = shelf(record);
+  const wardrobe = new Wardrobe(storage);
+  const finds = new ForestFinds(new MapStorage());
+  finds.find("brookMinnow");
+  assert.equal(canWearPin(finds, wardrobe.current), false);
+  finds.find("ribbonBell");
+  assert.equal(canWearPin(finds, wardrobe.current), true);
+  wardrobe.wear({ ...outfit, pin: "petalPin" });
+  assert.equal(storage.raw, record);
+  assert.equal(storage.flower, '{"version":1,"pin":"petalPin"}');
+  storage.raw = JSON.stringify({ version: 1, ...base, cloak: "rose" });
+  const reopened = new Wardrobe(storage);
+  finds.clear();
+  assert.equal(canWearPin(finds, reopened.current), true);
+  assert.equal(reopened.current.cloak, "rose");
+  assert.equal(reopened.current.pin, "petalPin");
+  reopened.wear({ ...reopened.current, pin: "none" });
+  assert.equal(canWearPin(finds, reopened.current), false);
+  assert.equal(storage.flower, null);
+});

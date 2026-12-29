@@ -216,6 +216,12 @@ Open **Forest notebook** below the forest or press ⌘4. It records fish you cat
 
 The notebook keeps your discoveries and their first-found dates on this Mac. If a resident needs your attention, a new discovery appears as a dot on the notebook button. Use **About → Clear forest notebook** to clear the record.
 
+### Tend your garden
+
+Cross the bridge and turn left to find three stone-edged beds. Click an empty bed or press Return beside it to plant the season’s seed. While the soil is moist, it grows in real time from seed to sprout to bud to flower. A dry plant waits for you to water it or for rain in the forest. Moist soil supports growth while the app is closed, too.
+
+Pick a bloom to record the date in **Forest notebook → Garden flowers**. Your first flower unlocks the **Petal pin** in the dressing room. To remove your plantings, use **About → Clear garden**.
+
 ### Worksites and settings
 
 A worksite seats up to four residents. Jobs include chopping and carrying wood, gardening, fishing, gathering berries, cooking, growing mushrooms, weaving baskets, keeping bees at the blossom hives and making pottery at the wood-fired kiln. A fifth resident doing the same job opens another site nearby. These jobs are decorative. Read the bubble for the actual session state. In a crowded view, hover or focus a shortened nameplate to see the full name. Search still finds hidden names.

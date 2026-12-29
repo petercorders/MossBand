@@ -2,7 +2,7 @@ import type { ForestFinds } from "./forest-finds";
 import { onLanguage } from "./language";
 import { openModal } from "./modal";
 import type { OfficeScene } from "./office";
-import { canWearFish, choices, colors, defaultOutfit, fields, Wardrobe, type Outfit } from "./outfit";
+import { canWearFish, canWearPin, choices, colors, defaultOutfit, fields, Wardrobe, type Outfit } from "./outfit";
 import { t } from "./text";
 import "./dressing-room.css";
 
@@ -21,8 +21,7 @@ export function dressingRoom(finds: ForestFinds, forest: () => OfficeScene | und
   const options = element("outfit-options");
   const note = element("outfit-note");
   const status = element("outfit-status");
-  const hint = document.createElement("p");
-  hint.id = "outfit-hint";
+  const locks = { fish: canWearFish, petalPin: canWearPin };
   let draft = wardrobe.current;
 
   const rows = fields.map((field) => {
@@ -42,21 +41,29 @@ export function dressingRoom(finds: ForestFinds, forest: () => OfficeScene | und
         label.className = "outfit-swatch";
         label.style.setProperty("--dye", `#${colors[value as keyof typeof colors].toString(16).padStart(6, "0")}`);
       }
-      if (value === "fish") {
+      const lock = value === "fish" || value === "petalPin" ? value : undefined;
+      const hint = lock ? document.createElement("p") : undefined;
+      if (hint) {
+        hint.id = lock === "fish" ? "outfit-hint" : "outfit-pin-hint";
         group.append(hint);
         group.setAttribute("aria-describedby", hint.id);
       }
       label.append(radio, name);
       list.append(label);
       radio.addEventListener("change", () => preview({ ...draft, [field]: value }));
-      return { radio, name, value };
+      return { radio, name, value, lock, hint };
     });
     return () => {
       legend.textContent = t.outfit[field];
-      for (const { radio, name, value } of buttons) {
+      for (const { radio, name, value, lock, hint } of buttons) {
         name.textContent = t.outfit[value];
         radio.checked = draft[field] === value;
-        radio.disabled = value === "fish" && !hint.hidden;
+        if (lock && hint) {
+          hint.hidden = locks[lock](finds, wardrobe.current);
+          const help = lock === "fish" ? t.outfit.hint : t.outfit.pinHint;
+          hint.textContent = hint.hidden ? "" : help;
+          radio.disabled = !hint.hidden;
+        }
       }
     };
   });
@@ -65,8 +72,6 @@ export function dressingRoom(finds: ForestFinds, forest: () => OfficeScene | und
     const message = wardrobe.status === "ready" ? "" : t.outfit[wardrobe.status];
     status.textContent = message;
     note.textContent = message || t.outfit.note;
-    hint.hidden = canWearFish(finds, wardrobe.current);
-    hint.textContent = hint.hidden ? "" : t.outfit.hint;
     for (const update of rows) update();
     canvas.setAttribute("aria-label", t.outfit.preview(fields.map((field) =>
       `${t.outfit[field]} · ${t.outfit[draft[field]]}`).join(", ")));

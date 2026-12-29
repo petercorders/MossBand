@@ -21,6 +21,7 @@ const diagnosticsButton = element<HTMLButtonElement>("information-diagnostics");
 const noticesButton = element<HTMLButtonElement>("information-notices");
 const clearNews = element<HTMLButtonElement>("forest-news-clear");
 const clearNotebook = element<HTMLButtonElement>("forest-notebook-clear");
+const clearGarden = element<HTMLButtonElement>("garden-clear");
 const retry = element<HTMLButtonElement>("diagnostics-retry");
 const save = element<HTMLButtonElement>("diagnostics-save");
 const status = element("information-status");
@@ -74,7 +75,7 @@ function show(viewToOpen: View) {
   contents.hidden = true;
   retry.hidden = true;
   save.hidden = true;
-  diagnosticsButton.hidden = noticesButton.hidden = clearNews.hidden = clearNotebook.hidden = view !== "about";
+  diagnosticsButton.hidden = noticesButton.hidden = clearNews.hidden = clearNotebook.hidden = clearGarden.hidden = view !== "about";
   back.hidden = view === "about";
   for (const [name, section] of Object.entries(views)) section.hidden = name !== view;
   showMessage();

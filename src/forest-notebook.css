@@ -27,10 +27,11 @@
 #forest-notebook-body { overflow: auto; padding: 1rem 1.25rem 1.25rem; }
 #forest-notebook-body:lang(ko) { word-break: keep-all; }
 #forest-notebook-intro { margin: 0 0 0.9rem; color: var(--muted-news); }
+#forest-notebook-flowers-empty { color: var(--muted-news); }
 #forest-notebook-body section + section { margin-top: 1rem; }
 #forest-notebook-body section[hidden] + section { margin-top: 0; }
-#forest-notebook-entries { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.55rem; }
-#forest-notebook-entries li {
+:is(#forest-notebook-entries, #forest-notebook-flowers) { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.55rem; }
+:is(#forest-notebook-entries, #forest-notebook-flowers) li {
   display: grid;
   grid-template-columns: 3.8rem minmax(0, 1fr);
   align-items: center;
@@ -41,9 +42,9 @@
   background: var(--sheet);
   overflow-wrap: anywhere;
 }
-#forest-notebook-entries h4 { margin: 0 0 0.18rem; font-size: 1rem; }
-#forest-notebook-entries p, #forest-notebook-entries time { margin: 0; color: var(--muted-news); font-size: 0.85rem; }
-#forest-notebook-entries time { display: block; margin-top: 0.22rem; font-size: 0.78rem; }
+:is(#forest-notebook-entries, #forest-notebook-flowers) h4 { margin: 0 0 0.18rem; font-size: 1rem; }
+:is(#forest-notebook-entries, #forest-notebook-flowers) p, :is(#forest-notebook-entries, #forest-notebook-flowers) time { margin: 0; color: var(--muted-news); font-size: 0.85rem; }
+:is(#forest-notebook-entries, #forest-notebook-flowers) time { display: block; margin-top: 0.22rem; font-size: 0.78rem; }
 .notebook-plate {
   display: grid;
   place-items: center;
@@ -72,10 +73,10 @@
   border: 1px solid var(--pin);
   transform: rotate(21deg);
 }
-#forest-notebook-confirm { max-width: 27rem; }
-#forest-notebook-confirm p { padding: 0 1.25rem; }
-#forest-notebook-confirm footer { display: flex; flex-wrap: wrap; justify-content: end; gap: 0.55rem; }
-#forest-notebook-clear-status:empty { margin: 0; }
+:is(#forest-notebook-confirm, #garden-confirm) { max-width: 27rem; }
+:is(#forest-notebook-confirm, #garden-confirm) p { padding: 0 1.25rem; }
+:is(#forest-notebook-confirm, #garden-confirm) footer { display: flex; flex-wrap: wrap; justify-content: end; gap: 0.55rem; }
+:is(#forest-notebook-clear-status, #garden-clear-status):empty { margin: 0; }
 
 #forest-find:not([hidden]) {
   position: absolute;
@@ -120,5 +121,5 @@
 }
 @media (max-width: 450px) {
   #forest-notebook-body { padding-inline: 0.8rem; }
-  #forest-notebook-entries li { grid-template-columns: 3.3rem minmax(0, 1fr); gap: 0.55rem; }
+  :is(#forest-notebook-entries, #forest-notebook-flowers) li { grid-template-columns: 3.3rem minmax(0, 1fr); gap: 0.55rem; }
 }

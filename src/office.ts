@@ -13,8 +13,10 @@ import { FindCue } from "./forest-notebook";
 import { sameSeason, seasonAt, seasonWeight, type SeasonSample } from "./forest-season";
 import { forestSoundClock, type ForestSoundScene, type SoundWorker } from "./forest-audio";
 import { ForestWeather } from "./forest-weather";
-import { departmentColors, logBench, newsBoard, siteLength, walkZ, waysideFlowers } from "./commons";
-import { Ground, type Landmark, type Nook, type Spot } from "./ground";
+import { departmentColors, gardenBeds, gardenBedSize, logBench, newsBoard, siteLength, walkZ, waysideFlowers } from "./commons";
+import { gardenNooks, Ground, type Landmark, type Nook, type Spot } from "./ground";
+import { seedFor, type Garden, type GardenTime, type GardenView, type Seed } from "./garden";
+import { buildGardenBeds, buildGardenPlants } from "./garden-model";
 import { fishingCatchCycle, Glance, Grove, nextWavePicture, nextWorkPicture, residentReach, type ResidentPosition } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
@@ -63,6 +65,7 @@ const hopTime = 150;
 // How close to a log bench Enter sits down on it, and how much further from the float or the flower than
 // whoever is at work there it begins.
 const nookReach = { log: 1.35, fish: 0.9, water: 0.7 };
+const gardenReach = 0.53;
 // How far from the float a click on the water still means it.
 const castReach = 1.7;
 
@@ -96,7 +99,8 @@ export interface Stop {
   reel?: boolean;
   // In front of a free seat, on it, or got up because somebody else came for it. The same for a place to
   // fish and for the flowers.
-  nook?: { kind: Nook["kind"]; is: "free" | "taken" | "left" };
+  nook?: { kind: Exclude<Nook["kind"], "garden">; is: "free" | "taken" | "left" };
+  garden?: { view: GardenView; seed: Seed };
   place: Landmark;
 }
 
@@ -119,6 +123,7 @@ function dispose(square: Square) {
 export class OfficeScene {
   private readonly scene = new T.Scene();
   private readonly board = buildNewsBoard();
+  private readonly gardenPlants = buildGardenPlants();
   private readonly boardRay = new T.Raycaster();
   private readonly sightline = new T.Vector2();
   private nearBoard = false;
@@ -242,6 +247,8 @@ export class OfficeScene {
     private readonly finds: Pick<ForestFinds, "catch">,
     private readonly discover: (id: Find, announce: boolean) => boolean,
     outfit: Outfit,
+    private readonly garden: Garden,
+    private readonly gardenStatus: () => void,
   ) {
     this.selfModel = buildSelf(outfit);
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
@@ -275,7 +282,7 @@ export class OfficeScene {
     this.sun.shadow.normalBias = 0.025;
     this.sun.shadow.bias = -0.0003;
     this.scene.add(this.sun, this.sun.target, this.fill, this.meadow.group, this.residents, this.wildlife.group, this.lanterns.group,
-      this.selfModel.group, this.cast.group, this.board.group);
+      this.selfModel.group, this.cast.group, this.board.group, this.gardenPlants.group);
     this.board.group.rotation.y = this.heading;
     // Everybody stands where they are drawn by then.
     this.scene.onBeforeRender = () => this.cast.gather([this.residents, this.selfModel.group]);
@@ -288,6 +295,8 @@ export class OfficeScene {
     overlay.append(this.preview, this.selfSign);
     this.meadow.group.rotation.y = this.residents.rotation.y = this.wildlife.group.rotation.y = this.heading;
     this.lanterns.group.rotation.y = this.selfModel.group.rotation.y = this.heading;
+    this.gardenPlants.group.rotation.y = this.heading;
+    this.paintGarden();
     new ResizeObserver(() => this.invalidate()).observe(canvas);
     const updateSignFocus = () => queueMicrotask(() => this.moved());
     overlay.addEventListener("focusin", () => { this.previewPointer = false; updateSignFocus(); });
@@ -573,9 +582,10 @@ export class OfficeScene {
       return;
     }
     const seat = this.benchAt(eye, look);
+    const bed = this.gardenAt(eye, look);
     eye.addScaledVector(look, (forestFloor - eye.y) / look.y);
     const { x, z } = this.selfModel.group.worldToLocal(eye);
-    const nook = seat ?? this.nookAt({ x, z });
+    const nook = seat ?? bed ?? this.nookAt({ x, z });
     // Whoever is far away comes in from the side of the view, and nobody waits for them.
     const away = this.self.x - this.offset;
     const edge = this.size.halfWidth + 1;
@@ -675,6 +685,13 @@ export class OfficeScene {
     }
     this.findCue.hide();
     this.catchingCycle = undefined;
+    if (nook.kind === "garden") {
+      if (!this.isFree(nook)) return;
+      const action = this.garden.view(nook.bed).action;
+      this.checkGarden();
+      if (this.garden.view(nook.bed).action !== action) return;
+      nook = { ...nook, action };
+    }
     this.follow();
     if (!this.reduced) {
       this.self.settleAt(nook, this.crowd());
@@ -683,6 +700,52 @@ export class OfficeScene {
     }
     this.self.settleAtOnce(nook);
     this.arriveAtOnce();
+    this.finishGarden();
+    if (nook.kind === "garden") this.announceStop();
+  }
+
+  private get gardenTime(): GardenTime {
+    return { wall: new Date().getTime(), live: performance.now(), rain: this.habitat.rain };
+  }
+
+  private paintGarden() {
+    return this.gardenPlants.update(gardenBeds.map((_, index) => this.garden.view(index)));
+  }
+
+  private checkGarden() {
+    const changed = this.garden.check(this.gardenTime);
+    this.gardenStatus();
+    if (!changed || !this.paintGarden()) return false;
+    this.signsDirty = true;
+    const offer = !this.self.moving && !this.residentWaiting ? this.offered() : undefined;
+    if (offer && "needs" in offer && offer.kind === "garden") this.announceStop();
+    else this.moved();
+    return this.gardenPlants.group.visible;
+  }
+
+  private finishGarden() {
+    const nook = this.self.gardenNook;
+    if (!nook?.action || (!this.reduced && this.self.gardenClock < (nook.action === "water" ? 1.7 : 0.32))) return;
+    const free = this.isFree(nook);
+    this.self.stop();
+    if (this.reduced) {
+      this.self.dodge(this.crowd());
+      if (this.size) this.positionSelf(this.size);
+    }
+    if (!free || document.querySelector("dialog[open]")) return;
+    const seed = this.garden.tend(nook.bed, nook.action, this.season.current, this.gardenTime);
+    this.gardenStatus();
+    this.paintGarden();
+    this.signsDirty = true;
+    this.dirty = true;
+    if (seed && nook.action === "pick") this.recordFind(seed);
+  }
+
+  clearedGarden() {
+    if (this.self.tending) this.self.stop();
+    this.paintGarden();
+    this.signsDirty = true;
+    this.invalidate();
   }
 
   // Residents of the sessions choose a seat long before they come. Elsewhere they only pass.
@@ -709,6 +772,18 @@ export class OfficeScene {
       least = order;
     }
     return closest;
+  }
+
+  private gardenAt(eye: T.Vector3, look: T.Vector3) {
+    const ray = new T.Ray(eye.clone(), look.clone()).applyMatrix4(this.selfModel.group.matrixWorld.clone().invert());
+    for (const nook of gardenNooks) {
+      const { target: { x, z }, bed } = nook;
+      const { stage } = this.garden.view(bed);
+      const height = stage === "bloom" ? 0.98 : stage === "bud" ? 0.84 : 0.44;
+      const bounds = new T.Box3(new T.Vector3(x - gardenBedSize.x, forestFloor, z - gardenBedSize.z),
+        new T.Vector3(x + gardenBedSize.x, forestFloor + height, z + gardenBedSize.z));
+      if (ray.intersectsBox(bounds) && this.isFree(nook)) return nook;
+    }
   }
 
   // The free seat closest to where somebody points at a bench.
@@ -755,9 +830,13 @@ export class OfficeScene {
     for (const nook of settled ? [] : ground.nooks) {
       const { target, kind } = nook;
       const gap = Math.hypot(target.x - x, target.z - z);
-      if (gap > nookReach[kind] + Math.hypot(target.x - nook.x, target.z - nook.z) || orderOf(target, gap) >= least) continue;
+      // Start tending from the path's garden edge, clear of the approach from the creek.
+      const withinReach = kind === "garden" ? z >= nook.z - 0.29 && Math.hypot(nook.x - x, nook.z - z) <= gardenReach
+        : gap <= nookReach[kind] + Math.hypot(target.x - nook.x, target.z - nook.z);
+      if (!withinReach || orderOf(target, gap) >= least) continue;
       // Not over the back of the bench, and not from the other bank.
-      if (kind === "log" ? z < nook.z : kind === "fish" && ground.beyondCreek(nook) !== ground.beyondCreek({ x, z })) continue;
+      if (kind === "log" ? z < nook.z : (kind === "fish" || kind === "garden") &&
+          ground.beyondCreek(nook) !== ground.beyondCreek({ x, z })) continue;
       if (!this.isFree(nook)) continue;
       closest = nook;
       least = orderOf(target, gap);
@@ -767,7 +846,7 @@ export class OfficeScene {
       const gap = Math.hypot(at.x - x, at.z - z);
       if (gap > talkReach) continue;
       const order = orderOf(at, gap);
-      if (order < least) {
+      if (order < least || (closest && "needs" in closest && closest.kind === "garden")) {
         closest = parcel;
         least = order;
       }
@@ -801,12 +880,15 @@ export class OfficeScene {
       const offer = this.offered();
       const { settled } = this.self;
       const place = this.self.ground.landmark(this.self);
-      if (left && changedPlace) this.stopped({ nook: { kind: left, is: "left" }, place });
+      if (left && left !== "garden" && changedPlace) this.stopped({ nook: { kind: left, is: "left" }, place });
+      const view = offer && "needs" in offer && offer.kind === "garden" ? this.garden.view(offer.bed) : undefined;
       this.stopped({
         beside: offer && "section" in offer ? offer.section.room.id : undefined,
         reel: this.reduced && settled === "fish" && !offer,
-        nook: left && !changedPlace ? { kind: left, is: "left" } : settled ? { kind: settled, is: "taken" }
-          : offer && "needs" in offer ? { kind: offer.kind, is: "free" } : undefined,
+        nook: left && left !== "garden" && !changedPlace ? { kind: left, is: "left" }
+          : settled && settled !== "garden" ? { kind: settled, is: "taken" }
+          : offer && "needs" in offer && offer.kind !== "garden" ? { kind: offer.kind, is: "free" } : undefined,
+        garden: view && { view, seed: view.seed ?? seedFor(this.season.current) },
         place,
       });
     }, stopTime);
@@ -896,6 +978,7 @@ export class OfficeScene {
       this.rain.stop();
       this.grove.settle(this.time);
       this.self.dodge(this.crowd());
+      this.finishGarden();
     }
     this.wakeLight();
     this.invalidate();
@@ -989,12 +1072,14 @@ export class OfficeScene {
     const focused = document.hasFocus();
     const steady = this.reduced || !focused || this.lightAway;
     let seasonChanged = false;
+    let gardenChanged = false;
     if (this.lightCheck) {
       this.lastClockCheck = Date.now();
       const date = new Date();
       this.light.retarget(now, this.alwaysDay);
       this.weather.retarget(now, this.alwaysClear, date);
       seasonChanged = this.updateSeason(date);
+      gardenChanged = this.checkGarden();
     }
     const daylightChanged = this.light.advance(now, steady);
     const weatherChanged = this.weather.advance(now, steady);
@@ -1012,7 +1097,7 @@ export class OfficeScene {
       this.renderer.shadowMap.needsUpdate = true;
     }
     if (daylightChanged || weatherChanged || seasonChanged) this.paintLight(daylightChanged || seasonChanged);
-    const changed = daylightChanged || weatherChanged || seasonChanged;
+    const changed = daylightChanged || weatherChanged || seasonChanged || gardenChanged;
     const fading = this.light.fading || this.weather.fading;
     this.lightTimer = window.setTimeout(() => {
       this.lightPending = true;
@@ -1166,6 +1251,7 @@ export class OfficeScene {
 
     const firstVisible = Math.ceil((this.offset - halfWidth - halfSiteBounds) / siteLength);
     const lastVisible = Math.floor((this.offset + halfWidth + halfSiteBounds) / siteLength);
+    this.gardenPlants.group.visible = this.offset - halfWidth < gardenBeds.at(-1)!.x + 1;
     const placed = new Set(this.layoutParcels.filter(({ section: { slot } }) =>
       slot.site >= firstVisible && slot.site <= lastVisible));
     this.signsDirty = true;
@@ -1227,7 +1313,10 @@ export class OfficeScene {
     const scenery = new T.Group();
     const fishing = parcels[0]?.section.slot.kind === "fish";
     const paths = buildForestPaths(group, distance, start, end, fishing, this.frost);
-    if (index === 0) buildCommons(scenery, this.season, this.grove.fire);
+    if (index === 0) {
+      buildCommons(scenery, this.season, this.grove.fire);
+      buildGardenBeds(scenery, this.winter);
+    }
     const plants = parcels.length ? buildWorkArea(scenery, parcels.map(({ section }) => section.slot), this.season.current) : new Map<T.Group, number>();
     if (index === 0 || parcels.length) {
       buildLogBench(scenery);
@@ -1403,18 +1492,25 @@ export class OfficeScene {
     if (!anchor) return undefined;
     const { signOffer: offer } = this;
     const name = offer && "section" in offer ? offer.section.room.name : undefined;
-    const text = name ? t.talkTo(this.shortNames.get(name) ?? name) : offer && "needs" in offer ? t.nooks[offer.kind].begin
+    const text = name ? t.talkTo(this.shortNames.get(name) ?? name) : offer && "needs" in offer
+      ? offer.kind === "garden" ? this.gardenPrompt(offer.bed) : t.nooks[offer.kind].begin
       : this.reduced && this.self.fishingNook && this.listening() ? t.notebookReel : t.self;
     if (node.textContent !== text) node.textContent = text;
     const identity = text === t.self ? "" : t.self;
     if (node.dataset.self !== identity) node.dataset.self = identity;
-    node.toggleAttribute("data-talk", !!offer);
+    node.toggleAttribute("data-talk", !!offer && (!("needs" in offer) || offer.kind !== "garden"));
+    node.toggleAttribute("data-garden", !!offer && "needs" in offer && offer.kind === "garden");
     const half = node.offsetWidth / 2;
     const { x, bottom } = anchor;
     return {
       node, box: { left: x - half, top: bottom, right: x + half, bottom: bottom + node.offsetHeight },
       priority: name ? 4 : 1, lift: 0, canLift: false, shown: !node.hasAttribute("data-sign-hidden"),
     };
+  }
+
+  private gardenPrompt(bed: number) {
+    const { action, stage } = this.garden.view(bed);
+    return action === "plant" || action === "pick" ? t.garden[action] : t.garden[action](t.garden.stage[stage]);
   }
 
   private positionSelf({ width, height, halfWidth }: ViewSize) {
@@ -1690,6 +1786,7 @@ export class OfficeScene {
   private stroll(seconds: number, shared = false) {
     const { led, settled } = this.self;
     const walked = this.self.advance(seconds, this.crowd(), shared);
+    this.finishGarden();
     if (walked) this.checkNewsApproach(led && !this.self.led && !this.self.settled && this.listening());
     this.announceChange(led, settled);
     const share = 1 - Math.exp(-seconds * 5);

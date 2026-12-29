@@ -20,6 +20,8 @@ import { workSlot } from "./commons";
 import { keepFocus, usable } from "./focus";
 import { ForestNews, type NewsResident, type NewsTarget } from "./forest-news";
 import { ForestNotebook } from "./forest-notebook";
+import { Garden } from "./garden";
+import { gardenControls } from "./garden-settings";
 import { dressingRoom } from "./dressing-room";
 import { forestSettings } from "./forest-settings";
 import "./information";
@@ -365,6 +367,12 @@ const activity = new ActivityWatch(
 
 const forestNews = new ForestNews(visitForestNews, (unread) => scene?.showNewsPaper(unread));
 const forestNotebook = new ForestNotebook();
+const garden = new Garden({
+  getItem: (key) => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value),
+  removeItem: (key) => localStorage.removeItem(key),
+});
+const refreshGardenStatus = gardenControls(garden, () => scene?.clearedGarden());
 
 function newsResident({ id, checkoutKey, name, project }: Room): NewsResident | undefined {
   return checkoutKey ? { id, checkout: checkoutKey, name, project } : undefined;
@@ -723,9 +731,16 @@ try {
       renderSelection();
     }, () => attentionRows.hidden ? attentionRoot.offsetHeight : 0,
     ...forestOptions.choices(),
-    forestListens, ({ beside, nook, place, reel }) => {
+    forestListens, ({ beside, nook, place, reel, garden: bed }) => {
       const name = findSection(beside)?.room.name;
       const text = () => {
+        if (bed) {
+          const { action, stage } = bed.view;
+          const name = t.notebookFinds[bed.seed].name;
+          if (action === "plant") return t.garden.emptyBed(name);
+          if (action === "pick") return t.garden.bloomingBed(name);
+          return (action === "water" ? t.garden.dryBed : t.garden.moistBed)(name, t.garden.stage[stage]);
+        }
         const { taken, left, free } = t.nooks[nook?.kind ?? "log"];
         return [
           ...nook?.is === "taken" ? [taken] : nook?.is === "left" ? [left] : [],
@@ -741,7 +756,7 @@ try {
       const fresh = forestNotebook.discover(id);
       if (fresh && announce) announcer.sayOnce(t.notebookFound(t.notebookFinds[id].name));
       return fresh;
-    }, wardrobe.current);
+    }, wardrobe.current, garden, refreshGardenStatus);
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);

@@ -1,8 +1,9 @@
 import {
-  benchSpot, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, logBench, logPlace, newsBoard, shoreRoom, shoreSpots, siteLength, skyMat, treeBench,
+  benchSpot, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, gardenBeds, logBench, logPlace, newsBoard, shoreRoom, shoreSpots, siteLength, skyMat, treeBench,
   waysideFlowers, waysideWatering, winterFire, type WorkSlot,
 } from "./commons.ts";
 import type { WorkKind } from "./seats";
+import type { GardenAction } from "./garden.ts";
 
 // Where the user's own resident can set foot, and the way from one place to another. The residents of
 // the sessions follow the fixed ways of commons.ts instead.
@@ -10,9 +11,8 @@ export interface Spot { x: number; z: number }
 
 // Where the user's own resident stays for a while: a place on a log bench, or one to fish or to water the
 // flowers beside the trail. None of them belongs to a worksite.
-export interface Nook extends Spot {
+export type Nook = Spot & {
   key: string;
-  kind: "log" | "fish" | "water";
   site: number;
   // Where to stand before, and which way to face then.
   front: Spot;
@@ -20,7 +20,13 @@ export interface Nook extends Spot {
   // What it is about, and the ground that has to stay clear for it.
   target: Spot;
   needs: Spot[];
-}
+} & ({ kind: "log" | "fish" | "water" } | { kind: "garden"; bed: number; action?: GardenAction });
+
+export const gardenNooks = gardenBeds.map((target, bed): Nook & { kind: "garden" } => {
+  const front = { x: target.x + 0.12, z: target.z - 0.72 };
+  return { ...front, key: `garden/${bed}`, kind: "garden", bed, site: 0, front, target,
+    face: Math.atan2(target.x - front.x, target.z - front.z), needs: [front] };
+});
 
 // How far the middle of the body stays from anything solid.
 const girth = 0.3;
@@ -129,7 +135,9 @@ export class Ground {
   constructor(slots: readonly WorkSlot[] = [], winter = false, fire = winter) {
     const { x, z, width, depth } = newsBoard;
     this.leisureFurniture = [creekSeat, fire ? fireRing : picnicMat,
-      solid(x, width / 2, z + depth / 2, z - depth / 2)];
+      solid(x, width / 2, z + depth / 2, z - depth / 2),
+      // The low rim leaves room for the resident's feet. Only the tilled soil is off the walking route.
+      ...gardenBeds.map(({ x, z }) => box(x, 0.35, z - 0.28, z + 0.28))];
     for (const { site, kind, origin, worker } of slots) {
       if (!this.sites.has(site)) this.sites.set(site, { kind, workers: [] });
       this.sites.get(site)!.workers.push({ x: origin + worker.x, z: worker.z });
@@ -161,7 +169,7 @@ export class Ground {
       return { ...seat, key, kind: "log", site, front: { x, z: z + 0.62 }, face: 0, target: seat, needs: [seat] };
     }));
     const flowers = winter ? [] : sites.flatMap((site) => [-1, 1].map((side) => this.flowers(site, side)));
-    this.nooks = [...this.seats, ...flowers, ...this.shores()];
+    this.nooks = [...this.seats, ...flowers, ...this.shores(), ...gardenNooks];
   }
 
   private flowers(site: number, side: number): Nook {

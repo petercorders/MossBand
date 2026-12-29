@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { catalog, ForestFinds, notebookKey, wildlifeAt } from "../src/forest-finds.ts";
+import { catalog, ForestFinds, flowersKey, notebookKey, wildlifeAt } from "../src/forest-finds.ts";
 
 function storage(raw = null) {
   return {
-    raw, fail: false,
-    getItem() { return this.raw; },
+    raw, floral: null, fail: false,
+    getItem(key) { return key === flowersKey ? this.floral : this.raw; },
     setItem(key, value) {
-      assert.equal(key, notebookKey);
       if (this.fail) throw new Error("disk");
-      this.raw = value;
+      if (key === flowersKey) this.floral = value;
+      else this.raw = value;
     },
     removeItem(key) {
-      assert.equal(key, notebookKey);
       if (this.fail) throw new Error("disk");
-      this.raw = null;
+      if (key === flowersKey) this.floral = null;
+      else this.raw = null;
     },
   };
 }
@@ -87,4 +87,20 @@ test("the two wildlife habitats support clear mild days and nights without fishi
     assert.equal(wildlifeAt({ season, night: true, rain: true }), undefined);
   }
   assert.equal(wildlifeAt({ season: "winter", night: true, rain: false }), undefined);
+});
+
+
+test("garden dates use a sibling record, leaving the original notebook readable by older versions", () => {
+  const disk = storage();
+  const finds = new ForestFinds(disk, () => new Date(2026, 6, 26));
+  finds.find("brookMinnow");
+  assert.equal(finds.find("amberCup"), true);
+  assert.equal(finds.find("amberCup"), false);
+  assert.deepEqual(JSON.parse(disk.getItem(notebookKey)), { version: 1, finds: { brookMinnow: "2026-07-26" } });
+  assert.deepEqual(JSON.parse(disk.getItem(flowersKey)), { version: 1, finds: { amberCup: "2026-07-26" } });
+  const reopened = new ForestFinds(disk);
+  assert.equal(reopened.firstFound("amberCup"), "2026-07-26");
+  assert(reopened.clear());
+  assert.equal(disk.getItem(flowersKey), null);
+  assert.equal(disk.getItem(notebookKey), null);
 });
