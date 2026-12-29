@@ -217,8 +217,13 @@ export async function daylightReturn() {
     const back = await p.pictures();
     assert(back.length > 0 && back.every(Boolean), `focused ${focused}: the first picture is lit for the night: ${back}`);
   }
+  // Blurring cancels any pending foreground draw. Wait for its steady night update
+  // before clearing the previous pictures and starting a new recording.
+  await p.front(false);
+  await p.scheduled(30_000);
   // Blur on the first frame of the fade, even if Chromium takes a long time to paint it.
   await page.evaluate((noon) => {
+    pictures.length = 0;
     window.afterPicture = () => {
       window.afterPicture = undefined;
       window.fadeFirst = pictures.splice(0);
@@ -229,7 +234,7 @@ export async function daylightReturn() {
   }, localTime(12).getTime());
   await p.ok("the fade has only begun", () => page.evaluate(() => window.fadeFirst), [true]);
   await p.scheduled(30_000);
-  assert.equal((await p.pictures()).at(-1), false, "the fade ends when another app comes to the front");
+  assert.deepEqual(await p.pictures(), [false], "the fade ends in one picture when another app comes to the front");
   assert.deepEqual(await p.tick(), []);
 }
 
