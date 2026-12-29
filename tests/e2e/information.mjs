@@ -124,6 +124,12 @@ export async function diagnosticsLanguageAndSizes() {
       for (const file of ["editor-drafts", "editor-draft-discard.pending", "projects-damaged-", "conversations-damaged-", "notifications-damaged-", "projects-saved-1.json", "projects-backup-1.json", "conversations-in-progress", "notifications.json", "commit-attempts", "push-attempts", "pull-attempts"]) {
         assert(stored.includes(file), `${locale} should list ${file}`);
       }
+      const conversations = await page.locator("[data-t=informationConversations]").textContent();
+      assert.match(conversations, /(?<![\w-])conversations\.json/);
+      assert.match(conversations, /claude-conversations\.json/);
+      for (const file of ["worktree-agents.json", "projects-cleared.json", "assignments", "forest-news.json", "forest-news-places.json"]) {
+        assert(stored.includes(file), `${locale} should list ${file}`);
+      }
       await frame(width, height, "about");
       await page.click("#information-diagnostics");
       await p.ok("preview content", () => page.locator("#diagnostics-contents").textContent(), contents);

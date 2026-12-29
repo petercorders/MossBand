@@ -141,6 +141,12 @@ Worktree searches omit ignored untracked files and files the editor cannot open.
 
 In **Find in file**, choose **Match case** or **Whole word** as needed. **Replace** changes one match or all matches in this file. Undo **Replace all** with one ⌘Z. Save to write the changes. If another program changed the file, copy your edits with **Copy buffer text** before choosing **Open disk version**. **Check disk** retries a failed check.
 
+### Preview Markdown and images
+
+In a Markdown tab, choose **Preview** or press ⇧⌘V to read your unsaved edits. Use **Source** or the same shortcut to return to editing. Markdown over 262,144 UTF-16 code units appears as plain text, and complex documents can fall back to text sooner. The preview loads only supported images inside the worktree, up to 16 images with a combined budget of 16 MiB and 33,554,432 pixels across frames. Remote images stay as text.
+
+Open PNG, JPEG, GIF, WebP or SVG from the file list. Raster images can be up to 8 MiB. Pictures are limited to 8,192 pixels per side and 16,777,216 pixels per image. Animations have a further limit of 128 frames and a combined decoding budget of 33,554,432 pixels. SVG preview supports simple static drawings up to 256 KiB. If a drawing cannot be shown, choose **Source** or press ⇧⌘V to read or edit its SVG text, subject to the editor’s usual text limits.
+
 ### Recover unsaved edits
 
 Open **Editing drafts** from the forest or editor. Choose **Compare editing draft**, then **Continue editing** to reopen the text. Check it against the file and save when ready. If the original path is gone, copy the draft before discarding it.
@@ -212,7 +218,9 @@ The notebook keeps your discoveries and their first-found dates on this Mac. If 
 
 ### Worksites and settings
 
-A worksite seats up to four residents. Jobs include chopping and carrying wood, gardening, fishing, gathering berries, cooking, growing mushrooms and weaving baskets. These jobs are decorative. Read the bubble for the actual session state. In a crowded view, hover or focus a shortened nameplate to see the full name. Search still finds hidden names.
+A worksite seats up to four residents. Jobs include chopping and carrying wood, gardening, fishing, gathering berries, cooking, growing mushrooms, weaving baskets, keeping bees at the blossom hives and making pottery at the wood-fired kiln. A fifth resident doing the same job opens another site nearby. These jobs are decorative. Read the bubble for the actual session state. In a crowded view, hover or focus a shortened nameplate to see the full name. Search still finds hidden names.
+
+Nearby resting residents can sit together around the campfire on clear evenings and share a picnic blanket in clear daytime weather outside winter. They start back to their worksites when work resumes.
 
 - **Mossband → Language** follows macOS by default. Choose English or Korean to override it. File names and terminal output stay as they are.
 - **Larger text** (Aa) enlarges the interface, terminal and editor. **Pause motion** stops the animation. With macOS Reduce Motion on, movement is already reduced and this button is hidden.

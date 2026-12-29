@@ -32,11 +32,11 @@ To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove se
 
 ### One resident per session
 
-Start a session in a worktree and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, cook, tend mushroom logs or weave baskets. When Mossband detects the end of a reply, the resident can sit or take a walk.
+Start a session in a worktree and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, cook, tend mushroom logs, weave baskets, keep bees at the blossom hives or make pottery at the wood-fired kiln. When Mossband detects the end of a reply, the resident can sit or take a walk.
 
 ### A forest that follows your clock
 
-The light changes through morning, day, evening, and night. Lanterns come on as it gets dark. Open **Forest settings** below the forest and choose **Always show daylight** to keep the daytime light. Mossband remembers your choice.
+The light changes through morning, day, evening, and night. Lanterns come on as it gets dark, and nearby resting residents can gather around the campfire on clear evenings. Open **Forest settings** below the forest and choose **Always show daylight** to keep the daytime light. Mossband remembers your choice.
 
 <table>
 <tr>
@@ -127,7 +127,9 @@ When the remote is ahead, review the incoming commits and files. **Pull reviewed
 
 Open **Edit files** for quick edits in a worktree. Mossband warns you if the file changes on disk while you’re editing.
 
-The editor recognizes JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS, JSON, Markdown, YAML, TOML, shell scripts such as `setup.sh`, SQL, and files such as `Dockerfile`. Syntax colors, indentation, and bracket matching work offline. Files with unrecognized names open as plain text.
+The editor recognizes JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS, JSON, Markdown, YAML, TOML, shell scripts such as `setup.sh`, SQL, and files such as `Dockerfile`. Syntax colors, indentation, and bracket matching work offline. Text files with unrecognized names open as plain text.
+
+Press ⇧⌘V to preview unsaved Markdown. Open PNG, JPEG, GIF and WebP up to 8 MiB or preview simple static SVG up to 256 KiB. Pictures are limited to 8,192 pixels per side and 16,777,216 pixels per image. If an SVG cannot be drawn, choose **Source** to see its text. The [user guide](docs/guide.en.md#preview-markdown-and-images) covers embedded images and animation limits.
 
 After an unexpected quit, open **Editing drafts** to compare a recovered draft with the file on disk. Choose **Continue editing** to reopen the draft, then save to apply it. If Mossband cannot confirm the save, it tries to keep the draft and tells you what happened. **Recovery history** holds earlier file versions. Read the [recovery steps](docs/guide.en.md#edit-files-and-recover-work) before discarding a draft or replacing a file.
 
