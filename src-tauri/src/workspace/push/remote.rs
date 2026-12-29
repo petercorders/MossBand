@@ -470,40 +470,6 @@ fn endpoint_identity(address: &str) -> String {
     address.to_owned()
 }
 
-pub(super) fn compare(address: &str, branch: &str) -> Option<Url> {
-    let path = if let Some((host, path)) = split_scp(address) {
-        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-        (host == "github.com").then_some(path.to_owned())?
-    } else {
-        let url = Url::parse(address).ok()?;
-        if !matches!(url.scheme(), "https" | "http" | "ssh")
-            || url.host_str() != Some("github.com")
-            || url.port().is_some()
-        {
-            return None;
-        }
-        url.path().trim_start_matches('/').to_owned()
-    };
-    let (owner, repo) = path.trim_end_matches('/').split_once('/')?;
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    if [owner, repo].iter().any(|segment| {
-        segment.is_empty()
-            || *segment == "."
-            || *segment == ".."
-            || !segment
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
-    }) {
-        return None;
-    }
-    let mut url = Url::parse("https://github.com").ok()?;
-    url.path_segments_mut()
-        .ok()?
-        .extend([owner, repo, "compare", branch]);
-    url.query_pairs_mut().append_pair("expand", "1");
-    Some(url)
-}
-
 #[derive(Default)]
 pub(in crate::workspace) struct Redact {
     addresses: Vec<(String, String)>,

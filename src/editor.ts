@@ -526,11 +526,7 @@ export class WorktreeEditor {
       this.renderLine();
       if (this.lineInvalid) return;
       this.lineDialog.close();
-      view.dispatch({
-        selection: { anchor: view.state.doc.line(number).from },
-        effects: EditorView.scrollIntoView(view.state.doc.line(number).from, { y: "center" }),
-      });
-      view.focus();
+      this.revealLocation({ line: number });
     });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && this.buffer && this.dialog.open) {
@@ -608,9 +604,9 @@ export class WorktreeEditor {
     });
   }
 
-  open(room: Room, path?: string) {
+  open(room: Room, path?: string, location?: { line: number; column?: number }) {
     if (this.room) {
-      if (this.room.id === room.id && path) void this.selectFile(path);
+      if (this.room.id === room.id && path) void this.selectFile(path, false, undefined, location);
       return;
     }
     this.room = room;
@@ -622,7 +618,7 @@ export class WorktreeEditor {
     this.render();
     this.renderRecoveries();
     void this.browse(containingFolder(path ?? null));
-    if (path) void this.selectFile(path);
+    if (path) void this.selectFile(path, false, undefined, location);
     this.checkTimer = window.setInterval(() => {
       if (!document.hidden && document.hasFocus()) void this.inspectDisk();
     }, 6000);
@@ -1363,7 +1359,7 @@ export class WorktreeEditor {
     }));
   }
 
-  private async selectFile(path: string, reload = false, target?: FindTarget) {
+  private async selectFile(path: string, reload = false, target?: FindTarget, location?: { line: number; column?: number }) {
     const room = this.room;
     if (!room || this.transitioning || this.inComposition) return;
     const wasMissing = this.worktreeMissing;
@@ -1372,6 +1368,7 @@ export class WorktreeEditor {
     if (here && !reload && (!target || here.picture)) {
       here.preview = false;
       this.switchTab(here, true);
+      if (location) this.revealLocation(location);
       if (here.offer) void this.reviewDraft(here.offer);
       return;
     }
@@ -1412,6 +1409,7 @@ export class WorktreeEditor {
       const buffer = this.install(path, opened, { preview: here?.preview ?? (!!target && !opened.offer),
         reading: !this.worktreeMissing && !target?.line && (here?.reading?.active ?? (vector.test(path) && !opened.offer)) });
       if (target) this.revealFind(target, buffer, opened.disk.version);
+      if (location) this.revealLocation(location);
       if (opened.offer && !opened.offer.expired) void this.reviewDraft(opened.offer);
     } catch (error) {
       this.info = () => errorText(error);
@@ -1434,6 +1432,17 @@ export class WorktreeEditor {
     if (this.tabs.size < TAB_LIMIT) return true;
     this.info = () => t.editorTabLimit(TAB_LIMIT);
     return false;
+  }
+
+  private revealLocation(location: { line: number; column?: number }) {
+    this.showSource();
+    const view = this.view;
+    if (!view) return;
+    const doc = view.state.doc;
+    const line = doc.line(Math.min(location.line, doc.lines));
+    const at = Math.min(line.to, line.from + (location.column ?? 1) - 1);
+    view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+    view.focus();
   }
 
   private revealFind(target: FindTarget, buffer: Buffer, live: string) {

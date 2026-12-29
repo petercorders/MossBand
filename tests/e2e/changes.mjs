@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { open, shots } from "./harness.mjs";
+import { recordWebLinks } from "./web-links-fixture.mjs";
 
 const list = "#changes-list button";
 const preview = "#changes-patch";
@@ -318,14 +319,17 @@ export async function commitBlockedAndKeyboardReview() {
 const pushDialog = "#changes-push-dialog";
 const lastCheck = Date.UTC(2026, 11, 27, 6, 20, 11);
 const remote = { name: "origin", address: "https://github.com/example/repo", branch: "topic/review", key: "1".repeat(64) };
+const githubRequest = "https://github.com/example/repo/compare/main...topic%2Freview?quick_pull=1";
+const gitlabRequest = "https://gitlab.com/forest/tools/example/-/merge_requests/new?merge_request%5Bsource_branch%5D=topic%2F%EB%B4%84%23review";
 const outgoing = { oid: "b".repeat(40), title: "Review the fern patch" };
 const remoteView = (state, options = {}) => ({ state, checkedAt: lastCheck, localBranch: "topic",
-  head: outgoing.oid, remote, commits: [], behind: 0, review: null, observed: null, unresolved: false, compare: false, ...options });
+  head: outgoing.oid, remote, commits: [], behind: 0, review: null, observed: null, unresolved: false, requestPage: null, ...options });
 const ahead = remoteView("ahead", { commits: [outgoing], review: 42 });
 
 async function pushFixture(options) {
   const p = await open(options);
   const { page } = p;
+  await recordWebLinks(page);
   await install(page, { w0: { pending: view([file("a.txt"), file("b.txt")]) } });
   await show(page);
   await page.click("#terminal-changes");
@@ -406,17 +410,20 @@ export async function pushReviewDoubleClickAndOpenComparison() {
   assert.match(await dialog.locator("#push-hook").textContent(), /runs the repository’s pre-push hook/);
   assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
   await dialog.screenshot({ path: path.join(shots, "push-dark-narrow.png") });
-  await page.evaluate((view) => { gate("push:push"); fake.pushedView = view; }, remoteView("current", { compare: true }));
+  await page.evaluate((view) => { gate("push:push"); fake.pushedView = view; }, remoteView("current", { requestPage: githubRequest }));
   await page.locator("#push-confirm").evaluate((button) => { button.click(); button.click(); });
   await dialog.getByRole("progressbar", { name: "Remote operation in progress" }).waitFor();
   assert.equal(await page.evaluate(() => fake.pushes.filter(({ action }) => action.kind === "push").length), 1);
   assert.equal(await page.evaluate(() => fake.pushes[1].action.review), 42);
   await page.evaluate(() => fake.release["push:push"]());
-  const compare = dialog.getByRole("button", { name: "Compare and open a PR on GitHub" });
+  const compare = dialog.getByRole("button", { name: "Open pull request page" });
   await compare.waitFor();
+  await p.ok("full URL beside the push result", () => dialog.locator("#push-request-address").textContent(), githubRequest);
+  assert.deepEqual(await page.evaluate(() => fake.webLinks), []);
+  await dialog.screenshot({ path: path.join(shots, "request-after-push-en-dark.png") });
   await compare.focus();
   await page.keyboard.press("Enter");
-  await p.ok("browser opens only on request", () => page.evaluate(() => fake.pushes.at(-1)?.action.kind), "compare");
+  await p.ok("browser opens only on request", () => page.evaluate(() => fake.webLinks), [githubRequest]);
   assert.match(await dialog.locator("#push-status").textContent(), /Pushed the reviewed commits/);
   await checkRemote(page, remoteView("behind", { behind: 1, incoming: incomingReview() }));
   await p.ok("the new remote read replaces the old receipt", () => dialog.locator("#push-status").textContent(),
@@ -470,7 +477,7 @@ export async function pushCancelPersistsUnknownAndRechecksWithoutRetry() {
   await checkRemote(page, { ...ahead, remote: { ...remote, key: "2".repeat(64) }, unresolved: true });
   assert.match(await dialog.getByRole("alert").textContent(), /another destination is still unconfirmed/);
   assert.equal(await dialog.locator("#push-confirm").isVisible(), true);
-  await checkRemote(page, remoteView("current", { observed: true, compare: true }));
+  await checkRemote(page, remoteView("current", { observed: true, requestPage: githubRequest }));
   await p.ok("explicit recheck observed commit", () => dialog.locator("#push-status").textContent(), "The commit from the earlier attempt is on the remote branch.");
   const requests = await page.evaluate(() => fake.pushes.map(({ action }) => action));
   const check = { kind: "check", pending: { target: remote.key, head: outgoing.oid } };
@@ -1112,4 +1119,87 @@ export async function changesReadIgnoresSupersededRefresh() {
   await page.evaluate(() => fake.release["changes:w0"]());
   await p.ok("queued refresh won", () => page.locator(preview).textContent(), "@@ -1 +1 @@\n-before\n+current\n");
   assert.equal(await page.isVisible("#changes-expand"), true);
+}
+
+export async function requestPageFromChanges() {
+  for (const [locale, colorScheme, name, destination] of [
+    ["ko-KR", "light", "풀 리퀘스트 페이지 열기", gitlabRequest],
+    ["en-US", "light", "Open pull request page", githubRequest],
+  ]) {
+    const p = await pushFixture({ locale, colorScheme, viewport: { width: 460, height: 650 } });
+    const { page } = p;
+    const dialog = page.locator("#changes-dialog");
+    const button = dialog.getByRole("button", { name, exact: true });
+    const address = dialog.locator("#changes-request-address");
+    await p.ok("Changes has loaded", () => page.locator(list).count(), 2);
+    assert.equal(await button.isVisible(), false);
+    assert.equal(await address.isVisible(), false);
+    assert.deepEqual(await page.evaluate(() => fake.pushes), []);
+    await page.evaluate((url) => {
+      fake.changes.w0.pending.requestPage = url;
+      gate("editor_web_link");
+      document.documentElement.style.fontSize = "20px";
+    }, destination);
+    await page.click("#changes-refresh");
+    await button.waitFor();
+    assert.equal(await address.textContent(), destination);
+    assert.equal(await button.getAttribute("aria-describedby"), "changes-request-address");
+    assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+    assert.deepEqual(await page.evaluate(() => fake.webLinks), []);
+    await page.focus("#changes-push");
+    await page.keyboard.press("Tab");
+    await p.ok("the next tab is the request button", p.focus, "changes-request");
+    await p.shot(`request-changes-${locale}-${colorScheme}`);
+    await page.keyboard.press("Enter");
+    await p.ok("the browser receives the visible URL", () => page.evaluate(() => fake.webLinks), [destination]);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    assert.deepEqual(await page.evaluate(() => fake.webLinks), [destination]);
+    await page.evaluate(() => { fake.release.editor_web_link(); delete fake.changes.w0.pending.requestPage; });
+    await page.click("#changes-refresh");
+    await button.waitFor({ state: "hidden" });
+    assert.equal(await address.textContent(), "");
+  }
+}
+
+export async function requestPageDiscardsLateWorktreeAnswer() {
+  const p = await pushFixture();
+  const { page } = p;
+  await p.ok("first view loaded", () => page.locator(list).count(), 2);
+  const before = await page.evaluate((url) => {
+    fake.changes.w0.pending.requestPage = url;
+    fake.changes.w1 = { pending: { ...fake.changes.w0.pending, requestPage: null, files: [] } };
+    gate("changes:w0");
+    gate("changes:w1");
+    return fake.changeReads.length;
+  }, gitlabRequest);
+  await page.click("#changes-refresh");
+  await p.ok("old worktree asked", () => page.evaluate((before) => fake.changeReads.length > before, before));
+  await page.keyboard.press("Escape");
+  await show(page, "w1");
+  await page.click("#terminal-changes");
+  await page.evaluate(() => fake.release["changes:w0"]());
+  await p.ok("replacement worktree asked", () => page.evaluate(() => fake.changeReads.some((read) => read.worktreeId === "w1")));
+  assert.equal(await page.locator("#changes-request").isVisible(), false);
+  assert.equal(await page.locator("#changes-request-address").textContent(), "");
+  assert.deepEqual(await page.evaluate(() => fake.webLinks), []);
+  await page.evaluate(() => fake.release["changes:w1"]());
+  await p.ok("replacement view loaded", () => page.locator("#changes-base").textContent().then(Boolean));
+  assert.equal(await page.locator("#changes-request").isVisible(), false);
+
+  await page.evaluate((url) => {
+    fake.changes.w1.pending.requestPage = url;
+    fake.webLinkFailure = true;
+    gate("editor_web_link");
+  }, gitlabRequest);
+  await page.click("#changes-refresh");
+  await page.click("#changes-request");
+  await p.ok("only the explicit click asked to open", () => page.evaluate(() => fake.webLinks), [gitlabRequest]);
+  await page.keyboard.press("Escape");
+  await show(page, "w0");
+  await page.click("#terminal-changes");
+  await p.ok("the new checkout can have the same destination", () => page.locator("#changes-request-address").textContent(), gitlabRequest);
+  await page.evaluate(() => fake.release.editor_web_link());
+  await p.ok("the old browser request settled", () => page.locator("#changes-request").getAttribute("aria-disabled"), null);
+  assert.equal(await page.locator("#changes-notice").textContent(), "");
 }

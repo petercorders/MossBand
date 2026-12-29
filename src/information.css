@@ -39,6 +39,8 @@
 .information-body label { display: block; }
 #notice-entry { max-width: 100%; margin: 0.25rem 0 0.5rem; }
 .information-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.information-releases { align-items: center; margin-block-end: 0.5rem; }
+.information-releases p { margin: 0; font-size: .875rem; }
 .information-footer { justify-content: end; }
 #information-status { margin: 0; }
 #information-status:empty { margin-block-start: -0.6rem; }
@@ -49,18 +51,19 @@
   #information-dialog {
     color-scheme: dark;
     --cream: #202e28;
-    --line: #51645a;
-    --green: #b3d3b8;
-    color: #f1ebdc;
+    --line: #63786b;
+    color: #edf2e9;
   }
+  #information-dialog :focus-visible { outline-color: #96dbb5; }
   #information-dialog .information-actions button {
-    border-color: #687c71;
-    background: #2c4135;
     color: inherit;
+    border-color: var(--line);
+    background: #2b3d33;
   }
-  #information-dialog .information-actions button:hover:not(:disabled) { background: #3b5444; }
+  #information-dialog .information-actions button:hover:not(:disabled) { background: #3b5144; }
   #information-dialog .information-actions button:disabled { color: #a0ad9f; }
-  #information-dialog .information-body pre { background: #17241e; }
-  #information-dialog :focus-visible { outline-color: var(--green); }
-  #information-dialog #update-later[aria-pressed="true"] { border-color: var(--green); }
+  #information-dialog .information-body pre { background: #17231d; }
+  #information-dialog #update-later[aria-pressed="true"] { border-color: #96dbb5; }
+  #information-dialog #diagnostics-save { background: #3b694f; }
+  #information-dialog #diagnostics-save:hover:not(:disabled) { background: #4a795d; }
 }

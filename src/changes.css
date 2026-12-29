@@ -59,6 +59,14 @@
   border-bottom: 1px solid var(--changes-rule);
 }
 #changes-remote > div { min-width: 0; }
+#changes-remote .request-address { flex-basis: 100%; }
+.request-address {
+  max-block-size: 4.5em;
+  overflow: auto;
+  font-size: .75rem;
+  color: var(--changes-muted);
+}
+#push-request-address { margin-block-end: 0.5rem; }
 #changes-remote-status { font-size: .875rem; }
 #changes-remote-time, #push-time { color: var(--changes-muted); font-size: .75rem; }
 #changes-remote-commits { flex-basis: 100%; font-size: .8125rem; }

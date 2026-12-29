@@ -166,10 +166,45 @@
         </label>
         <button id="terminal-resume" type="button" data-t="resumeCodex" hidden></button>
         <button id="terminal-start" type="button" hidden></button>
+        <button id="terminal-find-open" type="button" data-t="terminalFind" data-t-title="terminalFindShortcut" aria-keyshortcuts="Meta+F" aria-controls="terminal-find" hidden></button>
+        <button id="terminal-path-open" type="button" aria-controls="terminal-path" aria-keyshortcuts="Meta+Shift+O" data-t="terminalOpenPath" data-t-title="terminalPathShortcut" hidden></button>
         <button id="terminal-check" type="button" data-t="checkWorktree" hidden></button>
       </div>
-      <div id="terminal-output" role="group" data-t-label="worktreeTerminal"></div>
+      <div class="terminal-content">
+        <div id="terminal-output" role="group" data-t-label="worktreeTerminal"></div>
+        <div id="terminal-find" class="terminal-tools" role="search" data-t-label="terminalFind" hidden>
+          <div class="terminal-tool-row">
+            <input type="search" maxlength="256" spellcheck="false" autocomplete="off"
+              data-t-label="terminalFindQuery" data-t-placeholder="terminalFindQuery">
+            <button id="terminal-find-prev" type="button" aria-keyshortcuts="Shift+Enter" data-t-label="editorSearchPrev" data-t-title="editorSearchPrev">↑</button>
+            <button id="terminal-find-next" type="button" aria-keyshortcuts="Enter" data-t-label="editorSearchNext" data-t-title="editorSearchNext">↓</button>
+            <button id="terminal-find-close" type="button" data-t-label="terminalFindClose">×</button>
+          </div>
+          <div class="terminal-tool-options">
+            <label><input type="checkbox"> <span data-t="editorFindCase"></span></label>
+            <span role="status"></span>
+          </div>
+        </div>
+        <form id="terminal-path" class="terminal-tools" hidden>
+          <div class="terminal-tool-row">
+            <input type="text" maxlength="1024" spellcheck="false" autocomplete="off"
+              data-t-label="terminalPath" data-t-placeholder="terminalPathExample">
+            <button type="submit" data-t="terminalOpenFile"></button>
+            <button type="button" data-t-label="terminalPathClose">×</button>
+          </div>
+          <span role="status"></span>
+        </form>
+        <div id="terminal-link-preview" hidden aria-hidden="true"><span>⌘</span> <bdi dir="ltr"></bdi></div>
+      </div>
     </aside>
+    <dialog id="terminal-link-confirm" class="editor-prompt editor-owned" aria-labelledby="terminal-link-title">
+      <form method="dialog">
+        <h2 id="terminal-link-title" data-t="terminalOpenWeb"></h2>
+        <p><bdi dir="ltr"></bdi></p>
+        <button value="cancel" autofocus data-t="cancel"></button>
+        <button value="open" data-t="terminalOpenWebButton"></button>
+      </form>
+    </dialog>
     <dialog id="changes-dialog" aria-labelledby="changes-title">
       <header class="changes-heading">
         <div>
@@ -195,7 +230,11 @@
           <p id="changes-remote-status" role="status"></p>
           <p id="changes-remote-time"></p>
         </div>
-        <button id="changes-push" type="button" data-t="pushCheck"></button>
+        <div class="changes-actions">
+          <button id="changes-push" type="button" data-t="pushCheck"></button>
+          <button id="changes-request" type="button" data-t="pushCompare" aria-describedby="changes-request-address" hidden></button>
+        </div>
+        <p id="changes-request-address" class="request-address" dir="ltr" tabindex="0" hidden></p>
         <details id="changes-remote-commits" hidden>
           <summary id="changes-remote-titles" data-t="pushCommitTitles"></summary>
           <ol id="changes-remote-list" tabindex="0" aria-labelledby="changes-remote-titles"></ol>
@@ -347,10 +386,11 @@
         <p id="push-problem" role="alert"></p>
       </div>
       <footer class="commit-footer">
+        <p id="push-request-address" class="request-address" dir="ltr" tabindex="0" hidden></p>
         <div class="changes-actions">
           <button id="push-check" type="button" data-t="pushCheckAgain"></button>
           <button id="push-cancel" type="button" data-t="pushCancel" hidden></button>
-          <button id="push-compare" type="button" data-t="pushCompare" hidden></button>
+          <button id="push-compare" type="button" data-t="pushCompare" aria-describedby="push-request-address" hidden></button>
           <button id="push-confirm" type="button" data-t="pushConfirm" hidden></button>
           <button id="pull-request" type="button" data-t="pullRequest" hidden></button>
           <button id="pull-confirm" type="button" data-t="pullConfirm" hidden></button>
@@ -499,10 +539,14 @@
       <h2 id="information-title" tabindex="-1"></h2>
       <div class="information-body" tabindex="0" aria-labelledby="information-title">
         <section id="information-about">
+          <div class="information-actions information-releases">
+            <button id="information-releases" type="button" role="link" data-t="informationReleases" aria-describedby="information-release-note"></button>
+            <p id="information-release-note" data-t="informationReleaseNote"></p>
+          </div>
           <p data-t="informationLocal"></p>
           <section id="app-updates" aria-labelledby="update-title">
             <h3 id="update-title" data-t="updateTitle" tabindex="-1"></h3>
-            <p id="update-installed" hidden></p>
+            <p id="information-version" hidden></p>
             <p data-t="updatePrivacy"></p>
             <p id="update-version" hidden></p>
             <p id="update-notes" hidden></p>

@@ -41,7 +41,6 @@
     "allow-editor-recovery-open",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "core:app:allow-version",
     "core:window:allow-close",
     "allow-terminal-attach",
     "allow-session-agent",

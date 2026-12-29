@@ -27,7 +27,7 @@ Automatic checks read the public GitHub release listing shortly after opening th
 
 ## Start a session
 
-1. Check [GitHub Releases](https://github.com/petercorders/MossBand/releases) for a macOS download or [build Mossband from source](../README.md#build-from-source). The target is an Apple Silicon Mac running macOS 14 or later.
+1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). To install from a ZIP, open it, move **Mossband.app** to **Applications**, then open the app. The Apple Silicon version requires macOS 14 or later.
 2. Check `/usr/bin/git --version` in Terminal. Install Apple’s Command Line Tools with `xcode-select --install` if needed. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the tool you plan to use. Check it with `codex --version` or `claude --version`.
 3. Open Mossband. With no projects, **Before you start** checks Git and the session tools. **Check again** repeats the check. Returning from Terminal also refreshes the card. A ready tool has answered a version check. You may still need to sign in or approve a folder.
 4. Choose **Add a Git project** on the card or **Add project** at the top. Select the top folder of a Git checkout you trust. The forest lists its worktrees. You can register a project and edit files before starting a CLI.
@@ -45,6 +45,8 @@ Each worktree can run one Mossband session at a time. To run two sessions in par
 | Find a worktree, including one where no session has started | Use the magnifying glass or ⌘F in the forest. Type part of a name, branch or project. Use ↑, ↓ and Return. |
 | Go from the terminal to the forest | Press ⌘1. The panel stays open. |
 | Open the focused spot’s session | Press ⌘2 or choose **Open session** in its bubble. |
+| Find terminal output | Press ⌘F in the session panel. Use Enter or Shift+Enter to move between matches, and Escape to return to your previous scroll position. You can also search a finished session. |
+| Open files and links | Hover over a path or a web link to see its destination, then ⌘-click. To use the keyboard, copy a path from the output, choose **Open path…** (⌘⇧O), paste it and press Enter. Paths start at the worktree and can include a line and column, such as `src/main.ts:12:5`. |
 | Read output with a screen reader | Find **Terminal output**. Tab and Escape in the terminal go to the CLI. |
 | Hide the panel | Choose **Close session panel**. Reopen it to return to the same terminal. |
 
@@ -114,7 +116,7 @@ The board keeps up to 100 items for seven days on this Mac. It records names, wo
 
 When the app is in the background, the Dock badge counts residents whose hands are up, even during the first 30 seconds of a wait. Open **About → Notification settings** to switch it off or pause both kinds of alert for an hour or for today. **Resume alerts** ends a pause early.
 
-macOS notifications are off by default and unavailable in unsigned builds. In a supported signed build, turn them on and allow notifications in macOS. Check **System Settings → Notifications → Mossband** if you previously declined. Notifications show a count after a 30-second wait. The limits are once per wait, once per minute and four per hour. Delivery and clicks in a signed app still need verification.
+macOS notifications require a signed build and are off by default. Turn them on in Mossband and allow notifications in macOS. Check **System Settings → Notifications → Mossband** if you previously declined. Notifications show a count after a 30-second wait. The limits are once per wait, once per minute and four per hour. Delivery and clicks in a signed app still need verification.
 
 ## Review changes and send notes
 
@@ -187,9 +189,11 @@ Choose **Changes → Check remote**, or **Push…** after a commit. This contact
 
 Mossband looks for the branch’s `pushRemote`, then `remote.pushDefault`, the upstream remote, `origin`, or the only configured remote. It targets the same branch name. Use Terminal for a different upstream branch on that remote or separate fetch and push addresses. Mossband stops if the remote rewrites the push and fetch destinations to different addresses.
 
-- **Local branch ahead or new.** Review what will be sent and choose **Push reviewed commits**. Git can use your credential helper or SSH agent and runs the repository’s pre-push hook. If the connection drops, choose **Check remote again** before retrying. For a supported GitHub destination, **Compare and open a PR on GitHub** opens the comparison in your browser. Finish the pull request there.
+- **Local branch ahead or new.** Review what will be sent and choose **Push reviewed commits**. Git can use your credential helper or SSH agent and runs the repository’s pre-push hook. If the connection drops, choose **Check remote again** before retrying.
 - **Remote branch ahead.** Review incoming commits and files. **Pull reviewed commits** fast-forwards to the reviewed commit. End sessions that could write files first. Resolve any overlapping local edits, untracked paths, staged changes or drafts listed under **What blocks the pull**. Use Terminal when the update needs hooks, filters or submodule work.
 - **Both branches have new commits.** Review both lists. **Ask resident to reconcile** prepares a request for you to review. Decide how to handle your work before sending it.
+
+After pushing to GitHub.com or GitLab.com, review the destination shown beside **Open pull request page**. The button opens the host’s page in your browser. Changes also offers the link later when local Git knows both the branch’s upstream and the remote’s default branch. The default branch has no button.
 
 ### Check an interrupted pull
 
@@ -238,7 +242,7 @@ Nearby resting residents can sit together around the campfire on clear evenings 
 
 ## Restore a project list or save diagnostics
 
-Open **About** (ⓘ) for storage details, notification preferences, saved tasks and **Open-source notices**. The app data folder is `~/Library/Application Support/io.github.petercorders.mossband`. It contains actual checkouts under `worktrees`. Move or finish them and save your drafts before removing any app data.
+Open **About** (ⓘ) for the running version, storage details, notification preferences, saved tasks and **Open-source notices**. **See releases** opens the release list in your browser. Mossband does not check for updates automatically. The app data folder is `~/Library/Application Support/io.github.petercorders.mossband`. It contains actual checkouts under `worktrees`. Move or finish them and save your drafts before removing any app data.
 
 ### Restore missing projects
 

@@ -1,5 +1,4 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { showAbout } from "./information";
@@ -26,7 +25,6 @@ const auto = element<HTMLInputElement>("update-auto");
 const progress = element<HTMLProgressElement>("update-progress");
 const status = element("update-status");
 const version = element("update-version");
-const installed = element("update-installed");
 const notes = element("update-notes");
 
 const preference = "mossband.update.automatic";
@@ -36,7 +34,6 @@ let next = 0;
 let lastCheck = 0;
 let stage: Stage = "idle";
 let offer: Offer | undefined;
-let installedVersion = "";
 let message: (() => string) | undefined;
 let queued = false;
 let restartRequested = false;
@@ -58,8 +55,6 @@ function render() {
   const title = offer ? t.updateVersion(offer.version) : "";
   setText(noticeText, title);
   setText(version, title);
-  installed.hidden = !installedVersion;
-  setText(installed, installedVersion ? t.updateInstalled(installedVersion) : "");
   version.hidden = !offer;
   notes.hidden = !offer;
   const localizedNotes = language === "ko" ? offer?.korean : offer?.english;
@@ -225,10 +220,6 @@ auto.addEventListener("change", () => {
 });
 onLanguage(render);
 if (isTauri()) {
-  void getVersion().then((version) => {
-    if (version) installedVersion = version;
-    render();
-  }).catch(() => {});
   void listen("check-for-updates", () => {
     showUpdates();
     void checkNow(true);

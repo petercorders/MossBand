@@ -8,8 +8,8 @@ const stage = async (options) => {
   const p = await forest(options);
   const { page } = p;
   const status = () => page.locator("#terminal-status").textContent();
-  // The buttons that can be pressed, by what they say.
-  const choices = () => page.$$eval(".terminal-toolbar button:not([hidden])", (all) => all.map((one) => one.textContent));
+  const choices = () => page.$$eval(":is(#terminal-resume, #terminal-start):not([hidden])",
+    (all) => all.map((one) => one.textContent));
   const started = () => page.evaluate(() => fake.starts.map((one) => [one.worktreeId, one.resume]));
   const says = (what) => p.ok(`status says ${what}`, async () => (await status()).includes(what));
   return Object.assign(p, { status, choices, started, says, offers: (all) => page.evaluate((all) => { fake.offers = all; }, all) });
@@ -35,7 +35,7 @@ export async function resumeChoice() {
   await p.ok("both again", p.choices, [again, "새로 시작"]);
   await page.click("#terminal-resume");
   await p.has("RESUMED w0");
-  await p.ok("none while it runs", p.choices, []);
+  await p.ok("no start or resume choice while it runs", p.choices, []);
   await p.type("goes on");
   // It ends: the same choice, and this time a new one.
   await p.type("one more");

@@ -205,7 +205,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       assignments: [], assignedWork: {}, createAgentFault: null, taskLaunchError: null, taskResponseLost: false, taskDrafts: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], unclearedConversations: [],
-      drafts: {}, draftWrites: [], draftTicket: 0, draftActive: {}, editorMissing: false, editorVersions: [],
+      drafts: {}, draftWrites: [], draftTicket: 0, draftActive: {}, editorMissing: false, editorVersions: [], editorWebLinks: [],
       // What the page told the menu bar.
       menus: [],
       nudges: { badge: true, alerts: false, quietUntil: 0, authorization: "undecided" },
@@ -523,8 +523,13 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (active) clear(active, args.discard);
           return openFile(args.worktreeId, args.path);
         }
+        if (cmd === "editor_web_link") {
+          fake.editorWebLinks.push(args.url);
+          return;
+        }
         if (cmd === "editor_version") {
           fake.editorVersions.push(args.path);
+          if (fake.requireEditorFile && !(fileKey(args.worktreeId, args.path) in fake.files)) throw { code: "fileMissing" };
           const live = version();
           await fake.held[`version:${args.path}`];
           return live;

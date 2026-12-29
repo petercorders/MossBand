@@ -95,7 +95,10 @@ jobs:
           node --test tests/*.test.mjs
           node tests/e2e/run.mjs --check-shards
       - if: matrix.check == 'Build'
-        run: npm run build
+        run: |
+          npm run build
+          node site/build.mjs --offline
+          node site/check.mjs
 
   screen-plan:
     name: Screen test plan
