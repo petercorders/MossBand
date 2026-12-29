@@ -51,11 +51,11 @@ const names = Object.keys(all);
 assert.equal(names.length, scenarios.length, "Screen scenario names must be unique across suites");
 const performanceTests = new Set(["evenFrames", "workDrawsOnlyWhatMoves"]);
 assert([...performanceTests].every((name) => names.includes(name)), "Unknown performance scenario");
-const shardCount = 5;
+const shardCount = 7;
 const shards = Array.from({ length: shardCount }, () => []);
 for (const [index, name] of names.entries()) {
-  // Place this long animated scenario in the second shard to balance the Ubuntu jobs.
-  const shard = name === "strollSteadyOffers" ? 1 : index % shardCount;
+  // Keep the large-forest rendering scenario apart from the long walking scenarios.
+  const shard = name === "manyEdges" ? 4 : index % shardCount;
   shards[shard].push(name);
 }
 assert(shards.every((group) => group.length > 0), "Empty screen-test shard");
