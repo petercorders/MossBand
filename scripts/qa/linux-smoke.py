@@ -120,10 +120,13 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
             if not record.is_file() or str(repo) not in record.read_text():
                 raise RuntimeError("Registration did not write the sample repository to XDG app data")
             key("key", "ctrl+f")
+            # WebKitGTK gives the focused state to the active option instead of the search field.
             wait("worktree search", lambda n: n.getRole() == pyatspi.ROLE_COMBO_BOX
-                 and n.getState().contains(pyatspi.STATE_FOCUSED))
+                 and n.name == "Name, branch, or project")
+            wait("search option", lambda n: n.getRole() == pyatspi.ROLE_LIST_ITEM and "Sample Checkout" in n.name)
             key("type", "Sample Checkout")
-            wait("sample search result", lambda n: "1 result" in (n.name or accessible_text(n)))
+            wait("typed search", lambda n: n.getRole() == pyatspi.ROLE_COMBO_BOX
+                 and accessible_text(n) == "Sample Checkout")
             key("key", "Return")
             press("Open session")
             press("Start Codex")

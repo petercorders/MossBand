@@ -2,6 +2,6 @@
   "bundle": {
     "targets": ["appimage", "deb"],
     "icon": ["icons/icon.png"],
-    "linux": { "deb": { "depends": ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"] } }
+    "linux": { "appimage": { "bundleMediaFramework": true }, "deb": { "depends": ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"] } }
   }
 }
