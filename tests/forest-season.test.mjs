@@ -92,8 +92,8 @@ test("a resident already lying on the mat gets up when winter arrives", () => {
 test("winter walking avoids the fire ring while crossing the old mat's vacant edge", () => {
   const summer = new Ground();
   const winter = new Ground([], true);
-  const from = { x: -7.8, z: -3.25 };
-  const to = { x: -6.5, z: -4.05 };
+  const from = { x: -7.8, z: -1.65 };
+  const to = { x: -4.45, z: -1.65 };
   assert(summer.free(from) && summer.free(to));
   assert(!summer.open(from, to));
   assert(winter.open(from, to));

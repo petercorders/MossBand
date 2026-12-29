@@ -38,6 +38,19 @@ const canHandle = new T.TorusGeometry(0.135, 0.028, 5, 9, Math.PI).rotateY(Math.
 const down = new T.Vector3(0, -1, 0);
 const up = new T.Vector3(0, 1, 0);
 const basketHandle = new T.TorusGeometry(0.135, 0.017, 5, 10, Math.PI);
+const mugHandle = new T.TorusGeometry(0.063, 0.018, 5, 10);
+const enamel = 0x3f9c9a;
+const teaCup: Piece[] = [
+  [cylinder, enamel, [0.132, 0.165, 0.132], [0, 0, 0]],
+  [cylinder, linen, [0.138, 0.022, 0.138], [0, 0.084, 0]],
+  [cylinder, 0x874220, [0.113, 0.006, 0.113], [0, 0.096, 0]],
+  [mugHandle, enamel, [1, 1, 1], [0.14, 0, 0]],
+];
+const toastStick: Piece[] = [
+  [cylinder, 0xb77842, [0.021, 1.11, 0.021], [0, 0, 0.355], Math.PI / 2],
+  [cylinder, 0xffe6b9, [0.107, 0.21, 0.107], [0, 0, 0.76], Math.PI / 2],
+  [cylinder, 0xcc7635, [0.104, 0.03, 0.104], [0, 0, 0.86], Math.PI / 2],
+];
 const steamCloud = new T.MeshStandardMaterial({ color: 0xfffaf0, roughness: 1, transparent: true, opacity: 0.30, depthWrite: false });
 const fishingLine = new T.LineBasicMaterial({ color: 0xe1d6ba, transparent: true, opacity: 0.78, depthWrite: false });
 
@@ -773,6 +786,7 @@ export function buildResident(slot: WorkSlot) {
   }
   const legs = buildLegs(root);
   let ripples: T.Mesh | undefined;
+  let cup: T.Mesh | undefined, stick: T.Mesh | undefined;
   // What stays level or rests in the pot does not lean with the body.
   const tool = joint(role === "pick" || role === "stir" || chore ? root : upper, 0, 0, 0);
   tool.name = role ?? slot.kind;
@@ -929,9 +943,29 @@ export function buildResident(slot: WorkSlot) {
       left.scale.y = right.scale.y = 1;
       left.rotation.set(T.MathUtils.lerp(stride, underTree ? -0.36 : -0.60, sit), 0, -0.11);
       right.rotation.set(T.MathUtils.lerp(-stride, underTree ? -0.22 : -0.65, sit), 0, 0.11);
-      if (position.look === "fire" && !waving) {
-        left.rotation.set(-1.10, 0, -0.24);
-        right.rotation.set(-1.02, 0, 0.23);
+      if (cup) cup.visible = false;
+      if (stick) stick.visible = false;
+      // Both hands cradle a cup. Only the tip of the twig reaches over the stones.
+      if (position.snack && !waving) {
+        const lift = (position.sip ?? 0) * busy;
+        if (position.snack === "tea") {
+          cup ??= part(upper, "enamel mug", teaCup);
+          cup.visible = true;
+          const height = 0.28 + lift * 0.33;
+          cup.position.set(0, height, 0.415);
+          cup.rotation.x = -0.12 - lift * 0.35;
+          aim(left, -0.156, height - 0.03, 0.40);
+          aim(right, 0.18, height, 0.41);
+          head.rotation.x += lift * 0.11;
+        } else {
+          stick ??= part(upper, "toasting twig", toastStick);
+          stick.visible = true;
+          stick.position.set(0.21, 0.30 + lift * 0.12, 0.42);
+          stick.rotation.set(-0.47 - lift * 0.22, -0.19, 0);
+          aim(right, stick.position.x, stick.position.y, stick.position.z);
+          left.rotation.x = -0.96;
+          head.rotation.x -= lift * 0.16;
+        }
       }
       if (recline) {
         upper.rotation.x += 0.31 * knees - 1.65 * leanBack;

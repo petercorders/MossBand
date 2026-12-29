@@ -445,14 +445,16 @@ export function signByFeet(slot: WorkSlot, viewHeight: number, resting: boolean)
   return !resting && viewHeight >= 200 && slot.kind !== "fish" && slot.seat < 2;
 }
 
-export function buildCommons(parent: T.Group, sample: SeasonSample) {
+export function buildCommons(parent: T.Group, sample: SeasonSample, fire = sample.current === "winter") {
   const winter = sample.current === "winter";
   shelter(parent, winter);
   const ledge = creekLedge;
   piece(parent, stone, rocks[0], [0.63, 0.23, 0.35], [ledge.x, forestFloor + 0.08, ledge.z + 0.05]);
   piece(parent, stone, rocks[2], [0.69, 0.115, 0.40], [ledge.x, forestFloor + ledge.height - 0.105, ledge.z]);
-  if (winter) {
+  if (fire) {
     const { x, z, radius } = winterFire;
+    const pool = piece(parent, ground, glow, [5.4, 4.3, 1], [x, forestFloor + 0.045, z], false);
+    pool.rotation.x = -Math.PI / 2;
     piece(parent, clearingShape, soil, [radius * 1.14, 1, radius * 1.14], [x, forestFloor + 0.021, z], false);
     for (let index = 0; index < 8; index++) {
       const angle = index * Math.PI / 4;
@@ -461,7 +463,7 @@ export function buildCommons(parent: T.Group, sample: SeasonSample) {
     }
     for (const angle of [-0.55, 0.85, 2.3]) firewood(parent, x, forestFloor + 0.12, z, 0.74, 0.095, angle);
     for (let tip = 0; tip < 3; tip++) {
-      fireTongue(parent, x + (tip - 1) * 0.13, z + tip * 0.035, 0.42 - Math.abs(tip - 1) * 0.14, tip + 4);
+      fireTongue(parent, x + (tip - 1) * 0.15, z + tip * 0.035, 0.64 - Math.abs(tip - 1) * 0.21, tip + 4);
     }
   } else {
     const blanket = new T.Group();

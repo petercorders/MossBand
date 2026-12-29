@@ -1,5 +1,5 @@
 import {
-  basketStumpHeight, benchSpot, bridgeLift, bridgeX, creekLedge, logBench, logPlace, restPlaces, shelterYard,
+  basketStumpHeight, benchSpot, bridgeLift, bridgeX, creekLedge, fireSeats, logBench, logPlace, picnicSeats, restPlaces, shelterYard,
   siteLength, stillRestPlace, treeBench, treeWalkFront, walkZ, workPlace,
   type BasketSeat, type Place, type Step, type WorkSlot,
 } from "./commons.ts";
@@ -14,6 +14,8 @@ export type ResidentPosition = {
   seat?: "log" | "tree" | "shelter" | "creek" | BasketSeat;
   greeting?: boolean;
   look?: Place["look"] | "company";
+  snack?: Place["snack"];
+  sip?: number;
   // From 0 to 1: down on the seat, down on the heels, asleep, bowing to a neighbor, and looking down.
   sit?: number; crouch?: number; doze?: number; nod?: number; tilt?: number;
   recline?: number;
@@ -434,7 +436,8 @@ interface Walker extends Resident {
 const same = (a: Step, b: Step) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.z - b.z) < 1e-6;
 const sameStep = (a: Step, b: Step) => same(a, b) && (a.sit ?? 0) === (b.sit ?? 0);
 const fidgets = ({ fidget }: Stay, time: number) => fidget !== undefined && time >= fidget && time < fidget + fidgetSeconds;
-const isSeat = ({ kind }: Place) => kind === "log" || kind === "tree" || kind === "shelter" || kind === "creek";
+const gathering = ({ kind }: Place) => kind === "fire" || kind === "picnic";
+const isSeat = ({ kind }: Place) => kind === "log" || kind === "tree" || kind === "shelter" || kind === "creek" || kind === "fire" || kind === "picnic";
 // Someone standing here is in the way of the shared trail or the bridge.
 const blocksWay = ({ kind }: Place) => kind === "trail" || kind === "bridge" || kind === "bank";
 const between = (low: number, high: number, random: number) => low + (high - low) * random;
@@ -614,9 +617,11 @@ export const seatHeight = (kind: NonNullable<ResidentPosition["seat"]>) =>
 const workDestination = (walker: Walker) =>
   (walker.waiting || walker.greeting || walker.state === "unobserved" ? walker.standingWork : undefined) ?? walker.work;
 
-function atPlace({ kind, face, look }: Place, { x, z }: Step, waiting = false): ResidentPosition {
+function atPlace({ kind, face, look, snack }: Place, { x, z, sit }: Step, waiting: boolean, resting: boolean): ResidentPosition {
   // Keep feet over the water and bodies on the mat while a caller waits for a clear route.
   const angle = waiting && kind !== "creek" && kind !== "sky" ? 0 : face;
+  if (sit && snack) return { x, z, face: angle, y: seatHeight("mat"), action: "rest", seat: "mat", sit,
+    look: resting ? look : undefined, snack: resting ? snack : undefined };
   if (kind === "tree" || kind === "log" || kind === "shelter" || kind === "creek") {
     return { x, z, face: angle, y: seatHeight(kind), action: "rest", seat: kind, sit: 1 };
   }
@@ -630,22 +635,40 @@ function atPlace({ kind, face, look }: Place, { x, z }: Step, waiting = false): 
 // already under way and of everyone who has stopped, so residents never meet on the way.
 export class Grove {
   private readonly walkers = new Map<string, Walker>();
+  private neighbors: Walker[] = [];
   private places: Place[] = [];
   private nextOuting = 18;
   private nextEncounter = 0;
   private lastVisitor = -1;
   private readonly random: () => number;
+  private readonly occupied: (step: Step) => boolean;
   private winter = false;
+  private evening = false;
   raining = false;
 
-  constructor(random: () => number = Math.random) {
+  constructor(random: () => number = Math.random, occupied: (step: Step) => boolean = () => false) {
     this.random = random;
+    this.occupied = occupied;
   }
 
   setWinter(winter: boolean, time: number) {
-    if (this.winter === winter) return;
+    this.setOutdoors(winter, this.evening, this.raining, time);
+  }
+
+  get fire() { return this.winter || (this.evening && !this.raining); }
+
+  private available(sites: Iterable<number>) {
+    const places = restPlaces(sites, this.winter, this.fire);
+    if (!this.fire && !this.raining) places.push(...picnicSeats);
+    return places;
+  }
+
+  setOutdoors(winter: boolean, evening: boolean, raining: boolean, time: number) {
+    if (this.winter === winter && this.evening === evening && this.raining === raining) return;
     this.winter = winter;
-    this.places = restPlaces(Array.from(this.walkers.values(), ({ slot }) => slot.site), winter);
+    this.evening = evening;
+    this.raining = raining;
+    this.places = this.available(Array.from(this.walkers.values(), ({ slot }) => slot.site));
     const open = new Map(this.places.map((place) => [place.key, place]));
     for (const walker of this.walkers.values()) {
       const last = walker.frames.at(-1)!;
@@ -669,9 +692,10 @@ export class Grove {
       this.partWays(walker, time);
       this.walkers.delete(id);
     }
-    this.places = restPlaces(residents.map(({ slot }) => slot.site), this.winter);
+    this.places = this.available(residents.map(({ slot }) => slot.site));
     const open = new Set(this.places.map(({ key }) => key));
-    for (const { id, slot, state, resting, waiting = false } of residents) {
+    for (const { id, slot, state, resting: onBreak, waiting = false } of residents) {
+      const resting = onBreak && !waiting;
       const walker = this.walkers.get(id);
       if (!walker || walker.slot.index !== slot.index || walker.slot.kind !== slot.kind) {
         this.add({ id, slot, state, resting, waiting }, time);
@@ -691,7 +715,7 @@ export class Grove {
       walker.waiting = waiting;
       if (waiting || resting) walker.greeting = false;
       const last = walker.frames.at(-1)!;
-      if (last.place!.kind !== "work" && !open.has(last.place!.key)) {
+      if (last.place!.kind !== "work" && !gathering(last.place!) && !open.has(last.place!.key)) {
         // The bench went away with its worksite.
         const approach = last.place!.approach.map((step) => ({ ...step, sit: 0 }));
         last.place = { ...last.place!, kind: "trail", look: undefined, approach };
@@ -699,14 +723,19 @@ export class Grove {
         walker.next = Math.min(walker.next, Math.max(time, last.at));
       }
     }
+    // Two neighboring sites can have a vacant clearing in between them. Even the
+    // farthest of these walks must fit inside the distance the renderer keeps loaded.
+    this.neighbors = [...this.walkers.values()].filter(({ slot, resting }) => resting && slot.site <= 2);
     if (reduced) this.settle(time);
     else for (const walker of this.walkers.values()) this.pursue(walker, time);
   }
 
-  // Reduced motion keeps each resident at their own work spot or bench seat.
+  // In the evening the first few neighbors can sit together even in a still forest.
   settle(time: number) {
+    const seats = this.evening && this.fire ? fireSeats.filter((seat) => !this.occupied(seat.approach.at(-1)!)) : [];
     for (const walker of this.walkers.values()) {
-      const place = walker.resting ? stillRestPlace(walker.slot) : workDestination(walker);
+      const seat = this.neighbors.includes(walker) ? seats.shift() : undefined;
+      const place = seat ?? (walker.resting ? stillRestPlace(walker.slot) : workDestination(walker));
       if (walker.frames.length > 1 || walker.frames[0].place!.key !== place.key) this.stop(walker, place, time);
       walker.goal = undefined;
       walker.encounter = undefined;
@@ -739,20 +768,24 @@ export class Grove {
     }
     for (const walker of this.walkers.values()) {
       if (walker.goal || !walker.resting || time < walker.next || time < arrival(walker.frames)) continue;
-      if (blocksWay(walker.frames.at(-1)!.place!) || (!called && inView(walker.id))) this.stroll(walker, time, called);
+      const seen = inView(walker.id);
+      if (!called && seen && this.join(walker, time, inView)) continue;
+      if (blocksWay(walker.frames.at(-1)!.place!) || (!called && seen)) this.stroll(walker, time, called);
     }
     if (!called && !this.raining && !this.winter && time >= this.nextOuting) this.startOuting(time, inView);
     if (time >= this.nextEncounter) this.pairNeighbors(time, inView);
   }
 
   private pairNeighbors(time: number, inView: (id: string) => boolean) {
+    const visible = [...this.walkers.values()].filter((walker) => this.canMeet(walker, inView));
+    if (visible.length < 2) return;
     this.nextEncounter = time + 0.25;
     const paused: { at: Frame; walker: Walker }[] = [];
-    for (const walker of this.walkers.values()) {
+    for (const walker of visible) {
       const at = walker.frames.at(-1)!;
       const { kind } = at.place!;
-      if (!walker.resting || walker.waiting || walker.goal || walker.encountered || at.at > time || time >= walker.next ||
-          (walker.stay && fidgets(walker.stay, time)) || !inView(walker.id) ||
+      if (walker.goal || walker.encountered || at.at > time || time >= walker.next ||
+          (walker.stay && fidgets(walker.stay, time)) ||
           kind === "work" || kind === "bridge" || kind === "creek" || kind === "sky") continue;
       const neighbor = paused.findIndex(({ at: there, walker: peer }) => {
         const gap = Math.hypot(there.x - at.x, there.z - at.z);
@@ -783,6 +816,10 @@ export class Grove {
     }
   }
 
+  private canMeet(walker: Walker, inView: (id: string) => boolean) {
+    return walker.resting && !gathering(walker.frames.at(-1)!.place!) && inView(walker.id);
+  }
+
   // When advance() has something to decide again, as long as nobody moves. Asking it earlier changes nothing.
   nextDecision(time: number, inView: (id: string) => boolean) {
     let next = Infinity;
@@ -799,7 +836,10 @@ export class Grove {
       if (walker.stay && walker.stay.until > time && at.place!.kind === "sky" && inView(walker.id)) {
         next = Math.min(next, walker.stay.until);
       }
-      if (resting && !waiting && inView(walker.id) && ++idle > 1) next = Math.min(next, this.nextEncounter);
+      if (gathering(at.place!)) {
+        const fidget = walker.stay?.fidget;
+        if (fidget !== undefined && fidget > time && inView(walker.id)) next = Math.min(next, fidget);
+      } else if (this.canMeet(walker, inView) && ++idle > 1) next = Math.min(next, this.nextEncounter);
     }
     return next;
   }
@@ -821,7 +861,7 @@ export class Grove {
     const { from, until } = stay;
     const { kind, look } = frames.at(-1)!.place!;
     const within = (start: number, seconds: number) => time >= start && time < start + seconds;
-    return fidgets(stay, time) || (!!look && within(from, turnBackSeconds)) ||
+    return fidgets(stay, time) || (!!look && look !== "fire" && within(from, turnBackSeconds)) ||
       (look === "flowers" && (within(from, crouchSeconds) || within(until, crouchSeconds))) ||
       (kind === "tree" && (within(from + 1.2, dozeSeconds) || within(until, dozeSeconds))) ||
       (kind === "sky" && (within(from, reclineSeconds) || within(until, reclineSeconds)));
@@ -874,13 +914,13 @@ export class Grove {
     const to = frames[leg + 1];
     if (!to) {
       if (from.place!.kind !== "work") {
-        return this.enliven(walker, atPlace(from.place!, from, walker.waiting), time);
+        return this.enliven(walker, atPlace(from.place!, from, !!walker.waiting, walker.resting), time);
       }
       if (!walker.resting) return atWork(walker, time, steady);
       if (from.basketSeat) return { ...atWork(walker, time, steady), action: "stand" };
       return { x: from.x, z: from.z, y: 0, face: walker.work.face, action: "stand" };
     }
-    if (from.place) return atPlace(from.place, from, walker.waiting);
+    if (from.place) return atPlace(from.place, from, !!walker.waiting, walker.resting);
     const { x, z, sit = 0, basketSeat } = pointAt(frames, leg, time);
     const turning = same(from, to) ? smooth((time - from.at) / (to.at - from.at)) : 0;
     const position: ResidentPosition = {
@@ -912,6 +952,11 @@ export class Grove {
       if (kind === "sky") position.recline = envelope(time, from, until, reclineSeconds);
       if (fidgets(stay, time)) {
         const progress = (time - stay.fidget!) / fidgetSeconds;
+        if (position.snack) {
+          position.sip = once(progress);
+          position.nod = once((progress - 0.60) / 0.4) * 0.45;
+          return position;
+        }
         position.gaze = Math.sin(progress * Math.PI * 2) * Math.sin(progress * Math.PI) * 0.6;
         if (seated) position.swing = Math.sin(progress * Math.PI * 6) * Math.sin(progress * Math.PI);
       }
@@ -1004,6 +1049,14 @@ export class Grove {
   }
 
   private go(walker: Walker, place: Place, time: number, speeds: number[]) {
+    if (place.snack && this.occupied(place.approach.at(-1)!)) return false;
+    // The ends of the blanket and its middle are different spots but share one surface.
+    if (place.kind === "sky" || place.kind === "picnic") {
+      const otherKind = place.kind === "sky" ? "picnic" : "sky";
+      for (const other of this.walkers.values()) {
+        if (other.frames.at(-1)!.place!.kind === otherKind) return false;
+      }
+    }
     const steps = this.route(walker, place, time);
     const pose = this.poseAt(walker, time);
     for (const speed of speeds) {
@@ -1025,6 +1078,15 @@ export class Grove {
       if (this.go(walker, workDestination(walker), time, returnSpeeds)) {
         walker.goal = undefined;
         walker.strolls = 0;
+        return;
+      }
+      // A passer-by may have the trail. Get up and wave now, reserving the same
+      // patch of ground until it is safe to walk back.
+      const last = walker.frames.at(-1)!;
+      if (last.place!.snack && last.at <= time) {
+        const { key, kind, approach } = last.place!;
+        const standing: Place = { key: key + "/standing", kind, face: 0, approach: approach.slice(0, -1) };
+        this.go(walker, standing, time, returnSpeeds);
       }
     } else {
       const own = logPlace(walker.slot.site, walker.slot.bench);
@@ -1045,7 +1107,7 @@ export class Grove {
     const seated = isSeat(place);
     const flowers = place.look === "flowers";
     const pastime = place.kind === "sky" || place.kind === "creek";
-    const [low, high] = pastime ? [12, 20] : place.kind === "tree" || place.kind === "fire" ? [9, 17]
+    const [low, high] = place.snack ? [22, 32] : pastime ? [12, 20] : place.kind === "tree" ? [9, 17]
       : seated ? [5, 14] : flowers ? [4.5, 8] : [1.5, 4];
     const from = arrival(walker.frames);
     const until = from + between(low, high, this.random());
@@ -1057,16 +1119,44 @@ export class Grove {
     walker.encountered = false;
   }
 
+  // Visits begin with a visible resident. When their only company is resting just
+  // outside the view, try that walk once too, never polling for an empty seat.
+  private join(walker: Walker, time: number, inView: (id: string) => boolean) {
+    if (this.raining || this.neighbors.length < 2 || !this.neighbors.includes(walker)) return false;
+    if (!this.fire && this.neighbors.length !== 2) return false;
+    const ready = (one: Walker) => !one.frames.at(-1)!.place!.snack &&
+      !one.recent.some((key) => key.startsWith("picnic/") || key.startsWith("fire/"));
+    if (!ready(walker)) return false;
+    const seats = this.fire ? fireSeats : picnicSeats;
+    const visit = (one: Walker) => {
+      for (const seat of seats) {
+        if (this.neighbors.some((guest) => guest.frames.at(-1)!.place === seat)) continue;
+        if (!this.go(one, seat, time, settleSpeeds)) continue;
+        this.arrive(one, seat);
+        return true;
+      }
+      return false;
+    };
+    if (!visit(walker)) return false;
+    const others = this.neighbors.filter((one) => one !== walker);
+    if (!others.some((one) => inView(one.id))) {
+      const guest = others.find((one) => !one.goal && time >= arrival(one.frames) && ready(one));
+      if (guest) visit(guest);
+    }
+    return true;
+  }
+
   private stroll(walker: Walker, time: number, yielding: boolean) {
     const here = walker.frames.at(-1)!;
     const seated = isSeat(here.place!);
     const options = this.places.flatMap((place) => {
+      if (place.kind === "picnic" || (place.kind === "fire" && (!this.winter || yielding || here.place!.snack))) return [];
       const distance = Math.abs(place.approach[0].x - walker.slot.origin);
       if (distance > wanderReach || walker.recent.includes(place.key)) return [];
       const pastime = place.kind === "creek" || place.kind === "sky";
       if (pastime && (this.raining || yielding || Math.abs(place.approach.at(-1)!.x - walker.slot.origin) > siteLength)) return [];
       let weight = { log: 1, tree: 1.7, shelter: 2, side: 2, trail: 2, bridge: 3, bank: 2, creek: 2.6, sky: 2.4, fire: 12, work: 0 }[place.kind];
-      if (isSeat(place) && !pastime) weight *= seated ? 0.1 : walker.strolls > 2 ? 6 : 1;
+      if (isSeat(place) && !pastime && !place.snack) weight *= seated ? 0.1 : walker.strolls > 2 ? 6 : 1;
       if (this.raining && isCover(place)) weight *= 6;
       weight /= 1 + Math.abs(place.approach[0].x - here.x) / siteLength;
       return [{ place, order: Math.log(1 - this.random()) / weight }];
