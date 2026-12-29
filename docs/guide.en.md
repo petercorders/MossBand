@@ -18,7 +18,7 @@ Mossband lets you open a terminal for each Git worktree you want to use. A workt
 
 ## Start a session
 
-1. [Build Mossband from source](../README.md#build-from-source). There is no download yet. The target is an Apple Silicon Mac running macOS 14 or later.
+1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). To install from a ZIP, open it, move **Mossband.app** to **Applications**, then open the app. The Apple Silicon version requires macOS 14 or later.
 2. Check `/usr/bin/git --version` in Terminal. Install Apple’s Command Line Tools with `xcode-select --install` if needed. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the tool you plan to use. Check it with `codex --version` or `claude --version`.
 3. Open Mossband. With no projects, **Before you start** checks Git and the session tools. **Check again** repeats the check. Returning from Terminal also refreshes the card. A ready tool has answered a version check. You may still need to sign in or approve a folder.
 4. Choose **Add a Git project** on the card or **Add project** at the top. Select the top folder of a Git checkout you trust. The forest lists its worktrees. You can register a project and edit files before starting a CLI.
@@ -105,7 +105,7 @@ The board keeps up to 100 items for seven days on this Mac. It records names, wo
 
 When the app is in the background, the Dock badge counts residents whose hands are up, even during the first 30 seconds of a wait. Open **About → Notification settings** to switch it off or pause both kinds of alert for an hour or for today. **Resume alerts** ends a pause early.
 
-macOS notifications are off by default and unavailable in unsigned builds. In a supported signed build, turn them on and allow notifications in macOS. Check **System Settings → Notifications → Mossband** if you previously declined. Notifications show a count after a 30-second wait. The limits are once per wait, once per minute and four per hour. Delivery and clicks in a signed app still need verification.
+macOS notifications require a signed build and are off by default. Turn them on in Mossband and allow notifications in macOS. Check **System Settings → Notifications → Mossband** if you previously declined. Notifications show a count after a 30-second wait. The limits are once per wait, once per minute and four per hour. Delivery and clicks in a signed app still need verification.
 
 ## Review changes and send notes
 

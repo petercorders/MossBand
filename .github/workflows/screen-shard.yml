@@ -64,3 +64,7 @@ jobs:
           else
             node tests/e2e/run.mjs --ci-shard "$SHARD"
           fi
+          if [ "$SHARD" = "1" ]; then
+            node site/build.mjs --offline
+            node site/screens.mjs
+          fi
