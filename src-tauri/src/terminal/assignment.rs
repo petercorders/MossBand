@@ -17,6 +17,29 @@ struct Check {
     seen: Instant,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_claude_receipt_shows_the_summary_only_during_the_first_turn() {
+        let draft: Draft = serde_json::from_value(serde_json::json!({
+            "id":"fixture", "text":"first task", "stage":"uncertain",
+            "created":0, "name":"fixture", "agent":"claude-code",
+        }))
+        .unwrap();
+        let mut work = AssignedWork::new(&draft, None);
+        work.observe_claude(false, true);
+        assert!(work.pending());
+        assert_eq!(work.summary(), None);
+        work.observe_claude(true, true);
+        assert!(!work.pending());
+        assert_eq!(work.summary(), Some("first task"));
+        work.observe_claude(true, false);
+        assert_eq!(work.summary(), None);
+    }
+}
+
 pub(super) struct AssignedWork {
     id: String,
     text: Option<String>,
@@ -152,5 +175,16 @@ impl AssignedWork {
 
     pub(super) fn summary(&self) -> Option<&str> {
         self.visible.then_some(self.summary.as_str())
+    }
+
+    pub(super) fn observe_claude(&mut self, received: bool, active: bool) {
+        self.visible = received && active;
+        if received {
+            self.text = None;
+        }
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.text.is_some()
     }
 }

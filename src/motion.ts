@@ -74,6 +74,11 @@ export function wateringPose(elapsed: number, index: number, steady: boolean) {
 }
 
 const fishingTime = (elapsed: number, index: number) => (Math.max(0, elapsed) + index * 2.13) % fishingCycle;
+const liftsCatch = (time: number) => time >= 9.4 && time < 11.4;
+
+export function fishingCatchCycle(elapsed: number) {
+  if (liftsCatch(fishingTime(elapsed, 0))) return Math.floor(elapsed / fishingCycle);
+}
 
 // Raise the tip, follow the cast and let the float settle. After a long wait, lift the
 // catch to hand height and lower the rod again before the next cast.
@@ -89,7 +94,7 @@ export function fishingPose(elapsed: number, index: number, steady: boolean) {
     grip: 0.18 + windup * 0.12 + cast * 0.06 + lift * 0.20,
     lean: 0.04 - windup * 0.14 + cast * 0.17 - lift * 0.18,
     roll: windup * 0.06 - cast * 0.08 - lift * 0.10,
-    reach, rise: arc + (1 - reach) * 0.36 + lift * 0.89, catch: time >= 9.4 && time < 11.4,
+    reach, rise: arc + (1 - reach) * 0.36 + lift * 0.89, catch: liftsCatch(time),
   };
 }
 

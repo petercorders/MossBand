@@ -8,7 +8,11 @@ use crate::{
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 const FILE: &str = "worktree-agents.json";
 
@@ -24,19 +28,26 @@ pub enum Agent {
 struct Choices {
     // Preserve values from other checkouts even when this version does not know their agent.
     agents: BTreeMap<String, Value>,
+    // A path is only a reservation. It can never establish a checkout's tool.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending: BTreeMap<String, Value>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Choice {
     agent: Option<Agent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_agent: Option<Agent>,
     claude_available: bool,
 }
 
 impl Choice {
     pub fn read(workspace: &Workspace, tree: &Worktree) -> Result<Self, Fault> {
+        let (agent, pending_agent) = choice(workspace, tree)?;
         Ok(Self {
-            agent: selected(workspace, tree)?,
+            agent,
+            pending_agent,
             claude_available: executable(&paths(Agent::ClaudeCode), "claude").is_some(),
         })
     }
@@ -52,29 +63,97 @@ fn read(workspace: &Workspace) -> Result<Choices, Fault> {
 }
 
 pub fn selected(workspace: &Workspace, tree: &Worktree) -> Result<Option<Agent>, Fault> {
-    tree.verify()?;
-    let key = tree.checkout()?;
-    Ok(match read(workspace)?.agents.remove(&key) {
-        Some(value) => serde_json::from_value(value).ok(),
-        None => Some(Agent::default()),
-    })
+    Ok(choice(workspace, tree)?.0)
 }
 
-pub fn select(workspace: &Workspace, tree: &Worktree, agent: Agent) -> Result<(), Fault> {
-    let _lock = workspace.lock("worktree-agents.lock")?;
+fn choice(workspace: &Workspace, tree: &Worktree) -> Result<(Option<Agent>, Option<Agent>), Fault> {
+    tree.verify()?;
     let key = tree.checkout()?;
     let mut choices = read(workspace)?;
+    if let Some(value) = choices
+        .pending
+        .remove(&creation_key(tree.project_id(), &tree.path)?)
+    {
+        return Ok((None, serde_json::from_value(value).ok()));
+    }
+    let agent = match choices.agents.remove(&key) {
+        Some(value) => serde_json::from_value(value).ok(),
+        None => Some(Agent::default()),
+    };
+    Ok((agent, None))
+}
+
+fn creation_key(project: &str, path: &Path) -> Result<String, Fault> {
+    crate::workspace::key(&(project, path))
+}
+
+pub(super) fn reserve_creation(
+    workspace: &Workspace,
+    project: &str,
+    path: &Path,
+    agent: Agent,
+) -> Result<(), Fault> {
+    let _lock = workspace
+        .try_lock("worktree-agents.lock")
+        .map_err(|_| Code::AgentSettings)?;
+    let mut choices = read(workspace)?;
     let value = serde_json::to_value(agent).map_err(|_| Code::AgentSettings)?;
-    tree.verify()?;
-    if choices.agents.get(&key) != Some(&value) {
-        choices.agents.insert(key, value);
-        record_file::store(&workspace.data().join(FILE), &choices)
-            .map_err(|_| Code::AgentSettings)?;
+    choices.pending.insert(creation_key(project, path)?, value);
+    store(workspace, &choices)
+}
+
+pub(super) fn cancel_creation(
+    workspace: &Workspace,
+    project: &str,
+    path: &Path,
+) -> Result<(), Fault> {
+    let _lock = workspace
+        .try_lock("worktree-agents.lock")
+        .map_err(|_| Code::AgentSettings)?;
+    let mut choices = read(workspace)?;
+    if choices
+        .pending
+        .remove(&creation_key(project, path)?)
+        .is_some()
+    {
+        store(workspace, &choices)?;
     }
     Ok(())
 }
 
+fn store(workspace: &Workspace, choices: &Choices) -> Result<(), Fault> {
+    record_file::store(&workspace.data().join(FILE), choices)
+        .map_err(|_| Code::AgentSettings.into())
+}
+
+pub fn select(workspace: &Workspace, tree: &Worktree, agent: Agent) -> Result<(), Fault> {
+    let _lock = workspace
+        .try_lock("worktree-agents.lock")
+        .map_err(|_| Code::AgentSettings)?;
+    let key = tree.checkout()?;
+    let mut choices = read(workspace)?;
+    let value = serde_json::to_value(agent).map_err(|_| Code::AgentSettings)?;
+    tree.verify()?;
+    let pending = choices
+        .pending
+        .remove(&creation_key(tree.project_id(), &tree.path)?);
+    if pending.is_some() || choices.agents.get(&key) != Some(&value) {
+        choices.agents.insert(key, value);
+        store(workspace, &choices)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static TEST_PATHS: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn paths(agent: Agent) -> Vec<PathBuf> {
+    #[cfg(test)]
+    if let Some(paths) = TEST_PATHS.with_borrow(Clone::clone) {
+        return paths;
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut paths: Vec<_> = std::env::var_os("PATH")
         .iter()
@@ -126,6 +205,34 @@ mod tests {
         workspace::tests::{fixture_git, Fixture},
     };
     use std::{fs, path::Path};
+
+    #[test]
+    fn an_unassigned_spot_persists_its_tool_and_an_interrupted_choice_requires_confirmation() {
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let expected = workspace.start(&main.id).unwrap();
+        let created = workspace
+            .create_spot(&main.id, "fern", &expected, Some(Agent::ClaudeCode))
+            .unwrap();
+        assert!(created.agent_fault.is_none());
+        let reopened = fixture.workspace();
+        let tree = reopened.resolve(&created.room.id).unwrap();
+        assert_eq!(selected(&reopened, &tree).unwrap(), Some(Agent::ClaudeCode));
+
+        let path = tree.path.with_file_name("interrupted");
+        reserve_creation(&workspace, tree.project_id(), &path, Agent::ClaudeCode).unwrap();
+        let child = workspace.create(&main.id, "interrupted").unwrap();
+        let interrupted = reopened.resolve(&child.id).unwrap();
+        let choice = Choice::read(&reopened, &interrupted).unwrap();
+        assert_eq!(choice.pending_agent, Some(Agent::ClaudeCode));
+        assert_eq!(choice.agent, None);
+        select(&reopened, &interrupted, Agent::ClaudeCode).unwrap();
+        assert_eq!(
+            selected(&reopened, &interrupted).unwrap(),
+            Some(Agent::ClaudeCode)
+        );
+    }
 
     #[test]
     fn agent_selection_survives_legacy_project_registry_rewrites() {
@@ -224,5 +331,30 @@ mod tests {
         };
         assert_eq!(choice_at(&moved), Some(Agent::ClaudeCode));
         assert_eq!(choice_at(&room.path), Some(Agent::Codex));
+    }
+
+    #[test]
+    fn a_locked_agent_record_does_not_block_terminal_operations() {
+        use std::{sync::mpsc, thread, time::Duration};
+        let fixture = crate::workspace::tests::Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&main.id).unwrap();
+        let guard = workspace.try_lock("worktree-agents.lock").unwrap();
+        thread::scope(|scope| {
+            let (send, receive) = mpsc::channel();
+            scope.spawn(move || {
+                let selected = select(&workspace, &tree, Agent::ClaudeCode);
+                let reserved =
+                    reserve_creation(&workspace, tree.project_id(), &tree.path, Agent::ClaudeCode);
+                let cancelled = cancel_creation(&workspace, tree.project_id(), &tree.path);
+                let _ = send.send([selected, reserved, cancelled]);
+            });
+            let result = receive.recv_timeout(Duration::from_secs(2));
+            drop(guard);
+            for operation in result.unwrap() {
+                assert_eq!(operation.unwrap_err().code, Code::AgentSettings);
+            }
+        });
     }
 }

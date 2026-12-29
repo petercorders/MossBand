@@ -193,7 +193,8 @@ export async function editorReplaceCurrentFileFencesTabImeSaveAndConflict() {
   assert.equal(await p.feedback(), "");
 
   await page.evaluate(() => {
-    fake.holdEditorCheck = true;
+    // Arm the held reply for the explicit click so a background disk poll cannot consume it.
+    document.querySelector("#editor-check").addEventListener("click", () => { fake.holdEditorCheck = true; }, { capture: true, once: true });
     fake.holdReplacementCheck = true;
     gate("editor-check-reply");
     gate("replacement-version-read");
@@ -229,7 +230,10 @@ export async function editorSearchCurrentFileAtByteLimit() {
   await p.openSearch();
   await p.query.fill("x");
   await p.showReplace();
-  await p.ok("uncapped large count", () => p.panel.locator("#editor-search-count").textContent(),
+  const count = p.panel.locator("#editor-search-count");
+  // The scan yields to the UI between batches. Check its result after the busy state ends.
+  await count.filter({ hasText: "Searching this file…" }).waitFor({ state: "hidden" });
+  assert.equal(await count.textContent(),
     "1 of " + (1024 * 1024 - text.length - 4).toLocaleString("en"));
   await p.query.fill("HEAD");
   await p.count("1 of 1");

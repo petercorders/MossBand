@@ -2,7 +2,7 @@
 //! the webview can only spend the confirmation it was shown, once.
 mod process;
 pub mod pull;
-mod remote;
+pub(super) mod remote;
 #[cfg(test)]
 mod tests;
 
@@ -348,11 +348,12 @@ impl Pushes {
             }
             Action::Pull { .. } => {
                 let (snapshot, plan) = pull_review.ok_or(Code::PullChanged)?;
+                let unresolved = !journal.pending()?.is_empty();
                 let mut view =
                     pull::apply(&tree, workspace.data(), &job, &snapshot, &plan, || {
                         protect(&tree, true)
                     })?;
-                view.unresolved = !journal.pending()?.is_empty();
+                view.unresolved = unresolved;
                 Answer::Pulled { view }
             }
             Action::AcknowledgePull { attempt } => {
@@ -820,6 +821,7 @@ fn unchanged(tree: &Worktree, job: &Job, snapshot: &Snapshot) -> Result<(), Faul
     if branch(job, cwd)?.as_deref() != Some(snapshot.local_branch.as_str())
         || head(job, cwd)?.as_deref() != Some(snapshot.head.as_str())
         || Config::read(job, cwd)?.stamp() != snapshot.config
+        || !snapshot.target.local_is_current()
     {
         return Err(Code::PushChanged.into());
     }

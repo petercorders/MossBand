@@ -8,17 +8,19 @@ import {
 import { buildNewsBoard } from "./forest-news-model";
 import { ForestLight } from "./forest-light";
 import { ForestRain } from "./forest-rain";
+import { wildlifeAt, type Find, type ForestFinds, type Sighting } from "./forest-finds";
+import { FindCue } from "./forest-notebook";
 import { sameSeason, seasonAt, seasonWeight, type SeasonSample } from "./forest-season";
 import { forestSoundClock, type ForestSoundScene, type SoundWorker } from "./forest-audio";
 import { ForestWeather } from "./forest-weather";
 import { departmentColors, logBench, newsBoard, siteLength, walkZ, waysideFlowers } from "./commons";
 import { Ground, type Landmark, type Nook, type Spot } from "./ground";
-import { Glance, Grove, nextWavePicture, nextWorkPicture, residentReach, type ResidentPosition } from "./motion";
+import { fishingCatchCycle, Glance, Grove, nextWavePicture, nextWorkPicture, residentReach, type ResidentPosition } from "./motion";
 import { describeWait } from "./activity";
 import { t } from "./text";
 import { recordDraw, recordInterval } from "./perf";
 import { compactNames, fitSigns, namePreviewBox, type SignBox } from "./signs";
-import { buildWildlife } from "./wildlife";
+import { buildWildlife, wildlifeHabitat } from "./wildlife";
 import { buildForestLanterns } from "./forest-lanterns";
 import { buildSelf } from "./self";
 import type { KeyChange } from "./walk-keys";
@@ -90,6 +92,7 @@ interface Square {
 
 export interface Stop {
   beside?: string;
+  reel?: boolean;
   // In front of a free seat, on it, or got up because somebody else came for it. The same for a place to
   // fish and for the flowers.
   nook?: { kind: Nook["kind"]; is: "free" | "taken" | "left" };
@@ -116,6 +119,7 @@ export class OfficeScene {
   private readonly scene = new T.Scene();
   private readonly board = buildNewsBoard();
   private readonly boardRay = new T.Raycaster();
+  private readonly sightline = new T.Vector2();
   private nearBoard = false;
   private readonly renderer: T.WebGLRenderer;
   private readonly camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
@@ -148,6 +152,9 @@ export class OfficeScene {
   private readonly self = new Wanderer(home);
   private readonly selfModel = buildSelf();
   private readonly selfSign = document.createElement("span");
+  private readonly findCue: FindCue;
+  private catchingCycle?: number;
+  private spotting?: { kind: Sighting; site: number; side: number };
   private selfAnchor?: { x: number; bottom: number };
   // The flower that the user's own resident bends.
   private bent?: { site: number; stem: number };
@@ -231,8 +238,11 @@ export class OfficeScene {
     private readonly listening: () => boolean,
     private readonly stopped: (stop: Stop) => void,
     private readonly openNews: () => boolean,
+    private readonly finds: Pick<ForestFinds, "catch">,
+    private readonly discover: (id: Find, announce: boolean) => boolean,
   ) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
+    this.findCue = new FindCue(overlay);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
@@ -519,6 +529,7 @@ export class OfficeScene {
       return;
     }
     if (key === "press") this.follow();
+    this.findCue.hide();
     if (!this.reduced) {
       this.self.steer(direction);
       this.requestFrame();
@@ -534,6 +545,7 @@ export class OfficeScene {
   // The place on the ground that is seen at this point of the picture.
   walkTo(clientX: number, clientY: number) {
     if (!this.size || this.lost) return;
+    this.findCue.hide();
     this.wake();
     const box = this.canvas.getBoundingClientRect();
     const eye = new T.Vector3((clientX - box.left) / box.width * 2 - 1, 1 - (clientY - box.top) / box.height * 2, -1).unproject(this.camera);
@@ -594,6 +606,7 @@ export class OfficeScene {
 
   settleHere() {
     this.wake();
+    if (this.reduced && this.self.fishingNook) return this.landSteadyCatch();
     const offer = this.offered();
     if (!offer || !("needs" in offer)) return false;
     this.settleAt(offer);
@@ -639,6 +652,12 @@ export class OfficeScene {
   }
 
   private settleAt(nook: Nook) {
+    if (nook.key === this.self.fishingNook?.key) {
+      if (this.reduced) this.landSteadyCatch();
+      return;
+    }
+    this.findCue.hide();
+    this.catchingCycle = undefined;
     this.follow();
     if (!this.reduced) {
       this.self.settleAt(nook, this.crowd());
@@ -768,6 +787,7 @@ export class OfficeScene {
       if (left && changedPlace) this.stopped({ nook: { kind: left, is: "left" }, place });
       this.stopped({
         beside: offer && "section" in offer ? offer.section.room.id : undefined,
+        reel: this.reduced && settled === "fish" && !offer,
         nook: left && !changedPlace ? { kind: left, is: "left" } : settled ? { kind: settled, is: "taken" }
           : offer && "needs" in offer ? { kind: offer.kind, is: "free" } : undefined,
         place,
@@ -872,6 +892,7 @@ export class OfficeScene {
     this.stopNap();
     window.clearTimeout(this.lightTimer);
     this.rain.stop();
+    this.findCue.hide();
     return this.stopWildlife();
   }
 
@@ -988,7 +1009,73 @@ export class OfficeScene {
     if (this.wildlifeTimer) window.clearTimeout(this.wildlifeTimer);
     this.wildlifeTimer = 0;
     this.wildlifeDue = false;
+    this.spotting = undefined;
     return this.wildlife.stop();
+  }
+
+  private get habitat() {
+    return { season: this.season.current, night: this.light.colors.lamp >= 0.8, rain: !this.winter && this.weather.raining };
+  }
+
+  private get residentWaiting() {
+    return this.motionParcels.some(callsOut);
+  }
+
+  private recordFind(id: Find) {
+    const waiting = this.residentWaiting;
+    if (!this.discover(id, !waiting) || waiting || !this.selfAnchor || !this.size || document.querySelector("dialog[open]")) return;
+    const { x, bottom } = this.selfAnchor;
+    this.findCue.show(id, x, bottom, this.size.width, this.reduced);
+  }
+
+  private landSteadyCatch() {
+    if (!this.inView || document.hidden || !this.selfAnchor) return false;
+    this.recordFind(this.finds.catch(this.habitat));
+    return true;
+  }
+
+  private liftedCatch() {
+    const clock = this.self.fishingClock;
+    if (clock === undefined) this.catchingCycle = undefined;
+    if (clock === undefined || !this.selfAnchor || this.reduced) return;
+    const cycle = fishingCatchCycle(clock);
+    if (cycle === undefined || this.catchingCycle === cycle) return;
+    this.catchingCycle = cycle;
+    return this.finds.catch(this.habitat);
+  }
+
+  private encounter(focused: boolean) {
+    const kind = focused && this.selfAnchor ? wildlifeAt(this.habitat) : undefined;
+    if (kind) {
+      // The common plot has both flower beds and the far trail before any project is added.
+      const site = Math.round(this.self.x / siteLength);
+      const side = this.self.x < site * siteLength ? -1 : 1;
+      const square = this.squares.get(site);
+      if (square && (kind === "firefly" ? site === 0 : square.flowers || site === 0)) {
+        const habitat = wildlifeHabitat(kind, site, side);
+        const gap = Math.hypot(habitat.x - this.self.x, habitat.z - this.self.z);
+        if (gap <= 1.2) {
+          if (this.spotting?.kind === kind && this.spotting.site === site && this.spotting.side === side) return {};
+          const world = this.wildlife.group.localToWorld(this.point.set(habitat.x, habitat.y, habitat.z));
+          world.project(this.camera);
+          if (Math.abs(world.x) < 0.95 && Math.abs(world.y) < 0.95 && Math.abs(world.z) < 1) {
+            square.group.updateWorldMatrix(true, true);
+            this.boardRay.setFromCamera(this.sightline.set(world.x, world.y), this.camera);
+            const distance = world.unproject(this.camera).distanceTo(this.boardRay.ray.origin);
+            this.boardRay.far = distance - 0.035;
+            const covered = this.boardRay.intersectObjects([square.group, this.board.group, this.residents, this.selfModel.group], true).length > 0;
+            this.boardRay.far = Infinity;
+            if (!covered) {
+              this.stopWildlife();
+              this.wildlife.perch(kind, habitat);
+              this.spotting = { kind, site, side };
+              return { changed: true, kind };
+            }
+          }
+        }
+      }
+    }
+    return { changed: this.spotting ? this.stopWildlife() : false };
   }
 
   private updateWildlife(now: number, halfWidth: number, allowed: boolean) {
@@ -1298,7 +1385,8 @@ export class OfficeScene {
     if (!anchor) return undefined;
     const { signOffer: offer } = this;
     const name = offer && "section" in offer ? offer.section.room.name : undefined;
-    const text = name ? t.talkTo(this.shortNames.get(name) ?? name) : offer && "needs" in offer ? t.nooks[offer.kind].begin : t.self;
+    const text = name ? t.talkTo(this.shortNames.get(name) ?? name) : offer && "needs" in offer ? t.nooks[offer.kind].begin
+      : this.reduced && this.self.fishingNook && this.listening() ? t.notebookReel : t.self;
     if (node.textContent !== text) node.textContent = text;
     node.toggleAttribute("data-talk", !!offer);
     const half = node.offsetWidth / 2;
@@ -1491,11 +1579,20 @@ export class OfficeScene {
       if ((animateResidents || strolls() || enjoys()) && this.stroll(Math.min(elapsed, 100 + this.nap) / 1000, due)) this.busy = true;
       const caller = near.some(({ section: { desk }, residentInView, button }) =>
         desk.waiting && !desk.lowered && (residentInView || !button.hidden));
-      const wildlifeChanged = this.updateWildlife(now, this.size.halfWidth, focused && !this.reduced && !caller && !this.weather.raining);
+      const encounter = this.encounter(focused);
+      const wildlifeChanged = this.spotting ? false
+        : this.updateWildlife(now, this.size.halfWidth, focused && !this.reduced && !caller && !this.weather.raining);
+      if (this.findCue.active) {
+        if (!focused || this.residentWaiting || !this.selfAnchor) this.findCue.hide();
+        else this.findCue.position(this.selfAnchor.x, this.selfAnchor.bottom, this.size.width, this.reduced);
+      }
       this.lastDraw = now;
-      if (due || this.busy || lightChanged || wildlifeChanged || wasDressing) {
+      if (due || this.busy || lightChanged || wildlifeChanged || wasDressing || encounter.changed) {
         if (import.meta.env.VITE_MOSSBAND_PERF) recordInterval(elapsed);
         this.draw(this.size);
+        if (encounter.kind) this.recordFind(encounter.kind);
+        const catchId = focused ? this.liftedCatch() : undefined;
+        if (catchId) this.recordFind(catchId);
       }
       if (this.weather.colors.rain && focused && !this.reduced) {
         this.rain.show(this.winter ? "snow" : "rain", this.weather.colors.rain, this.size.width, this.size.height);

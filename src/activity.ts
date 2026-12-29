@@ -37,6 +37,7 @@ export interface Condition {
   report: Report | null;
   waiting: Waiting | null;
   assignedWork?: string;
+  taskUnconfirmed?: boolean;
   endedWait?: number | null;
 }
 
@@ -80,6 +81,7 @@ interface Watched {
   answered: boolean;
   waiting?: Waiting;
   assignedWork?: string;
+  taskUnconfirmed?: boolean;
   // The number of the last wait. One before it is over.
   latest: number;
   ended: number;
@@ -137,6 +139,13 @@ export class ActivityWatch {
     return this.watched.get(id)?.assignedWork;
   }
 
+  taskObservation(id: string) {
+    const entry = this.watched.get(id);
+    return entry && entry.taskUnconfirmed !== undefined
+      ? { sessionId: entry.sessionId, unconfirmed: entry.taskUnconfirmed }
+      : undefined;
+  }
+
   // Claimed only by the last answer itself. After a failed read it may be over.
   waiting(id: string) {
     return this.watched.get(id)?.waiting;
@@ -175,6 +184,7 @@ export class ActivityWatch {
             entry.answered = false;
             entry.waiting = undefined;
             entry.assignedWork = undefined;
+            entry.taskUnconfirmed = undefined;
           }
           continue;
         }
@@ -186,6 +196,10 @@ export class ActivityWatch {
         if (waiting) entry.latest = waiting.number;
         // The time someone has been waiting goes on without any other change.
         const assigned = condition?.assignedWork;
+        if (condition && entry.taskUnconfirmed !== condition.taskUnconfirmed) {
+          entry.taskUnconfirmed = condition.taskUnconfirmed;
+          changed = true;
+        }
         changed ||= activity !== entry.activity || !!waiting || !!entry.waiting || assigned !== entry.assignedWork;
         entry.assignedWork = assigned;
         entry.activity = activity;

@@ -6,7 +6,7 @@ import { t } from "./text";
 
 type Tool = { state: "ready"; detail: string } | { state: "missing" } | { state: "broken"; detail: Fault };
 
-interface Readiness {
+export interface Readiness {
   git: Tool;
   codex: Tool;
   claudeCode: Tool;

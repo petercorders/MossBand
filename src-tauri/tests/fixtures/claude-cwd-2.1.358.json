@@ -1,0 +1,21 @@
+{
+  "cli_version": "2.1.358",
+  "trace": [
+    {"hook_event_name": "SessionStart", "source": "startup", "folder": "root", "generation": "first", "ms": 0},
+    {"hook_event_name": "UserPromptSubmit", "folder": "root", "generation": "first", "ms": 658},
+    {"hook_event_name": "PreToolUse", "folder": "root", "generation": "first", "ms": 750, "tool_use_id": "fixture-bash", "tool_name": "Bash"},
+    {"hook_event_name": "MessageDisplay", "folder": "root", "final": true, "generation": "first", "ms": 750},
+    {"hook_event_name": "Notification", "notification_type": "permission_prompt", "folder": "root", "generation": "first", "ms": 7250},
+    {"hook_event_name": "PostToolUse", "folder": "src", "generation": "first", "ms": 7316, "tool_use_id": "fixture-bash", "tool_name": "Bash"},
+    {"hook_event_name": "PostToolBatch", "folder": "src", "generation": "first", "ms": 7340},
+    {"hook_event_name": "MessageDisplay", "folder": "src", "final": true, "generation": "first", "ms": 7373},
+    {"hook_event_name": "Stop", "folder": "src", "background_count": 0, "generation": "first", "ms": 7379},
+    {"hook_event_name": "SessionEnd", "reason": "clear", "folder": "src", "generation": "first", "ms": 7423},
+    {"hook_event_name": "SessionStart", "source": "clear", "folder": "root", "generation": "cleared", "ms": 7455},
+    {"hook_event_name": "UserPromptSubmit", "folder": "root", "generation": "cleared", "ms": 7533},
+    {"hook_event_name": "MessageDisplay", "folder": "root", "final": true, "generation": "cleared", "ms": 7565},
+    {"hook_event_name": "Stop", "folder": "root", "background_count": 0, "generation": "cleared", "ms": 7569},
+    {"hook_event_name": "SessionEnd", "reason": "prompt_input_exit", "folder": "root", "generation": "cleared", "ms": 7859}
+  ],
+  "fork_starts": {"before-clear": {"hook_event_name": "SessionStart", "source": "fork", "folder": "root", "response_marker": true}, "after-clear": {"hook_event_name": "SessionStart", "source": "fork", "folder": "root", "response_marker": true}}
+}

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { advanceUntil, open, pauseClock } from "./harness.mjs";
 
 const date = (month, day, hour, minute = 0) => new Date(Date.UTC(2026, month - 1, day, hour, minute));
 const names = ["Alder", "Mallow", "Moss", "Violet", "Sedge", "Sorrel", "Larch", "Jasmine", "Fern", "Juniper", "Birch", "Hazel",
@@ -68,8 +68,9 @@ export async function seasonClockAndHemisphere() {
 }
 
 export async function snowWeatherAndWaiting() {
+  const forestTime = date(12, 1, 10, 30);
   const { page, ok, wait, see, shot } = await open({
-    forestTime: date(12, 1, 10, 30), locale: "en-US", forestSeed: 41, names: names.slice(0, 8), seats: seats.slice(0, 8),
+    forestTime, controlledTime: true, locale: "en-US", forestSeed: 41, names: names.slice(0, 8), seats: seats.slice(0, 8),
   });
   const snow = page.locator("#forest-snow");
   const rain = page.locator("#forest-rain");
@@ -112,9 +113,10 @@ export async function snowWeatherAndWaiting() {
   await page.evaluate(() => { window.hiddenNow = false; document.dispatchEvent(new Event("visibilitychange")); });
   await snow.waitFor({ state: "visible" });
   await page.getByRole("button", { name: "Forest settings" }).click();
+  await pauseClock(page, forestTime);
   await page.getByRole("checkbox", { name: "Always show clear weather" }).check();
   await page.keyboard.press("Escape");
-  await snow.waitFor({ state: "hidden", timeout: 3500 });
+  await advanceUntil(page, () => snow.isHidden(), 3500, "snow clears after changing the preference");
   assert.equal(await page.locator("#floor").getAttribute("data-season"), "winter");
 }
 
