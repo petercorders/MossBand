@@ -193,7 +193,8 @@ export async function editorReplaceCurrentFileFencesTabImeSaveAndConflict() {
   assert.equal(await p.feedback(), "");
 
   await page.evaluate(() => {
-    fake.holdEditorCheck = true;
+    // Arm the held reply for the explicit click so a background disk poll cannot consume it.
+    document.querySelector("#editor-check").addEventListener("click", () => { fake.holdEditorCheck = true; }, { capture: true, once: true });
     fake.holdReplacementCheck = true;
     gate("editor-check-reply");
     gate("replacement-version-read");

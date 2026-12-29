@@ -53,10 +53,16 @@ assert.equal(names.length, scenarios.length, "Screen scenario names must be uniq
 const performanceTests = new Set(["evenFrames", "workDrawsOnlyWhatMoves"]);
 assert([...performanceTests].every((name) => names.includes(name)), "Unknown performance scenario");
 const shardCount = 7;
+// Move the longest Ubuntu scenarios onto shards with room in their measured runtimes.
+const preferredShards = new Map([
+  ["editorAppearanceContrast", 2],
+  ["signals", 2],
+  ["notebookFirstCatchAndClear", 6],
+  ["wildlifeYieldsToWait", 6],
+]);
 const shards = Array.from({ length: shardCount }, () => []);
 for (const [index, name] of names.entries()) {
-  // These two long scenarios fill the shortest shard after the round-robin split.
-  const shard = name === "editorAppearanceContrast" || name === "signals" ? 2 : index % shardCount;
+  const shard = preferredShards.get(name) ?? index % shardCount;
   shards[shard].push(name);
 }
 assert(shards.every((group) => group.length > 0), "Empty screen-test shard");
