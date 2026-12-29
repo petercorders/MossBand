@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="#build-from-source">Build from source</a> · <a href="docs/guide.en.md">User guide</a> · <a href="docs/guide.md">한국어 사용 안내</a> · <a href="docs/readme/README.ko.md">한국어</a>
+  <a href="https://mossband.petercoders.com/">Website</a> · <a href="#build-from-source">Build from source</a> · <a href="docs/guide.en.md">User guide</a> · <a href="docs/guide.md">한국어 사용 안내</a> · <a href="docs/readme/README.ko.md">한국어</a>
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@ Mossband is an open-source macOS app available in English and Korean. The screen
 
 ## Before you start
 
-There is no download yet. [Build from source](#build-from-source) to try Mossband.
+Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases). To install from a ZIP, open the archive, move **Mossband.app** to **Applications**, then open the app. You can also [build from source](#build-from-source).
 
 Mossband targets macOS 14 or newer on Apple Silicon. Intel build and runtime verification are pending. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
 
@@ -59,7 +59,7 @@ When the CLI signals that it’s waiting for approval or an answer, its resident
 
 Not now? Lower the hand for ten minutes from the speech bubble. Mossband never answers for you.
 
-When Mossband is in the background, its Dock badge counts waits with raised hands unless you pause alerts or turn off the badge. Optional macOS notifications are off by default. Open **About → Notification settings** to manage them. The Dock badge works in unsigned builds. macOS notifications require a signed build.
+When Mossband is in the background, its Dock badge counts waits with raised hands unless you pause alerts or turn off the badge. Optional macOS notifications require a signed build and are off by default. Open **About → Notification settings** to manage them.
 
 </td>
 </tr>

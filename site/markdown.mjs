@@ -1,6 +1,6 @@
 import { parser, Strikethrough, Table } from "@lezer/markdown";
 import { posix } from "node:path";
-import { github } from "./config.mjs";
+import { canonical, github, route } from "./config.mjs";
 import { escape } from "./html.mjs";
 
 const markdown = parser.configure([Table, Strikethrough]);
@@ -21,6 +21,8 @@ export function markdownHTML(source, ctx, file, { skipTitle = true, remoteLinks 
   const slugCounts = new Map();
 
   function dest(url, image = false) {
+    if (url === canonical + route("en", "download")) return ctx.href("download", "en");
+    if (url === canonical + route("ko", "download")) return ctx.href("download", "ko");
     if (/^https?:\/\//i.test(url)) return image ? "" : url;
     if (url.startsWith("#")) return remoteLinks ? "" : url;
     if (remoteLinks || !file || /^[a-z]+:|^\/|^\\/i.test(url)) return "";

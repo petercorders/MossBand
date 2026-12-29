@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="#소스에서-빌드하기">소스에서 빌드하기</a> · <a href="../guide.md">사용 안내</a> · <a href="../guide.en.md">English guide</a> · <a href="../../README.md">English</a>
+  <a href="https://mossband.petercoders.com/ko/">웹사이트</a> · <a href="#소스에서-빌드하기">소스에서 빌드하기</a> · <a href="../guide.md">사용 안내</a> · <a href="../guide.en.md">English guide</a> · <a href="../../README.md">English</a>
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@ Mossband는 한국어와 영어를 지원하는 macOS용 오픈소스 앱입니�
 
 ## 시작 전 준비
 
-아직 내려받을 배포본이 없습니다. [소스에서 빌드](#소스에서-빌드하기)해 사용하세요.
+[다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하세요. ZIP 파일의 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮긴 다음 실행하세요. [소스에서 직접 빌드](#소스에서-빌드하기)할 수도 있습니다.
 
 macOS 14 이상 Apple Silicon Mac을 대상으로 합니다. Intel 빌드와 실행은 확인이 남았습니다. Git을 쓰려면 Apple 명령어 라인 도구(`xcode-select --install`)를 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요.
 
@@ -67,7 +67,7 @@ Mac의 시계에 맞춰 아침, 낮, 저녁, 밤의 빛이 바뀝니다. 어두�
 
 지금 답하기 어렵다면 말풍선에서 10분 동안 손을 내려 둘 수 있습니다. Mossband가 대신 답하는 일은 없습니다.
 
-Mossband가 뒤에 있으면 Dock 배지에 손을 든 주민 수가 표시됩니다. 손을 내린 주민은 제외하고, 알림을 잠시 끄면 배지도 사라집니다. macOS 알림은 기본으로 꺼져 있으며 **정보 → 알림 설정**에서 관리할 수 있습니다. 서명 없는 빌드에서도 Dock 배지는 동작합니다. macOS 알림은 서명된 빌드가 필요합니다.
+Mossband가 뒤에 있으면 Dock 배지에 손을 든 주민 수가 표시됩니다. 손을 내린 주민은 제외하고, 알림을 잠시 끄면 배지도 사라집니다. macOS 알림은 서명된 빌드에서 사용할 수 있고 기본으로 꺼져 있습니다. **정보 → 알림 설정**에서 관리할 수 있습니다.
 
 </td>
 </tr>

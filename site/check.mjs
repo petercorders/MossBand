@@ -51,6 +51,26 @@ if (ok.prefilled?.searchParams.get("title") !== values[0].value || ok.prefilled.
   throw new Error("GitHub feedback query round trip or long-text fallback failed");
 }
 
+const zipReleaseBase = github + "/releases/download/v0.1.0/";
+const macAsset = (name, size = 1234567) => ({
+  name, size, state: "uploaded", digest: "sha256:" + "a".repeat(64), browser_download_url: zipReleaseBase + name,
+});
+const zip = macAsset("Mossband-0.1.0-macos-arm64.zip");
+const zipRelease = { tag_name: "v0.1.0", assets: [zip, macAsset(zip.name + ".sha256", 96)] };
+const zipPlatforms = resolvePlatforms([zipRelease]);
+assert.deepEqual(zipPlatforms.filter(item => item.state === "available").map(item => [item.id, item.url, item.version]),
+  [["mac-arm64", zip.browser_download_url, "v0.1.0"]], "The published Apple Silicon ZIP must be the only available download");
+assert(zipPlatforms.filter(item => item.id !== "mac-arm64").every(item => item.state === "preparing" && !item.url));
+const intelZip = macAsset("Mossband-0.1.0-macos-x86_64.zip");
+const armDmg = macAsset("Mossband-0.1.0-macos-arm64.dmg");
+const prefs = resolvePlatforms([{ ...zipRelease, assets: [zip, intelZip, armDmg] }]);
+assert.deepEqual(prefs.filter(item => item.url).map(item => [item.id, item.file]),
+  [["mac-arm64", armDmg.name], ["mac-x64", intelZip.name]]);
+const unrelatedAssets = ["Mossband-0.1.0-macos-arm64.zip.sha256", "Mossband-0.1.0-macos-arm64.app.tar.gz",
+  "Mossband-0.1.0-macos-arm64.app.tar.gz.sig", "latest.json", "Mossband-0.1.0-windows-arm64.zip",
+  "Mossband-0.1.0-linux-x64.zip", "OtherApp-0.1.0-macos-arm64.zip"].map(name => macAsset(name));
+assert(resolvePlatforms([{ ...zipRelease, assets: unrelatedAssets }]).every(item => item.state === "preparing" && !item.url));
+
 const base = github + "/releases/download/v0.4.0/";
 const unsigned = { name: "Mossband_x64-setup.exe", browser_download_url: base + "Mossband_x64-setup.exe", size: 50000, state: "uploaded" };
 const asset = { name: "Mossband_aarch64.dmg", browser_download_url: base + "Mossband_aarch64.dmg",

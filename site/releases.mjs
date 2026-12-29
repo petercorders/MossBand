@@ -37,12 +37,15 @@ export function resolvePlatforms(releases) {
   if (!latest) return definitions;
   return definitions.map(platform => {
     if (!platform.asset) return platform;
-    const pattern = new RegExp(platform.asset, "i");
-    const asset = latest.assets.find(item => {
-      const expected = github + "/releases/download/" + encodeURIComponent(latest.tag_name) + "/" + item.name;
-      return item.state === "uploaded" && pattern.test(item.name) && safeFile.test(item.name) &&
-        item.browser_download_url === expected && Number.isSafeInteger(item.size) && item.size > 0 && digestPattern.test(item.digest);
-    });
+    const findAsset = expression => {
+      const pattern = new RegExp(expression, "i");
+      return latest.assets.find(item => {
+        const expected = github + "/releases/download/" + encodeURIComponent(latest.tag_name) + "/" + item.name;
+        return item.state === "uploaded" && pattern.test(item.name) && safeFile.test(item.name) &&
+          item.browser_download_url === expected && Number.isSafeInteger(item.size) && item.size > 0 && digestPattern.test(item.digest);
+      });
+    };
+    const asset = findAsset(platform.asset) ?? (platform.zipAsset && findAsset(platform.zipAsset));
     if (!asset) return platform;
     return {
       ...platform, state: "available", url: asset.browser_download_url, version: latest.tag_name,

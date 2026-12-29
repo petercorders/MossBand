@@ -35,6 +35,7 @@
   }
   *, *::before, *::after { box-sizing: border-box }
   body { margin: 0; line-height: 1.6; overflow-wrap: anywhere }
+  [lang=ko] { word-break: keep-all; overflow-wrap: anywhere }
   :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px }
   a { color: var(--green); text-underline-offset: .2em }
   button, input, textarea { font: inherit; color: inherit }
@@ -42,7 +43,6 @@
   img { max-inline-size: 100%; height: auto; display: block }
   h1, h2, h3, p, figure { margin: 0 }
   h1, h2 { font-family: Georgia, "AppleMyungjo", "Batang", serif; line-height: 1.12; letter-spacing: -.045em; text-wrap: balance }
-  [lang=ko] h1, [lang=ko] h2 { letter-spacing: -.06em; word-break: keep-all; overflow-wrap: break-word }
   h1 { font-size: clamp(2.85rem, 7.1vw, 6rem); font-weight: 600 }
   h2 { font-size: clamp(2rem, 4.2vw, 3.65rem); font-weight: 600 }
   h3 { line-height: 1.32 }
@@ -132,9 +132,8 @@
   .agent-list { display: grid; padding: 0; list-style: none; margin: 0; gap: .65rem }
   .agent-list a { display: flex; align-items: center; justify-content: space-between; gap: .5rem; background: var(--surface); min-height: 3.6rem; border: 1px solid var(--line); border-radius: .65rem; padding: .7rem 1rem; font-weight: 680 }
   .agent-list a::after { content: "↗"; text-decoration: none }
-  .mobile-panel { border: 1px solid var(--line); border-radius: 1rem; overflow: clip; background: var(--surface) }
-  .mobile-panel img { width: 100%; aspect-ratio: 2 / 1; object-fit: cover }
-  .mobile-panel > div { padding: clamp(1.15rem, 5vw, 3rem) }
+  .mobile-panel { border: 1px solid var(--line); border-radius: 1rem; overflow: clip; background: var(--surface); padding: clamp(1.15rem, 5vw, 3rem) }
+  .mobile-panel img { width: 100%; aspect-ratio: 2 / 1; object-fit: cover; border-radius: .65rem }
   .table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: .65rem; }
   table { border-collapse: collapse; width: 100%; text-align: start; background: var(--surface) }
   th, td { text-align: start; vertical-align: top; padding: .65rem .85rem; border-bottom: 1px solid var(--line) }
@@ -170,6 +169,7 @@
   .platform .status { display: inline-block; margin-top: .7rem; padding: .16rem .5rem; border-radius: .35rem; background: var(--soft); color: var(--ink); font-size: .89rem; font-weight: 650 }
   .platform dl { margin: .7rem 0 }
   .platform dd { margin: 0 0 .25rem }
+  .platform [data-release-file] + p { margin-top: .65rem }
   .download-section { padding-block: 1.2rem 2.5rem }
   .download-section h2 { font-size: clamp(1.8rem, 4vw, 3rem) }
   #feedback-form { padding-bottom: 4rem }
@@ -185,6 +185,11 @@
   #report-fallback { border: 1px solid var(--line); background: var(--surface); padding: 1rem; border-radius: .65rem; margin-top: 1rem }
   #report-fallback textarea { margin-top: .7rem; min-height: 8rem }
   noscript p { margin-block-end: 3rem }
+  [lang=ko] :is(h1, h2, .factbar strong) {
+    font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
+    font-weight: 700;
+    letter-spacing: -.03em;
+  }
   @media (max-width: 48rem) {
     #demo-live { display: none }
     .demo-stage { aspect-ratio: 1.55 / 1 }
