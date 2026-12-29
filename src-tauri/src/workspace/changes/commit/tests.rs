@@ -175,6 +175,32 @@ fn blocks_changes_while_the_ref_is_prepared_and_releases_its_own_locks() {
 }
 
 #[test]
+fn future_commit_receipts_block_reconciliation() {
+    for native in [false, true] {
+        let repo = Repo::new(false);
+        if native {
+            hook(&repo, "pre-commit", "exit 0");
+        }
+        repo.write("readme.txt", "shown\n");
+        let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+        repo.commit(&review).unwrap();
+        let path = repo
+            .fixture
+            .data
+            .join("commit-attempts")
+            .join(format!("{}.json", repo.tree.checkout().unwrap()));
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        json["format"] = 2.into();
+        let future = serde_json::to_vec(&json).unwrap();
+        fs::write(&path, &future).unwrap();
+        let result = repo.action(Action::Status);
+        assert_eq!(result.unwrap_err().code, Code::CommitUnknown);
+        assert_eq!(fs::read(path).unwrap(), future);
+    }
+}
+
+#[test]
 fn reopening_finishes_the_index_after_the_ref_write_without_replaying() {
     let repo = Repo::new(false);
     repo.write("readme.txt", "shown\n");
