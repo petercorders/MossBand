@@ -105,10 +105,17 @@ export async function editorPreviewMarkdown() {
   assert.match(await article.locator("pre code").textContent(), /65 };\nconsole\.log/);
   assert(await article.locator("pre code span").count() > 1);
   await article.getByRole("img", { name: "북쪽 능선에서 본 이끼숲" }).waitFor();
-  await article.evaluate((element) => { element.scrollTop = 460; });
+  await article.evaluate((element) => {
+    const image = element.querySelector("img").getBoundingClientRect();
+    element.scrollTop += image.top - element.getBoundingClientRect().top + image.height * 0.75;
+  });
   const scroll = async () => article.evaluate((element) => element.scrollTop);
   const before = await scroll();
-  assert(before > 0);
+  assert(await article.evaluate((element) => {
+    const image = element.querySelector("img").getBoundingClientRect();
+    const top = element.getBoundingClientRect().top;
+    return image.top < top && top < image.bottom;
+  }), "the leading edge of the reading view is inside the image");
   await preview.click();
   await page.locator(".cm-content:visible").waitFor();
   await preview.click();
