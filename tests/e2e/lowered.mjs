@@ -149,35 +149,49 @@ export async function loweredNews() {
 }
 
 export async function loweredRaces() {
-  const p = await start({ reducedMotion: "reduce" });
+  const p = await start({ reducedMotion: "reduce", controlledTime: "paused" });
   const { page } = p;
-  const hold = () => page.evaluate(() => { fake.hold = new Promise((ok) => { window.release = () => { fake.hold = null; ok(); }; }); });
+  const hold = () => page.evaluate(() => {
+    fake.heldActivityCall = null;
+    fake.hold = new Promise((ok) => { window.release = () => { fake.hold = null; ok(); }; });
+  });
+  const held = () => page.evaluate(() => Number.isInteger(fake.heldActivityCall));
   await p.wait(3, "permission", 70);
   await p.ok("raised", p.mark(3), "승인 필요");
   await p.choose("w3");
-  // The next question came while the hand of the one before was taken down.
+  // The new question's reply is in flight while the displayed hand goes down.
+  await hold();
+  const previous = await page.evaluate(() => fake.waits[3][3]);
   await p.wait(3, "permission", 0);
+  await p.ok("new activity reply held", held);
   await lower(p).evaluate((button) => button.click());
+  assert.equal((await p.see(3)).mark, undefined);
+  assert.deepEqual(await page.evaluate(() => fake.nudgeLowered), [{ worktreeId: "w3", number: previous }]);
+  await page.evaluate(() => release());
   await p.ok("the new one wins", async () => [await p.mark(3)(), await label(p)], ["승인 필요", "확인 필요 · 방금"]);
   // The next question comes while the key is still held down.
   await lower(p).focus();
   await page.keyboard.down("Enter");
   assert.equal((await p.see(3)).mark, undefined);
   await p.wait(3, "question", 0);
-  for (let n = 0; n < 40; n++) { await page.keyboard.down("Enter"); await page.waitForTimeout(50); }
+  await p.ok("next question", p.mark(3), "답변 필요");
+  await page.keyboard.down("Enter");
   await page.keyboard.up("Enter");
   assert.equal((await p.see(3)).mark, "답변 필요");
+  assert.equal(await page.locator("#terminal-panel").isVisible(), false);
   // The ten minutes end while no answer arrives, and by then it is over.
   await lower(p).click();
   assert.equal((await p.see(3)).mark, undefined);
   await p.wait(3, "question", 595, true);
   await p.ok("almost", async () => (await label(p)).includes("9분째"));
   await hold();
-  await page.waitForTimeout(1200);
+  await p.ok("old activity reply held", held);
   await p.wait(3, null);
-  let seen = false;
-  for (let n = 0; n < 50; n++) { seen ||= !!(await p.see(3)).mark; if (n === 40) { await page.click("#refresh"); } await page.waitForTimeout(100); }
-  assert.equal(seen, false, "raised without asking");
+  for (let n = 0; n < 50; n++) {
+    assert.equal((await p.see(3)).mark, undefined, "raised without asking");
+    if (n === 40) await page.click("#refresh");
+    await page.clock.runFor(100);
+  }
   await page.evaluate(() => release());
   await p.ok("over", p.count, null);
   assert.equal((await p.see(3)).mark, undefined);
