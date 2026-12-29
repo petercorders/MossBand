@@ -53,6 +53,7 @@ enum Record {
 struct RecordTag {
     #[serde(default)]
     native: bool,
+    format: Option<u64>,
 }
 
 pub(super) struct Journal<'a> {
@@ -150,6 +151,9 @@ impl<'a> Journal<'a> {
             return Err(Code::CommitUnknown.into());
         }
         let tag: RecordTag = serde_json::from_slice(&bytes).map_err(|_| Code::CommitUnknown)?;
+        if tag.format.is_some_and(|format| format != 1) {
+            return Err(Code::CommitUnknown.into());
+        }
         let record = if tag.native {
             serde_json::from_slice(&bytes).map(Record::Native)
         } else {

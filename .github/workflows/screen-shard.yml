@@ -28,9 +28,25 @@ jobs:
       - run: npm run build
       - name: Install Korean fonts
         if: runner.os == 'Linux'
+        timeout-minutes: 5
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          # The Ubuntu 24.04 runner already has the APT indexes for this package.
+          font=fonts-noto-cjk=1:20230817+repack1-3
+          download_font() {
+            sudo timeout --kill-after=5s 90s apt-get install -y --no-install-recommends --download-only "$font"
+          }
+          if ! download_font; then
+            echo '::warning::Korean font download failed or exceeded 90 seconds. Retrying with the public Ubuntu mirrors.'
+            sudo apt-get clean
+            # The runner lists its Azure or AWS mirror at priority 1.
+            sudo sed -Ei '/[[:space:]]priority:1[[:space:]]*$/d' /etc/apt/apt-mirrors.txt
+            if ! download_font; then
+              echo '::error::Korean font download failed on both attempts (90-second limit per attempt).'
+              sudo apt-get clean
+              exit 1
+            fi
+          fi
+          sudo apt-get install -y --no-install-recommends --no-download "$font"
       - name: Run Chromium scenarios
         env:
           SHARD: ${{ inputs.shard }}
