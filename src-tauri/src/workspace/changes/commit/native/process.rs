@@ -1,5 +1,6 @@
 use super::*;
 use crate::workspace::hook_output;
+use crate::workspace::push::remote::Redact;
 use std::{
     io::{self, BufRead, BufReader, Write},
     os::{
@@ -604,7 +605,8 @@ pub(in crate::workspace::changes::commit) fn with_deadline<T>(
 
 pub(super) fn safe_output(bytes: &[u8]) -> String {
     let mut output = String::new();
-    for ch in String::from_utf8_lossy(bytes).chars() {
+    let redacted = Redact::default().text(&String::from_utf8_lossy(bytes));
+    for ch in redacted.chars() {
         if output.len() >= 12_000 {
             output.push_str("\n[…]");
             break;

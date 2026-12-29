@@ -2,7 +2,7 @@
 //! the webview can only spend the confirmation it was shown, once.
 mod process;
 pub mod pull;
-mod remote;
+pub(super) mod remote;
 #[cfg(test)]
 mod tests;
 

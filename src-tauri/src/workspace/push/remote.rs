@@ -425,7 +425,7 @@ pub(super) fn compare(address: &str, branch: &str) -> Option<Url> {
 }
 
 #[derive(Default)]
-pub(super) struct Redact {
+pub(in crate::workspace) struct Redact {
     addresses: Vec<(String, String)>,
     secrets: Vec<String>,
     logins: Vec<String>,

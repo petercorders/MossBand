@@ -576,6 +576,33 @@ fn native_partial_commit_matches_terminal_hooks_and_reports_tree_and_message_cha
 }
 
 #[test]
+fn hook_url_credentials_are_absent_from_the_error_and_saved_report() {
+    let repo = Repo::new(false);
+    repo.write("readme.txt", "reviewed\n");
+    hook(
+        &repo,
+        "pre-commit",
+        "echo 'failed https://test:hook-password@example.test/repo?token=hook-query' >&2\nexit 1",
+    );
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    let error = repo.commit(&review).unwrap_err();
+    assert_eq!(error.code, Code::CommitHookFailed);
+    let report = repo
+        .fixture
+        .data
+        .join("commit-attempts")
+        .join(format!("{}.report.json", repo.tree.checkout().unwrap()));
+    for output in [
+        serde_json::to_string(&error).unwrap(),
+        fs::read_to_string(report).unwrap(),
+    ] {
+        assert!(output.contains("failed"));
+        assert!(!output.contains("hook-password"));
+        assert!(!output.contains("hook-query"));
+    }
+}
+
+#[test]
 fn prepublication_hook_failures_keep_worktree_edits_and_never_retry_the_attempt() {
     for name in &COMMIT_HOOKS[..3] {
         let repo = Repo::new(true);
