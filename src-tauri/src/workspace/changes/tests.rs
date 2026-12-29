@@ -10,6 +10,32 @@ fn row<'a>(view: &'a View, name: &str) -> &'a ChangedFile {
 }
 
 #[test]
+fn review_versions_follow_edits_outside_the_selected_preview() {
+    let fixture = Fixture::new(true);
+    let tree = fixture.workspace().resolve(&fixture.register().id).unwrap();
+    let text = "line\n".repeat(LINES + 1);
+    for name in ["readme.txt", "new.txt"] {
+        fs::write(tree.path.join(name), format!("{text}one\n")).unwrap();
+    }
+    let read = || look(&tree, Scope::Pending, Some("readme.txt")).unwrap();
+    let before = read();
+    let unchanged = read();
+    for name in ["readme.txt", "new.txt"] {
+        let version = row(&before, name).version.as_ref().unwrap();
+        assert_eq!(row(&unchanged, name).version.as_ref(), Some(version));
+        fs::write(tree.path.join(name), format!("{text}two\n")).unwrap();
+    }
+    let after = read();
+    assert_eq!(
+        before.preview.as_ref().unwrap().patch,
+        after.preview.as_ref().unwrap().patch
+    );
+    for name in ["readme.txt", "new.txt"] {
+        assert_ne!(row(&before, name).version, row(&after, name).version);
+    }
+}
+
+#[test]
 fn shows_pending_and_the_branch_creation_base() {
     let fixture = Fixture::new(true);
     let main = fixture.register();
@@ -106,6 +132,9 @@ fn shows_rename_deletion_conflict_and_omits_protected_content() {
     assert_eq!(row(&view, "symbolic").notice, Some(Notice::Link));
     assert_eq!(row(&view, "hard-link.txt").notice, Some(Notice::Link));
     assert_eq!(row(&view, "hard-link.txt").added, None);
+    for name in [".env", "deleted.pem", "symbolic", "hard-link.txt"] {
+        assert!(row(&view, name).version.is_none());
+    }
     let preview = view.preview.unwrap();
     assert_eq!(preview.notice, Some(Notice::Hidden));
     assert!(preview.patch.is_empty());

@@ -65,6 +65,7 @@ enum Notice {
 #[serde(rename_all = "camelCase")]
 struct ChangedFile {
     path: String,
+    version: Option<String>,
     previous: Option<String>,
     status: Status,
     added: Option<usize>,
@@ -84,6 +85,7 @@ struct Preview {
 
 #[derive(Default)]
 struct Item {
+    version: Option<String>,
     previous: Option<Vec<u8>>,
     status: Option<Status>,
     old_mode: String,
@@ -127,6 +129,7 @@ impl Item {
     fn row(&self, path: &[u8]) -> ChangedFile {
         ChangedFile {
             path: display(path),
+            version: self.version.clone(),
             previous: self.previous.as_deref().map(display),
             status: self.status(),
             added: self.counts.map(|(added, _)| added),
@@ -755,7 +758,10 @@ fn look(tree: &Worktree, scope: Scope, selected: Option<&str>) -> Result<View, F
     count_lines(&git, root, &compare, &mut visible, &mut partial)?;
     let mut preview = None;
     let mut files = Vec::with_capacity(visible.len());
-    for (path, item) in visible {
+    for (path, mut item) in visible {
+        if item.notice.is_some() && item.notice != Some(Notice::BinaryOrLarge) {
+            item.version = None;
+        }
         let row = item.row(&path);
         if selected == Some(&row.path) {
             let missing = item.status() == Status::Deleted && !untracked.contains(path.as_slice());
@@ -803,6 +809,37 @@ fn count_lines(
     let mut budget = 80 * 1024;
     for (path, item) in visible.iter_mut().filter(|(_, item)| item.notice.is_none()) {
         let Some(name) = allowed(path) else { continue };
+        let entry = match editor::preview_stat(root, name) {
+            Ok(entry) => Some(entry),
+            Err(error) if error.code == Code::FileMissing => None,
+            Err(error) => {
+                item.notice = Some(preview_notice(error));
+                continue;
+            }
+        };
+        // Git reports a zero object id for unstaged edits. Reuse the guarded size
+        // check so the whole list can invalidate marks without reading every blob.
+        item.version = key(&(
+            item.status(),
+            &item.previous,
+            &item.old_object,
+            &item.new_object,
+            &item.old_mode,
+            &item.new_mode,
+            entry.as_ref().map(|s| {
+                (
+                    s.st_dev,
+                    s.st_ino,
+                    s.st_mode,
+                    s.st_size,
+                    s.st_ctime,
+                    s.st_ctime_nsec,
+                    s.st_mtime,
+                    s.st_mtime_nsec,
+                )
+            }),
+        ))
+        .ok();
         if item.status() == Status::Untracked {
             match editor::read_preview(root, name, BLOB) {
                 Ok(text) => item.counts = Some((text.lines().count(), 0)),
@@ -812,14 +849,7 @@ fn count_lines(
         }
         let old = sizes.get(&item.old_object).copied().unwrap_or(0);
         let new = sizes.get(&item.new_object).copied().unwrap_or(0);
-        let working = match editor::preview_size(root, name) {
-            Ok(size) => size,
-            Err(error) if error.code == Code::FileMissing => 0,
-            Err(error) => {
-                item.notice = Some(preview_notice(error));
-                continue;
-            }
-        };
+        let working = entry.map_or(0, |s| s.st_size as u64);
         if old.max(new).max(working) > BLOB as u64 {
             item.notice = Some(Notice::BinaryOrLarge);
             continue;
