@@ -821,6 +821,7 @@ fn unchanged(tree: &Worktree, job: &Job, snapshot: &Snapshot) -> Result<(), Faul
     if branch(job, cwd)?.as_deref() != Some(snapshot.local_branch.as_str())
         || head(job, cwd)?.as_deref() != Some(snapshot.head.as_str())
         || Config::read(job, cwd)?.stamp() != snapshot.config
+        || !snapshot.target.local_is_current()
     {
         return Err(Code::PushChanged.into());
     }

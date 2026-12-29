@@ -1,7 +1,12 @@
 use super::{local, local_optional, process::Output, Job, State, LOCAL};
 use crate::fault::{Code, Fault};
 use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tauri::Url;
 
 pub(super) struct Target {
@@ -13,6 +18,7 @@ pub(super) struct Target {
     pub key: String,
     pub track: String,
     pub redact: Redact,
+    local: Option<LocalEndpoint>,
     read_config: Vec<(String, String)>,
     push_config: Vec<(String, String)>,
 }
@@ -23,6 +29,26 @@ pub(super) enum Destination {
 }
 
 pub(super) struct Config(Vec<u8>);
+
+#[derive(PartialEq)]
+struct LocalEndpoint {
+    configured: PathBuf,
+    canonical: PathBuf,
+    inode: (u64, u64),
+}
+
+impl LocalEndpoint {
+    fn read(configured: PathBuf) -> std::io::Result<Self> {
+        let canonical = configured.canonicalize()?;
+        let metadata = fs::metadata(&canonical)?;
+        let inode = (metadata.dev(), metadata.ino());
+        Ok(Self {
+            configured,
+            canonical,
+            inode,
+        })
+    }
+}
 
 impl Config {
     pub fn read(job: &Job, cwd: &Path) -> Result<Self, Fault> {
@@ -200,7 +226,51 @@ impl Config {
             hash.update(part);
             hash.update([0]);
         }
-        let (read_config, push_config) = pin(name, push)?;
+        let is_file_url = push.starts_with("file://");
+        let path = if is_file_url {
+            let Ok(url) = Url::parse(push) else {
+                return unavailable();
+            };
+            if url.query().is_some() || url.fragment().is_some() {
+                return unavailable();
+            }
+            let Ok(path) = url.to_file_path() else {
+                return unavailable();
+            };
+            Some(path)
+        } else if !push.contains("://") && !is_ssh(push) {
+            Some(cwd.join(push))
+        } else {
+            None
+        };
+        let local = match path.map(LocalEndpoint::read).transpose() {
+            Ok(local) => local,
+            Err(_) => return unavailable(),
+        };
+        let mut pinned = push.to_owned();
+        if let Some(local) = &local {
+            let Some(canonical) = local.canonical.to_str() else {
+                return unavailable();
+            };
+            if canonical.chars().any(char::is_control) {
+                return unavailable();
+            }
+            hash.update(canonical);
+            hash.update(local.inode.0.to_le_bytes());
+            hash.update(local.inode.1.to_le_bytes());
+            pinned = if is_file_url {
+                let Ok(url) = Url::from_file_path(&local.canonical) else {
+                    return unavailable();
+                };
+                url.into()
+            } else {
+                canonical.to_owned()
+            };
+        }
+        if pinned != push {
+            redact.addresses.push((pinned.clone(), address.clone()));
+        }
+        let (read_config, push_config) = pin(name, &pinned)?;
         let target = Target {
             name: name.to_owned(),
             branch: branch.to_owned(),
@@ -210,6 +280,7 @@ impl Config {
             key: hex(&hash.finalize()),
             track,
             redact,
+            local,
             read_config,
             push_config,
         };
@@ -224,7 +295,7 @@ impl Config {
             ),
         ] {
             let output = job.configured(cwd, selectors, LOCAL, None, false, config)?;
-            if !output.status.success() || output.readable()? != format!("{push}\n").as_bytes() {
+            if !output.status.success() || output.readable()? != format!("{pinned}\n").as_bytes() {
                 if !supports_url_reset(job, cwd, name)? {
                     return Err(Code::PushGitVersion.into());
                 }
@@ -236,6 +307,12 @@ impl Config {
 }
 
 impl Target {
+    pub fn local_is_current(&self) -> bool {
+        self.local.as_ref().is_none_or(|reviewed| {
+            LocalEndpoint::read(reviewed.configured.clone()).is_ok_and(|found| found == *reviewed)
+        })
+    }
+
     pub fn run(
         &self,
         job: &Job,
@@ -245,6 +322,9 @@ impl Target {
         input: Option<Vec<u8>>,
         pushing: bool,
     ) -> Result<Output, Code> {
+        if !self.local_is_current() {
+            return Err(Code::PushChanged);
+        }
         let config = if pushing {
             &self.push_config
         } else {

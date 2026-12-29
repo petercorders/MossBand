@@ -253,6 +253,29 @@ fn new_remote_branch_uploads_one_reviewed_ref_and_unlocks_removal() {
 }
 
 #[test]
+fn a_retargeted_local_remote_invalidates_the_review() {
+    if !require_remote_pin() {
+        return;
+    }
+    let lab = Lab::new(false);
+    let other = lab.fixture.dir.path().join("other.git");
+    fixture_git(
+        &lab.tree.path,
+        &["init", "--bare", "-q", other.to_str().unwrap()],
+    );
+    let link = lab.fixture.dir.path().join("link");
+    std::os::unix::fs::symlink(&lab.bare, &link).unwrap();
+    lab.git(&["remote", "set-url", "origin", link.to_str().unwrap()]);
+    let view = lab.check();
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let result = lab.publish(&view);
+    assert!(!other.join("refs/heads/topic").exists());
+    assert!(lab.tip().is_none());
+    assert_eq!(result.err().unwrap().code, Code::PushChanged);
+}
+
+#[test]
 fn ahead_current_behind_and_diverged_are_measured_on_the_remote() {
     if !require_remote_pin() {
         return;
