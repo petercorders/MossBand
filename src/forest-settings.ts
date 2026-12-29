@@ -8,6 +8,8 @@ export function forestSettings(apply: Record<"always-day" | "always-clear" | "so
   const opener = document.querySelector<HTMLButtonElement>("#forest-settings")!;
   const dialog = document.querySelector<HTMLDialogElement>("#forest-settings-dialog")!;
   const sceneControls = dialog.querySelectorAll<HTMLElement>("[data-scene-setting]");
+  const updateAuto = dialog.querySelector<HTMLInputElement>("#update-auto")!;
+  const close = dialog.querySelector<HTMLButtonElement>('form[method="dialog"] button:not([type])')!;
   const sound = document.querySelector<HTMLInputElement>("#forest-sound")!;
   const volume = document.querySelector<HTMLInputElement>("#forest-volume")!;
   const amount = document.querySelector<HTMLOutputElement>("#forest-volume-value")!;
@@ -73,7 +75,7 @@ export function forestSettings(apply: Record<"always-day" | "always-clear" | "so
       const focused = document.activeElement;
       for (const control of sceneControls) control.hidden = hidden;
       if (hidden && dialog.open && [...sceneControls].some((control) => control.contains(focused))) {
-        document.getElementById("update-auto")?.focus();
+        (updateAuto.getClientRects().length ? updateAuto : close).focus();
       }
     },
   };

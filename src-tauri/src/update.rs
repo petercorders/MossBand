@@ -27,6 +27,7 @@ pub struct Offer {
     downloaded: bool,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Serialize)]
 pub struct Progress {
     received: u64,
@@ -37,10 +38,6 @@ pub struct Progress {
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{install, verify_release, Updates};
-
-#[cfg(not(target_os = "macos"))]
-#[derive(Default)]
-pub struct Updates;
 
 #[tauri::command]
 pub async fn update_check(app: AppHandle) -> Result<Option<Offer>, Failure> {

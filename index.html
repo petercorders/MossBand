@@ -521,7 +521,7 @@
           <p id="forest-sound-status" role="status"></p>
           <button id="forest-sound-retry" type="button" data-t="forestSoundRetry" hidden></button>
         </div>
-        <div class="forest-setting">
+        <div id="update-preference" class="forest-setting" hidden>
           <input id="update-auto" type="checkbox" aria-describedby="update-auto-help" checked />
           <label for="update-auto" data-t="updateAutomatic"></label>
           <p id="update-auto-help" data-t="updateAutomaticHelp"></p>
@@ -552,14 +552,14 @@
       <h2 id="information-title" tabindex="-1"></h2>
       <div class="information-body" tabindex="0" aria-labelledby="information-title">
         <section id="information-about">
+          <p id="information-version" hidden></p>
           <div class="information-actions information-releases">
             <button id="information-releases" type="button" role="link" data-t="informationReleases" aria-describedby="information-release-note"></button>
             <p id="information-release-note" data-t="informationReleaseNote"></p>
           </div>
           <p data-t="informationLocal"></p>
-          <section id="app-updates" aria-labelledby="update-title">
+          <section id="app-updates" aria-labelledby="update-title" hidden>
             <h3 id="update-title" data-t="updateTitle" tabindex="-1"></h3>
-            <p id="information-version" hidden></p>
             <p data-t="updatePrivacy"></p>
             <p id="update-version" hidden></p>
             <p id="update-notes" hidden></p>

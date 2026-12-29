@@ -98,7 +98,7 @@
 +        .activate_ignoring_other_apps(false)
          .manage(Office::default())
          .manage(Diagnostics::default())
-         .manage(update::Updates::default())
+         .plugin(tauri_plugin_dialog::init());
 @@ -1003,11 +1029,13 @@
                  nudge::wake();
              }

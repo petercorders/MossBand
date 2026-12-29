@@ -1526,10 +1526,11 @@ fn main() {
     let builder = tauri::Builder::default()
         .manage(Office::default())
         .manage(Diagnostics::default())
-        .manage(update::Updates::default())
         .plugin(tauri_plugin_dialog::init());
     #[cfg(target_os = "macos")]
-    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = builder
+        .manage(update::Updates::default())
+        .plugin(tauri_plugin_updater::Builder::new().build());
     let app = builder
         .menu(|app| {
             #[cfg(target_os = "linux")]

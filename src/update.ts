@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { showAbout } from "./information";
 import { onLanguage } from "./language";
+import { mac } from "./platform";
 import { language, t } from "./text";
 import "./update.css";
 
@@ -80,13 +81,14 @@ function failed(failure: unknown) {
 
 export function showUpdates(opener?: HTMLElement) {
   showAbout(opener);
+  if (!mac) return;
   heading.scrollIntoView({ block: "start" });
   heading.focus({ preventScroll: true });
 }
 
 function schedule() {
   window.clearTimeout(next);
-  if (!auto.checked || !isTauri()) return;
+  if (!mac || !auto.checked || !isTauri()) return;
   next = window.setTimeout(() => {
     if (stage === "idle" || stage === "offered") void checkNow(false);
     else next = window.setTimeout(schedule, 60_000);
@@ -94,6 +96,7 @@ function schedule() {
 }
 
 async function checkNow(manual: boolean) {
+  if (!mac) return;
   if (stage !== "idle" && stage !== "offered") return;
   stage = "checking";
   message = manual ? () => t.updateChecking : undefined;
@@ -218,8 +221,9 @@ auto.addEventListener("change", () => {
   catch { /* The choice still applies in this window. */ }
   schedule();
 });
+element("app-updates").hidden = element("update-preference").hidden = !mac;
 onLanguage(render);
-if (isTauri()) {
+if (mac && isTauri()) {
   void listen("check-for-updates", () => {
     showUpdates();
     void checkNow(true);

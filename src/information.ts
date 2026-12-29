@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { onLanguage } from "./language";
-import { openModal } from "./modal";
+import { focusIfLost, openModal } from "./modal";
 import { showTaskDrafts } from "./task";
 import { t } from "./text";
 import { bindWebLink } from "./web-link-button";
@@ -181,8 +181,7 @@ dialog.addEventListener("close", () => {
   contents.textContent = "";
   taskDetails.open = false;
   element("information-task-drafts").replaceChildren();
-  if (returnFocus.getClientRects().length) returnFocus.focus({ preventScroll: true });
-  else trigger.focus({ preventScroll: true });
+  focusIfLost(returnFocus.getClientRects().length ? returnFocus : trigger);
 });
 close.addEventListener("click", () => dialog.close());
 bindWebLink(releaseButton, () => {
