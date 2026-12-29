@@ -265,10 +265,7 @@ impl Worktree {
     /// Git resolves the surviving refs and both endpoints of surviving reflog entries.
     /// Put --single-worktree first, as it controls how --all and --reflog expand.
     fn lost_commits(&self) -> Result<Vec<Commit>, Fault> {
-        let lost = self.head_log()?;
-        if lost.is_empty() {
-            return Ok(Vec::new());
-        }
+        let mut lost = self.head_log()?;
         let git_dir = &self.project.git_dir;
         let roots = |admin: &Path| -> Result<BTreeSet<String>, Fault> {
             let dir = format!("--git-dir={}", admin.to_str().ok_or(Code::PathUnsupported)?);
@@ -288,6 +285,7 @@ impl Worktree {
                 .map(|hash| commit_hash(hash).map(str::to_owned))
                 .collect()
         };
+        lost.extend(roots(&self.admin)?);
         let mut kept = roots(git_dir)?;
         for admin in fs::read_dir(git_dir.join("worktrees")).map_err(storage_error)? {
             let admin = admin.map_err(storage_error)?;
@@ -373,12 +371,7 @@ impl Worktree {
                 b"?? " => files.untracked.push(readable(name)),
                 b"!! " => {
                     let name = PathBuf::from(OsStr::from_bytes(name));
-                    // Another file of the same name is another one to lose.
-                    let seen = fs::symlink_metadata(self.path.join(&name)).ok().map(|of| {
-                        let changed = (of.ctime(), of.ctime_nsec());
-                        (of.ino(), of.len(), of.mtime(), of.mtime_nsec(), changed)
-                    });
-                    stamp.update(format!("{seen:?}"));
+                    self.ignored_stamp(&name, &mut stamp)?;
                     files.ignored.push(name);
                 }
                 _ => {
@@ -387,8 +380,60 @@ impl Worktree {
                 }
             }
         }
+        if files
+            .ignored
+            .iter()
+            .any(|name| name.as_os_str().as_bytes().ends_with(b"/"))
+        {
+            // Status groups ignored files for display. An in-place edit to a file
+            // in a grouped directory does not change the directory's timestamps.
+            let descendants = careful(
+                &self.path,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "-z",
+                ],
+                CHECKING,
+            )?;
+            stamp.update(&descendants);
+            for name in descendants
+                .split(|byte| *byte == 0)
+                .filter(|name| !name.is_empty())
+            {
+                self.ignored_stamp(Path::new(OsStr::from_bytes(name)), &mut stamp)?;
+            }
+        }
         files.stamp = stamp.finalize().to_vec();
         Ok(files)
+    }
+
+    fn ignored_stamp(&self, name: &Path, stamp: &mut Sha256) -> Result<(), Fault> {
+        let name: PathBuf = name.components().collect();
+        let entry = match fs::symlink_metadata(self.path.join(name)) {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                stamp.update(b"missing");
+                return Ok(());
+            }
+            Err(error) => return Err(storage_error(error)),
+        };
+        // Another file of the same name is another one to lose.
+        stamp.update(format!(
+            "{:?}",
+            (
+                entry.dev(),
+                entry.ino(),
+                entry.len(),
+                entry.mtime(),
+                entry.mtime_nsec(),
+                entry.ctime(),
+                entry.ctime_nsec(),
+            )
+        ));
+        Ok(())
     }
 
     /// Git was told not to look at these files, so it takes them for unchanged.
