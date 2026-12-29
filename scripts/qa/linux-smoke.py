@@ -96,7 +96,8 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
             raise TimeoutError(label)
 
         def press(name):
-            node = wait(name, lambda n: n.name == name and n.getRole() == pyatspi.ROLE_PUSH_BUTTON)
+            node = wait(name, lambda n: n.name == name and n.getRole() == pyatspi.ROLE_PUSH_BUTTON
+                        and n.getState().contains(pyatspi.STATE_SENSITIVE))
             if not node.queryAction().doAction(0):
                 raise RuntimeError(f"Could not activate {name}")
 
@@ -104,17 +105,15 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
             press("Add a Git project")
             wait("GTK folder picker", lambda n: n.getRole() == pyatspi.ROLE_FILE_CHOOSER
                  or n.name == "Choose a local Git folder")
+            # GTK keeps Open disabled for a typed path while the picker shows recent files.
+            key("key", "alt+Home")
+            wait("home folder listing", lambda n: n.name == repo.name and n.getRole() == pyatspi.ROLE_TABLE_CELL)
             key("key", "ctrl+l")
             wait("folder location input", lambda n: n.getRole() in (pyatspi.ROLE_TEXT, pyatspi.ROLE_ENTRY)
                  and n.getState().contains(pyatspi.STATE_FOCUSED))
             key("type", str(repo))
-            # The first Open can only move the picker into the folder.
-            for _ in range(5):
-                press("Open")
-                time.sleep(1)
-                if not any(node.getRole() == pyatspi.ROLE_FILE_CHOOSER and showing(node)
-                           for node in walk(pyatspi.Registry.getDesktop(0))):
-                    break
+            wait("typed folder", lambda n: accessible_text(n).rstrip("/") == str(repo))
+            press("Open")
             wait("registered sample", lambda n: n.name == "Find a resident or worktree"
                  and n.getState().contains(pyatspi.STATE_SENSITIVE))
             record = data / "io.github.petercorders.mossband" / "projects.json"
@@ -141,8 +140,9 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
             print(log_path.read_text(), file=sys.stderr)
             for node in walk(pyatspi.Registry.getDesktop(0)):
                 try:
-                    if showing(node) and node.name:
-                        print(f"{node.getRoleName()} {node.name}", file=sys.stderr)
+                    text = accessible_text(node)[:200]
+                    if showing(node) and (node.name or text):
+                        print(f"{node.getRoleName()} {node.name} {text!r}", file=sys.stderr)
                 except LookupError:
                     pass
             raise
