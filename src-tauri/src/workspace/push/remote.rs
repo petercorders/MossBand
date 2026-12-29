@@ -502,8 +502,9 @@ impl Redact {
                     || word.to_owned(),
                     |scheme| {
                         let start = word[..scheme]
-                            .rfind(|ch: char| !ch.is_ascii_alphabetic())
-                            .map_or(0, |index| index + 1);
+                            .char_indices()
+                            .rfind(|(_, ch)| !ch.is_ascii_alphabetic())
+                            .map_or(0, |(index, ch)| index + ch.len_utf8());
                         let end = word
                             .trim_end_matches(|ch: char| {
                                 ch.is_whitespace() || matches!(ch, '\'' | '"' | ')' | '>' | ',')

@@ -33,6 +33,13 @@ fn require_remote_pin() -> bool {
 }
 
 #[test]
+fn redirect_output_with_unicode_punctuation_is_safe() {
+    let redact = remote::Redact::default();
+    let safe = redact.text("→https://user:dummy@example.test/repo");
+    assert_eq!(safe, "→https://example.test/repo");
+}
+
+#[test]
 fn legacy_git_cannot_review_or_change_a_remote() {
     let fixture = Fixture::new(true);
     let fake = fixture.dir.path().join("legacy-git");
