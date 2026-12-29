@@ -137,6 +137,23 @@ async fn editor_read(
 }
 
 #[tauri::command]
+async fn editor_image(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    path: String,
+) -> Result<Response, Fault> {
+    editor_operation(app, worktree_id, move |_, root| {
+        editor::preview::image(root, &path).map(Response::new)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn editor_web_link(url: String) -> Result<(), Fault> {
+    blocking(move || editor::preview::open_web_link(&url)).await
+}
+
+#[tauri::command]
 fn editor_find_stop(office: State<Office>) -> u64 {
     office.find.stop()
 }
@@ -1529,6 +1546,8 @@ fn main() {
             worktree_start,
             editor_list,
             editor_read,
+            editor_image,
+            editor_web_link,
             editor_find,
             editor_find_stop,
             editor_open,

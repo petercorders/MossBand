@@ -1,5 +1,6 @@
 pub mod draft;
 pub mod find;
+pub mod preview;
 mod recovery;
 
 use crate::{
@@ -276,7 +277,7 @@ pub fn list(root: Root<'_>, path: &str) -> Result<Listing, Fault> {
         if directory
             || (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
                 && stat.st_nlink == 1
-                && stat.st_size <= MAX_BYTES as _)
+                && stat.st_size <= preview::listing_limit(name) as _)
         {
             entries.push(Entry {
                 name: name.into(),

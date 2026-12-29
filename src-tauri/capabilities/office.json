@@ -28,6 +28,8 @@
     "allow-worktree-start",
     "allow-editor-list",
     "allow-editor-read",
+    "allow-editor-image",
+    "allow-editor-web-link",
     "allow-editor-find",
     "allow-editor-find-stop",
     "allow-editor-open",
