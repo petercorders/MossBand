@@ -813,19 +813,14 @@ impl Journal {
             || !fs::read_dir(stage).is_ok_and(|files| {
                 files.into_iter().all(|entry| {
                     entry.ok().is_some_and(|entry| {
-                        matches!(
-                            entry.file_name().to_str(),
-                            Some(
-                                JOURNAL
-                                    | "checkout.txt"
-                                    | "original-paths.json"
-                                    | "published-paths.json"
-                                    | "index"
-                                    | "original-index"
-                                    | "old"
-                                    | "new"
-                            )
-                        )
+                        entry.file_type().is_ok_and(|kind| match entry.file_name().to_str() {
+                            Some("old" | "new") => kind.is_dir(),
+                            Some(JOURNAL | "checkout.txt" | "original-paths.json"
+                                | "published-paths.json" | "index" | "original-index") => {
+                                kind.is_file()
+                            }
+                            _ => false,
+                        })
                     })
                 })
             })
