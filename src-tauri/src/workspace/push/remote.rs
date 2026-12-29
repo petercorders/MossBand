@@ -510,8 +510,10 @@ impl Redact {
                                 ch.is_whitespace() || matches!(ch, '\'' | '"' | ')' | '>' | ',')
                             })
                             .len();
-                        if end < scheme + 3 {
-                            return "…".into();
+                        // A second URL would be parsed as part of the first one's path,
+                        // retaining its userinfo. Hide the ambiguous token as a whole.
+                        if end < scheme + 3 || word[scheme + 3..].contains("://") {
+                            return format!("…{}", &word[end..]);
                         }
                         format!(
                             "{}{}{}",
