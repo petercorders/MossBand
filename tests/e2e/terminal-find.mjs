@@ -70,6 +70,7 @@ export async function terminalFindOutput() {
   await page.keyboard.press("Shift+Enter");
   await p.ok("previous wraps to the last match", () => page.locator(count).textContent(), "3개 중 3번째");
   await page.locator("#terminal-find-prev").click();
+  await p.ok("focus stays in the find bar after clicking Previous", p.focus, "terminal-find-prev");
   await p.ok("previous match and scrollback", async () => (await p.text()).includes("SECOND"));
   await p.ok("selection changed", () => page.locator(count).textContent(), "3개 중 2번째");
   await p.shot("terminal-ko-find-scrollback");
@@ -89,6 +90,7 @@ export async function terminalFindOutput() {
   await page.locator(find + " input[type=checkbox]").check();
   await p.ok("matches case", () => page.locator(count).textContent(), "1개 중 1번째");
   await page.keyboard.press("Escape");
+  await p.ok("Escape after changing case returns to the terminal", p.focus, "xterm-helper-textarea");
   await page.keyboard.type("exit");
   await page.keyboard.press("Enter");
   await p.ok("session finished", () => page.locator("#terminal-start").isVisible());

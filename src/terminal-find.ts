@@ -45,9 +45,17 @@ export class TerminalFind {
       this.start();
     });
     this.input.addEventListener("input", () => { if (!this.composing) this.start(); });
-    this.matchCase.addEventListener("change", () => this.start());
-    this.prev.addEventListener("click", () => this.move(-1));
-    this.next.addEventListener("click", () => this.move(1));
+    this.matchCase.addEventListener("change", () => {
+      this.matchCase.focus({ preventScroll: true });
+      this.start();
+    });
+    for (const [button, direction] of [[this.prev, -1], [this.next, 1]] as const) {
+      button.addEventListener("click", () => {
+        // WebKit does not focus buttons on click. Escape should still reach the find bar.
+        button.focus({ preventScroll: true });
+        this.move(direction);
+      });
+    }
     this.bar.querySelector("#terminal-find-close")!.addEventListener("click", () => this.close(true));
     this.bar.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229 || this.composing) return;
