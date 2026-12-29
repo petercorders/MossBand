@@ -168,6 +168,30 @@ export async function editorPreviewHostileContent() {
   assert.deepEqual(requests, []);
 }
 
+export async function editorPreviewKeepsPositionWhileAnImageReloads() {
+  const { page, article, file, preview } = await start({ "기록.md": rich, "안내.txt": "다른 파일" });
+  const image = article.getByRole("img", { name: "북쪽 능선에서 본 이끼숲" });
+  await file("기록.md");
+  await preview.click();
+  await image.waitFor();
+  const before = await article.evaluate((element) => {
+    const picture = element.querySelector("img").getBoundingClientRect();
+    element.scrollTop += picture.top - element.getBoundingClientRect().top + picture.height * 0.75;
+    return element.scrollTop;
+  });
+  await file("안내.txt");
+  await page.evaluate(() => gate("image:산책로.svg"));
+  await file("기록.md");
+  await page.waitForFunction(() => previewCalls.length === 2);
+  assert.equal(await image.count(), 0);
+  await file("안내.txt");
+  await page.evaluate(() => fake.release["image:산책로.svg"]());
+  await file("기록.md");
+  await image.waitFor();
+  const after = await article.evaluate((element) => element.scrollTop);
+  assert(Math.abs(after - before) <= 3, `expected restored scroll ${before}, got ${after}`);
+}
+
 export async function editorPreviewPictureAndCancellation() {
   const p = await start({
     "기록.md": "# 기록\n\n![느린 사진](저녁.png)", "저녁.png": "", "산책로.svg": drawing,
