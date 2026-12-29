@@ -181,6 +181,9 @@
           <label><input type="radio" name="changes-scope" id="changes-all"><span data-t="changesAll"></span></label>
         </fieldset>
         <button id="changes-refresh" type="button" data-t="refresh"></button>
+        <label><input id="changes-split" type="checkbox" aria-describedby="changes-narrow"><span data-t="changesSplit"></span></label>
+        <span id="changes-narrow" role="status"></span>
+        <span id="changes-keys" data-t="changesKeys"></span>
         <p id="changes-base"></p>
       </div>
       <section id="changes-remote" data-t-label="pushTitle">
@@ -201,18 +204,21 @@
             <span id="changes-count"></span>
           </header>
           <p id="changes-list-note" role="status"></p>
-          <ul id="changes-list"></ul>
+          <ul id="changes-list" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" aria-describedby="changes-keys"></ul>
         </section>
         <section class="changes-detail" aria-labelledby="changes-path">
           <header>
             <h3 id="changes-path"></h3>
             <div class="changes-actions">
+              <button id="changes-read" type="button" hidden></button>
               <button id="changes-edit" type="button" data-t="changesEdit" hidden></button>
               <button id="changes-note-file" type="button" data-t="noteFile" hidden></button>
             </div>
           </header>
           <p id="changes-preview-note" role="status"></p>
-          <div id="changes-patch" tabindex="0" aria-labelledby="changes-path" hidden></div>
+          <button id="changes-expand" type="button" aria-controls="changes-patch" data-t="changesExpand" hidden></button>
+          <div id="changes-columns" hidden><span data-t="changesBefore"></span><span data-t="changesAfter"></span></div>
+          <div id="changes-patch" tabindex="0" role="region" aria-labelledby="changes-path" aria-describedby="changes-keys" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" hidden></div>
           <div id="changes-file-notes" hidden></div>
         </section>
       </div>
@@ -459,7 +465,26 @@
           <button id="forest-sound-retry" type="button" data-t="forestSoundRetry" hidden></button>
         </div>
       </div>
-      <form method="dialog"><button data-t="close"></button></form>
+      <form method="dialog">
+        <button type="button" id="outfit-open" data-t="myResident" aria-haspopup="dialog" aria-controls="outfit-dialog"></button>
+        <button data-t="close"></button>
+      </form>
+      <p role="status" id="outfit-status"></p>
+    </dialog>
+    <dialog id="outfit-dialog" aria-labelledby="outfit-title" aria-describedby="outfit-note">
+      <h2 id="outfit-title" data-t="myResident" tabindex="-1"></h2>
+      <div class="outfit-body">
+        <div class="outfit-mirror">
+          <canvas id="outfit-preview" width="480" height="360" role="img"></canvas>
+          <p id="outfit-note"></p>
+        </div>
+        <div id="outfit-options"></div>
+      </div>
+      <div class="outfit-actions">
+        <button type="button" id="outfit-reset" data-t="outfitReset"></button>
+        <button type="button" id="outfit-cancel" data-t="cancel"></button>
+        <button type="button" id="outfit-wear" data-t="outfitWear"></button>
+      </div>
     </dialog>
     <dialog id="information-dialog" aria-labelledby="information-title">
       <h2 id="information-title" tabindex="-1"></h2>

@@ -928,7 +928,7 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
     let (review, _) = reviewed(repo.prepare("new.txt").unwrap());
     std::thread::scope(|scope| {
         let result = scope.spawn(|| repo.commit(&review));
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let setup_deadline = std::time::Instant::now() + Duration::from_secs(30);
         let pid = loop {
             if let Some(pid) = fs::read_to_string(repo.tree.path.join("child-pid"))
                 .ok()
@@ -936,9 +936,13 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
             {
                 break pid;
             }
-            assert!(std::time::Instant::now() < deadline, "hook did not start");
+            assert!(
+                std::time::Instant::now() < setup_deadline,
+                "hook did not start"
+            );
             std::thread::sleep(Duration::from_millis(15));
         };
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
         struct Cleanup(libc::pid_t);
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -1159,10 +1163,10 @@ fn ssh_signing_uses_an_isolated_unlocked_agent_and_refuses_a_missing_key() {
             .spawn()
             .unwrap(),
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let setup_deadline = std::time::Instant::now() + Duration::from_secs(30);
     while !socket.exists() {
         assert!(
-            std::time::Instant::now() < deadline,
+            std::time::Instant::now() < setup_deadline,
             "test SSH agent did not start"
         );
         thread::sleep(Duration::from_millis(15));

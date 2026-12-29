@@ -10,6 +10,8 @@ const jobs = {
   fish: ["cast", "handline", "net", "bait"],
   mushroom: ["mist", "turnLog", "pickCaps", "gradeCaps"],
   basket: ["trimWillow", "weaveBase", "raiseSides", "fitHandle"],
+  beekeeping: ["smokeHive", "inspectComb", "brushBees", "jarHoney"],
+  pottery: ["shapeClay", "paintPot", "feedKiln", "liftPot"],
 } as const satisfies Record<WorkKind, readonly [string, string, string, string]>;
 
 type Role = (typeof jobs)[keyof typeof jobs][number];
@@ -110,7 +112,52 @@ const handleAlign = pose(-0.06, 0.61, 0.45, 0.26, 0, 0.06, -0.20);
 const handleSeat = pose(-0.04, 0.55, 0.51, 0.36, 0, 0.17, 0.17, 1);
 const handleCheck = pose(0.03, 0.76, 0.46, 0.16, 0, -0.24, 0.07, 1);
 
+const smoker = pose(0.02, 0.93, 0.42, 0.13);
+const spentSmoker = pose(0.02, 0.93, 0.42, 0.13, 0, 0, 0, 2);
+const puff = pose(0.04, 0.86, 0.57, 0.41, 0.21, 0.29, -0.11, 1);
+const drift = pose(-0.05, 0.97, 0.50, 0.29, 0.09, 0.08, 0.13, 2);
+const frameLow = pose(0, 0.67, 0.52, 0.51, 0.49, -0.07);
+const frameHigh = pose(0, 1.22, 0.49, 0.12, 0, -0.23, 0.12);
+const frameTurn = pose(-0.06, 1.11, 0.46, 0.19, 0, 0.42, -0.23);
+const brushHigh = pose(0, 0.92, 0.42, 0.16, 0, -0.16);
+const brushLow = pose(0.04, 0.82, 0.51, 0.32, 0.17, 0.19, 0.15, 1);
+const dipHoney = pose(0, 0.91, 0.45, 0.17, 0, -0.06, 0.08);
+const letDrip = pose(-0.05, 1.02, 0.43, 0.16, 0, -0.11, -0.05, 1);
+const clayLow = pose(0, 0.73, 0.46, 0.35, 0.31, 0.04);
+const drawClay = pose(0, 0.81, 0.48, 0.32, 0.25, -0.09, 0.05, 1);
+const potReady = pose(0.02, 0.97, 0.41, 0.13, 0, -0.21, -0.06);
+const potStroke = pose(-0.05, 0.92, 0.47, 0.25, 0.08, -0.13, 0.23, 1);
+const fuelLow = pose(0, 0.62, 0.35, 0.54, 0.66, 0.36);
+const fuelForward = pose(0, 0.74, 0.49, 0.58, 0.52, 0.18, 0.05);
+const fromShelf = pose(-0.04, 0.61, 0.49, 0.48, 0.57);
+const checkGlaze = pose(0.05, 1.13, 0.44, 0.13, 0, 0.26, -0.18);
+const tipGlaze = pose(0, 1.01, 0.49, 0.21, 0, -0.39, 0.14);
+
 const actions: Record<ToolLoopRole, Action> = {
+  smokeHive: { still: puff, keys: [
+    [0, smoker], [1.15, puff], [2.46, drift], [3.85, spentSmoker], [7.1, spentSmoker],
+  ] },
+  inspectComb: { still: frameHigh, keys: [
+    [0, frameLow], [1.62, frameHigh], [2.42, frameHigh], [3.53, frameTurn], [4.08, frameTurn], [5.45, frameLow], [8, frameLow],
+  ] },
+  brushBees: { still: brushLow, keys: [
+    [0, brushHigh], [1.02, brushLow], [1.87, brushHigh], [2.91, brushLow], [3.93, brushHigh], [6.9, brushHigh],
+  ] },
+  jarHoney: { still: letDrip, keys: [
+    [0, dipHoney], [1.67, letDrip], [3.24, letDrip], [4.46, dipHoney], [7.8, dipHoney],
+  ] },
+  shapeClay: { still: drawClay, keys: [
+    [0, clayLow], [1.18, drawClay], [2.08, clayLow], [3.51, drawClay], [4.64, clayLow], [6.8, clayLow],
+  ] },
+  paintPot: { still: potStroke, keys: [
+    [0, potReady], [1.28, potStroke], [2.30, potReady], [3.51, potStroke], [4.82, potReady], [7.6, potReady],
+  ] },
+  feedKiln: { still: fuelForward, keys: [
+    [0, fuelLow], [1.52, fuelForward], [2.22, fuelForward], [3.69, fuelLow], [7.3, fuelLow],
+  ] },
+  liftPot: { still: tipGlaze, keys: [
+    [0, fromShelf], [1.56, checkGlaze], [2.35, checkGlaze], [3.42, tipGlaze], [4.06, tipGlaze], [5.49, fromShelf], [8.4, fromShelf],
+  ] },
   saw: { still: sawBack, keys: [
     [0, sawBack], [0.73, sawForward], [1.38, sawBack], [2.11, sawForward], [2.76, sawBack], [4.3, sawBack],
   ] },
@@ -210,6 +257,8 @@ export function hasToolLoop(role: Role | undefined): role is ToolLoopRole {
 // Contacts within the tool keys above, for example a saw starting its stroke, the net entering the
 // creek, or the resident putting the greens into the trug. Quiet stretches have no sound cue.
 const toolSounds = {
+  smokeHive: ["brush", [1.15]], inspectComb: ["wood", [5.45]], brushBees: ["brush", [1.02, 2.91]], jarHoney: ["stir", [4.46]],
+  shapeClay: ["brush", [1.18, 3.51]], paintPot: ["brush", [1.28, 3.51]], feedKiln: ["wood", [1.52]], liftPot: ["wood", [5.49]],
   saw: ["brush", [0.12, 0.78, 1.49, 2.16]], strip: ["brush", [0.37, 2.10]], sweep: ["brush", [0.46, 2.55]],
   stack: ["wood", [0.99, 3.13]], bundle: ["brush", [1.58, 4.13]], sort: ["wood", [3.91]],
   season: ["brush", [firstHerb + 0.22]], tend: ["brush", [0.88, 3.11]], taste: ["stir", [3.54]],

@@ -20,6 +20,7 @@ import { workSlot } from "./commons";
 import { keepFocus, usable } from "./focus";
 import { ForestNews, type NewsResident, type NewsTarget } from "./forest-news";
 import { ForestNotebook } from "./forest-notebook";
+import { dressingRoom } from "./dressing-room";
 import { forestSettings } from "./forest-settings";
 import "./information";
 import { Lowered } from "./lowered";
@@ -78,7 +79,7 @@ const robotTask = element("robot-task");
 const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
-const robotLower = element<HTMLButtonElement>("robot-lower");
+let robotLower = element<HTMLButtonElement>("robot-lower");
 const searchButton = element<HTMLButtonElement>("search-worktrees");
 const hiddenSigns = element("hidden-sign-count");
 const still = element<HTMLButtonElement>("still");
@@ -98,6 +99,7 @@ const waitingList = element("waiting-list");
 const seatsKey = "agent-office.resident-seats";
 const seatNotesKey = "agent-office.resident-seat-notes";
 const craftNotesKey = "agent-office.resident-craft-notes";
+const groveNotesKey = "agent-office.resident-grove-notes";
 // Which waits were told or taken down stays true while their PTYs live.
 const waitsKey = "agent-office.waits";
 const stillKey = "agent-office.still";
@@ -120,6 +122,7 @@ let locationId: string | undefined;
 let locationButton: HTMLButtonElement | undefined;
 let selectedId: string | undefined;
 let selectedResident: HTMLButtonElement | undefined;
+let lowerNumber: number | undefined;
 let lastCard: { button: HTMLElement; size: string; origin: number; place: CardPlace } | undefined;
 let searchFocus: { id: string; from: Element | null } | undefined;
 // The bubble was opened from the list, so closing it leads back there.
@@ -154,19 +157,19 @@ let scene: OfficeScene | undefined;
 let editor: import("./editor").WorktreeEditor | undefined;
 
 function readSeats() {
-  const persistentCraftNotes = () => {
-    try { return localStorage.getItem(craftNotesKey); }
+  const persistentNotes = (key: string) => {
+    try { return localStorage.getItem(key); }
     catch { return null; }
   };
-  const read = (storage: Storage, backup?: () => string | null) => {
+  const read = (storage: Storage, backup?: (key: string) => string | null) => {
     const saved = storage.getItem(seatsKey);
     if (saved === null) return undefined;
-    // A six-kind version may have had to write to session storage while leaving the newer notes on disk.
-    const craftNotes = storage.getItem(craftNotesKey) ?? backup?.() ?? null;
-    return parseReservations(saved, storage.getItem(seatNotesKey), craftNotes);
+    // Older versions may write seats to this session while leaving newer notes on disk.
+    const notes = (key: string) => storage.getItem(key) ?? backup?.(key) ?? null;
+    return parseReservations(saved, storage.getItem(seatNotesKey), notes(craftNotesKey), notes(groveNotesKey));
   };
   try {
-    const saved = read(sessionStorage, persistentCraftNotes);
+    const saved = read(sessionStorage, persistentNotes);
     if (saved) return saved;
   } catch { /* Persistent storage may still be available. */ }
   try {
@@ -177,10 +180,10 @@ function readSeats() {
 }
 
 function writeSeats() {
-  const { seats, notes, craftNotes } = describeReservations(reservations);
+  const { seats, notes, craftNotes, groveNotes } = describeReservations(reservations);
   const write = (storage: Storage) => {
     // A note without its seat means nothing, but a seat without its note would change its work.
-    for (const [key, saved] of [[craftNotesKey, craftNotes], [seatNotesKey, notes], [seatsKey, seats]]) {
+    for (const [key, saved] of [[groveNotesKey, groveNotes], [craftNotesKey, craftNotes], [seatNotesKey, notes], [seatsKey, seats]]) {
       if (storage.getItem(key) !== saved) storage.setItem(key, saved);
     }
   };
@@ -196,6 +199,7 @@ function writeSeats() {
     sessionStorage.removeItem(seatsKey);
     sessionStorage.removeItem(seatNotesKey);
     sessionStorage.removeItem(craftNotesKey);
+    sessionStorage.removeItem(groveNotesKey);
   } catch { /* This window may disallow session storage. */ }
 }
 
@@ -535,9 +539,15 @@ function placeBubble(): SignBox | undefined {
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
   robotTask.title = waiting ? "" : work.hint;
   const again = !!waiting && lowered.returned(section.room.id, waiting);
-  // It keeps its place and the focus when pressed, and the bubble takes the focus after it: a second
-  // press must never open the session, where it could answer the request.
-  if (!waiting && document.activeElement === robotLower) bubble.focus({ preventScroll: true });
+  // Keep the button for this wait, including when it goes down. A different wait gets its
+  // own button so releasing a mouse press or Space cannot activate the replacement.
+  if (lowerNumber !== waiting?.number) {
+    lowerNumber = waiting?.number;
+    if (document.activeElement === robotLower) bubble.focus({ preventScroll: true });
+    const replacement = robotLower.cloneNode(false) as HTMLButtonElement;
+    robotLower.replaceWith(replacement);
+    robotLower = replacement;
+  }
   robotLower.hidden = !waiting;
   robotLower.ariaDisabled = String(!!section.desk.lowered);
   setText(robotLower, section.desk.lowered ? t.lowered : again ? t.lowerAgain : t.lower);
@@ -637,15 +647,14 @@ robotOpen.addEventListener("click", () => {
   if (section) terminal.open(section.room, section.desk);
 });
 // Held down, it would take down the next question too, or go on into the session of whoever was talked to.
-for (const button of [robotOpen, robotLower]) {
-  button.addEventListener("keydown", (event) => {
-    if (event.repeat) event.preventDefault();
-  });
-}
-robotLower.addEventListener("click", () => {
+bubble.addEventListener("keydown", (event) => {
+  if (event.repeat && (event.target === robotOpen || event.target === robotLower)) event.preventDefault();
+});
+bubble.addEventListener("click", (event) => {
+  if (event.target !== robotLower || bubble.hidden) return;
   const id = selectedId;
   const waiting = id && activity.waiting(id);
-  if (!id || !waiting || lowered.has(id, waiting)) return;
+  if (!id || !waiting || waiting.number !== lowerNumber || lowered.has(id, waiting)) return;
   lowered.lower(id, waiting);
   lowerOutside(id, waiting.number);
   renderActivity();
@@ -697,6 +706,7 @@ function setFallback(enabled: boolean) {
   renderNotice();
 }
 
+const wardrobe = dressingRoom(forestNotebook.finds, () => scene);
 const forestOptions = forestSettings({
   "always-day": (enabled) => scene?.setAlwaysDay(enabled),
   "always-clear": (enabled) => scene?.setAlwaysClear(enabled),
@@ -731,7 +741,7 @@ try {
       const fresh = forestNotebook.discover(id);
       if (fresh && announce) announcer.sayOnce(t.notebookFound(t.notebookFinds[id].name));
       return fresh;
-    });
+    }, wardrobe.current);
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);

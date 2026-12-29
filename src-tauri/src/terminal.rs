@@ -1181,6 +1181,8 @@ mod tests {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, time::Instant};
 
+    const PTY_SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+
     #[test]
     fn both_agent_ptys_drop_parent_markers_and_keep_user_settings() {
         let folder = tempfile::tempdir().unwrap();
@@ -1385,7 +1387,7 @@ test "$CODEX_HOME" = fixture
             })
             .unwrap()
             .id;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let setup_deadline = Instant::now() + PTY_SETUP_TIMEOUT;
         let mut from = 0;
         loop {
             let packet = terminals.packet(&tree.id, id, from, false).unwrap();
@@ -1393,7 +1395,7 @@ test "$CODEX_HOME" = fixture
             if packet[0] & 1 != 0 {
                 break;
             }
-            assert!(Instant::now() < deadline);
+            assert!(Instant::now() < setup_deadline, "fixture PTY did not end");
             thread::sleep(Duration::from_millis(5));
         }
         let (release, paused) = std::sync::mpsc::channel();
@@ -1532,9 +1534,9 @@ test "$CODEX_HOME" = fixture
                 Ok(command)
             })
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let setup_deadline = Instant::now() + PTY_SETUP_TIMEOUT;
         while !matches!(terminals.status(&room.id), Status::Exited) {
-            assert!(Instant::now() < deadline);
+            assert!(Instant::now() < setup_deadline, "fixture PTY did not exit");
             thread::sleep(Duration::from_millis(5));
         }
         fixture_git(
@@ -1565,6 +1567,7 @@ test "$CODEX_HOME" = fixture
         let returned = workspace.resolve(&room.id).unwrap();
         assert_eq!(terminals.attach(&returned).unwrap().unwrap().id, opened.id);
         terminals.missing_sessions(&workspace.snapshot(true).unwrap().rooms, now);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let packet = loop {
             let packet = terminals.packet(&room.id, opened.id, 0, false).unwrap();
             if packet.len() > 9 {
@@ -2319,11 +2322,12 @@ test "$CODEX_HOME" = fixture
                 .id
         };
         let old = start(&mut terminals, None);
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let setup_deadline = Instant::now() + PTY_SETUP_TIMEOUT;
         while !matches!(terminals.status(&room.id), Status::Exited) {
-            assert!(Instant::now() < deadline);
+            assert!(Instant::now() < setup_deadline, "fixture PTY did not exit");
             thread::sleep(Duration::from_millis(5));
         }
+        let deadline = Instant::now() + Duration::from_secs(4);
         assert_eq!(start(&mut terminals, Some(old)), old, "output never read");
         let last = loop {
             let packet = terminals.packet(&room.id, old, 0, false).unwrap();
@@ -2368,6 +2372,7 @@ test "$CODEX_HOME" = fixture
         let tree = fixture.workspace().resolve(&room.id).unwrap();
         let path = &room.path;
         let mut terminals = Terminals::default();
+        let setup_timeout = PTY_SETUP_TIMEOUT.as_secs().to_string();
         let old = terminals
             .start_with(tree.clone(), None, 80, 24, |_| {
                 let mut command = CommandBuilder::new("/usr/bin/python3");
@@ -2381,7 +2386,9 @@ test "$CODEX_HOME" = fixture
 def mark(name, value=""):
     pathlib.Path(name).write_text(value)
 
-until = time.monotonic() + 8
+exercise_timeout = 8
+# Give Rust time to reap the leader and send the go signal before timing the exercise.
+until = time.monotonic() + int(sys.argv[2]) + exercise_timeout
 def wait(name):
     while not pathlib.Path(name).exists():
         if time.monotonic() >= until:
@@ -2396,6 +2403,7 @@ if os.fork() != 0:
 os.setsid()
 mark("descendant-ready")
 wait("descendant-go")
+until = time.monotonic() + exercise_timeout
 os.set_blocking(1, False)
 try:
     os.write(1, b"descendant-final\n")
@@ -2422,6 +2430,7 @@ wait("descendant-restarted")
 mark("descendant-survived-restart")
 "#,
                     if flood { "flood" } else { "quiet" },
+                    &setup_timeout,
                 ]);
                 Ok(command)
             })
@@ -2438,12 +2447,19 @@ mark("descendant-survived-restart")
                 .unwrap()
                 .id
         };
-        let limit = Instant::now() + Duration::from_secs(4);
+        let setup_deadline = Instant::now() + PTY_SETUP_TIMEOUT;
         let pty = &mut terminals.sessions.get_mut(&room.id).unwrap().pty;
         // Reap the leader without starting the drain. The descendant must first get a turn to
         // write after the leader's exit, even when this test shares the machine with other tests.
-        while pty.child.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < limit, "Codex is still running");
+        loop {
+            if let Some(status) = pty.child.try_wait().unwrap() {
+                assert!(status.success(), "fixture leader failed: {status}");
+                break;
+            }
+            assert!(
+                Instant::now() < setup_deadline,
+                "fixture leader did not exit"
+            );
             thread::sleep(Duration::from_millis(5));
         }
         let began = Instant::now();
