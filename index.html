@@ -459,7 +459,26 @@
           <button id="forest-sound-retry" type="button" data-t="forestSoundRetry" hidden></button>
         </div>
       </div>
-      <form method="dialog"><button data-t="close"></button></form>
+      <form method="dialog">
+        <button type="button" id="outfit-open" data-t="myResident" aria-haspopup="dialog" aria-controls="outfit-dialog"></button>
+        <button data-t="close"></button>
+      </form>
+      <p role="status" id="outfit-status"></p>
+    </dialog>
+    <dialog id="outfit-dialog" aria-labelledby="outfit-title" aria-describedby="outfit-note">
+      <h2 id="outfit-title" data-t="myResident" tabindex="-1"></h2>
+      <div class="outfit-body">
+        <div class="outfit-mirror">
+          <canvas id="outfit-preview" width="480" height="360" role="img"></canvas>
+          <p id="outfit-note"></p>
+        </div>
+        <div id="outfit-options"></div>
+      </div>
+      <div class="outfit-actions">
+        <button type="button" id="outfit-reset" data-t="outfitReset"></button>
+        <button type="button" id="outfit-cancel" data-t="cancel"></button>
+        <button type="button" id="outfit-wear" data-t="outfitWear"></button>
+      </div>
     </dialog>
     <dialog id="information-dialog" aria-labelledby="information-title">
       <h2 id="information-title" tabindex="-1"></h2>

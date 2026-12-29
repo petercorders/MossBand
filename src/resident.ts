@@ -359,8 +359,8 @@ const rodSegments: Piece[] = rodSpine.slice(1).map(([y, z, radius], index) => {
 });
 const footRing = new T.RingGeometry(0.89, 1, 21, 1, 0.22, Math.PI * 1.76).rotateX(-Math.PI / 2);
 
-export function part(parent: T.Object3D, key: string, pieces: Piece[], material = fabric) {
-  let geometry = meshes.get(key);
+export function part(parent: T.Object3D, key: string, pieces: Piece[], material = fabric, cache = meshes) {
+  let geometry = cache.get(key);
   if (!geometry) {
     const parts = pieces.map(([shape, color, [sx, sy, sz], [x, y, z], tilt = 0]) => {
       const buffer = shape.index ? shape.toNonIndexed() : shape.clone();
@@ -373,11 +373,12 @@ export function part(parent: T.Object3D, key: string, pieces: Piece[], material 
     });
     geometry = mergeGeometries(parts)!;
     for (const part of parts) part.dispose();
-    meshes.set(key, geometry);
+    cache.set(key, geometry);
   }
   const mesh = new T.Mesh(geometry, material);
   mesh.receiveShadow = true;
-  mesh.layers.set(understudy);
+  // Only shared shapes can stay in the cast after their owner leaves.
+  if (cache === meshes) mesh.layers.set(understudy);
   parent.add(mesh);
   return mesh;
 }

@@ -1,72 +1,50 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { siteLength } from "./commons";
-import { box, cylinder, forestFloor, oval, waysideFlowerHeight } from "./forest";
+import { forestFloor, oval, waysideFlowerHeight } from "./forest";
 import { fishingPose, hips, leisurePose, shoulders } from "./motion";
 import {
-  aim, buildContact, buildLegs, fabric, fishingTackle, hair, joint, linen, part, pourPose, skinColors, understudy, warmScarf, wateringCan, wateringDrops,
+  aim, buildContact, buildLegs, fabric, fishingTackle, joint, part, pourPose, warmScarf, wateringCan, wateringDrops,
 } from "./resident";
 import type { Pastime, WandererPosition } from "./wanderer";
+import { colors, defaultOutfit, type Outfit } from "./outfit";
+import { headwear, sleeve, travelCloak } from "./travel-clothes";
 
-// The travel cloak, pack and seasonal hats keep the user's resident recognizable by silhouette.
-const straw = 0xe9c983;
-const strawShade = 0xd2a95f;
-const moss = 0x5c7a3f;
-const cloak = 0xf0e6cf;
-const cloakHem = 0xd9c7a0;
-const leather = 0x8a5c3d;
-const blanket = 0xb9604f;
 const wool = 0x9d4b42;
 const shearling = 0xf0d2a0;
-const skin = skinColors[2];
 const armSpread = 0.17;
 // The cloak is wider than a coat, so what the hands hold is further in front.
 const rodHands = { x: 0.05, y: 0.13, z: 0.39 };
 // Past the brim of the hat, also when a fish is lifted.
 const rodTilt = -0.45;
 const canHands = { y: 0.26, z: 0.45 };
+type Layers = "outfit" | "rain" | "winter";
 
-export function buildSelf() {
+function dressed(outfit: Outfit) {
+  // These geometries live only as long as this fitting or forest model.
+  const shapes = new Map<string, T.BufferGeometry>();
+  const hair = colors[outfit.hair], skin = colors[outfit.skin];
   const group = new T.Group();
   const contact = buildContact(group);
   const root = joint(group, 0, forestFloor, 0);
   const upper = joint(root, 0, hips, 0);
   // A cloak that widens to the knees over the same body.
-  const cape = new T.CylinderGeometry(0.21, 0.43, 0.66, 9);
-  part(upper, "selfCloak", [
-    [cape, cloak, [1, 1, 0.76], [0, 0.27, 0]],
-    [new T.CylinderGeometry(0.432, 0.445, 0.055, 9), cloakHem, [1, 1, 0.76], [0, -0.05, 0]],
-    [oval, moss, [0.262, 0.115, 0.236], [0, 0.575, 0.004]],
-    [box, moss, [0.10, 0.25, 0.06], [-0.12, 0.45, 0.225], -0.22],
-    [oval, leather, [0.032, 0.032, 0.025], [0.05, 0.36, 0.252]],
-    [oval, leather, [0.032, 0.032, 0.025], [0.05, 0.20, 0.297]],
-    [box, leather, [0.44, 0.45, 0.22], [0, 0.31, -0.34]],
-    [box, 0x74492f, [0.46, 0.16, 0.24], [0, 0.47, -0.345]],
-    [box, linen, [0.08, 0.09, 0.03], [0, 0.37, -0.462]],
-  ]);
-  const roll = cylinder.clone().rotateZ(Math.PI / 2);
-  part(upper, "selfBlanket", [
-    [roll, blanket, [0.62, 0.105, 0.105], [0, 0.635, -0.33]],
-    [roll, linen, [0.632, 0.05, 0.05], [0, 0.635, -0.33]],
-    [roll, leather, [0.05, 0.115, 0.115], [-0.17, 0.635, -0.33]],
-    [roll, leather, [0.05, 0.115, 0.115], [0.17, 0.635, -0.33]],
-  ]);
+  part(upper, "cloak", travelCloak(outfit), fabric, shapes);
   const head = joint(upper, 0, 0.59, 0);
   part(head, "selfFace", [
     [oval, hair, [0.345, 0.37, 0.312], [0, 0.265, -0.052]],
     [oval, hair, [0.11, 0.18, 0.13], [-0.27, 0.12, -0.03]],
     [oval, hair, [0.11, 0.18, 0.13], [0.27, 0.12, -0.03]],
     [oval, skin, [0.30, 0.32, 0.273], [0, 0.24, 0.046]],
-    [oval, hair, [0.025, 0.036, 0.024], [-0.109, 0.245, 0.285]],
-    [oval, hair, [0.025, 0.036, 0.024], [0.109, 0.245, 0.285]],
+    [oval, 0x281f22, [0.025, 0.036, 0.024], [-0.109, 0.245, 0.285]],
+    [oval, 0x281f22, [0.025, 0.036, 0.024], [0.109, 0.245, 0.285]],
     [oval, skin, [0.061, 0.05, 0.070], [0, 0.185, 0.282]],
-  ]);
-  const strawHat = part(head, "selfStrawHat", [
-    // The brim is lifted in front, or it would hide the face from above.
-    [new T.CylinderGeometry(0.545, 0.575, 0.045, 14), straw, [1, 1, 0.94], [0, 0.462, -0.045], -0.30],
-    [new T.CylinderGeometry(0.332, 0.350, 0.085, 12), moss, [1, 1, 0.95], [0, 0.515, -0.063], -0.30],
-    [new T.CylinderGeometry(0.225, 0.330, 0.175, 12), straw, [1, 1, 0.95], [0, 0.635, -0.10], -0.30],
-    [new T.CylinderGeometry(0.15, 0.225, 0.03, 12), strawShade, [1, 1, 0.95], [0, 0.733, -0.130], -0.30],
+  ], fabric, shapes);
+  const hat = part(head, "hat", headwear(outfit), fabric, shapes);
+  const rainHat = part(head, "selfRainHat", [
+    [oval, 0x386557, [0.393, 0.257, 0.353], [0, 0.505, -0.07]],
+    [oval, 0x528772, [0.482, 0.048, 0.407], [0, 0.46, 0.015], -0.19],
+    [oval, 0xc99a48, [0.039, 0.041, 0.025], [0.19, 0.527, 0.246]],
   ]);
   const winterHat = part(head, "selfWinterHat", [
     [oval, wool, [0.362, 0.272, 0.334], [0, 0.51, -0.052]],
@@ -76,19 +54,17 @@ export function buildSelf() {
     [oval, shearling, [0.114, 0.108, 0.112], [0, 0.766, -0.094]],
   ]);
   const scarf = warmScarf(upper, true);
-  const dress = (winter: boolean) => {
-    strawHat.visible = !winter;
-    winterHat.visible = scarf.visible = winter;
-  };
   const crown = joint(head, 0, 0.78, 0);
+  const dress = (layers: Layers) => {
+    hat.visible = layers === "outfit";
+    rainHat.visible = layers === "rain";
+    winterHat.visible = scarf.visible = layers === "winter";
+    crown.position.y = layers === "winter" || (hat.visible && outfit.hat === "acorn") ? 0.93 : 0.78;
+  };
   const feet = joint(group, 0, forestFloor + 0.03, 0);
   const arms = [-1, 1].map((side) => {
     const arm = joint(upper, side * shoulders.x, shoulders.y, shoulders.z);
-    part(arm, "selfArm", [
-      [oval, cloak, [0.123, 0.245, 0.122], [0, -0.15, 0]],
-      [cylinder, cloakHem, [0.095, 0.05, 0.095], [0, -0.315, 0.008]],
-      [oval, skin, [0.095, 0.105, 0.095], [0, -0.375, 0.02]],
-    ]);
+    part(arm, "arm", sleeve(outfit), fabric, shapes);
     return arm;
   });
   const legs = buildLegs(root);
@@ -108,6 +84,15 @@ export function buildSelf() {
       shin.rotation.x = T.MathUtils.lerp(Math.max(0, -step) * 0.85, 1.42, sit);
     });
   };
+  return {
+    group, contact, root, upper, head, arms, crown, feet, bend, dress,
+    dispose() { for (const geometry of shapes.values()) geometry.dispose(); },
+  };
+}
+
+export function buildSelf(outfit = defaultOutfit) {
+  const body = dressed(outfit);
+  const { group, contact, root, upper, head, arms, crown, feet, bend, dress } = body;
   // Someone who does not move is one piece, which costs one call to draw instead of nine.
   const moving = [...root.children];
   function makeStill(sit: number) {
@@ -120,15 +105,15 @@ export function buildSelf() {
     });
     const whole = new T.Mesh(mergeGeometries(pieces)!, fabric);
     whole.receiveShadow = true;
-    whole.layers.set(understudy);
     for (const piece of pieces) piece.dispose();
     root.add(whole);
     return whole;
   }
-  const poses = [false, true].map((winter) => {
-    dress(winter);
-    return [makeStill(0), makeStill(1)];
-  });
+  const rest = (layers: Layers) => {
+    dress(layers);
+    return { standing: makeStill(0), seated: makeStill(1) };
+  };
+  const poses = { outfit: rest("outfit"), rain: rest("rain"), winter: rest("winter") };
 
   // The same rod and can that the residents of the sessions use.
   const rod = joint(upper, 0, 0, 0);
@@ -190,24 +175,83 @@ export function buildSelf() {
   group.add(mark);
   return {
     group, crown, feet, mark,
+    dispose() {
+      body.dispose();
+      for (const { standing, seated } of Object.values(poses)) {
+        standing.geometry.dispose();
+        seated.geometry.dispose();
+      }
+      mark.geometry.dispose();
+      mark.material.dispose();
+      tackle.dispose();
+      drops.dispose();
+    },
     // Answers how far the flower bends that they water.
-    pose({ x, y, z, face, stride, speed, sit, gaze, pastime }: WandererPosition, steady: boolean, winter: boolean) {
+    pose({ x, y, z, face, stride, speed, sit, gaze, pastime }: WandererPosition, steady: boolean, layers: Layers = "outfit") {
       contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
       feet.position.set(x + Math.sin(face) * 0.38 * sit, forestFloor + y + 0.03 + 0.275 * sit, z + Math.cos(face) * 0.38 * sit);
       root.position.set(x, forestFloor + y + Math.abs(stride) * 0.09, z);
       root.rotation.y = face;
       const still = Math.abs(stride) <= 0.01 && speed <= 0.05 && !gaze && !pastime;
       const moves = !still || (sit !== 0 && sit !== 1);
-      for (const [season, [standing, seated]] of poses.entries()) {
-        standing.visible = season === Number(winter) && !moves && sit === 0;
-        seated.visible = season === Number(winter) && !moves && sit === 1;
+      for (const [season, { standing, seated }] of Object.entries(poses)) {
+        standing.visible = season === layers && !moves && sit === 0;
+        seated.visible = season === layers && !moves && sit === 1;
       }
       for (const child of moving) child.visible = moves;
-      dress(winter);
+      dress(layers);
       if (moves) bend(sit, gaze, stride, speed);
       putAway();
       const sway = pastime ? enjoy(pastime, steady) : 0;
       return sway;
     },
   };
+}
+
+// One still picture of both sides, using the forest's context. No frame callback or
+// persistent preview scene. The offscreen target has its own depth and colour buffers.
+export function portrait(renderer: T.WebGLRenderer, canvas: HTMLCanvasElement, outfit: Outfit) {
+  const brush = canvas.getContext("2d");
+  if (!brush) return;
+  const { width, height } = canvas;
+  const body = dressed(outfit);
+  body.bend(0, 0, 0, 0);
+  body.dress("outfit");
+  const scene = new T.Scene();
+  const back = body.group.clone();
+  body.group.position.x = -0.69;
+  body.group.rotation.y = 0.22;
+  back.position.x = 0.69;
+  back.rotation.y = Math.PI - 0.46;
+  const sun = new T.DirectionalLight(0xffeed5, 2.0);
+  sun.position.set(-3, 5, 4);
+  scene.add(body.group, back, sun, new T.HemisphereLight(0xfff8ea, 0xe2d1bd, 1.85));
+  const span = 1.24 * width / height;
+  const camera = new T.OrthographicCamera(-span, span, 1.24, -1.24, 0.1, 20);
+  camera.position.set(0, 1.75, 6);
+  camera.lookAt(0, forestFloor + 1.04, 0);
+  camera.layers.enableAll();
+  const target = new T.WebGLRenderTarget(width, height, { colorSpace: T.SRGBColorSpace, samples: 4 });
+  const previous = renderer.getRenderTarget();
+  const alpha = renderer.getClearAlpha();
+  const pendingShadow = renderer.shadowMap.needsUpdate;
+  try {
+    renderer.setClearAlpha(0);
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+    const pixels = new Uint8Array(width * height * 4);
+    renderer.readRenderTargetPixels(target, 0, 0, width, height, pixels);
+    const image = brush.createImageData(width, height);
+    const row = width * 4;
+    for (let y = 0; y < height; y++) {
+      image.data.set(pixels.subarray(y * row, (y + 1) * row), (height - 1 - y) * row);
+    }
+    brush.putImageData(image, 0, 0);
+  } finally {
+    renderer.setRenderTarget(previous);
+    renderer.setClearAlpha(alpha);
+    renderer.shadowMap.needsUpdate = pendingShadow;
+    target.dispose();
+    body.dispose();
+  }
 }
