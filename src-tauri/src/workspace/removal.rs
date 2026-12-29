@@ -371,12 +371,7 @@ impl Worktree {
                 b"?? " => files.untracked.push(readable(name)),
                 b"!! " => {
                     let name = PathBuf::from(OsStr::from_bytes(name));
-                    // Another file of the same name is another one to lose.
-                    let seen = fs::symlink_metadata(self.path.join(&name)).ok().map(|of| {
-                        let changed = (of.ctime(), of.ctime_nsec());
-                        (of.ino(), of.len(), of.mtime(), of.mtime_nsec(), changed)
-                    });
-                    stamp.update(format!("{seen:?}"));
+                    self.ignored_stamp(&name, &mut stamp)?;
                     files.ignored.push(name);
                 }
                 _ => {
@@ -385,8 +380,32 @@ impl Worktree {
                 }
             }
         }
+        if files.ignored.iter().any(|name| name.as_os_str().as_bytes().ends_with(b"/")) {
+            // Status groups ignored files for display. An in-place edit to a file
+            // in a grouped directory does not change the directory's timestamps.
+            let descendants = careful(
+                &self.path,
+                &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+                CHECKING,
+            )?;
+            stamp.update(&descendants);
+            for name in descendants.split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+                self.ignored_stamp(Path::new(OsStr::from_bytes(name)), &mut stamp)?;
+            }
+        }
         files.stamp = stamp.finalize().to_vec();
         Ok(files)
+    }
+
+    fn ignored_stamp(&self, name: &Path, stamp: &mut Sha256) -> Result<(), Fault> {
+        let name: PathBuf = name.components().collect();
+        let entry = fs::symlink_metadata(self.path.join(name)).map_err(storage_error)?;
+        // Another file of the same name is another one to lose.
+        stamp.update(format!("{:?}", (
+            entry.dev(), entry.ino(), entry.len(), entry.mtime(), entry.mtime_nsec(),
+            entry.ctime(), entry.ctime_nsec(),
+        )));
+        Ok(())
     }
 
     /// Git was told not to look at these files, so it takes them for unchanged.

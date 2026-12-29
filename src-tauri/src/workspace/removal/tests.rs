@@ -361,6 +361,24 @@ fn keeps_what_cannot_be_checked() {
 }
 
 #[test]
+fn removal_review_expires_when_an_existing_ignored_descendant_is_edited() {
+    let lab = Lab::new();
+    let relative = "build/deep/notes.txt";
+    lab.write(relative, "before");
+    let before = lab.look();
+    assert_eq!(before.ignored, ["build/"]);
+    lab.write(relative, "user edits");
+    assert_eq!(
+        lab.workspace.remove(&lab.tree, &before.stamp).unwrap_err().code,
+        Code::WorktreeRemovalChanged
+    );
+    assert_eq!(
+        fs::read_to_string(lab.tree.path.join(relative)).unwrap(),
+        "user edits"
+    );
+}
+
+#[test]
 fn keeps_what_changed_after_it_was_shown() {
     let lab = Lab::new();
     lab.write(".env", "KEY=1\n");
