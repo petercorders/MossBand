@@ -4,6 +4,7 @@ import { webLink } from "./editor-links";
 import { raster } from "./editor-picture";
 import type { Room } from "./model";
 import { openModal } from "./modal";
+import { mac, primaryShortcut } from "./platform";
 import { bufferRow, selectedTerminalText } from "./terminal-buffer";
 import { t } from "./text";
 
@@ -67,6 +68,7 @@ export class TerminalLinks {
   private submitting?: TerminalLinks["manual"];
 
   constructor(private readonly open: (room: Room, file: TerminalFile, current: () => boolean) => Promise<void>) {
+    this.preview.querySelector("span")!.textContent = mac ? "⌘" : "Ctrl";
     this.form.querySelector("button[type=button]")!.addEventListener("click", () => this.closePath(true));
     this.input.addEventListener("compositionstart", () => { this.composing = true; });
     this.input.addEventListener("compositionend", () => { this.composing = false; });
@@ -286,7 +288,7 @@ export class TerminalLinks {
 
   private activate(event: MouseEvent, terminal: Terminal, target: Target, room: Room, link?: ILink) {
     const pointed = this.pointed;
-    if (!event.isTrusted || event.button !== 0 || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
+    if (!event.isTrusted || event.button !== 0 || !primaryShortcut(event) || event.altKey || event.shiftKey
       || terminal.hasSelection() || pointed?.terminal !== terminal || pointed?.link !== link || !pointed.visible()) return;
     if ("url" in target) {
       if (!("url" in pointed.target) || pointed.target.url !== target.url || this.preview.hidden) return;

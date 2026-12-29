@@ -304,6 +304,12 @@ export async function linuxShortcutsPreserveTerminalInput() {
   assert.equal(await terminal.locator(".terminal-shortcut kbd").textContent(), "Ctrl+1");
   await p.ok("the PTY received Ctrl+F and Ctrl+Q", () => page.evaluate(() =>
     fake.writes.flatMap(({ bytes }) => bytes).filter((byte) => byte === 6 || byte === 17)), [6, 17]);
+  const find = page.locator("#terminal-find");
+  assert.equal(await find.isVisible(), false);
+  await page.keyboard.press("Control+Shift+f");
+  await p.ok("Ctrl+Shift+F opens terminal search", () => find.isVisible());
+  await page.keyboard.press("Escape");
+  await p.ok("terminal search closes", () => find.isVisible(), false);
   await page.locator("#terminal-close").focus();
   await page.keyboard.press("Control+1");
   await p.ok("Ctrl+1 returns focus to the forest outside xterm", () => page.evaluate(() =>

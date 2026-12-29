@@ -1,3 +1,4 @@
+import { mac, primaryShortcut, shortcutModifier } from "./platform";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -133,12 +134,14 @@ export class WorktreeTerminal {
     openFile: (room: Room, file: TerminalFile, isCurrent: () => boolean) => Promise<void>,
   ) {
     this.links = new TerminalLinks(openFile);
+    this.findButton.setAttribute("aria-keyshortcuts", mac ? "Meta+F" : "Control+Shift+F");
+    this.pathButton.setAttribute("aria-keyshortcuts", `${shortcutModifier}+Shift+O`);
     this.findButton.addEventListener("click", () => this.findOutput());
     this.pathButton.addEventListener("click", () => this.openPath());
     this.panel.addEventListener("keydown", (event) => {
-      if (!event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented
+      if (!primaryShortcut(event) || event.altKey || event.defaultPrevented
           || event.isComposing || event.keyCode === 229 || this.composingTask()) return;
-      const find = event.code === "KeyF" && !event.shiftKey;
+      const find = event.code === "KeyF" && event.shiftKey === !mac;
       const path = event.code === "KeyO" && event.shiftKey;
       const session = this.visibleSession();
       if ((!find && !path) || !session || !this.terminalCurrent(session)) return;

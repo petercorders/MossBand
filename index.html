@@ -162,8 +162,8 @@
         </label>
         <button id="terminal-resume" type="button" data-t="resumeCodex" hidden></button>
         <button id="terminal-start" type="button" hidden></button>
-        <button id="terminal-find-open" type="button" data-t="terminalFind" data-t-title="terminalFindShortcut" aria-keyshortcuts="Meta+F" aria-controls="terminal-find" hidden></button>
-        <button id="terminal-path-open" type="button" aria-controls="terminal-path" aria-keyshortcuts="Meta+Shift+O" data-t="terminalOpenPath" data-t-title="terminalPathShortcut" hidden></button>
+        <button id="terminal-find-open" type="button" data-t="terminalFind" data-t-title="terminalFindShortcut" aria-controls="terminal-find" hidden></button>
+        <button id="terminal-path-open" type="button" aria-controls="terminal-path" data-t="terminalOpenPath" data-t-title="terminalPathShortcut" hidden></button>
         <button id="terminal-check" type="button" data-t="checkWorktree" hidden></button>
       </div>
       <div class="terminal-content">
@@ -190,7 +190,7 @@
           </div>
           <span role="status"></span>
         </form>
-        <div id="terminal-link-preview" hidden aria-hidden="true"><span>⌘</span> <bdi dir="ltr"></bdi></div>
+        <div id="terminal-link-preview" hidden aria-hidden="true"><span></span> <bdi dir="ltr"></bdi></div>
       </div>
     </aside>
     <dialog id="terminal-link-confirm" class="editor-prompt editor-owned" aria-labelledby="terminal-link-title">

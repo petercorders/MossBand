@@ -27,7 +27,7 @@ Mossband lets you open a terminal for each Git worktree you want to use. A workt
 
 If the app cannot find a tool, check where the executable is installed. A desktop launcher may give the app a different PATH from your shell. Mossband searches absolute PATH entries and common locations including `~/.local/bin`, `~/.volta/bin`, and `/usr/local/bin`. It also checks `/opt/homebrew/bin` on macOS. It also checks `~/.codex/bin` for Codex. When Codex is ready, the setup card hides a missing Claude Code installation.
 
-On Linux, use Ctrl in place of ⌘ in the app. When xterm has focus, Ctrl combinations go to the session. Use the session panel controls to move focus back to the forest.
+On Linux, use Ctrl in place of ⌘ in the app. Press Ctrl+Shift+F to find terminal output. Plain Ctrl chords go to the session while terminal input has focus. Use the session panel controls to move focus back to the forest.
 
 ### Switch between sessions
 
