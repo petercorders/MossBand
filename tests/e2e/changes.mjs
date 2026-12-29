@@ -1054,6 +1054,23 @@ export async function changesCopyWithoutSourceLeavesClipboardAlone() {
   assert.deepEqual(await copySelection(".changes-pair .changes-marker"), unchanged);
 }
 
+export async function changesCopyPreservesMissingFinalNewline() {
+  const p = await reviewExample();
+  const { page } = p;
+  const patch = "@@ -1,2 +1,2 @@\n context\n-before\n\\ No newline at end of file\n+after\n\\ No newline at end of file\n";
+  await page.evaluate((patch) => {
+    fake.changes.w0.pending.patches["숲/인사.ts"].patch = patch;
+  }, patch);
+  await page.click("#changes-refresh");
+  await p.ok("diff without final newlines", () => page.locator(preview).textContent(), patch);
+  assert.equal(await copied(page, '[data-line="4"]', '[data-line="4"]'), "after");
+
+  await page.check("#changes-split");
+  await page.locator(".changes-pair").first().waitFor();
+  assert.equal(await copied(page, '[data-row="1"][data-side="old"]', '[data-line="2"]'), "context\nbefore");
+  assert.equal(await copied(page, '[data-row="1"][data-side="next"]', '[data-line="4"]'), "context\nafter");
+}
+
 export async function changesPreferencesStayInTheWindow() {
   const p = await reviewExample({ locale: "en-US" });
   const { page } = p;
