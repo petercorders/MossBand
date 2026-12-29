@@ -240,6 +240,11 @@
   content-visibility: auto;
   contain-intrinsic-block-size: auto 14rem;
 }
+.editor-reading > .md-chunk {
+  position: relative;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--md-blocks) * 2.4em);
+}
 .editor-reading img { display: block; max-width: 100%; max-height: min(44vh, 480px); object-fit: contain; }
 .editor-reading .md-table { overflow: auto; margin-block: 1em; }
 .editor-reading table { width: 100%; border-collapse: collapse; }

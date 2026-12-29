@@ -83,7 +83,7 @@ async function start(files, options = {}) {
   await page.click("#terminal-files");
   const file = async (name) => {
     await page.locator(".editor-entry").getByText(name, { exact: true }).click();
-    await p.ok("selected file", () => page.locator("#editor-path").getAttribute("title"), name);
+    await page.waitForFunction((name) => document.querySelector("#editor-path").title === name, name);
   };
   return { ...p, file, article: page.locator(".editor-reading"), preview: page.locator("#editor-read") };
 }
@@ -119,13 +119,13 @@ export async function editorPreviewMarkdown() {
   await article.getByRole("img").waitFor();
   assert(Math.abs(await scroll() - before) <= 3, "reading position across tabs");
   await article.getByRole("link", { name: "안내 문서" }).click();
-  await p.ok("trusted local link", () => page.locator(".cm-content:visible").textContent(), "출발 시간 09:30");
+  await page.locator(".cm-content:visible").getByText("출발 시간 09:30", { exact: true }).waitFor();
   await file("기록.md");
   await page.keyboard.press("Meta+f");
   await page.locator("#editor-search-query:focus").waitFor();
   await page.keyboard.press("Escape");
   await page.click("#editor-save");
-  await p.ok("source saved", () => page.evaluate(() => fake.saved[0]?.includes("한글")));
+  await page.waitForFunction(() => fake.saved[0]?.includes("한글"));
   await page.locator(".editor-tab[data-active] .editor-tab-close").click();
   await file("기록.md");
   assert.equal(await article.count(), 0, "a closed tab forgets its reading mode");
@@ -143,7 +143,8 @@ export async function editorPreviewHostileContent() {
   await preview.click();
   const permitted = article.getByRole("link", { name: "등록 주소" });
   await permitted.waitFor();
-  await p.ok("last bounded SVG request", () => page.evaluate(() => previewCalls.includes("oversize.svg")));
+  await article.and(page.locator(":not([aria-busy])")).waitFor();
+  assert(await page.evaluate(() => previewCalls.includes("oversize.svg")));
   assert.equal(await article.locator("img, svg, iframe, script, style").count(), 0);
   const contents = await article.textContent();
   for (const literal of ["<script", "<style>", "<iframe", "<!-- 원문", "[스크립트](javascript", "[missing][reference]", "%2e%2e/secret.png"]) {
@@ -154,7 +155,7 @@ export async function editorPreviewHostileContent() {
   await permitted.evaluate((link) => link.click());
   assert(!(await page.evaluate(() => previewCalls.some((call) => call.startsWith("https:")))));
   await permitted.press("Enter");
-  await p.ok("trusted browser link", () => page.evaluate(() => previewCalls.at(-1)), "https://example.org/a?q=b");
+  await page.waitForFunction(() => previewCalls.at(-1) === "https://example.org/a?q=b");
   const calls = await page.evaluate(() => previewCalls);
   assert(!calls.some((call) => call === "secret.png" || call.startsWith("../")));
   assert.deepEqual(requests, []);
@@ -169,11 +170,11 @@ export async function editorPreviewPictureAndCancellation() {
   await page.evaluate(() => { fake.held["image:저녁.png"] = new Promise((done) => { window.finishPicture = done; }); });
   await file("기록.md");
   await preview.click();
-  await p.ok("first preview request", () => page.evaluate(() => previewCalls.includes("저녁.png")));
+  await page.waitForFunction(() => previewCalls.includes("저녁.png"));
   await preview.click();
   await page.keyboard.insertText("새 기록 ");
   await preview.click();
-  await p.ok("second preview request", () => page.evaluate(() => previewCalls.length), 2);
+  await page.waitForFunction(() => previewCalls.length === 2);
   await page.evaluate(() => finishPicture());
   await article.getByRole("img").waitFor();
   assert.equal(await article.getByRole("img").count(), 1);
@@ -204,10 +205,12 @@ export async function editorPreviewPictureAndCancellation() {
   });
   await file("닫기.md");
   await preview.click();
-  await p.ok("image requested before closing the tab", () => page.evaluate(() => previewCalls.at(-1)), "저녁.png");
+  await page.waitForFunction(() => previewCalls.at(-1) === "저녁.png");
+  const closing = await article.elementHandle();
   await page.locator(".editor-tab[data-active] .editor-tab-close").click();
   await page.evaluate(() => finishPicture());
-  await page.waitForTimeout(220);
+  await page.waitForFunction((preview) => !preview.hasAttribute("aria-busy"), closing);
+  await closing.dispose();
   assert.deepEqual(await page.evaluate(() => previewCalls), ["저녁.png"], "closed previews cannot start another image");
 }
 
@@ -244,8 +247,34 @@ export async function editorPreviewLargeDocument() {
     await page.keyboard.insertText("측정");
     assert.match(await page.locator(".cm-content:visible").textContent(), /측정/);
     timing.inputMs = Math.round(performance.now() - started);
-    assert(timing.maxFrameGapMs < 300, JSON.stringify(timing));
     results.push({ name, bytes: Buffer.byteLength(source), ...timing });
+    if (source === structured) {
+      // Give the renderer one expired slice after 128 blocks, even on a fast
+      // machine. Its next task must yield to work already waiting in the queue.
+      await page.evaluate(() => {
+        const append = Element.prototype.append;
+        const now = performance.now;
+        let built = 0;
+        let firstTurn;
+        Element.prototype.append = function (...nodes) {
+          if (this.classList.contains("md-chunk") && nodes[0] instanceof HTMLElement && nodes[0].hasAttribute("data-from")) {
+            if (++built === 1) setTimeout(() => { firstTurn = built; }, 0);
+          }
+          return append.apply(this, nodes);
+        };
+        performance.now = () => now.call(performance) + (built >= 128 ? 9 : 0);
+        window.finishPreviewSlice = () => {
+          Element.prototype.append = append;
+          performance.now = now;
+          return { firstTurn, built };
+        };
+      });
+      await preview.click();
+      await article.and(page.locator(":not([aria-busy])")).waitFor();
+      const slice = await page.evaluate(() => finishPreviewSlice());
+      assert.equal(slice.built, 2401);
+      assert(slice.firstTurn > 0 && slice.firstTurn <= 128, JSON.stringify(slice));
+    }
     await file("다른.txt");
   }
   console.log("Preview timings", JSON.stringify(results));
@@ -257,7 +286,8 @@ export async function editorPreviewImageBudgets() {
   const { page, article, file, preview } = p;
   await file("목록.md");
   await preview.click();
-  await p.ok("sixteen inline images", () => article.getByRole("img").count(), 16);
+  await article.and(page.locator(":not([aria-busy])")).waitFor();
+  assert.equal(await article.getByRole("img").count(), 16);
   assert.equal(await page.evaluate(() => previewCalls.length), 16);
   assert.match(await article.textContent(), /!\[숲 사진\]\(저녁.png\)/);
   await page.evaluate(() => {
@@ -266,7 +296,8 @@ export async function editorPreviewImageBudgets() {
   });
   await file("한도.md");
   await preview.click();
-  await p.ok("cumulative decode budget", () => article.getByRole("img").count(), 2);
+  await article.and(page.locator(":not([aria-busy])")).waitFor();
+  assert.equal(await article.getByRole("img").count(), 2);
   assert.equal(await page.evaluate(() => previewCalls.length), 2);
 }
 

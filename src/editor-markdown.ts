@@ -217,8 +217,18 @@ export async function renderMarkdown(article: HTMLElement, source: string, optio
   if (!parts) plain(fragment, source);
   else {
     let start = performance.now();
-    for (const part of parts) {
-      block(fragment, part);
+    let parent: HTMLElement | DocumentFragment = fragment;
+    const groupSize = 32;
+    for (const [index, part] of parts.entries()) {
+      if (parts.length > 128 && index % groupSize === 0) {
+        // Bound offscreen layout and compositing as well as DOM construction.
+        const group = element("div", part.from);
+        group.className = "md-chunk";
+        group.style.setProperty("--md-blocks", String(Math.min(groupSize, parts.length - index)));
+        fragment.append(group);
+        parent = group;
+      }
+      block(parent, part);
       if (performance.now() - start > 8) {
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (signal.aborted) return;

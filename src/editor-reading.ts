@@ -59,11 +59,11 @@ export class Reading {
 
   hide(view?: EditorView) {
     const article = this.element;
-    if (view && article?.classList.contains("editor-reading") && !article.hasAttribute("aria-busy")) {
+    if (view && article?.classList.contains("editor-reading") && article.firstElementChild?.hasAttribute("data-from")) {
       const top = article.scrollTop;
       const block = top ? this.blockAt(article, top) : undefined;
       this.position = {
-        doc: view.state.doc, from: Number(block?.dataset.from ?? 0), delta: block ? top - block.offsetTop : 0,
+        doc: view.state.doc, from: Number(block?.dataset.from ?? 0), delta: block ? top - this.blockTop(block) : 0,
       };
     }
     this.controller?.abort();
@@ -77,7 +77,12 @@ export class Reading {
     }
   }
 
-  private blockAt(article: HTMLElement, top: number) {
+  private blockTop(block: HTMLElement) {
+    const group = block.parentElement;
+    return block.offsetTop + (group?.classList.contains("md-chunk") ? group.offsetTop : 0);
+  }
+
+  private blockAt(article: HTMLElement, top: number): HTMLElement | undefined {
     const blocks = article.querySelectorAll<HTMLElement>(":scope > [data-from]");
     let low = 0, high = blocks.length;
     while (low < high) {
@@ -85,7 +90,9 @@ export class Reading {
       if (blocks[mid].offsetTop <= top + 1) low = mid + 1;
       else high = mid;
     }
-    return blocks[Math.max(0, low - 1)];
+    const block = blocks[Math.max(0, low - 1)];
+    if (block?.classList.contains("md-chunk")) return this.blockAt(block, top - block.offsetTop) ?? block;
+    return block;
   }
 
   async show(panel: HTMLElement, view: EditorView | undefined, worktreeId: string, path: string,
@@ -140,13 +147,12 @@ export class Reading {
       if (signal.aborted) return;
       let target: HTMLElement | undefined;
       if (from || delta) {
-        for (const block of article.querySelectorAll<HTMLElement>(":scope > [data-from]")) {
+        for (const block of article.querySelectorAll<HTMLElement>(":scope > [data-from], .md-chunk > [data-from]")) {
           if (Number(block.dataset.from) > from) break;
           target = block;
         }
       }
-      if (target) article.scrollTop = target.offsetTop + delta;
-      article.removeAttribute("aria-busy");
+      if (target) article.scrollTop = this.blockTop(target) + delta;
       // One IPC response and decoder at a time. Stop requesting once over budget.
       const budget = { bytes: 16 * 1024 * 1024, pixels: 32 * 1024 * 1024 };
       for (const { file, alt, placeholder } of images) {
@@ -157,9 +163,9 @@ export class Reading {
           if (!signal.aborted) {
             const top = article.scrollTop;
             const anchor = top > 0 ? this.blockAt(article, top) : undefined;
-            const offset = anchor ? top - anchor.offsetTop : 0;
+            const offset = anchor ? top - this.blockTop(anchor) : 0;
             placeholder.replaceWith(image);
-            if (anchor) article.scrollTop = anchor.offsetTop + offset;
+            if (anchor) article.scrollTop = this.blockTop(anchor) + offset;
           }
         } catch { /* The original description remains readable. */ }
       }
