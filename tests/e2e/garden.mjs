@@ -63,6 +63,19 @@ export async function gardenKeyboardToNotebook() {
   await p.shot("garden-notebook-narrow-dark");
   await page.keyboard.press("Escape");
   await ok("notebook returns focus to map", p.focus, "map");
+  const closeThenMoveTo = (next) => page.evaluate(async (next) => {
+    const dialog = document.querySelector("dialog[open]");
+    const closed = new Promise((done) => dialog.addEventListener("close", done, { once: true }));
+    dialog.close();
+    document.getElementById(next).focus();
+    await closed;
+    return document.activeElement.id;
+  }, next);
+  await page.keyboard.press("Meta+4");
+  await notebook.waitFor();
+  assert.equal(await closeThenMoveTo("forest-settings"), "forest-settings", "a late close event keeps the focus the person moved");
+  await page.keyboard.press("Enter");
+  assert.equal(await closeThenMoveTo("map"), "map", "closing settings late keeps it too");
 
   await page.getByRole("button", { name: "Forest settings" }).focus();
   await page.keyboard.press("Enter");

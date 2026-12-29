@@ -1,6 +1,6 @@
 import { catalog, ForestFinds, type Find } from "./forest-finds";
 import { onLanguage } from "./language";
-import { openModal } from "./modal";
+import { focusIfLost, openModal } from "./modal";
 import { language, t } from "./text";
 import "./forest-notebook.css";
 
@@ -77,7 +77,7 @@ export class ForestNotebook {
     opener.addEventListener("click", () => this.open());
     close.addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => {
-      if (!dialog.open) (this.returnTo?.getClientRects().length ? this.returnTo : opener).focus({ preventScroll: true });
+      if (!dialog.open) focusIfLost(this.returnTo?.getClientRects().length ? this.returnTo : opener);
     });
     clear.addEventListener("click", () => {
       openModal(confirmation, "alertdialog");

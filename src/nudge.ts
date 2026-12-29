@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { onLanguage } from "./language";
-import { openModal } from "./modal";
+import { focusIfLost, openModal } from "./modal";
 import { errorText, isFault, type Said } from "./model";
 import { t } from "./text";
 import "./nudge.css";
@@ -91,7 +91,7 @@ function settings() {
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
     clearTimeout(expiry);
-    trigger.focus({ preventScroll: true });
+    focusIfLost(trigger);
   });
   element("nudge-close").addEventListener("click", () => dialog.close());
   badge.addEventListener("change", () => void update({ kind: "badge", on: badge.checked }));
