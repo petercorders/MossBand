@@ -1365,7 +1365,8 @@ export class WorktreeEditor {
 
   private async selectFile(path: string, reload = false, target?: FindTarget) {
     const room = this.room;
-    if (!room || this.transitioning || this.inComposition || this.worktreeMissing) return;
+    if (!room || this.transitioning || this.inComposition) return;
+    const wasMissing = this.worktreeMissing;
     const here = this.tabs.get(path);
     if (here && reload && here.saving) return;
     if (here && !reload && (!target || here.picture)) {
@@ -1386,7 +1387,7 @@ export class WorktreeEditor {
       }
       if (target && here) {
         this.activate(here, true);
-        this.showSource();
+        if (target.line) this.showSource();
         const live = await invoke<string>("editor_version", { worktreeId: room.id, path });
         if (live !== here.version) here.conflict ||= kept({ code: "fileChanged" });
         if (live !== target.version || live === here.version || needsChoice(here) || here.offer || here.saving) {
@@ -1404,12 +1405,12 @@ export class WorktreeEditor {
       this.info = () => t.editorReading(path);
       this.render();
       const opened = await invoke<Opened>("editor_open", { worktreeId: room.id, path, discard });
-      if (this.worktreeMissing) {
+      if (!wasMissing && this.worktreeMissing) {
         void draft({ kind: "closeEditor", ticket: opened.ticket }).catch(() => {});
         return;
       }
       const buffer = this.install(path, opened, { preview: here?.preview ?? (!!target && !opened.offer),
-        reading: !target && (here?.reading?.active ?? (vector.test(path) && !opened.offer)) });
+        reading: !this.worktreeMissing && !target?.line && (here?.reading?.active ?? (vector.test(path) && !opened.offer)) });
       if (target) this.revealFind(target, buffer, opened.disk.version);
       if (opened.offer && !opened.offer.expired) void this.reviewDraft(opened.offer);
     } catch (error) {
@@ -1440,7 +1441,8 @@ export class WorktreeEditor {
     if (this.buffer !== buffer || !view) return;
     const { version, line } = target;
     const { baseline } = buffer;
-    view.focus();
+    if (buffer.reading?.active) buffer.reading.focus();
+    else view.focus();
     if (version !== live) {
       buffer.info = () => t.editorFindDiskChanged;
       return;
@@ -1580,15 +1582,16 @@ export class WorktreeEditor {
         this.inComposition || this.fileSearch.inComposition) return;
     if (buffer.reading.active) return this.showSource();
     buffer.reading.active = true;
-    this.read(buffer, this.view.scrollDOM.scrollTop);
+    const { scrollTop: top, scrollLeft: left } = this.view.scrollDOM;
+    this.read(buffer, { top, left });
     this.render();
     buffer.reading.focus();
   }
 
-  private read(buffer: Buffer, sourceTop: number) {
+  private read(buffer: Buffer, scroll?: Buffer["scroll"]) {
     this.fileSearch.attach();
     void buffer.reading!.show(buffer.panel, this.view, this.room!.id, buffer.path, codeStyle,
-      (path) => { if (this.buffer === buffer) void this.selectFile(path); }, sourceTop);
+      (path) => { if (this.buffer === buffer) void this.selectFile(path); }, scroll);
   }
 
   private switchTab(buffer: Buffer, focusEditor: boolean) {
@@ -1609,7 +1612,7 @@ export class WorktreeEditor {
       this.content.hidden = false;
       buffer.panel.hidden = false;
       if (!buffer.picture) this.attachSource(buffer);
-      if (buffer.reading?.active && !this.worktreeMissing) this.read(buffer, buffer.scroll?.top ?? 0);
+      if (buffer.reading?.active && !this.worktreeMissing) this.read(buffer, buffer.scroll);
       this.renderList();
     }
     this.render();

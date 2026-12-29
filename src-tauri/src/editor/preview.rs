@@ -54,7 +54,11 @@ fn read_image(root: Root<'_>, path: &str, after_read: impl FnOnce()) -> Result<V
     if !before.is_file() || before.nlink() != 1 || before.dev() != parent.metadata()?.dev() {
         return Err(Code::FileBlocked.into());
     }
-    let limit = if matches!(format, Format::Svg) { 256 * 1024 } else { listing_limit(name) };
+    let limit = if matches!(format, Format::Svg) {
+        256 * 1024
+    } else {
+        listing_limit(name)
+    };
     if before.len() > limit as u64 {
         return Err(Code::FileTooLarge.into());
     }

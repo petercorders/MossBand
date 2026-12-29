@@ -18,6 +18,8 @@ export function localPath(document: string, raw: string) {
 
 export function webLink(raw: string) {
   if (raw.length > 4096 || !/^https?:\/\/[^/\\]/i.test(raw) || /[\s\\\p{Cc}]/u.test(raw)) return;
+  const authority = raw.slice(raw.indexOf("://") + 3).split(/[/?#]/, 1)[0];
+  if (authority.includes("@")) return;
   try {
     const url = new URL(raw);
     if (url.hostname && !url.username && !url.password) return url.href;

@@ -1,10 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { staticSvg } from "./editor-svg";
+import { staticSvg, svgByteLimit } from "./editor-svg";
 import { t } from "./text";
 
 export const raster = /\.(?:png|jpe?g|gif|webp)$/i;
 export const vector = /\.svg$/i;
-const svgBytes = 256 * 1024;
 
 export interface PictureBudget { bytes: number; pixels: number }
 
@@ -26,7 +25,7 @@ export async function picture(worktreeId: string, path: string, signal: AbortSig
   let pixels: number, bytes: Uint8Array<ArrayBuffer>;
   let size: number;
   if (source !== undefined) {
-    if (source.length > svgBytes) throw { code: "fileTooLarge" };
+    if (source.length > svgByteLimit) throw { code: "fileTooLarge" };
     pixels = 0;
     bytes = new TextEncoder().encode(source);
     size = bytes.length;
@@ -43,7 +42,7 @@ export async function picture(worktreeId: string, path: string, signal: AbortSig
   if (budget && (budget.bytes -= size) < 0) throw new Error();
   let type: string;
   if (vector.test(path)) {
-    if (size > svgBytes) throw { code: "fileTooLarge" };
+    if (size > svgByteLimit) throw { code: "fileTooLarge" };
     const safe = staticSvg(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     pixels = safe.pixels;
     bytes = safe.bytes;
@@ -86,15 +85,16 @@ export function showPicture(parent: HTMLElement, path: string, { image, size }: 
     original.setAttribute("aria-pressed", String(full));
     resize(full);
   };
-  const button = (key: "editorImageFit" | "editorImageActual", full: boolean) => {
+  const button = (key: "editorImageFit" | "editorImageActual", label: string, full: boolean) => {
     const control = document.createElement("button");
     control.type = "button";
     control.dataset.t = key;
-    control.textContent = t[key];
+    control.textContent = label;
     control.addEventListener("click", () => select(full));
     return control;
   };
-  const fit = button("editorImageFit", false), original = button("editorImageActual", true);
+  const fit = button("editorImageFit", t.editorImageFit, false);
+  const original = button("editorImageActual", t.editorImageActual, true);
   bar.append(info, fit, original);
   select(actual);
   parent.replaceChildren(bar, frame);

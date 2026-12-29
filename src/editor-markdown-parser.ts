@@ -13,7 +13,12 @@ export interface Part {
 
 export function parseMarkdown(source: string): Part[] | null {
   // Bound long chains of block markers before the parser builds containers.
-  if (/^(?: {0,3}(?:>|[*+-] +|\d{1,9}[.)] +)){24}/m.test(source)) return null;
+  const marker = / {0,3}(?:>|(?:[*+-]|\d{1,9}[.)]) +)/y;
+  for (const line of source.split("\n")) {
+    marker.lastIndex = 0;
+    let depth = 0;
+    while (marker.test(line)) if (++depth === 24) return null;
+  }
   const stack: Part[][] = [[]];
   let count = 0, blockStart = 0;
   try {

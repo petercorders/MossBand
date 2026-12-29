@@ -60,7 +60,9 @@ fn png(mut bytes: &[u8]) -> Checked<u32> {
     }
     let size = pair(&mut bytes)?;
     pixels(size, 1)?;
-    take(&mut bytes, 9)?; // Rest of IHDR and its CRC.
+    let [depth] = array(&mut bytes)?;
+    let channels = if depth == 16 { 2 } else { 1 };
+    take(&mut bytes, 8)?; // Rest of IHDR and its CRC.
     let mut data = false;
     let mut poster = false;
     let mut declared = None;
@@ -73,7 +75,7 @@ fn png(mut bytes: &[u8]) -> Checked<u32> {
         match kind {
             b"acTL" if declared.is_none() && !data && len == 8 => {
                 let count = u32::from_be_bytes(array(&mut chunk)?);
-                pixels(size, count)?;
+                pixels(size, count.checked_mul(channels).ok_or(FileTooLarge)?)?;
                 declared = Some(count);
             }
             b"fcTL" if declared.is_some() && len == 26 => {
@@ -88,7 +90,8 @@ fn png(mut bytes: &[u8]) -> Checked<u32> {
                 poster |= frames == 0;
             }
             b"IEND" if len == 0 && bytes.is_empty() && data && declared.unwrap_or(0) == frames => {
-                return pixels(size, frames + u32::from(poster));
+                // Sixteen-bit samples can use twice the storage per canvas.
+                return pixels(size, (frames + u32::from(poster)) * channels);
             }
             b"IHDR" | b"acTL" | b"fcTL" | b"fdAT" | b"IEND" => return Err(FileBlocked),
             _ => (),
@@ -151,9 +154,14 @@ fn jpeg(mut bytes: &[u8]) -> Checked<u32> {
         let len = u16::from_be_bytes(array(&mut bytes)?) as usize;
         let mut segment = take(&mut bytes, len.checked_sub(2).ok_or(FileBlocked)?)?;
         if matches!(marker, 0xc0..=0xc2) {
-            take(&mut segment, 1)?;
+            if array::<1>(&mut segment)? != [8] {
+                return Err(FileBlocked);
+            }
             let height = u16::from_be_bytes(array(&mut segment)?);
             let width = u16::from_be_bytes(array(&mut segment)?);
+            if !matches!(array(&mut segment)?, [1..=4]) {
+                return Err(FileBlocked);
+            }
             size = Some(pixels((width.into(), height.into()), 1)?);
         } else if marker == 0xda {
             scans += 1;

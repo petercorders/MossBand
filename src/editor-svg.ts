@@ -7,6 +7,7 @@ const lengths = new Set(["x", "y", "width", "height", "cx", "cy", "r", "rx", "ry
 const words = new Set(["stroke-linecap", "stroke-linejoin", "fill-rule", "text-anchor", "font-weight", "preserveAspectRatio"]);
 const namespace = "http://www.w3.org/2000/svg";
 const number = /[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?/gi;
+export const svgByteLimit = 256 * 1024;
 
 function permitted(name: string, value: string) {
   if (lengths.has(name)) return /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:px|%)?$/.test(value);
@@ -24,7 +25,7 @@ function permitted(name: string, value: string) {
 function reject(): never { throw new Error(); }
 
 export function staticSvg(input: string) {
-  if (input.length > 256 * 1024) reject();
+  if (input.length > svgByteLimit) reject();
   const source = input.trim().replace(/^<\?xml\s+[^<>?]*\?>/, "");
   const token = /<!--[\s\S]*?-->|<\/([a-z]+)\s*>|<([a-z]+)|[^<]+/iy;
   const attribute = /\s+([\w-]+)\s*=\s*(?:"([^"<&]*)"|'([^'<&]*)')/y;

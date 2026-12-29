@@ -14,8 +14,9 @@ fn image_response_keeps_original_bytes_after_little_endian_cost() {
     let (_temp, path) = checkout();
     let root = Root::fixture(&path);
     let png = include_bytes!("../../../icons/icon.png");
-    fs::write(path.join("사진.PNG"), png).unwrap();
-    let result = image(root, "사진.PNG").unwrap();
+    let name = "preview.PNG";
+    fs::write(path.join(name), png).unwrap();
+    let result = image(root, name).unwrap();
     assert_eq!(&result[..4], &(512u32 * 512).to_le_bytes());
     assert_eq!(&result[4..8], &(png.len() as u32).to_le_bytes());
     assert_eq!(raster::cost(Format::Png, &result[8..]), Ok(512 * 512));
@@ -50,6 +51,10 @@ fn links_and_images_stay_in_the_checkout() {
     fs::create_dir(path.join("inside")).unwrap();
     fs::write(path.join(".env.svg"), "<svg/>").unwrap();
     fs::write(path.join("token.svg"), "<svg/>").unwrap();
+    fs::write(path.join("secrets.svg"), "<svg/>").unwrap();
+    fs::write(path.join("id_rsa.svg"), "<svg/>").unwrap();
+    fs::create_dir(path.join("credentials")).unwrap();
+    fs::write(path.join("credentials/note.svg"), "<svg/>").unwrap();
     fs::write(temp.path().join("original.svg"), "<svg/>").unwrap();
     fs::hard_link(temp.path().join("original.svg"), path.join("hard.svg")).unwrap();
     for name in [
@@ -61,6 +66,9 @@ fn links_and_images_stay_in_the_checkout() {
         "hard.svg",
         ".env.svg",
         "token.svg",
+        "ſecrets.svg",
+        "id_rſa.svg",
+        "credentialſ/note.svg",
     ] {
         assert_eq!(
             image(root, name).unwrap_err().code,
@@ -93,6 +101,20 @@ fn replacing_the_directory_during_read_drops_the_response() {
 }
 
 #[test]
+fn replacing_the_file_with_a_symlink_during_read_drops_the_response() {
+    let (temp, path) = checkout();
+    let original = path.join("a.svg");
+    let outside = temp.path().join("outside.svg");
+    fs::write(&original, "<svg/>").unwrap();
+    fs::write(&outside, "<svg width='25'/>").unwrap();
+    let result = read_image(Root::fixture(&path), "a.svg", || {
+        fs::rename(&original, path.join("moved.svg")).unwrap();
+        symlink(&outside, &original).unwrap();
+    });
+    assert_eq!(result.unwrap_err().code, Code::FileChanged);
+}
+
+#[test]
 fn raster_listing_allows_larger_files_and_svg_preview_has_its_own_cap() {
     let (_temp, path) = checkout();
     let root = Root::fixture(&path);
@@ -109,13 +131,18 @@ fn raster_listing_allows_larger_files_and_svg_preview_has_its_own_cap() {
     }
     let svg = fs::File::create(path.join("large.svg")).unwrap();
     svg.set_len((256 << 10) + 1).unwrap();
-    assert_eq!(image(root, "large.svg").unwrap_err().code, Code::FileTooLarge);
+    assert_eq!(
+        image(root, "large.svg").unwrap_err().code,
+        Code::FileTooLarge
+    );
 }
 
 #[test]
 fn web_links_accept_only_explicit_http_urls_without_credentials() {
     assert_eq!(
-        web_url("HTTPS://Example.org/한글").unwrap().as_str(),
+        web_url("HTTPS://Example.org/%ED%95%9C%EA%B8%80")
+            .unwrap()
+            .as_str(),
         "https://example.org/%ED%95%9C%EA%B8%80"
     );
     assert_eq!(
@@ -162,6 +189,9 @@ fn png_limits_sides_area_and_animation() {
         assert_eq!(cost(Format::Png, &png(w, h)), Err(Code::FileTooLarge));
     }
     assert_eq!(cost(Format::Png, &png(0, 1)), Err(Code::FileBlocked));
+    let mut deep_samples = png(8192, 2048);
+    deep_samples[24] = 16;
+    assert_eq!(cost(Format::Png, &deep_samples), Ok(32 << 20));
     let mut animated = png(4, 5);
     let mut chunks = b"\0\0\0\x08acTL\0\0\0\x01\0\0\0\0\0\0\0\0".to_vec();
     chunks.extend(b"\0\0\0\x1afcTL\0\0\0\0\0\0\0\x04\0\0\0\x05");

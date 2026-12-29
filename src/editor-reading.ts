@@ -42,7 +42,7 @@ export class Reading {
   active = false;
   private actual = false;
   private position?: { doc: Text; from: number; delta: number };
-  private sourceTop = 0;
+  private scroll = { top: 0, left: 0 };
   private controller?: AbortController;
   private element?: HTMLElement;
 
@@ -72,7 +72,7 @@ export class Reading {
     article?.remove();
     if (view) {
       view.dom.hidden = false;
-      view.scrollDOM.scrollTop = this.sourceTop;
+      view.scrollDOM.scrollTo(this.scroll);
       view.requestMeasure();
     }
   }
@@ -89,7 +89,7 @@ export class Reading {
   }
 
   async show(panel: HTMLElement, view: EditorView | undefined, worktreeId: string, path: string,
-    highlight: Highlighter, open: (path: string) => void, sourceTop: number) {
+    highlight: Highlighter, open: (path: string) => void, scroll?: { top: number; left: number }) {
     const controller = this.controller = new AbortController();
     const { signal } = controller;
     const article = this.element = document.createElement("article");
@@ -107,10 +107,10 @@ export class Reading {
     if (view) {
       if (this.position?.doc === view.state.doc) {
         ({ from, delta } = this.position);
-      } else if (sourceTop) {
-        from = view.lineBlockAtHeight(sourceTop).from;
+      } else if (scroll?.top) {
+        from = view.lineBlockAtHeight(scroll.top).from;
       }
-      this.sourceTop = sourceTop;
+      this.scroll = scroll ?? { top: 0, left: 0 };
       view.dom.hidden = true;
     }
     panel.append(article);
@@ -128,11 +128,11 @@ export class Reading {
       await renderMarkdown(article, source, {
         highlight, signal,
         link: (raw, label) => link(raw, label, path, open, signal),
-        image: (raw, alt) => {
+        image: (raw, alt, literal) => {
           const file = localPath(path, raw);
           if (!file || !(raster.test(file) || vector.test(file)) || images.length >= 16) return null;
           const placeholder = document.createElement("span");
-          placeholder.textContent = `![${alt}](${raw})`;
+          placeholder.textContent = literal;
           images.push({ file, alt, placeholder });
           return placeholder;
         },
@@ -171,10 +171,14 @@ export class Reading {
         plain.textContent = view!.state.doc.toString();
         article.replaceChildren(plain);
       } else {
-        const key = isFault(error) && error.code === "fileTooLarge" ? "editorImageLimit" : "editorImageFailed";
+        const key = isFault(error) && error.code === "fileTooLarge"
+          ? (vector.test(path) ? "editorSvgLimit" : "editorImageLimit")
+          : "editorImageFailed";
         loading.dataset.t = key;
         delete loading.dataset.previewLoading;
-        loading.textContent = t[key];
+        const message = key === "editorSvgLimit" ? t.editorSvgLimit :
+          key === "editorImageLimit" ? t.editorImageLimit : t.editorImageFailed;
+        loading.textContent = message;
       }
     } finally {
       article.removeAttribute("aria-busy");

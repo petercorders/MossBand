@@ -7,7 +7,7 @@ import { parseMarkdown, type Part } from "./editor-markdown-parser";
 interface Options {
   highlight: Highlighter;
   link: (url: string, label: string) => HTMLElement | null;
-  image: (url: string, alt: string) => HTMLElement | null;
+  image: (url: string, alt: string, literal: string) => HTMLElement | null;
   signal: AbortSignal;
 }
 
@@ -126,8 +126,9 @@ export async function renderMarkdown(article: HTMLElement, source: string, optio
         const dest = text(url).replace(/^<(.+)>$/, "$1");
         const marks = child.children.filter((part) => part.name === "LinkMark");
         const label = marks.length >= 2 ? source.slice(marks[0].to, marks[1].from) || dest : dest;
-        const render = child.name === "Image" ? options.image : options.link;
-        parent.append(render(dest, label) ?? text(child));
+        const literal = text(child);
+        const content = child.name === "Image" ? options.image(dest, label, literal) : options.link(dest, label);
+        parent.append(content ?? literal);
       } else if (child.name === "HardBreak") {
         parent.append(document.createElement("br"));
       } else if (child.name === "Escape") {
