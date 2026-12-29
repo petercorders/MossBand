@@ -6,6 +6,8 @@ import { tags } from "@lezer/highlight";
 import { invoke } from "@tauri-apps/api/core";
 import { EditorFileSearch, fileSearchHighlights } from "./editor-file-search";
 import { EditorFind, findShortcut, type FindTarget } from "./editor-find";
+import { raster, vector } from "./editor-picture";
+import { markdown, Reading } from "./editor-reading";
 import { loadEditorLanguage } from "./editor-language";
 import { fill, onLanguage } from "./language";
 import { openModal } from "./modal";
@@ -88,6 +90,8 @@ interface Buffer {
   conflict?: Said;
   info?: Said;
   preview: boolean;
+  reading?: Reading;
+  picture?: boolean;
 }
 
 function dirty(buffer?: Buffer) {
@@ -106,6 +110,7 @@ const editorMarkup = `
       <p id="editor-path"></p>
     </div>
     <div class="editor-actions">
+      <button type="button" id="editor-read" hidden aria-controls="editor-content" aria-keyshortcuts="Meta+Shift+V Control+Shift+V"></button>
       <button type="button" id="editor-save" class="editor-primary" aria-keyshortcuts="Meta+S Control+S"><span data-t="editorSave"></span> <kbd>⌘S</kbd></button>
       <button type="button" id="editor-close" data-t="close"></button>
     </div>
@@ -275,7 +280,7 @@ const codeWords = () => [
   EditorState.phrases.of({ "Control character": t.codeControl, "Selection deleted": t.codeDeleted }),
 ];
 
-const codeColors = syntaxHighlighting(HighlightStyle.define([
+const codeStyle = HighlightStyle.define([
   { tag: [tags.keyword, tags.modifier, tags.operatorKeyword], color: "var(--code-keyword)" },
   { tag: [tags.literal, tags.atom, tags.bool, tags.number], color: "var(--code-literal)" },
   { tag: [tags.string, tags.regexp, tags.escape, tags.url], color: "var(--code-string)" },
@@ -287,7 +292,8 @@ const codeColors = syntaxHighlighting(HighlightStyle.define([
   { tag: tags.strikethrough, textDecoration: "line-through" },
   { tag: tags.link, textDecoration: "underline" },
   { tag: tags.invalid, textDecoration: "underline wavy", color: "var(--code-string)" },
-]));
+]);
+const codeColors = syntaxHighlighting(codeStyle);
 
 export class WorktreeEditor {
   private readonly dialog = dialog("editor editor-owned", "editor-title", editorMarkup);
@@ -398,6 +404,8 @@ export class WorktreeEditor {
   private readonly find = new EditorFind((target) => void this.selectFile(target.path, false, target));
   private readonly fileSearch = new EditorFileSearch(this.get("editor-search"), MAX_BYTES,
     (view) => this.canReplace(view), (view, current) => this.checkReplacementDisk(view, current));
+  private readonly readButton = this.get<HTMLButtonElement>("editor-read");
+  private pictureTicket = 0;
   private readonly saveButton = this.get<HTMLButtonElement>("editor-save");
   private readonly status = this.get("editor-status");
   private readonly content = this.get("editor-content");
@@ -455,6 +463,7 @@ export class WorktreeEditor {
   constructor(private readonly restoreFocus: (room: Room) => void, private readonly draftsChanged: () => void,
     private readonly rooms: () => Room[]) {
     onLanguage(() => this.relabel());
+    this.readButton.addEventListener("click", () => this.toggleReading());
     this.get("editor-close").addEventListener("click", () => void this.leave());
     this.dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
@@ -466,6 +475,12 @@ export class WorktreeEditor {
     this.dialog.addEventListener("keydown", (event) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || this.inComposition ||
           this.fileSearch.inComposition) return;
+      if (event.metaKey !== event.ctrlKey && event.shiftKey && !event.altKey && event.code === "KeyV" &&
+          !this.readButton.hidden && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) {
+        event.preventDefault();
+        if (!event.repeat) this.toggleReading();
+        return;
+      }
       const mode = findShortcut(event);
       if (mode) {
         event.preventDefault();
@@ -474,7 +489,7 @@ export class WorktreeEditor {
       }
       if (event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyF") {
         event.preventDefault();
-        if (!event.repeat && !this.transitioning) this.fileSearch.open();
+        if (!event.repeat && !this.transitioning) this.openSearch();
         return;
       }
       // Taken here: a browser closes a dialog on a repeated Escape even if its cancel is prevented.
@@ -490,7 +505,7 @@ export class WorktreeEditor {
       }
     });
     this.get("editor-search-open").addEventListener("click", () => {
-      if (!this.transitioning && !this.inComposition && !this.fileSearch.inComposition) this.fileSearch.open();
+      if (!this.transitioning && !this.inComposition && !this.fileSearch.inComposition) this.openSearch();
     });
     this.get("editor-line").addEventListener("click", () => this.openLine());
     this.tabBack.addEventListener("click", () => this.tabList.scrollBy(-this.tabList.clientWidth * 0.8, 0));
@@ -1054,6 +1069,8 @@ export class WorktreeEditor {
     if (!this.room || worktreeIds.has(this.room.id)) return;
     this.worktreeMissing = true;
     this.find.close();
+    if (this.buffer?.picture) this.buffer.reading?.hide();
+    else this.showSource();
     for (const buffer of this.tabs.values()) {
       buffer.conflict ||= () => `${t.editorWorktree} ${t.editorKept}`;
     }
@@ -1078,6 +1095,7 @@ export class WorktreeEditor {
     if (this.lineDialog.open) this.renderLine();
     if (!this.room) return;
     if (!this.inComposition) this.view?.dispatch({ effects: this.wording.reconfigure(codeWords()) });
+    this.buffer?.reading?.relabel(this.buffer.path);
     this.renderLeave();
     this.render();
     this.renderRecoveries();
@@ -1118,6 +1136,14 @@ export class WorktreeEditor {
     const buffer = this.buffer;
     const edited = dirty(buffer);
     const held = document.activeElement;
+    this.readButton.hidden = !buffer?.reading || !!buffer.picture;
+    this.readButton.disabled = this.transitioning || this.worktreeMissing;
+    this.readButton.textContent = buffer?.reading?.active ? t.editorSource : t.editorRead;
+    this.readButton.title = this.readButton.textContent + " (⌘⇧V)";
+    this.saveButton.hidden = !!buffer?.picture;
+    this.check.hidden = !!buffer?.picture;
+    this.copy.hidden = !!buffer?.picture;
+    this.get("editor-line").hidden = this.get("editor-search-open").hidden = !!buffer?.picture;
     this.saveButton.disabled = !needsChoice(buffer) || !!buffer?.saving || this.transitioning || !!buffer?.conflict;
     this.check.disabled = !buffer || !!buffer.checkRequest || !!buffer.saving || this.transitioning;
     this.reload.disabled = !!buffer?.saving || this.transitioning;
@@ -1140,7 +1166,7 @@ export class WorktreeEditor {
     const otherDrafts = [...this.tabs.values()].filter((tab) => tab !== buffer && tab.draftWarning &&
       tab.checkpoint !== tab.state.doc).map(({ path }) => path);
     const status = [this.info?.() ?? (buffer?.saving ? t.editorSaving : buffer?.info?.() ?? (edited ? t.editorUnsaved : "")),
-      buffer?.editable === false && (!buffer.writeBlocked || buffer.writeBlocked === "mixedLineEndings") ? t.faults.mixedLineEndings : "",
+      buffer?.editable === false && !buffer.picture && (!buffer.writeBlocked || buffer.writeBlocked === "mixedLineEndings") ? t.faults.mixedLineEndings : "",
       buffer?.offer ? t.editorDraftFile : "", buffer?.draftWarning?.(),
       otherDrafts.length ? t.editorDraftOtherFailed(otherDrafts.join(", ")) : ""].filter(Boolean).join(" ");
     if (this.status.textContent !== status) this.status.textContent = status;
@@ -1251,6 +1277,7 @@ export class WorktreeEditor {
 
   private openLine() {
     if (!this.buffer || !this.view || this.transitioning || this.inComposition || this.lineDialog.open) return;
+    this.showSource();
     this.lineBuffer = this.buffer;
     this.lineInvalid = false;
     const input = this.lineDialog.querySelector("input")!;
@@ -1339,9 +1366,10 @@ export class WorktreeEditor {
   private async selectFile(path: string, reload = false, target?: FindTarget) {
     const room = this.room;
     if (!room || this.transitioning || this.inComposition) return;
+    const wasMissing = this.worktreeMissing;
     const here = this.tabs.get(path);
     if (here && reload && here.saving) return;
-    if (here && !reload && !target) {
+    if (here && !reload && (!target || here.picture)) {
       here.preview = false;
       this.switchTab(here, true);
       if (here.offer) void this.reviewDraft(here.offer);
@@ -1351,8 +1379,15 @@ export class WorktreeEditor {
     this.info = undefined;
     this.lockEditor();
     try {
+      if (raster.test(path) && !target && (!here || here.picture)) {
+        if (!here && !await this.makeRoom()) return;
+        if (this.worktreeMissing) return;
+        this.installPicture(path);
+        return;
+      }
       if (target && here) {
         this.activate(here, true);
+        if (target.line) this.showSource();
         const live = await invoke<string>("editor_version", { worktreeId: room.id, path });
         if (live !== here.version) here.conflict ||= kept({ code: "fileChanged" });
         if (live !== target.version || live === here.version || needsChoice(here) || here.offer || here.saving) {
@@ -1370,7 +1405,12 @@ export class WorktreeEditor {
       this.info = () => t.editorReading(path);
       this.render();
       const opened = await invoke<Opened>("editor_open", { worktreeId: room.id, path, discard });
-      const buffer = this.install(path, opened, { preview: here?.preview ?? (!!target && !opened.offer) });
+      if (!wasMissing && this.worktreeMissing) {
+        void draft({ kind: "closeEditor", ticket: opened.ticket }).catch(() => {});
+        return;
+      }
+      const buffer = this.install(path, opened, { preview: here?.preview ?? (!!target && !opened.offer),
+        reading: !this.worktreeMissing && !target?.line && (here?.reading?.active ?? (vector.test(path) && !opened.offer)) });
       if (target) this.revealFind(target, buffer, opened.disk.version);
       if (opened.offer && !opened.offer.expired) void this.reviewDraft(opened.offer);
     } catch (error) {
@@ -1401,7 +1441,8 @@ export class WorktreeEditor {
     if (this.buffer !== buffer || !view) return;
     const { version, line } = target;
     const { baseline } = buffer;
-    view.focus();
+    if (buffer.reading?.active) buffer.reading.focus();
+    else view.focus();
     if (version !== live) {
       buffer.info = () => t.editorFindDiskChanged;
       return;
@@ -1429,7 +1470,20 @@ export class WorktreeEditor {
     buffer.info = undefined;
   }
 
-  private install(path: string, opened: Opened, { preview = false, recovery = false } = {}) {
+  private installPicture(path: string) {
+    // Pictures occupy ordinary tab slots but never acquire a native draft ticket.
+    const ticket = --this.pictureTicket;
+    const state = EditorState.create();
+    const reading = new Reading();
+    reading.active = true;
+    this.mount({
+      path, panel: this.panel(ticket), state, ticket, reading, picture: true, editable: false,
+      version: "", baseline: state.doc, baselineSeparator: null, offer: null, sequence: 0,
+      draftFloor: 0, hasDraft: false, draftWarning: undefined, preview: false,
+    });
+  }
+
+  private install(path: string, opened: Opened, { preview = false, recovery = false, reading = false } = {}) {
     const { disk, ticket, offer, unavailable, cleanupWarning, draftText, writeBlocked } = opened;
     const separator = draftText === null ? disk.lineSeparator
       : draftText.match(/\r\n?|\n/)?.[0] ?? disk.lineSeparator;
@@ -1470,28 +1524,74 @@ export class WorktreeEditor {
         this.render();
       }),
     ] });
-    const panel = document.createElement("div");
-    panel.id = `editor-panel-${ticket}`;
-    panel.setAttribute("role", "tabpanel");
-    panel.setAttribute("aria-labelledby", `editor-tab-${ticket}`);
-    panel.hidden = true;
-    this.content.append(panel);
     const buffer: Buffer = {
-      path, panel, version: disk.version, baseline: draftText === null ? state.doc : Text.of(disk.text.split(/\r\n?|\n/)),
+      path, panel: this.panel(ticket), version: disk.version, baseline: draftText === null ? state.doc : Text.of(disk.text.split(/\r\n?|\n/)),
       baselineSeparator: disk.lineSeparator, state, editable, writeBlocked, offer, ticket, sequence: 0, draftFloor: 0,
       checkpoint: recovery && draftText !== disk.text ? undefined : state.doc, hasDraft: !recovery && draftText !== null,
       draftWarning: cleanupWarning ? () => t.editorDraftCleanup : unavailable ? () => t.editorDraftExistingUnreadable : undefined,
       preview,
       info: recovery ? () => t.editorRecoveryOpened : draftText === null ? undefined : () => t.editorDraftContinued,
     };
-    const replaced = this.tabs.get(path);
-    this.tabs.set(path, buffer);
-    if (replaced) void draft({ kind: "closeEditor", ticket: replaced.ticket }).catch(() => {});
+    if (markdown.test(path) || vector.test(path)) {
+      buffer.reading = new Reading();
+      buffer.reading.active = reading;
+    }
+    this.mount(buffer);
+    if (recovery) void this.checkpointDraft(buffer);
+    return buffer;
+  }
+
+  private panel(ticket: number) {
+    const panel = document.createElement("div");
+    panel.id = `editor-panel-${ticket}`;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", `editor-tab-${ticket}`);
+    panel.hidden = true;
+    this.content.append(panel);
+    return panel;
+  }
+
+  private mount(buffer: Buffer) {
+    const replaced = this.tabs.get(buffer.path);
+    this.tabs.set(buffer.path, buffer);
+    if (replaced && !replaced.picture) void draft({ kind: "closeEditor", ticket: replaced.ticket }).catch(() => {});
     this.info = undefined;
     this.activate(buffer, true);
     replaced?.panel.remove();
-    if (recovery) void this.checkpointDraft(buffer);
-    return buffer;
+  }
+
+  private openSearch() {
+    if (!this.view) return;
+    this.showSource();
+    this.fileSearch.open();
+  }
+
+  private showSource() {
+    const reading = this.buffer?.reading;
+    if (!reading?.active || !this.view) return;
+    reading.active = false;
+    reading.hide(this.view);
+    this.fileSearch.attach(this.view);
+    this.render();
+    this.view.focus();
+  }
+
+  private toggleReading() {
+    const buffer = this.buffer;
+    if (!buffer?.reading || !this.view || this.transitioning || this.worktreeMissing ||
+        this.inComposition || this.fileSearch.inComposition) return;
+    if (buffer.reading.active) return this.showSource();
+    buffer.reading.active = true;
+    const { scrollTop: top, scrollLeft: left } = this.view.scrollDOM;
+    this.read(buffer, { top, left });
+    this.render();
+    buffer.reading.focus();
+  }
+
+  private read(buffer: Buffer, scroll?: Buffer["scroll"]) {
+    this.fileSearch.attach();
+    void buffer.reading!.show(buffer.panel, this.view, this.room!.id, buffer.path, codeStyle,
+      (path) => { if (this.buffer === buffer) void this.selectFile(path); }, scroll);
   }
 
   private switchTab(buffer: Buffer, focusEditor: boolean) {
@@ -1511,44 +1611,51 @@ export class WorktreeEditor {
       this.buffer = buffer;
       this.content.hidden = false;
       buffer.panel.hidden = false;
-      buffer.state = buffer.state.update({ effects: this.editorEffects(buffer) }).state;
-      const view = this.view = new EditorView({ parent: buffer.panel, state: buffer.state });
-      const scroll = buffer.scroll;
-      if (scroll) view.requestMeasure({
-        read: () => scroll,
-        write: ({ top, left }) => {
-          if (this.view === view) view.scrollDOM.scrollTo(left, top);
-        },
-      });
-      view.contentDOM.addEventListener("compositionstart", () => {
-        this.composing = true;
-        this.fileSearch.render();
-      });
-      view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(() => {
-        if (this.view !== view) return;
-        this.composing = false;
-        this.render();
-      }));
-      this.fileSearch.attach(view);
-      void this.applyLanguage(buffer, view);
+      if (!buffer.picture) this.attachSource(buffer);
+      if (buffer.reading?.active && !this.worktreeMissing) this.read(buffer, buffer.scroll);
       this.renderList();
-      // Let the tab and its layout mount before reading geometry. WebKit can
-      // pause the animation frame CodeMirror uses to measure a hidden window.
-      if (document.hidden) queueMicrotask(() => {
-        if (this.view !== view) return;
-        view.requestMeasure();
-        view.coordsAtPos(0);
-      });
     }
     this.render();
     const buttons = this.tabButtons.get(buffer);
     buttons?.item.scrollIntoView({ block: "nearest", inline: "nearest" });
-    if (focusEditor) this.view?.focus();
-    else buttons?.tab.focus({ preventScroll: true });
+    if (!focusEditor) buttons?.tab.focus({ preventScroll: true });
+    else if (buffer.reading?.active) buffer.reading.focus();
+    else this.view?.focus();
+  }
+
+  private attachSource(buffer: Buffer) {
+    buffer.state = buffer.state.update({ effects: this.editorEffects(buffer) }).state;
+    const view = this.view = new EditorView({ parent: buffer.panel, state: buffer.state });
+    const scroll = buffer.scroll;
+    if (scroll) view.requestMeasure({
+      read: () => scroll,
+      write: ({ top, left }) => {
+        if (this.view === view && !buffer.reading?.active) view.scrollDOM.scrollTo(left, top);
+      },
+    });
+    view.contentDOM.addEventListener("compositionstart", () => {
+      this.composing = true;
+      this.fileSearch.render();
+    });
+    view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(() => {
+      if (this.view !== view) return;
+      this.composing = false;
+      this.render();
+    }));
+    if (!buffer.reading?.active) this.fileSearch.attach(view);
+    void this.applyLanguage(buffer, view);
+    // Let the tab and its layout mount before reading geometry. WebKit can
+    // pause the animation frame CodeMirror uses to measure a hidden window.
+    if (document.hidden) queueMicrotask(() => {
+      if (this.view !== view) return;
+      view.requestMeasure();
+      view.coordsAtPos(0);
+    });
   }
 
   private detach() {
     this.clearDraftRetry();
+    if (this.buffer?.reading?.active) this.buffer.reading.hide(this.view);
     if (this.view && this.buffer) {
       this.buffer.state = this.fileSearch.detach(this.view);
       this.buffer.scroll = { top: this.view.scrollDOM.scrollTop, left: this.view.scrollDOM.scrollLeft };
@@ -1556,8 +1663,8 @@ export class WorktreeEditor {
       // Complete the final checkpoint, then the detached tab needs no timers or editor view.
       void this.checkpointDraft(this.buffer);
       this.view.destroy();
-      this.buffer.panel.hidden = true;
     }
+    if (this.buffer) this.buffer.panel.hidden = true;
     this.view = this.buffer = undefined;
     this.composing = false;
   }
@@ -1711,7 +1818,7 @@ export class WorktreeEditor {
 
   private async inspectDisk(manual = false) {
     const { room, buffer } = this;
-    if (!room || !buffer || buffer.checkRequest || this.transitioning || buffer.saving || this.worktreeMissing) return;
+    if (!room || !buffer || buffer.picture || buffer.checkRequest || this.transitioning || buffer.saving || this.worktreeMissing) return;
     const version = buffer.version;
     const forReplacement = manual && !!buffer.replaceBlocked;
     const request = buffer.checkRequest = {};
@@ -1948,7 +2055,7 @@ export class WorktreeEditor {
       this.tabs.delete(buffer.path);
       buffer.panel.remove();
       this.render();
-      await draft({ kind: "closeEditor", ticket: buffer.ticket }).catch(() => {});
+      if (!buffer.picture) await draft({ kind: "closeEditor", ticket: buffer.ticket }).catch(() => {});
       closed = true;
     }
     if (closed) this.draftsChanged();

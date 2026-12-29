@@ -43,8 +43,13 @@ export async function launch({ reportRenderer = false } = {}) {
     };
   }
   server = http.createServer((request, response) => {
-    const file = path.join(dist, request.url === "/" ? "index.html" : request.url);
+    const previewPolicy = request.url === "/?editor-preview-csp";
+    const file = path.join(dist, request.url === "/" || previewPolicy ? "index.html" : request.url);
     if (!fs.existsSync(file)) return response.writeHead(404).end();
+    if (previewPolicy) {
+      const config = JSON.parse(fs.readFileSync(path.join(root, "src-tauri/tauri.conf.json"), "utf8"));
+      response.setHeader("content-security-policy", config.app.security.csp);
+    }
     response.writeHead(200, { "content-type": types[path.extname(file)] ?? "application/octet-stream" }).end(fs.readFileSync(file));
   });
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
@@ -114,7 +119,7 @@ export function alone(scenario) {
 // The window speaks Korean unless `locale` says otherwise, and `names` are what its worktrees are called.
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
 // `damage` is what `projects_damage` says about a list that was damaged before the start.
-export async function open({ first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false,
+export async function open({ first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false, previewPolicy,
   forestTime, forestSeed, initPage, controlledTime = false, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
@@ -857,7 +862,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]);
   if (initPage) await page.addInitScript(initPage);
   // The selectors below define readiness. Navigation need only deliver the document.
-  await page.goto(url, { waitUntil: "commit" });
+  await page.goto(previewPolicy ? url + "?editor-preview-csp" : url, { waitUntil: "commit" });
   const ready = storageLost || damage ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });

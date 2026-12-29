@@ -11,6 +11,7 @@ import * as dressingRoom from "./dressing-room.mjs";
 import * as editor from "./editor.mjs";
 import * as editorFind from "./editor-find.mjs";
 import * as editorLanguages from "./editor-languages.mjs";
+import * as editorPreview from "./editor-preview.mjs";
 import * as forestAudio from "./forest-audio.mjs";
 import * as forestNews from "./forest-news.mjs";
 import * as forestNotebook from "./forest-notebook.mjs";
@@ -46,7 +47,7 @@ const scenarios = [
   access, assignment, attention, changes, create, daylight, display, editor, editorFind, editorLanguages,
   forestAudio, forestNews, forestNotebook, hidden, information, keyboard, language, layout, lowered, many, narrow,
   nudge, output, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
-  setup, stroll, terminal, walking, wildlife, workRoles, weather, dressingRoom,
+  setup, stroll, terminal, walking, wildlife, workRoles, weather, dressingRoom, editorPreview,
 ].flatMap((suite) => Object.entries(suite));
 const all = Object.fromEntries(scenarios);
 const names = Object.keys(all);

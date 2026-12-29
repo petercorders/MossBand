@@ -1,5 +1,6 @@
 pub mod draft;
 pub mod find;
+pub mod preview;
 mod recovery;
 
 use crate::{
@@ -146,8 +147,22 @@ fn sensitive_name(name: &str) -> bool {
         .any(|suffix| name.ends_with(suffix))
 }
 
-fn allowed_name(name: &str) -> bool {
+fn policy_name(name: &str) -> String {
+    // Case-insensitive volumes can resolve Unicode case aliases of ASCII names
+    // such as ſecrets.svg even though lowercase conversion leaves ſ unchanged.
     let lower = name.to_lowercase();
+    if lower.contains(['ſ', 'ß', 'ﬅ', 'ﬆ']) {
+        lower
+            .replace('ſ', "s")
+            .replace('ß', "ss")
+            .replace(['ﬅ', 'ﬆ'], "st")
+    } else {
+        lower
+    }
+}
+
+fn allowed_name(name: &str) -> bool {
+    let lower = policy_name(name);
     !name.is_empty()
         && name.len() <= 255
         && !name.contains(['/', '\\', ':'])
@@ -193,7 +208,7 @@ fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
         || std::env::var_os("HOME").is_some_and(|home| root == Path::new(&home))
         || root.iter().any(|part| {
             part.to_str().is_some_and(|part| {
-                let name = part.to_lowercase();
+                let name = policy_name(part);
                 sensitive_name(&name)
                     || matches!(name.as_str(), ".ssh" | ".gnupg" | ".aws" | ".git")
             })
@@ -276,7 +291,7 @@ pub fn list(root: Root<'_>, path: &str) -> Result<Listing, Fault> {
         if directory
             || (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
                 && stat.st_nlink == 1
-                && stat.st_size <= MAX_BYTES as _)
+                && stat.st_size <= preview::listing_limit(name) as _)
         {
             entries.push(Entry {
                 name: name.into(),
@@ -440,7 +455,17 @@ fn snapshot_text(file: &mut File, links: u64, limit: usize) -> Result<(Metadata,
 
 pub fn read(root: Root<'_>, path: &str) -> Result<Document, Fault> {
     let (parent, name) = file_target(root, path)?;
-    Ok(snapshot(&parent, name, OFlags::RDONLY)?.document)
+    let opened = snapshot(&parent, name, OFlags::RDONLY)?;
+    verify_read_path(root, path, &opened.metadata)?;
+    Ok(opened.document)
+}
+
+fn verify_read_path(root: Root<'_>, path: &str, metadata: &Metadata) -> Result<(), Fault> {
+    let (parent, name) = file_target(root, path)?;
+    if !entry_matches(&parent, name, metadata) || metadata.dev() != parent.metadata()?.dev() {
+        return Err(Code::FileChanged.into());
+    }
+    Ok(())
 }
 
 pub(crate) fn replacement_version(root: Root<'_>, path: &str) -> Result<String, Fault> {

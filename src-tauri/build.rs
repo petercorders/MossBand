@@ -26,6 +26,8 @@ fn main() {
             "worktree_start",
             "editor_list",
             "editor_read",
+            "editor_image",
+            "editor_web_link",
             "editor_find",
             "editor_find_stop",
             "editor_open",
