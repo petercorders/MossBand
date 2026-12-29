@@ -152,7 +152,11 @@ export class Reading {
           target = block;
         }
       }
-      if (target) article.scrollTop = this.blockTop(target) + delta;
+      let restoredTop: number | undefined;
+      if (target) {
+        article.scrollTop = this.blockTop(target) + delta;
+        restoredTop = article.scrollTop;
+      }
       // One IPC response and decoder at a time. Stop requesting once over budget.
       const budget = { bytes: 16 * 1024 * 1024, pixels: 32 * 1024 * 1024 };
       for (const { file, alt, placeholder } of images) {
@@ -162,10 +166,14 @@ export class Reading {
           image.alt = alt;
           if (!signal.aborted) {
             const top = article.scrollTop;
-            const anchor = top > 0 ? this.blockAt(article, top) : undefined;
-            const offset = anchor ? top - this.blockTop(anchor) : 0;
+            // A saved position inside an image can land past its short placeholder.
+            // Keep that source block until the reader scrolls away from the restored position.
+            const restoring = top === restoredTop;
+            const anchor = restoring ? target : top > 0 ? this.blockAt(article, top) : undefined;
+            const offset = restoring ? delta : anchor ? top - this.blockTop(anchor) : 0;
             placeholder.replaceWith(image);
             if (anchor) article.scrollTop = this.blockTop(anchor) + offset;
+            restoredTop = restoring ? article.scrollTop : undefined;
           }
         } catch { /* The original description remains readable. */ }
       }
