@@ -314,6 +314,7 @@ const ko = {
   // A session.
   terminalInput: "터미널 입력",
   terminalFind: "출력 찾기",
+  terminalClickModifier: mac ? "⌘" : "Ctrl",
   terminalFindShortcut: `터미널 출력 찾기 (${shortcutLabel("F", !mac)})`,
   terminalFindQuery: "출력에서 찾을 글",
   terminalFindClose: "출력 찾기 닫기",
@@ -1358,6 +1359,7 @@ const en: Sentences = {
 
   terminalInput: "Terminal input",
   terminalFind: "Find output",
+  terminalClickModifier: mac ? "⌘" : "Ctrl",
   terminalFindShortcut: `Find in terminal output (${shortcutLabel("F", !mac)})`,
   terminalFindQuery: "Find in output",
   terminalFindClose: "Close output find",
