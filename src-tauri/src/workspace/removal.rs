@@ -71,6 +71,7 @@ struct Files {
     missing: bool,
     untracked: Vec<String>,
     ignored: Vec<PathBuf>,
+    nested: Option<PathBuf>,
     stamp: Vec<u8>,
 }
 
@@ -108,7 +109,9 @@ impl Workspace {
             }
         })));
         note(tree.under_way());
-        note(self.nested(tree, &listed));
+        let nested = self.nested(tree, &listed);
+        let found_nested = matches!(&nested, Ok(Some(_)));
+        note(nested);
         note(tree.submodules());
         note(tree.only_here(entry.branch.is_none()));
         note(tree.hidden());
@@ -119,6 +122,11 @@ impl Workspace {
         });
         note(Ok(counted(Code::WorktreeEdited, &files.edited)));
         note(Ok(counted(Code::WorktreeUntracked, &files.untracked)));
+        if !found_nested {
+            note(Ok(files.nested.as_ref().map(|path| {
+                Fault::with(Code::WorktreeNested, readable(path.as_os_str().as_bytes()))
+            })));
+        }
         let commits = tree.lost_commits().unwrap_or_else(|error| {
             note(Err(error));
             Vec::new()
@@ -153,7 +161,9 @@ impl Workspace {
         let _head = HeadLock::take(tree)?;
         let files = tree.files().map_err(unchecked)?;
         let head = careful(&tree.path, &["rev-parse", "HEAD"], CHECKING).map_err(unchecked)?;
-        if files.stamp != now.files.stamp || head.strip_suffix(b"\n") != Some(now.commit.as_bytes())
+        if files.nested.is_some()
+            || files.stamp != now.files.stamp
+            || head.strip_suffix(b"\n") != Some(now.commit.as_bytes())
         {
             return Err(Code::WorktreeRemovalChanged.into());
         }
@@ -371,6 +381,9 @@ impl Worktree {
                 b"?? " => files.untracked.push(readable(name)),
                 b"!! " => {
                     let name = PathBuf::from(OsStr::from_bytes(name));
+                    if files.nested.is_none() {
+                        files.nested = self.ignored_repository(&name)?;
+                    }
                     self.ignored_stamp(&name, &mut stamp)?;
                     files.ignored.push(name);
                 }
@@ -403,11 +416,39 @@ impl Worktree {
                 .split(|byte| *byte == 0)
                 .filter(|name| !name.is_empty())
             {
-                self.ignored_stamp(Path::new(OsStr::from_bytes(name)), &mut stamp)?;
+                let name = Path::new(OsStr::from_bytes(name));
+                if files.nested.is_none() {
+                    files.nested = self.ignored_repository(name)?;
+                }
+                self.ignored_stamp(name, &mut stamp)?;
             }
         }
         files.stamp = stamp.finalize().to_vec();
         Ok(files)
+    }
+
+    fn ignored_repository(&self, name: &Path) -> Result<Option<PathBuf>, Fault> {
+        if name.as_os_str().as_bytes().ends_with(b"/") {
+            // Git lists a nested checkout as a directory entry and skips its contents.
+            let directory = self.path.join(name.components().collect::<PathBuf>());
+            return Ok(there(&directory.join(".git"))?.then_some(directory));
+        }
+        // A bare repository has no .git entry. Git lists its contents as ordinary files.
+        let parent = name.parent().filter(|path| !path.as_os_str().is_empty());
+        if let Some(parent) = parent.filter(|_| {
+            name.file_name()
+                .is_some_and(|file| file.as_bytes().eq_ignore_ascii_case(b"HEAD"))
+        }) {
+            let directory = self.path.join(parent);
+            if there(&directory.join("HEAD"))?
+                && directory_entry(&directory.join("objects"))?
+                && (directory_entry(&directory.join("refs"))?
+                    || directory_entry(&directory.join("reftable"))?)
+            {
+                return Ok(Some(directory));
+            }
+        }
+        Ok(None)
     }
 
     fn ignored_stamp(&self, name: &Path, stamp: &mut Sha256) -> Result<(), Fault> {
@@ -549,8 +590,16 @@ fn careful(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Faul
 }
 
 fn there(path: &Path) -> Result<bool, Fault> {
+    inspect_entry(path, |_| true)
+}
+
+fn directory_entry(path: &Path) -> Result<bool, Fault> {
+    inspect_entry(path, |entry| entry.is_dir() || entry.is_symlink())
+}
+
+fn inspect_entry(path: &Path, matches: impl FnOnce(Metadata) -> bool) -> Result<bool, Fault> {
     match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
+        Ok(entry) => Ok(matches(entry)),
         Err(error)
             if matches!(
                 error.kind(),

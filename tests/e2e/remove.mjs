@@ -93,6 +93,7 @@ export async function removeIsKept() {
     { code: "worktreeDrafts", value: "1", detail: "memo.md" },
     { code: "worktreeUnpushed", value: "3" },
     { code: "worktreeUntracked", value: "2", detail: names },
+    { code: "worktreeNested", value: "/x/2/build/inner" },
     { code: "worktreeUnchecked", cause: { code: "gitListTooLarge" } },
   ] });
   await p.ask(2);
@@ -102,6 +103,7 @@ export async function removeIsKept() {
     `${ko.faults.worktreeDrafts("1")} ${ko.details}: memo.md`,
     ko.faults.worktreeUnpushed("3"),
     `${ko.faults.worktreeUntracked("2")} ${ko.details}: ${names}`,
+    ko.faults.worktreeNested("/x/2/build/inner"),
     `${ko.faults.worktreeUnchecked} ${ko.faults.gitListTooLarge}`,
   ]);
   assert.equal(await p.off(), true);
