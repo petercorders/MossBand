@@ -44,6 +44,9 @@ impl Config {
     }
 
     pub fn destination(&self, job: &Job, cwd: &Path, branch: &str) -> Result<Destination, Fault> {
+        if std::str::from_utf8(&self.0).is_err() {
+            return Ok(Destination::Unavailable(State::Unsupported));
+        }
         let get = |wanted: &str| {
             self.entries()
                 .filter(|(key, _)| *key == wanted)

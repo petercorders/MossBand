@@ -730,6 +730,28 @@ fn lost_response_is_reconciled_by_an_explicit_read_without_another_push() {
 }
 
 #[test]
+fn unreadable_push_remote_cannot_fall_back_to_origin() {
+    let lab = Lab::new(false);
+    let path = lab.fixture.repo.join(".git/config");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"[branch \"topic\"]\n\tpushRemote = team\xff\n");
+    fs::write(path, bytes).unwrap();
+    let job = Job::default();
+    let config = Config::read(&job, &lab.tree.path).unwrap();
+    assert!(matches!(
+        config.destination(&job, &lab.tree.path, "topic"),
+        Ok(Destination::Unavailable(State::Unsupported))
+    ));
+}
+
+#[test]
+fn adjacent_redirect_urls_hide_both_passwords() {
+    let redact = remote::Redact::default();
+    let safe = redact.text("https://one.test/path,https://user:dummy@two.test/repo");
+    assert!(!safe.contains("dummy"));
+}
+
+#[test]
 fn credentials_are_hidden_and_http_authentication_returns_without_prompting() {
     if !require_remote_pin() {
         return;
