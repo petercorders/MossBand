@@ -874,7 +874,9 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
   const ready = storageLost || damage ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });
-  if (macIdentity) {
+  if (desktopPlatform) {
+    assert.equal(await page.evaluate(() => navigator.platform), desktopPlatform);
+  } else if (macIdentity) {
     assert.deepEqual(await page.evaluate(() => ({
       userAgent: navigator.userAgent,
       platform: navigator.platform,
