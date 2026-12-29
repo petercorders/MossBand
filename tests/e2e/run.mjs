@@ -12,6 +12,7 @@ import * as editorFind from "./editor-find.mjs";
 import * as editorLanguages from "./editor-languages.mjs";
 import * as forestAudio from "./forest-audio.mjs";
 import * as forestNews from "./forest-news.mjs";
+import * as forestNotebook from "./forest-notebook.mjs";
 import * as hidden from "./hidden.mjs";
 import * as information from "./information.mjs";
 import * as keyboard from "./keyboard.mjs";
@@ -42,7 +43,7 @@ import * as weather from "./weather.mjs";
 
 const scenarios = [
   access, assignment, attention, changes, create, daylight, display, editor, editorFind, editorLanguages,
-  forestAudio, forestNews, hidden, information, keyboard, language, layout, lowered, many, narrow,
+  forestAudio, forestNews, forestNotebook, hidden, information, keyboard, language, layout, lowered, many, narrow,
   nudge, output, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
   setup, stroll, terminal, walking, wildlife, workRoles, weather,
 ].flatMap((suite) => Object.entries(suite));
@@ -54,8 +55,8 @@ assert([...performanceTests].every((name) => names.includes(name)), "Unknown per
 const shardCount = 7;
 const shards = Array.from({ length: shardCount }, () => []);
 for (const [index, name] of names.entries()) {
-  // Keep the large-forest rendering scenario apart from the long walking scenarios.
-  const shard = name === "manyEdges" ? 4 : index % shardCount;
+  // These two long scenarios fill the shortest shard after the round-robin split.
+  const shard = name === "editorAppearanceContrast" || name === "signals" ? 2 : index % shardCount;
   shards[shard].push(name);
 }
 assert(shards.every((group) => group.length > 0), "Empty screen-test shard");

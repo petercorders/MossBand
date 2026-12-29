@@ -657,7 +657,7 @@ export async function strollPastimesStill() {
     if (at[0] === 0.41) await p.ground(0.42, 0.88);
     await p.ground(...at);
     const there = await p.at();
-    assert.equal(there.sign, "You");
+    assert.equal(there.sign, begin === "↵ Fish here" ? "↵ Reel in the line" : "You");
     await advanceUntil(page, async () => (await p.news()).includes(taken), 1000, `${begin}: told`);
     // The one picture of it.
     await p.advance(200);

@@ -77,6 +77,225 @@ fn fixture(case: &str) -> Vec<Value> {
     raw["traces"][case].as_array().unwrap().clone()
 }
 
+const ORIGINAL: &str = "12341234-1234-4234-8234-123412341234";
+const FORKED: &str = "23452345-2345-4345-8345-234523452345";
+const OTHER: &str = "34563456-3456-4456-8456-345634563456";
+
+struct ConversationReplay {
+    _fixture: crate::workspace::tests::Fixture,
+    record: Record,
+    replay: Replay,
+    path: std::path::PathBuf,
+}
+
+impl ConversationReplay {
+    fn new(resume: bool) -> Self {
+        let fixture = crate::workspace::tests::Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let record = Record::new(workspace.data(), &tree).unwrap();
+        record.remember(Thread::parse(ORIGINAL).unwrap()).unwrap();
+        let mut replay = Replay::new();
+        let mut claims = crate::claude_conversation::Claims::default().for_terminal();
+        let id = Thread::parse(FORKED).unwrap();
+        claims.take(id).unwrap();
+        replay.tracker.observation = Some(Observation::new(
+            Record::new(workspace.data(), &tree).unwrap(),
+            claims,
+            &tree.path,
+            id,
+            resume,
+        ));
+        Self {
+            _fixture: fixture,
+            record,
+            path: tree.path,
+            replay,
+        }
+    }
+
+    fn event(&mut self, event: &str, id: &str, fields: Value) {
+        let mut row = json!({"hook_event_name":event, "session_id":id, "cwd":self.path});
+        if let Value::Object(fields) = fields {
+            row.as_object_mut().unwrap().extend(fields);
+        }
+        self.replay.event(row);
+    }
+
+    fn saved(&self) -> Option<String> {
+        self.record.last().unwrap().map(|value| value.to_string())
+    }
+}
+
+#[test]
+fn a_shell_cd_does_not_lose_the_admitted_checkout() {
+    let trace: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/claude-cwd-2.1.358.json")).unwrap();
+    assert_eq!(trace["cli_version"], "2.1.358");
+    let mut case = ConversationReplay::new(false);
+    for incoming in trace["trace"].as_array().unwrap() {
+        let mut row = incoming.clone();
+        let id = if row["generation"] == "first" {
+            FORKED
+        } else {
+            OTHER
+        };
+        row["session_id"] = json!(id);
+        row["cwd"] = if row["folder"] == "src" {
+            json!(case.path.join("src"))
+        } else {
+            json!(case.path)
+        };
+        let event = row["hook_event_name"].as_str().unwrap().to_owned();
+        case.replay.event(row);
+        if event == "Stop" {
+            assert_eq!(case.saved().as_deref(), Some(id));
+        }
+        if event == "SessionStart" {
+            assert_eq!(case.replay.tracker.session.as_deref(), Some(id));
+        }
+    }
+    for name in ["before-clear", "after-clear"] {
+        let observed = &trace["fork_starts"][name];
+        assert_eq!(observed["folder"], "root");
+        assert_eq!(observed["response_marker"], true);
+        let mut case = ConversationReplay::new(true);
+        case.event(
+            observed["hook_event_name"].as_str().unwrap(),
+            FORKED,
+            json!({"source":observed["source"], "seconds_since_last_response":1}),
+        );
+        assert_eq!(case.replay.tracker.session.as_deref(), Some(FORKED));
+        assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+    }
+}
+
+#[test]
+fn fork_accepts_only_its_pinned_generation_and_follows_a_paired_clear() {
+    let mut case = ConversationReplay::new(true);
+    case.event(
+        "SessionStart",
+        ORIGINAL,
+        json!({"source":"fork", "seconds_since_last_response":1}),
+    );
+    case.event("SessionStart", FORKED, json!({"source":"startup"}));
+    case.event(
+        "SessionStart",
+        FORKED,
+        json!({"source":"fork", "cwd":"/foreign", "seconds_since_last_response":1}),
+    );
+    assert!(!case.replay.tracker.started);
+    case.event(
+        "SessionStart",
+        FORKED,
+        json!({"source":"fork", "seconds_since_last_response":1}),
+    );
+    case.event("UserPromptSubmit", FORKED, json!({}));
+    assert_eq!(case.replay.state(), Some(Report::Working));
+    case.event("SessionEnd", FORKED, json!({"reason":"clear"}));
+    case.event("SessionStart", OTHER, json!({"source":"clear"}));
+    case.event("MessageDisplay", FORKED, json!({"final":true}));
+    case.event("Stop", FORKED, json!({"background_count":0}));
+    assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+    case.event("UserPromptSubmit", OTHER, json!({}));
+    case.event("MessageDisplay", OTHER, json!({"final":true}));
+    case.event("Stop", OTHER, json!({"background_count":0}));
+    assert_eq!(case.saved().as_deref(), Some(OTHER));
+}
+
+#[test]
+fn startup_and_an_interrupted_turn_leave_the_previous_conversation_after_a_crash() {
+    for resume in [false, true] {
+        let mut case = ConversationReplay::new(resume);
+        let start = if resume {
+            json!({"source":"fork", "seconds_since_last_response":1})
+        } else {
+            json!({"source":"startup"})
+        };
+        case.event("SessionStart", FORKED, start);
+        assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+        case.event("UserPromptSubmit", FORKED, json!({}));
+        case.event("MessageDisplay", FORKED, json!({"final":true}));
+        case.event("Interrupt", FORKED, json!({}));
+        case.event("Stop", FORKED, json!({"background_count":0}));
+        assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+        case.event("UserPromptSubmit", FORKED, json!({}));
+        case.event(
+            "MessageDisplay",
+            FORKED,
+            json!({"final":true, "agent_id":"child"}),
+        );
+        case.event("Stop", FORKED, json!({"background_count":0}));
+        assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+        case.event("UserPromptSubmit", FORKED, json!({}));
+        case.event("MessageDisplay", FORKED, json!({"final":true}));
+        case.event("Stop", FORKED, json!({"background_count":0}));
+        assert_eq!(case.saved().as_deref(), Some(FORKED));
+    }
+}
+
+#[test]
+fn native_resume_can_follow_a_known_id_and_withholds_an_uncertain_owner() {
+    for target in [ORIGINAL, OTHER] {
+        let mut case = ConversationReplay::new(false);
+        case.event("SessionStart", FORKED, json!({"source":"startup"}));
+        case.event("SessionEnd", FORKED, json!({"reason":"resume"}));
+        case.event(
+            "SessionStart",
+            target,
+            json!({"source":"resume", "seconds_since_last_response":10}),
+        );
+        if target == ORIGINAL {
+            assert_eq!(case.replay.tracker.session.as_deref(), Some(ORIGINAL));
+            assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+        } else {
+            assert!(case.replay.tracker.session.is_none());
+            assert!(matches!(
+                case.record.offer(),
+                crate::conversation::Offer::Unsure
+            ));
+        }
+    }
+}
+
+#[test]
+fn an_old_display_cannot_save_a_conversation_reopened_in_the_same_pty() {
+    let mut case = ConversationReplay::new(false);
+    case.event("SessionStart", FORKED, json!({"source":"startup"}));
+    case.event("UserPromptSubmit", FORKED, json!({}));
+    case.event("MessageDisplay", FORKED, json!({"final":true}));
+    case.event("Stop", FORKED, json!({"background_count":0}));
+    let old_display = case.replay.at;
+    case.event("SessionEnd", FORKED, json!({"reason":"resume"}));
+    case.event(
+        "SessionStart",
+        ORIGINAL,
+        json!({"source":"resume", "seconds_since_last_response":1}),
+    );
+    case.event("SessionEnd", ORIGINAL, json!({"reason":"resume"}));
+    case.event(
+        "SessionStart",
+        FORKED,
+        json!({"source":"resume", "seconds_since_last_response":1}),
+    );
+    case.event("UserPromptSubmit", FORKED, json!({}));
+    case.record
+        .remember(Thread::parse(ORIGINAL).unwrap())
+        .unwrap();
+    case.replay.packet(
+        json!({"hook_event_name":"MessageDisplay", "session_id":FORKED, "cwd":case.path, "final":true}),
+        old_display,
+    );
+    case.replay.packet(
+        json!({"hook_event_name":"Stop", "session_id":FORKED, "cwd":case.path, "background_count":0}),
+        old_display + 1,
+    );
+    assert_eq!(case.replay.state(), Some(Report::Working));
+    case.event("Stop", FORKED, json!({"background_count":0}));
+    assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+}
+
 fn root(event: &str) -> Value {
     json!({ "hook_event_name":event, "session_id":"s1" })
 }
@@ -583,8 +802,15 @@ fn wire_payload_keeps_only_event_metadata() {
 #[test]
 fn launch_settings_are_private_and_observe_without_overriding_user_settings() {
     let mut command = CommandBuilder::new("/bin/false");
-    let activity = Activity::attach(&mut command, None).unwrap();
-    let folder = activity._folder.path();
+    let mut case = ConversationReplay::new(false);
+    let activity = Activity::attach(
+        &mut command,
+        None,
+        case.replay.tracker.observation.take().unwrap(),
+    )
+    .unwrap();
+    let settings_path = std::path::Path::new(&command.get_argv()[2]);
+    let folder = settings_path.parent().unwrap();
     assert_eq!(
         folder.metadata().unwrap().permissions().mode() & 0o777,
         0o700
@@ -601,6 +827,7 @@ fn launch_settings_are_private_and_observe_without_overriding_user_settings() {
         settings["hooks"]["Notification"][0]["hooks"][0]["timeout"],
         1
     );
+    activity.finish().join().unwrap();
 }
 
 #[test]

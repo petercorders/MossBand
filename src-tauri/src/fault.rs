@@ -140,6 +140,7 @@ pub enum Code {
     ConversationNewer,
     ConversationStartUnsafe,
     ConversationInUse,
+    ClaudeConversationInUse,
     TaskTooLarge,
     TaskInvalid,
     TaskShellEscape,
