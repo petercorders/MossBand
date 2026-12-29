@@ -124,9 +124,9 @@ export class Ground {
   private readonly sites = new Map<number, { kind: WorkKind; workers: Spot[] }>();
   private readonly obstacles = new Map<number, Box[]>();
 
-  constructor(slots: readonly WorkSlot[] = [], winter = false) {
+  constructor(slots: readonly WorkSlot[] = [], winter = false, fire = winter) {
     const { x, z, width, depth } = newsBoard;
-    this.leisureFurniture = [creekSeat, winter ? fireRing : picnicMat,
+    this.leisureFurniture = [creekSeat, fire ? fireRing : picnicMat,
       solid(x, width / 2, z + depth / 2, z - depth / 2)];
     for (const { site, kind, origin, worker } of slots) {
       if (!this.sites.has(site)) this.sites.set(site, { kind, workers: [] });

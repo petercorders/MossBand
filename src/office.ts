@@ -251,8 +251,7 @@ export class OfficeScene {
     this.frost = seasonWeight(this.season, "winter");
     this.winter = this.season.current === "winter";
     this.paintSeason();
-    this.grove.raining = !this.winter && this.weather.raining;
-    this.grove.setWinter(this.winter, this.time);
+    this.updateOutdoors();
     this.rain = new ForestRain(this.overlay);
     this.scene.background = this.sky;
     this.scene.fog = this.haze;
@@ -398,7 +397,7 @@ export class OfficeScene {
     })),
       this.time, this.reduced);
     const { led, settled } = this.self;
-    const relocated = this.self.settle(new Ground(sections.map(({ slot }) => slot), this.winter), this.crowd());
+    const relocated = this.self.settle(new Ground(sections.map(({ slot }) => slot), this.winter, this.grove.fire), this.crowd());
     if (this.reduced) this.self.dodge(this.crowd());
     this.layoutParcels = sections.map(({ room }) => this.parcels.get(room.id)!);
     if (previous.some((parcel, index) => this.layoutParcels[index] !== parcel)) {
@@ -902,21 +901,16 @@ export class OfficeScene {
     const next = seasonAt(date, this.southernSeasons);
     if (sameSeason(next, this.season)) return false;
     const winter = next.current === "winter";
-    if (this.winter !== winter) {
-      this.winter = winter;
-      this.grove.setWinter(winter, this.time);
-      const { led, settled } = this.self;
-      const slots = this.layoutParcels.map(({ section }) => section.slot);
-      this.self.settle(new Ground(slots, winter), this.crowd());
-      this.announceChange(led, settled);
-      this.stopWildlife();
-    }
+    if (this.winter !== winter) this.stopWildlife();
+    this.winter = winter;
     this.season = next;
     this.frost = seasonWeight(next, "winter");
     this.paintSeason();
-    this.size = this.layout();
-    this.dirty = true;
     return true;
+  }
+
+  private updateOutdoors() {
+    this.grove.setOutdoors(this.winter, this.light.colors.lamp > 0.31, !this.winter && this.weather.raining, this.time);
   }
 
   private paintLight(updateShadows = true) {
@@ -963,10 +957,22 @@ export class OfficeScene {
       this.light.retarget(now, this.alwaysDay);
       this.weather.retarget(now, this.alwaysClear, date);
       seasonChanged = this.updateSeason(date);
-      this.grove.raining = !this.winter && this.weather.raining;
     }
     const daylightChanged = this.light.advance(now, steady);
     const weatherChanged = this.weather.advance(now, steady);
+    const fire = this.grove.fire;
+    this.updateOutdoors();
+    if (seasonChanged || fire !== this.grove.fire) {
+      if (this.reduced) this.grove.settle(this.time);
+      const { led, settled } = this.self;
+      const slots = this.layoutParcels.map(({ section }) => section.slot);
+      this.self.settle(new Ground(slots, this.winter, this.grove.fire), this.crowd());
+      if (this.reduced) this.self.dodge(this.crowd());
+      this.announceChange(led, settled);
+      this.size = this.layout();
+      this.dirty = true;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     if (daylightChanged || weatherChanged || seasonChanged) this.paintLight(daylightChanged || seasonChanged);
     const changed = daylightChanged || weatherChanged || seasonChanged;
     const fading = this.light.fading || this.weather.fading;
@@ -1085,7 +1091,7 @@ export class OfficeScene {
       const parcels = this.layoutParcels.filter(({ section }) => section.slot.site === index);
       // Foreground canopies reach across the seams, including the one beside the bridge.
       const key = JSON.stringify([
-        this.season.from, this.season.to, this.season.mix,
+        this.season.from, this.season.to, this.season.mix, index === 0 && this.grove.fire,
         fishingSites.has(index - 1), fishingSites.has(index + 1),
         parcels.map(({ section: { room, slot } }) => [room.id, slot.seat, slot.kind]),
       ]);
@@ -1116,7 +1122,7 @@ export class OfficeScene {
     const scenery = new T.Group();
     const fishing = parcels[0]?.section.slot.kind === "fish";
     const paths = buildForestPaths(group, distance, start, end, fishing, this.frost);
-    if (index === 0) buildCommons(scenery, this.season);
+    if (index === 0) buildCommons(scenery, this.season, this.grove.fire);
     const plants = parcels.length ? buildWorkArea(scenery, parcels.map(({ section }) => section.slot), this.season.current) : new Map<T.Group, number>();
     if (index === 0 || parcels.length) {
       buildLogBench(scenery);
