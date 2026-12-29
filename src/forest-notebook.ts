@@ -77,7 +77,9 @@ export class ForestNotebook {
     opener.addEventListener("click", () => this.open());
     close.addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => {
-      if (!dialog.open) (this.returnTo?.getClientRects().length ? this.returnTo : opener).focus({ preventScroll: true });
+      // This event arrives after the browser has given focus back. Leave focus the person has moved since.
+      if (dialog.open || (document.activeElement && document.activeElement !== document.body)) return;
+      (this.returnTo?.getClientRects().length ? this.returnTo : opener).focus({ preventScroll: true });
     });
     clear.addEventListener("click", () => {
       openModal(confirmation, "alertdialog");
