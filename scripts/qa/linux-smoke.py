@@ -57,6 +57,9 @@ def run(package, lab):
     repo = Path(env["HOME"]) / "Sample Checkout"
     subprocess.run(["git", "init", "--quiet", "--initial-branch=main", str(repo)],
                    check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture",
+                    "-c", "user.email=fixture", "commit", "--allow-empty",
+                    "--quiet", "-m", "Sample repository"], check=True, env=env)
     tools = lab / "bin"
     tools.mkdir()
     codex = tools / "codex"

@@ -183,8 +183,6 @@ jobs:
     timeout-minutes: 40
     env:
       CARGO_BUILD_JOBS: 4
-      GIT_CONFIG_GLOBAL: /dev/null
-      GIT_CONFIG_NOSYSTEM: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -197,9 +195,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf file libfuse2t64 xdg-utils xvfb xauth xdotool dbus-x11 openbox at-spi2-core python3-pyatspi
       - run: npm ci
+        id: npm
       - run: npm run build
       - name: Test with system Git
         env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: 1
           CODEX_HOME: ${{ runner.temp }}/mossband-codex
           CLAUDE_CONFIG_DIR: ${{ runner.temp }}/mossband-claude
         run: |
@@ -207,8 +208,11 @@ jobs:
           export MOSSBAND_TEST_REMOTE_GIT=/usr/bin/git
           cargo test -j 4 --locked --manifest-path src-tauri/Cargo.toml -- --show-output
       - name: Bundle AppImage and Debian package
+        if: ${{ !cancelled() && steps.npm.outcome == 'success' }}
+        id: bundle
         run: npm run tauri -- build --ci --bundles appimage,deb -- --locked -j 4
       - name: Start the packaged app under Xvfb
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: |
           shopt -s failglob
           set -- src-tauri/target/release/bundle/appimage/*.AppImage
