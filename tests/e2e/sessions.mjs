@@ -26,7 +26,7 @@ export async function chooseClaudeForOneWorktree() {
   await p.ok("Claude launch", () => start.textContent(), "Claude Code 시작");
   await idleHasNoAgent(p);
   assert.equal(await page.locator("#terminal-resume").isVisible(), false);
-  assert.equal(await page.locator("#terminal-task").isVisible(), false);
+  assert.equal(await page.locator("#terminal-task").isVisible(), true);
   await page.click("#terminal-close");
   await p.show(0);
   await p.ok("saved choice", () => chooser.inputValue(), "claude-code");
@@ -161,7 +161,7 @@ export async function sessionAgentSelectorFitsThePanel() {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.evaluate(() => { fake.readiness.claudeCode = { state: "ready", detail: "2.1.42 (Claude Code)" }; });
   await p.show(0);
-  const chooser = page.getByLabel("세션 도구");
+  const chooser = page.locator("#terminal-panel").getByLabel("세션 도구");
   await chooser.selectOption("claude-code");
   await p.ok("ready after choice", () => page.locator("#terminal-start").isVisible());
   const style = await page.evaluate(() => {

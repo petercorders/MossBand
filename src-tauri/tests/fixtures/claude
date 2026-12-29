@@ -13,6 +13,7 @@ while [ "$#" -gt 0 ]; do
     --session-id) [ -n "$2" ] || exit 64; session="$2"; shift 2 ;;
     --resume) [ -n "$2" ] || exit 64; resume="$2"; shift 2 ;;
     --fork-session) fork=yes; shift ;;
+    --) [ "$#" -eq 2 ] || exit 64; shift 2 ;;
     *) exit 64 ;;
   esac
 done

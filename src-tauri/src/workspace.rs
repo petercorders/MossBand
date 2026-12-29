@@ -467,6 +467,15 @@ pub struct Room {
     pub agent: Option<crate::agent::Agent>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedSpot {
+    #[serde(flatten)]
+    pub room: Room,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_fault: Option<Fault>,
+}
+
 /// A project on Mossband's list, whether or not its repository can still be read.
 #[derive(Serialize)]
 pub struct Registered {
@@ -930,12 +939,23 @@ impl Workspace {
         self.create_confirmed(worktree_id, name, &self.start(worktree_id)?)
     }
 
+    #[cfg(test)]
     pub fn create_confirmed(
         &self,
         worktree_id: &str,
         name: &str,
         expected: &Start,
     ) -> Result<Room, Fault> {
+        Ok(self.create_spot(worktree_id, name, expected, None)?.room)
+    }
+
+    pub fn create_spot(
+        &self,
+        worktree_id: &str,
+        name: &str,
+        expected: &Start,
+        agent: Option<crate::agent::Agent>,
+    ) -> Result<CreatedSpot, Fault> {
         if name.is_empty()
             || name.len() > 64
             || !name.as_bytes()[0].is_ascii_alphanumeric()
@@ -995,6 +1015,9 @@ impl Workspace {
         if current != *expected {
             return Err(Code::WorktreeBaseChanged.into());
         }
+        if let Some(agent) = agent {
+            crate::agent::reserve_creation(self, &base.project.id, &path, agent)?;
+        }
         // Checkout can fail in a required filter. Create the branch only after checkout succeeds.
         git(
             &base.path,
@@ -1014,6 +1037,10 @@ impl Workspace {
             if error.code == Code::GitTimeout || fs::symlink_metadata(&path).is_ok() {
                 Self::partial_create(&path, error)
             } else {
+                if agent.is_some() {
+                    // No checkout was left at this path. A stale reservation is harmless.
+                    let _ = crate::agent::cancel_creation(self, &base.project.id, &path);
+                }
                 Fault::because(Code::WorktreeNotCreated, error)
             }
         })?;
@@ -1031,10 +1058,15 @@ impl Workspace {
                 ],
                 Duration::from_secs(30),
             )?;
-            let attached = Self::created_tree(&base.project, &path, Some(name), &current.commit)?;
-            Ok(attached.room())
+            Self::created_tree(&base.project, &path, Some(name), &current.commit)
         };
-        finish().map_err(|error| Self::partial_create(&path, error))
+        let attached = finish().map_err(|error| Self::partial_create(&path, error))?;
+        let agent_fault =
+            agent.and_then(|agent| crate::agent::select(self, &attached, agent).err());
+        Ok(CreatedSpot {
+            room: attached.room(),
+            agent_fault,
+        })
     }
 
     fn partial_create(path: &Path, error: Fault) -> Fault {
@@ -1080,7 +1112,7 @@ fn label(path: &Path) -> String {
         .into_owned()
 }
 
-fn key(value: &impl Serialize) -> Result<String, Fault> {
+pub(super) fn key(value: &impl Serialize) -> Result<String, Fault> {
     let bytes = serde_json::to_vec(value).map_err(|_| Code::PathUnsupported)?;
     Ok(Sha256::digest(bytes)
         .iter()
@@ -1412,7 +1444,7 @@ pub mod tests {
         static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::RefCell::new(None) };
-        static BEFORE_CHECKOUT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        pub static BEFORE_CHECKOUT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::RefCell::new(None) };
         pub static BEFORE_REMOVAL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::RefCell::new(None) };

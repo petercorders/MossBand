@@ -79,7 +79,7 @@
  }
 
  #[tauri::command]
-@@ -571,11 +619,24 @@
+@@ -571,17 +619,30 @@
      from: u64,
      hidden: bool,
  ) -> Result<Response, Fault> {
@@ -91,7 +91,13 @@
 +        bytes.extend_from_slice(&text[start..]);
 +        return Ok(Response::new(bytes));
 +    }
-     office.terminal()?.read(&worktree_id, id, from, hidden)
+     let (output, accepted) = {
+         let mut terminals = office.terminal()?;
+         let output = terminals.read(&worktree_id, id, from, hidden)?;
+         (output, terminals.take_accepted_tasks())
+     };
+     save_task_receipts(app, accepted);
+     Ok(output)
  }
 
  #[tauri::command]

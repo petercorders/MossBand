@@ -56,12 +56,6 @@ pub fn command(
     Ok(command)
 }
 
-/// Append the TUI's single positional prompt after the activity hook options.
-pub fn initial_prompt(command: &mut CommandBuilder, text: &str) {
-    command.arg("--");
-    command.arg(text);
-}
-
 pub const PARENT_SESSION_VARS: [&str; 4] = [
     "CODEX_CI",
     "CODEX_SESSION_ID",
