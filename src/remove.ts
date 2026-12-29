@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openModal } from "./modal";
 import { onLanguage } from "./language";
-import { branchName, errorText, type Fault, type Room, type Said } from "./model";
+import { branchName, errorText, type Agent, type Fault, type Room, type Said } from "./model";
 import { t } from "./text";
 
 // What src-tauri/src/workspace/removal.rs found.
@@ -50,8 +50,7 @@ export class RemoveQuestion {
 
   constructor(
     private readonly update: () => Promise<void>,
-    // `forgotten` is false when a record of the worktree could not be cleared.
-    private readonly removed: (room: Room, forgotten: boolean) => void,
+    private readonly removed: (room: Room, uncleared: Agent[]) => void,
     private readonly report: (text: Said) => void,
   ) {
     onLanguage(() => this.render());
@@ -156,10 +155,10 @@ export class RemoveQuestion {
     // The disabled buttons drop the focus, and Escape would not reach the listener above.
     this.dialog.focus();
     try {
-      const forgotten = await invoke<boolean>("worktree_remove", { worktreeId: room.id, expected: shown.stamp });
+      const uncleared = await invoke<Agent[]>("worktree_remove", { worktreeId: room.id, expected: shown.stamp });
       this.sending = false;
       this.dialog.close();
-      this.removed(room, forgotten);
+      this.removed(room, uncleared);
     } catch (error) {
       this.sending = false;
       this.failure = () => errorText(error);
