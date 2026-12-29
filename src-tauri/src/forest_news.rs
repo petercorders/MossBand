@@ -14,6 +14,7 @@ use tempfile::NamedTempFile;
 const LIMIT: usize = 100;
 const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 const FORMAT: u32 = 1;
+const MAX_SEQUENCE: u64 = (1 << 53) - 2;
 const LABEL_LIMIT: usize = 160;
 
 fn now() -> u64 {
@@ -115,7 +116,7 @@ impl Record {
         let mut numbers = HashSet::new();
         self.format == FORMAT
             && self.seen <= self.sequence
-            && self.sequence < (1 << 53) - 1
+            && self.sequence <= MAX_SEQUENCE
             && self.entries.iter().all(|entry| {
                 entry.number > 0
                     && entry.number <= self.sequence
@@ -235,6 +236,10 @@ impl Store {
             }
             // The commit command also consults an on-disk journal. This in-process guard remembers
             // retried responses even if their news rows have been cleared or rolled off the board.
+        if self.record.sequence == MAX_SEQUENCE {
+            self.storage = Storage::Protected;
+            return false;
+        }
             if self.commits.len() > 2 * LIMIT {
                 self.commits.retain(|(checkout, hash)| {
                     *checkout == entry.resident.checkout && hash == commit
@@ -475,6 +480,24 @@ mod tests {
         let at = now();
         let mut store = Store::open(path.clone(), at);
         for place in ["mushroom", "basket"] {
+    #[test]
+    fn sequence_exhaustion_cannot_make_the_history_unreadable() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let last = Record {
+            sequence: (1 << 53) - 2,
+            entries: vec![row(1, at, Kind::Question)],
+            ..Record::default()
+        };
+        save(&path, &last, &mut Record::default()).unwrap();
+        let mut store = Store::open(path.clone(), at);
+        store.note(row(0, at, Kind::Finished));
+        store.flush();
+        assert_eq!(load(&path).unwrap().entries.len(), 1);
+        assert!(store.storage == Storage::Protected);
+    }
+
             let action = serde_json::from_value(serde_json::json!({
                 "kind": "places", "places": { "worktree": place },
             }))
