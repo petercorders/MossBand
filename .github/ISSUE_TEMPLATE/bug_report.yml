@@ -3,24 +3,29 @@ description: Report a problem you can reproduce in Mossband.
 body:
   - type: markdown
     attributes:
-      value: "한국어 요약 · 앱과 macOS 버전, 재현 순서, 실제와 기대 결과를 적어 주세요."
+      value: |
+        앱과 macOS 버전, 재현 순서, 실제와 기대 결과를 적어 주세요. 취약점은 비공개로 신고해 주세요.
+
+        For a security issue, [report it privately](https://github.com/petercorders/MossBand/security/advisories/new).
+        Use sample data. Remove private paths, code, prompts and credentials from text and attachments.
   - type: input
     id: versions
     attributes:
       label: Versions
-      description: Mossband version or commit, macOS version, and Codex version if relevant.
+      description: Give the Mossband version or commit and macOS version. Include Git, Codex CLI or Claude Code versions if relevant.
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
       label: Steps to reproduce
+      description: Start with a sample project. For a session, say which tool you chose and whether you started a new conversation or resumed one.
     validations:
       required: true
   - type: textarea
     id: result
     attributes:
       label: What happened and what did you expect?
-      description: Include screenshots if helpful. Remove secrets and private paths first.
+      description: Include the exact message if you can share it. A screenshot is optional.
     validations:
       required: true

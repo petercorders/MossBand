@@ -2,47 +2,49 @@
   <img src="../../src-tauri/icons/icon.png" alt="" width="72" valign="middle" /> Mossband
 </h1>
 
-<h2 align="center">Codex 세션들이 모여 사는 작은 숲</h2>
+<h2 align="center">Codex와 Claude Code 세션이 모여 사는 숲</h2>
 
 <p align="center">
-  여러 Git 워크트리에서 Codex를 실행하세요. 세션마다 주민이 한 명씩 살며, 일하거나 쉬거나 답을 기다립니다.
+  여러 Git 워크트리에서 Codex나 Claude Code를 실행하세요. 세션마다 주민이 한 명씩 살며, 일하거나 쉬거나 답을 기다립니다.
 </p>
 
 <p align="center">
-  <a href="#내려받기와-설치">내려받기와 설치</a> · <a href="../guide.md">사용 안내</a> · <a href="../../README.md">English</a>
+  <a href="#소스에서-빌드하기">소스에서 빌드하기</a> · <a href="../guide.md">사용 안내</a> · <a href="../guide.en.md">English guide</a> · <a href="../../README.md">English</a>
 </p>
 
 <p align="center">
   <img src="../assets/readme/hero.webp" alt="낮의 개울가 여러 일터에 Codex 주민들이 모여 있다. 주민 한 명이 승인 필요 이름표 아래에서 손을 든다. 밀짚모자를 쓴 내 주민은 통나무 의자에 앉아 쉰다." width="960" />
 </p>
 
-Mossband는 누구나 무료로 쓸 수 있는 오픈소스 앱입니다. 아직 내려받을 수 있는 앱이 없어 소스에서 직접 빌드합니다. 한국어와 영어를 지원하며, 사진은 예시 프로젝트를 실제 앱에서 열어 찍었습니다.
+Mossband는 한국어와 영어를 지원하는 macOS용 오픈소스 앱입니다. 화면 사진은 예시 프로젝트를 열어 찍었습니다.
 
-## 내려받기와 설치
+## 시작 전 준비
 
-첫 배포 뒤 [GitHub Releases](https://github.com/petercorders/MossBand/releases)에서 macOS ZIP과 SHA-256 값을 받습니다. ZIP을 풀어 **Mossband.app**을 **응용 프로그램**으로 옮겨 엽니다. 출시 대상은 macOS 14 이상 Apple Silicon Mac입니다. Intel 빌드와 실행은 확인이 남았습니다. Git을 쓰려면 Apple 명령어 라인 도구(`xcode-select --install`)를 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다.
+아직 내려받을 배포본이 없습니다. [소스에서 빌드](#소스에서-빌드하기)해 사용하세요.
 
-이전 개발용 앱을 썼다면 종료한 뒤 새 앱을 엽니다. 새 위치가 비어 있는 저장소에 이전 앱의 기록이나 WebKit 설정을 복사합니다. 이전 앱에서 만든 워크트리는 원래 위치를 그대로 사용합니다. macOS 알림 권한은 새 앱의 알림 설정에서 다시 허용할 수 있습니다.
+출시 대상은 macOS 14 이상 Apple Silicon Mac입니다. Intel 빌드와 실행은 확인이 남았습니다. Git을 쓰려면 Apple 명령어 라인 도구(`xcode-select --install`)를 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 권장합니다.
 
-제거할 때는 앱을 종료하고 응용 프로그램의 **Mossband.app**을 휴지통으로 옮깁니다. 기록과 설정까지 지우려면 `~/Library/Application Support/io.github.petercorders.mossband`와 `~/Library/WebKit/io.github.petercorders.mossband`를 확인합니다. 기록 폴더를 지우기 전에 작업 중인 Git 워크트리와 초안을 보관합니다. 이전 앱의 기록은 `local.agentoffice.desktop` 이름으로 남아 있을 수 있습니다. Codex 대화는 Codex에서 관리합니다.
+이전 앱(`local.agentoffice.desktop`)을 썼다면 보관한 할 일을 따로 복사하고 앱을 종료하세요. 릴리스 빌드를 처음 열 때 새 데이터 폴더가 비어 있으면 지원하는 기록을 복사합니다. WebKit 저장소의 대상 폴더가 없으면 해당 설정도 복사합니다. 보관한 할 일과 Claude Code 대화 ID는 옮기지 않습니다. 이전 앱에서 만든 워크트리는 원래 위치를 그대로 사용하므로 그 폴더를 남겨 두세요. macOS 알림 권한은 새 앱의 알림 설정에서 다시 허용할 수 있습니다.
+
+제거할 때는 앱을 종료하고 응용 프로그램의 **Mossband.app**을 휴지통으로 옮깁니다. 기록과 설정까지 지우려면 `~/Library/Application Support/io.github.petercorders.mossband`와 `~/Library/WebKit/io.github.petercorders.mossband`를 확인합니다. 기록 폴더를 지우기 전에 작업 중인 Git 워크트리와 초안을 보관합니다. 이전 앱의 기록은 `local.agentoffice.desktop` 이름으로 남아 있을 수 있습니다. 대화 기록은 각 도구가 관리합니다.
 
 ## 개인정보
 
 프로젝트 이름과 경로, 저장소와 대화 식별자, 편집 초안과 복구본, 숲 소식과 설정은 이 Mac에 저장됩니다. 커밋·받아오기·푸시 복구 기록에는 메시지, 패치, 훅 출력, 대상과 커밋 ID가 들어갈 수 있습니다. 받아오기에서 만든 파일과 index 복구본은 저장소의 Git 관리 폴더에 남을 수 있습니다. WebKit에는 선택한 코드가 들어갈 수 있는 변경 메모, 커밋 메시지 초안, Git 작업 상태도 남습니다. Mossband는 이용 통계나 진단을 자동으로 보내지 않습니다. 진단은 미리 본 뒤 선택한 파일에 저장할 수 있습니다.
 
-Mossband는 확인한 할 일 글을 이 Mac의 앱 데이터(`assignments`)에 보관하고, Codex가 받은 것을 확인하면 앱에 보관한 글을 지웁니다. Codex가 실행되는 동안 이 글이 Mac의 프로세스 목록에 보일 수 있습니다.
+Mossband는 확인한 할 일 글을 이 Mac의 앱 데이터(`assignments`)에 보관하고, 선택한 도구의 수신을 확인하면 해당 시도의 글을 지웁니다. 이 글이 Mac의 프로세스 목록에 보일 수 있으니 비밀은 넣지 마세요. 도구 선택은 `worktree-agents.json`에, Claude Code 대화 ID는 `claude-conversations.json`에 남습니다.
 
-Codex는 설정에 따라 요청과 코드를 모델 제공자에게 보낼 수 있습니다. 신뢰한 Codex 훅은 활동과 대화 식별자를 로컬 소켓으로 Mossband에 보냅니다. 원격 확인, 받아오기, 푸시는 설정한 Git 원격에 연결합니다. 받아오기는 원격 커밋을 내려받고, 푸시는 선택한 커밋을 전송합니다. Git은 설정된 인증 수단과 훅을 사용할 수 있습니다. PR 페이지는 브라우저에서 열립니다. 선택 알림은 답을 기다리는 주민 수를 macOS에 표시합니다.
+각 도구는 설정에 따라 요청과 코드를 모델 제공자에게 보낼 수 있습니다. 신뢰한 Codex 훅과 Claude Code 세션 훅은 활동과 대화 식별자를 로컬 소켓으로 Mossband에 보냅니다. 원격 확인, 받아오기, 푸시는 설정한 Git 원격에 연결합니다. 받아오기는 원격 커밋을 내려받고, 푸시는 선택한 커밋을 전송합니다. Git은 설정된 인증 수단과 훅을 사용할 수 있습니다. PR 페이지는 브라우저에서 열립니다. 선택 알림은 답을 기다리는 주민 수를 macOS에 표시합니다.
 
 ## 숲에서 벌어지는 일
 
 ### 세션마다 주민 한 명
 
-워크트리에서 Codex를 시작하면 이름표 아래 주민이 나타납니다. 한 일터에 네 명까지 모여 장작을 패거나 나르고, 꽃에 물을 주고, 낚시하고, 베리를 따거나 모닥불의 냄비를 젓습니다. Codex가 응답을 마치면 자리에 앉거나 산책합니다.
+워크트리에서 세션을 시작하면 이름표 아래 주민이 나타납니다. 한 일터에 네 명까지 모여 장작을 패거나 나르고, 꽃에 물을 주고, 낚시하고, 베리를 따고 요리합니다. 버섯을 가꾸거나 바구니를 엮기도 합니다. 앱이 응답 완료를 확인하면 자리에 앉거나 산책합니다.
 
 ### 시각에 따라 달라지는 숲
 
-Mac의 시계에 맞춰 아침, 낮, 저녁, 밤의 빛이 바뀝니다. 어두워지면 등불이 켜집니다. 숲 아래 **늘 낮으로 보기**(☀)를 켜면 낮빛을 유지합니다. 다음에 앱을 열어도 선택이 이어집니다.
+Mac의 시계에 맞춰 아침, 낮, 저녁, 밤의 빛이 바뀝니다. 어두워지면 등불이 켜집니다. 숲 아래 **숲 설정 → 늘 낮으로 보기**를 켜면 낮빛을 유지합니다. 다음에 앱을 열어도 선택이 이어집니다.
 
 <table>
 <tr>
@@ -61,11 +63,11 @@ Mac의 시계에 맞춰 아침, 낮, 저녁, 밤의 빛이 바뀝니다. 어두�
 
 ### 필요할 때만 손 흔들기
 
-Codex가 승인이나 답을 기다린다고 알리면 주민이 돌아서서 손을 흔듭니다. 세션에서 답하면 대기 표시가 사라집니다.
+도구가 승인이나 답을 기다린다고 알리면 주민이 돌아서서 손을 흔듭니다. 세션에서 답하면 대기 표시가 사라집니다.
 
 지금 답하기 어렵다면 말풍선에서 10분 동안 손을 내려 둘 수 있습니다. Mossband가 대신 답하는 일은 없습니다.
 
-Mossband가 뒤에 있으면 Dock 배지에 기다리는 주민 수가 표시됩니다. macOS 알림은 기본으로 꺼져 있으며 **정보 → 알림 설정**에서 관리할 수 있습니다. 서명 없는 빌드에서도 Dock 배지는 동작합니다. macOS 알림은 서명된 빌드가 필요합니다.
+Mossband가 뒤에 있으면 Dock 배지에 손을 든 주민 수가 표시됩니다. 손을 내린 주민은 제외하고, 알림을 잠시 끄면 배지도 사라집니다. macOS 알림은 기본으로 꺼져 있으며 **정보 → 알림 설정**에서 관리할 수 있습니다. 서명 없는 빌드에서도 Dock 배지는 동작합니다. macOS 알림은 서명된 빌드가 필요합니다.
 
 </td>
 </tr>
@@ -91,9 +93,11 @@ Mossband가 뒤에 있으면 Dock 배지에 기다리는 주민 수가 표시됩
 
 ### 세션 열기
 
-세션 패널에서 Codex CLI를 평소 로그인, 샌드박스, 승인 설정으로 사용합니다. 패널을 닫아도 Codex는 계속 실행됩니다. 세션이 끝나면 마지막 출력을 보여 줍니다.
+세션 패널에서 Codex CLI를 평소 로그인, 샌드박스, 승인 설정으로 사용합니다. 패널을 닫아도 세션은 계속 실행됩니다. 세션이 끝나면 마지막 출력을 보여 줍니다.
 
-Claude Code가 설치되어 있으면 세션 패널의 **세션 도구**에서 선택할 수 있습니다. Mossband가 워크트리별로 선택을 저장합니다. Mossband가 완료된 응답을 확인하면 **이전 대화 이어서**가 해당 워크트리의 대화 사본을 엽니다. **새로 시작**도 고를 수 있습니다. 세션 훅은 주민의 작업, 입력 대기, 응답 완료를 표시합니다. 훅을 쓸 수 없거나 신호를 확인하지 못하면 활동 상태를 알 수 없다고 표시합니다. 검토한 첫 할 일은 세션 패널에서 Claude Code의 새 대화나 이어가는 대화에 맡길 수 있습니다. 수신을 확인할 때까지 글은 보관한 할 일에 남습니다. 같은 사용자 권한의 다른 프로세스가 실행 인자를 볼 수 있습니다. 이후 요청과 변경 메모는 터미널에서 직접 보냅니다.
+Claude Code가 설치되어 있으면 세션 패널의 **세션 도구**에서 선택할 수 있습니다. Mossband가 워크트리별로 선택을 저장합니다. Mossband가 완료된 응답을 확인하면 **이전 대화 이어서**가 해당 워크트리의 대화 사본을 엽니다. **새로 시작**도 고를 수 있습니다. 세션 훅은 주민의 작업, 입력 대기, 응답 완료를 표시합니다. 훅을 쓸 수 없거나 신호를 확인하지 못하면 활동 상태를 알 수 없다고 표시합니다. Claude Code는 격리된 환경에서 2.1.358 버전만 확인했습니다. 실제 계정으로 세션을 실행해 보지는 않았습니다.
+
+세션 패널에서 첫 할 일을 확인하세요. 새 대화는 **Claude Code에 일 맡기기**, 저장한 대화의 사본은 **Claude Code에서 이어서 일 맡기기**를 누릅니다. 수신을 확인할 때까지 글은 보관한 할 일에 남습니다. 같은 사용자 권한의 다른 프로세스가 실행 인자를 볼 수 있습니다. 이후 요청과 변경 메모는 터미널에서 직접 보냅니다.
 
 Codex에서 Mossband가 그 워크트리의 이전 대화를 확인할 수 있으면 **이전 대화 이어서**나 **새로 시작**을 고를 수 있습니다. 긴 대화를 이으면 사용량이 들 수 있습니다.
 
@@ -103,7 +107,7 @@ Codex에서 Mossband가 그 워크트리의 이전 대화를 확인할 수 있�
 
 ### 워크트리 찾기와 만들기
 
-<kbd>⌘F</kbd>나 돋보기로 이름, 브랜치, 프로젝트를 검색합니다. Codex를 시작하지 않은 워크트리도 찾을 수 있습니다. 숲에서 **숲 자리 추가**, 세션에서 **새 워크트리**를 누르면 워크트리를 만들 수 있습니다. 브랜치 이름을 적고 시작할 브랜치와 커밋을 확인하세요.
+<kbd>⌘F</kbd>나 돋보기로 이름, 브랜치, 프로젝트를 검색합니다. 세션을 시작하지 않은 워크트리도 찾을 수 있습니다. 숲에서 **숲 자리 추가**, 세션에서 **새 워크트리**를 누르면 워크트리를 만들 수 있습니다. 브랜치 이름을 적고 시작할 브랜치와 커밋을 확인하세요.
 
 Codex와 Claude Code가 모두 준비되면 **세션 도구**에서 고를 수 있습니다. 기본값은 Codex이고, 한 도구만 준비되면 그 도구를 사용합니다. **맡길 일**을 비워도 새 워크트리에 이 선택을 저장합니다.
 
@@ -120,6 +124,8 @@ Codex와 Claude Code가 모두 준비되면 **세션 도구**에서 고를 수 �
 주민의 세션에서 **변경 내용**을 열면 바뀐 파일, 추가·삭제 줄 수, 바뀐 줄 앞뒤를 볼 수 있습니다. 브랜치를 만든 커밋을 확인할 수 있으면 **미커밋**에서 **전체 변경**으로 바꿔 커밋한 내용도 함께 볼 수 있습니다. 고친 파일은 **편집기로 열기**에서 바로 엽니다.
 
 바뀐 줄을 고르고 Shift로 같은 묶음의 여러 줄을 선택하세요. **선택한 줄에 메모**나 **파일 메모**로 적고, **메모 검토 및 보내기**에서 모은 글을 편집할 수 있습니다. 주민의 비어 있는 Codex 입력창을 확인하면 글을 보내고, 필요하면 복사할 수 있습니다. 메모는 이 기기에 남고, 위치가 달라진 메모에는 작성 당시 코드가 남습니다.
+
+**미커밋 → 커밋 준비…**에서 파일 단위로 변경을 골라 메시지를 적고 패치와 브랜치를 확인한 뒤 커밋합니다. **원격 확인**에서 대상과 커밋을 검토한 뒤 올릴 수 있습니다. 원격이 앞서면 바뀔 파일을 확인하고 빨리 감기로 받아올 수 있습니다.
 
 워크트리에서 **파일 편집**을 열어 간단히 고칠 수 있습니다. 편집하는 동안 디스크의 파일이 바뀌면 알려 줍니다.
 
@@ -141,20 +147,20 @@ JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS,
 
 ## 소스에서 빌드하기
 
-macOS 14 이상, Apple 명령어 라인 도구(`xcode-select --install`), [Node.js](https://nodejs.org/) 22.12 이상과 [Rust](https://www.rust-lang.org/tools/install)가 필요합니다. 세션을 실행하려면 `npm install -g @openai/codex`로 [Codex CLI](https://developers.openai.com/codex/cli)를 설치하고 로그인하세요.
+macOS 14 이상, Apple 명령어 라인 도구(`xcode-select --install`), [Node.js](https://nodejs.org/) 24와 [Rust](https://www.rust-lang.org/tools/install)가 필요합니다.
 
 ```sh
 git clone https://github.com/petercorders/MossBand.git
 cd MossBand
 npm ci
-npm run tauri build -- --bundles app --no-sign
-open src-tauri/target/release/bundle/macos/Mossband.app
+npm run tauri -- build --bundles app --no-sign
+open "${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle/macos/Mossband.app"
 ```
 
 ## 첫 주민 맞이하기
 
 1. 시작 전 준비 카드의 **Git 프로젝트 등록**이나 창 위의 **프로젝트 등록**을 누르고 Git 저장소의 최상위 폴더를 고릅니다.
-2. **시작 전** 줄에서 워크트리를 고른 뒤 **창에서 보기**와 **Codex 시작**을 누릅니다.
+2. **시작 전** 줄에서 워크트리를 고른 뒤 **창에서 보기**를 누릅니다. **Codex 시작**을 누르거나 **세션 도구**에서 Claude Code를 고른 뒤 **Claude Code 시작**을 누릅니다.
 3. Codex에 **Hooks need review**가 표시되면 Mossband의 hook 5개를 확인합니다. 앱에 활동 종류와 어느 대화인지만 알리고 요청, 명령, 파일 이름은 보내지 않습니다. 신뢰하지 않아도 Codex를 실행할 수 있습니다. 말풍선의 작업 상태, 응답을 마친 주민의 휴식, 이전 대화 이어가기는 hook이 있어야 동작합니다.
 
 <kbd>⌘1</kbd>로 숲에 돌아가고 <kbd>⌘2</kbd>로 선택한 주민의 세션을 엽니다. **글자 크게**(Aa)로 글자를 키우고 **움직임 멈추기**(❚❚)로 숲의 움직임을 멈출 수 있습니다. 메뉴 막대의 **Mossband › 언어**에서 한국어와 영어를 고릅니다.
@@ -168,15 +174,19 @@ npm ci
 npm run tauri dev
 ```
 
-변경을 보내기 전에 빠른 검사를 실행하세요.
+개발용 실행과 설치한 앱은 데이터를 공유합니다. 풀 리퀘스트를 열기 전에 [기여 안내](../../.github/CONTRIBUTING.md)를 읽고 저장소 최상위 폴더에서 아래 검사를 실행하세요.
 
 ```sh
 npm run build
 node --test tests/*.test.mjs
-cargo test --locked --manifest-path src-tauri/Cargo.toml
+node tests/e2e/run.mjs --check-shards
+(
+  export CODEX_HOME="$(mktemp -d)" GIT_CONFIG_GLOBAL=/dev/null
+  cargo test --locked --manifest-path src-tauri/Cargo.toml
+)
 ```
 
-화면 시험과 성능 측정은 [개발과 시험 안내](../development.md)에서 볼 수 있습니다. 버그나 제안은 [GitHub 이슈](https://github.com/petercorders/MossBand/issues)로 알려 주세요.
+화면 시험과 성능 측정은 [개발과 시험 안내](../development.md)에서 볼 수 있습니다. 보안 문제는 [비공개로 신고](../../.github/SECURITY.md)하세요. 버그나 제안은 [GitHub 이슈](https://github.com/petercorders/MossBand/issues)로 알려 주세요.
 
 Mossband는 [Tauri](https://tauri.app/), [Three.js](https://threejs.org/), [xterm.js](https://xtermjs.org/), [CodeMirror](https://codemirror.net/)로 만들었습니다.
 

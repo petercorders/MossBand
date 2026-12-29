@@ -1,75 +1,157 @@
-# 개발과 macOS 빌드
+# Development on macOS · 개발과 시험
 
-[README](readme/README.ko.md) · [사용 안내](guide.md)
+[English guide](guide.en.md) · [한국어 사용 안내](guide.md) · [Contributing](../.github/CONTRIBUTING.md)
 
-명령은 모두 저장소의 최상위 폴더에서 실행합니다.
+## Build from source
 
-Node.js, Rust 및 macOS Command Line Tools가 필요합니다.
+Use macOS 14 or later, Xcode Command Line Tools (`xcode-select --install`), Node.js 24 with npm, and stable Rust with Cargo and rustfmt. CI uses Node.js 24. Run commands from the repository root. You do not need an agent CLI or a model account to build.
+
+macOS 14 이상에서 Xcode 명령어 라인 도구, npm이 포함된 Node.js 24, Cargo와 rustfmt가 포함된 안정판 Rust를 준비합니다. 저장소 최상위 폴더에서 실행합니다. 빌드에 에이전트 CLI나 모델 계정은 필요 없습니다.
 
 ```sh
 npm ci
-npm run tauri dev
-npm run tauri build -- --bundles app --no-sign
+npm run tauri -- build --bundles app --no-sign
 ```
 
-빌드 결과는 `src-tauri/target/release/bundle/macos/Mossband.app`에 있습니다.
+Tauri runs `npm run build` before packaging. By itself, that command type-checks the frontend and puts the web files in `dist/`. The app is at `src-tauri/target/release/bundle/macos/Mossband.app`. If you set `CARGO_TARGET_DIR`, look under that directory in place of `src-tauri/target`.
 
-두 잠금 파일이나 포함 자산이 바뀌면 `npm ci` 뒤 `node scripts/notices.mjs`를 실행합니다. 고지 준비는 Cargo 캐시에 필요한 패키지가 없을 때만 잠금 파일에 맞춰 내려받습니다. 앱에 들어갈 전문은 설치된 패키지와 해당 버전의 공식 저장소에서 확인한 원문에서 가져옵니다. 원문의 주소와 해시는 `scripts/notice-sources/index.json`에, 확인하지 못한 전문은 `scripts/notices-index.json`에 기록됩니다. `node scripts/notices.mjs --check`로 다시 대조할 수 있습니다.
+Tauri는 앱을 묶기 전에 `npm run build`를 실행합니다. 이 명령만 실행하면 타입을 확인하고 웹 파일을 `dist/`에 만듭니다. 앱은 기본적으로 `src-tauri/target/release/bundle/macos/Mossband.app`에 생깁니다. `CARGO_TARGET_DIR`을 지정했다면 `src-tauri/target` 대신 그 폴더를 확인합니다.
+
+### Run the app while editing
+
+**The development app shares data with the installed app.** Use `npm run tauri dev` in a separate terminal only if you intend to use that data. A second launch normally shows the existing window. For an isolated UI check, use the [screen tests](#screen-tests). To try a live session, install Codex CLI or Claude Code and use a throwaway Git repository. Live sessions use your CLI settings and can send requests to your provider.
+
+**개발 앱은 설치한 앱과 데이터를 공유합니다.** 이 데이터를 써도 될 때 별도 터미널에서 `npm run tauri dev`를 실행합니다. 이미 실행 중이면 보통 기존 창이 앞으로 나옵니다. 화면만 따로 보려면 아래 화면 시험을 사용합니다. 실제 세션은 Codex CLI나 Claude Code를 설치하고 임시 Git 저장소에서 엽니다. CLI 설정에 따라 모델 제공자에게 요청을 보낼 수 있습니다.
+
+### Refresh third-party notices
+
+The dev, typecheck and build scripts prepare notices automatically. Cargo may need network access on the first run. After changing manifests, lockfiles, bundled assets or other inputs listed by `noticeInputs()` in `scripts/notices.mjs`, run the following and review the tracked changes.
+
+개발, 타입 확인, 빌드 전에 고지를 자동으로 준비합니다. Cargo 캐시에 필요한 패키지가 없으면 처음에 네트워크 연결이 필요할 수 있습니다. 의존성, 잠금 파일, 포함 자산 등 고지 입력이 바뀌면 아래 명령을 실행하고 변경 내역을 검토합니다.
+
+```sh
+npm ci
+node scripts/notices.mjs
+node scripts/notices.mjs --check
+```
+
+The tracked files are `scripts/notices-index.json` and `scripts/notice-sources/email-notices.json`. The generated `src/third-party-notices.json` stays local.
+
+배포 패키지 외에 확인한 원문의 주소와 해시는 `scripts/notice-sources/index.json`에 있습니다. 고지 목록과 확인하지 못한 항목은 `scripts/notices-index.json`에 남습니다. 앱에 들어가는 `src/third-party-notices.json`은 커밋하지 않습니다.
+
+## Run the checks
+
+After `npm ci`, build the frontend before running Rust tests. The subshell gives tests a temporary Codex home and ignores your global Git config. The shard count command does not launch Chromium.
+
+`npm ci` 뒤 Rust 시험보다 먼저 화면을 빌드합니다. 괄호 안에서만 임시 Codex 홈을 쓰고 전역 Git 설정을 무시합니다. `--check-shards`는 브라우저를 열지 않고 화면 시험의 분배 결과를 출력합니다.
 
 ```sh
 npm run typecheck
-node --test tests/*.test.mjs
 npm run build
+node --test tests/*.test.mjs
+node tests/e2e/run.mjs --check-shards
 cargo fmt --check --manifest-path src-tauri/Cargo.toml
 cargo check --locked --manifest-path src-tauri/Cargo.toml
-cargo test --locked --manifest-path src-tauri/Cargo.toml
+(
+  export CODEX_HOME="$(mktemp -d)" GIT_CONFIG_GLOBAL=/dev/null
+  cargo test --locked --manifest-path src-tauri/Cargo.toml -- --show-output
+)
 ```
 
-화면 시험은 빌드한 화면을 가짜 백엔드와 함께 Chromium에서 돌립니다. `playwright-core`는 의존성에 넣지 않았으므로 설치된 폴더를 알려 줍니다. `node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --no-shell chromium`으로 전체 Chromium을 설치합니다. 다른 Chromium을 쓰려면 `MOSSBAND_CHROMIUM`에 실행 파일을 지정합니다.
+The app uses Apple Git (`/usr/bin/git`). Some remote tests skip on older versions. To repeat the CI remote checks, use a Git with URL reset support (2.46 or later) on your PATH. The override below applies only to tests.
+
+앱은 Apple Git(`/usr/bin/git`)을 사용합니다. 버전이 낮으면 일부 원격 시험을 건너뜁니다. CI의 추가 원격 시험을 실행하려면 URL 초기화를 지원하는 Git 2.46 이상을 PATH에 준비합니다. 아래 실행 파일 지정은 시험에만 적용됩니다.
+
+```sh
+git --version
+(
+  export CODEX_HOME="$(mktemp -d)" GIT_CONFIG_GLOBAL=/dev/null
+  export MOSSBAND_TEST_REMOTE_GIT="$(command -v git)"
+  cargo test --locked --manifest-path src-tauri/Cargo.toml workspace::push::tests:: -- --show-output
+)
+```
+
+## Screen tests
+
+Chromium runs the built UI with a fake backend. Rebuild after editing the frontend. Use the same terminal for setup and test runs. This installs the [CI version of Playwright](../.github/workflows/screen-shard.yml) outside the project. To use an existing Chromium, set `MOSSBAND_CHROMIUM` to the executable path and skip the browser install line.
+
+빌드한 화면을 가짜 백엔드와 함께 Chromium에서 엽니다. 화면을 고친 뒤 다시 빌드합니다. 아래 명령은 같은 터미널에서 실행합니다. Playwright는 프로젝트 밖에 설치합니다. 이미 설치한 Chromium은 실행 파일 경로를 `MOSSBAND_CHROMIUM`에 지정하고 브라우저 설치 줄을 건너뜁니다.
 
 ```sh
 npm run build
-MOSSBAND_PLAYWRIGHT=<node_modules/playwright-core가 있는 폴더> node tests/e2e/run.mjs
-MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/quit_mutants.py "$(mktemp -d)"
-MOSSBAND_PLAYWRIGHT=<같은 폴더> python3 scripts/qa/mutants.py "$(mktemp -d)"
+export MOSSBAND_PLAYWRIGHT="$(mktemp -d)"
+export PLAYWRIGHT_BROWSERS_PATH="$MOSSBAND_PLAYWRIGHT/browsers"
+npm install --prefix "$MOSSBAND_PLAYWRIGHT" --no-save --no-package-lock playwright-core@1.66.1
+node "$MOSSBAND_PLAYWRIGHT/node_modules/playwright-core/cli.js" install --no-shell chromium
+export MOSSBAND_E2E_JOBS=1
+node tests/e2e/run.mjs languageEnglishFirstRun createWithClaudeFromForest
 ```
 
-화면 시험은 따로 정하지 않으면 한국어 화면을 엽니다. 영어 흐름과 두 언어의 배치는 `language` 시나리오가 봅니다.
+Pass exported function names from `tests/e2e/*.mjs` to select scenarios. The default locale is Korean. With no arguments, `node tests/e2e/run.mjs` runs all scenarios. CI splits them into two jobs and skips the two timing measurements. Run those alone with `node tests/e2e/run.mjs --performance`.
 
-GitHub Actions의 화면 시험은 ANGLE Metal을 요청하고 워커별 렌더러와 빈 숲을 다시 그릴 때의 FPS를 기록합니다. 실제 프레임 속도를 재는 두 성능 시험은 전체 로컬 실행과 `scripts/release/macos.sh release`에서 실행합니다. 성능 시험만 확인하려면 같은 Chromium 설정으로 `node tests/e2e/run.mjs --performance`를 실행합니다.
+`tests/e2e/*.mjs`에서 내보내는 함수 이름으로 시나리오를 고릅니다. 기본 언어는 한국어입니다. 예를 들어 두 언어의 배치는 `languageFitsKorean`과 `languageFitsEnglish`로 봅니다. `node tests/e2e/run.mjs`는 전체를 실행합니다. CI에서는 두 작업으로 나누고 실제 프레임 속도를 재는 두 시험은 건너뜁니다. 두 시험만 실행하려면 `node tests/e2e/run.mjs --performance`를 사용합니다.
 
-시나리오가 실패하면 그때의 화면과 상태가 `src-tauri/target/qa/e2e`(또는 `MOSSBAND_SHOTS`)에 `failed-<이름>.png`와 `failed-<이름>.json`으로 남습니다. 가끔만 실패하는 시험은 다시 돌리기 전에 이것부터 봅니다.
+On failure, look for `failed-<scenario>.png` and `failed-<scenario>.json` in `src-tauri/target/qa/e2e` or `MOSSBAND_SHOTS`. Capture requires a page that is still available. Review these files before sharing them.
 
-화면과 메뉴의 문장은 모두 `src/text.ts`에 한국어와 영어로 있습니다. Rust는 문장 대신 `src-tauri/src/fault.rs`의 코드와 값을 보냅니다. `tests/text.test.mjs`는 한쪽에만 있거나 쓰지 않는 문장, 다른 파일에 적은 한국어, 문장이 없는 Rust 코드를 찾으면 실패합니다.
+실패하면 페이지가 남아 있을 때 `src-tauri/target/qa/e2e` 또는 `MOSSBAND_SHOTS`에 화면과 상태를 저장하려고 합니다. 다시 실행하거나 파일을 공유하기 전에 내용을 확인합니다.
 
-`scripts/qa`의 패치는 실제 앱 시험용 복사본에 적용합니다. `src-tauri`를 고쳐 패치가 맞지 않게 되면 `tests/patches.test.mjs`가 실패하므로, 그때 패치를 지금 소스에 맞춰 다시 만듭니다.
+## Further checks · 추가 시험
 
-뒤의 두 명령은 옛 동작이나 고장 난 동작을 복사본에 되살리고, 시험이 실패하는지 확인합니다. `mutants.py`에 넣는 변경은 `scripts/qa/mutants.tsv`에 있습니다. Rust 시험도 돌리므로 의존성을 미리 받아 두어야 합니다.
+These are optional. The Python scripts below use Python 3. Native UI scripts that use `orca computer` require Orca. Build patched apps in a disposable copy. Never run the patches in your working checkout. For live CLI compatibility notes, see the [Claude Code observations](mossband-claude-residents.md) in Korean. Only Claude Code 2.1.358 was checked, without a real account session.
 
-`sh scripts/qa/record_roundtrip.sh <빈 폴더>`는 공개된 버전(`9363521`)과 지금의 소스를 각각 빌드해 같은 임시 앱 데이터를 번갈아 쓰게 하고, 등록·대화·알림 설정이 빠짐없이 남는지 봅니다. 이어서 작은 디스크 이미지로 공간 부족과 읽기 전용 볼륨을 확인합니다. 다른 커밋과 비교하려면 폴더 뒤에 적습니다.
+아래는 선택 사항입니다. Python 스크립트는 Python 3을 씁니다. `orca computer`를 쓰는 화면 시험에는 Orca가 필요합니다. [Claude Code 실측](mossband-claude-residents.md)은 2.1.358만 대상으로 했으며 실제 계정으로 세션을 열지는 않았습니다.
 
-`python3 scripts/qa/model_requests.py`는 같은 조작에서 일반 터미널의 Codex와 Mossband의 Codex가 보낸 모델 요청 수를 가짜 모델로 셉니다. 설치된 Codex CLI를 임시 홈에서 실행합니다. 쓰는 법은 파일 첫머리에 있고, 잰 값은 [mossband-model-requests.md](mossband-model-requests.md)에 있습니다. `RESUME=1`을 주면 대화를 끝내고 잇는 조작도 셉니다.
+### 문구와 고장 재현
 
-실제 Codex CLI를 모델과 계정 없이 시험할 때는 `python3 scripts/qa/fake_model.py <로그 파일>`이 이 기기 안에서만 응답하는 가짜 모델을 엽니다. 쓰는 법은 파일 첫머리에 있습니다.
+화면과 메뉴 문구는 `src/text.ts`의 한국어와 영어를 함께 고칩니다. Rust가 보내는 오류 코드는 `src-tauri/src/fault.rs`에 있습니다. 관련 시험은 `tests/text.test.mjs`입니다. 실제 앱 시험용 패치는 `scripts/qa`에 있습니다. `tests/patches.test.mjs`에서 패치 적용 오류가 나면 현재 소스와 패치를 대조합니다.
 
-종료 확인은 실제 macOS 앱에서도 시험합니다. 저장소를 다른 폴더에 복사해 `scripts/qa/background-window.patch`를 적용하고 빌드하면, 앞으로 나오지 않는 시험용 앱(`local.agentoffice.qa`)이 됩니다. 패치가 바꾸는 `tauri.conf.json`도 고지의 입력이므로 복사본에서 고지를 다시 만듭니다. 이 시험은 `orca computer`를 쓰고, 별도 홈 폴더와 가짜 Codex(`scripts/qa/codex`)로만 돕니다. 시험용 앱은 종료가 어디까지 갔는지 홈 폴더의 `quit-steps.txt`에 적고, `hold-<단계>`에 밀리초를 적어 두면 그 단계에서 멈춥니다.
+아래 명령은 별도 복사본에 이름표 관련 변경을 하나씩 넣고 Node 시험 결과를 비교합니다. `scripts/qa/mutants.tsv`의 첫 열에서 다른 그룹을 고를 수 있습니다. 화면 그룹에는 위의 Chromium 환경이 필요합니다. Rust 그룹은 오프라인으로 실행하므로 패키지를 미리 받아 둡니다.
 
 ```sh
-patch -p1 < scripts/qa/background-window.patch && node scripts/notices.mjs
-npx tauri build --bundles app --no-sign
-python3 scripts/qa/quit_native.py <시험용 Mossband.app> "$(mktemp -d)"
-python3 scripts/qa/dialog_tree.py <시험용 Mossband.app> "$(mktemp -d)"
-python3 scripts/qa/resume_native.py <시험용 Mossband.app> "$(mktemp -d)"
+python3 scripts/qa/mutants.py "$(mktemp -d)" signs
 ```
 
-`resume_native.py`는 설치된 Codex CLI와 가짜 모델로 이전 대화가 자기 워크트리에서만 열리는지 봅니다. 각 부분은 별도 `HOME`과 `CODEX_HOME`을 씁니다. 일부만 돌리려면 빈 폴더 뒤에 `swapped side spoiled2`처럼 부분 이름을 적습니다. 고른 까닭과 잰 표는 [mossband-codex-resume.md](mossband-codex-resume.md)에 있습니다.
+일부 편집기, 종료, 첫 작업 관련 변경은 이전 소스에 맞춰져 있습니다. `mutants.tsv`, `quit_mutants.py`, `task_mutants.py`에서 바꾸려는 코드가 현재 소스와 일치하는지 먼저 확인합니다. 변경이 적용되지 않은 경우는 시험이 고장을 발견한 것으로 세지 않습니다.
 
-앱은 데이터 폴더마다 하나만 실행됩니다(`src-tauri/src/single.rs`). `npm run tauri dev`는 설치한 앱과 같은 데이터 폴더를 쓰므로, 앱이 실행 중이면 그 창을 앞으로 가져오고 끝납니다. 이전 식별자의 데이터 복사는 배포 빌드에서 시작합니다. 시험용 앱은 식별자가 달라 서로 막지 않습니다. 먼저 연 앱이 답하지 않으면 다음 실행은 창 없이 macOS의 알림만 띄우고 끝납니다(`src-tauri/src/stuck.rs`). 시험용 앱은 앞으로 나오지 않으므로 `quit_native.py`는 창이 다시 보이는지까지만 봅니다.
+`sh scripts/qa/record_roundtrip.sh "$(mktemp -d)"`는 과거 커밋 `9363521`과 현재 소스를 빌드해 같은 임시 앱 데이터를 번갈아 읽고 씁니다. 등록, 대화와 알림 설정을 비교합니다. 이어서 작은 디스크 이미지로 공간 부족과 읽기 전용 볼륨을 확인합니다. 다른 커밋과 비교하려면 폴더 뒤에 적습니다.
 
-`dialog_tree.py`는 대화상자를 연 뒤 접근성 트리가 비는 횟수를 셉니다. 앱을 40번 새로 열며 약 1분 걸립니다. 하나라도 비면 실패합니다. `quit_native.py`의 `language`는 실제 메뉴에서 언어를 바꿉니다. 그 선택은 시험용 앱의 WebKit 저장소에 남으므로, 두 스크립트를 동시에 돌리지 않습니다.
+### 별도 앱에서 종료와 대화 재개 확인
 
-성능 기준값은 실제 macOS 앱에서 잽니다. `scripts/qa/perf_build.sh <빈 폴더>`가 작업 트리를 복사해 뒤에 머무는 측정용 앱을 만들고, `python3 scripts/qa/perf_native.py <빌드 폴더> <빈 결과 폴더>`가 L0·L4·L12를 번갈아 3회씩(약 30분) 재서 회차별 JSON과 `table.txt`를 남깁니다. 별도 홈 폴더와 가짜 Codex(`scripts/qa/perf-codex`)만 쓰며, 값을 기록할 뿐 목표 통과를 판정하지 않습니다. CPU·메모리는 앱과 WebKit 프로세스 합계이고 WindowServer는 빠집니다. PTY의 막힘·손실·키 응답은 `python3 scripts/qa/pty_native.py <빌드 폴더> <빈 결과 폴더>`(약 2분, 가짜 Codex는 `scripts/qa/pty-codex`)로 재고, 숨김 10분은 `--hidden 600`을 더합니다. 이때 빌드는 `perf_build.sh <빈 폴더> 1`로 만듭니다. 지금까지의 값과 조건은 [mossband-performance-baseline.md](mossband-performance-baseline.md)에 있습니다.
+작업 중인 폴더와 분리된 **일회용 복사본**에서만 아래 명령을 실행합니다. 패치가 앱 식별자를 `local.agentoffice.qa`로 바꾸므로 고지를 다시 만듭니다. 빌드까지 성공한 뒤에만 Python 명령을 실행합니다.
 
-주민 100명·200명의 전경과 창 전환은 `sh scripts/qa/forest_native.sh <빈 폴더>`로 만든 앱에서 `python3 scripts/qa/forest_native.py <빌드 폴더> <빈 결과 폴더>`(약 26분)로 잽니다. 주민의 상태만 합성하고 PTY와 Codex는 띄우지 않습니다. 이 앱은 실제로 앞에 나오고, 가려지고, 최소화되고, 다른 Space로 갑니다. 그래서 60초 동안 키보드와 마우스를 쓰지 않아야 시작합니다. `--loads 4,12 --steps front,choose`로 적은 주민도 잽니다. `--rest --loads 1,6 --steps front`는 모두 쉬는 숲을 잽니다. 측정하는 동안 다른 검사를 함께 돌리지 않습니다.
+```sh
+npm ci &&
+git apply scripts/qa/background-window.patch &&
+node scripts/notices.mjs &&
+npm run tauri -- build --bundles app --no-sign
+```
 
-Rust 테스트는 임시 Git 저장소와 가짜 Codex 실행 파일을 사용합니다. 등록 복원, 워크트리 생성 충돌·재시도, 경로 교체, PTY 입출력·크기 조절 및 동시 실행을 검증합니다.
+```sh
+app="${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle/macos/Mossband.app"
+python3 scripts/qa/quit_native.py "$app" "$(mktemp -d)"
+python3 scripts/qa/dialog_tree.py "$app" "$(mktemp -d)"
+```
+
+`quit_native.py`는 임시 홈과 가짜 Codex(`scripts/qa/codex`)를 사용합니다. 앱이 종료 단계를 홈의 `quit-steps.txt`에 적습니다. `hold-<단계>`에 밀리초를 적어 두면 그 단계에서 잠시 멈춥니다. 시험용 앱은 앞으로 나오지 않으므로 창이 다시 보이는지까지만 확인합니다.
+
+`dialog_tree.py`는 기본 40회 앱을 열어 대화상자의 접근성 트리를 읽습니다. 언어는 macOS를 따르도록 둡니다. `quit_native.py`의 `language`는 실제 메뉴에서 언어를 바꿉니다. 선택이 시험용 앱의 WebKit 저장소에 남으므로 두 스크립트를 동시에 실행하지 않습니다.
+
+`resume_native.py`는 설치된 Codex CLI를 `/opt/homebrew/bin`과 `/usr/local/bin`에서 찾습니다. 앞의 시험용 앱과 가짜 모델을 사용합니다. 각 부분은 별도 `HOME`과 `CODEX_HOME`을 씁니다. 일부만 돌리려면 빈 폴더 뒤에 `swapped side spoiled2`처럼 부분 이름을 적습니다. [Codex 대화 재개 측정](mossband-codex-resume.md)에 조건과 결과가 있습니다.
+
+```sh
+python3 scripts/qa/resume_native.py "$app" "$(mktemp -d)"
+```
+
+`scripts/qa/model_requests.py`는 같은 조작에서 일반 터미널의 Codex와 시험용 앱의 Codex가 보낸 모델 요청 수를 가짜 모델로 셉니다. 파일 첫머리의 `plain`, `mossband`, `compare` 사용법과 [요청 수 측정](mossband-model-requests.md)을 참고합니다. 양쪽에 `RESUME=1`을 주면 대화를 끝내고 잇는 조작도 셉니다.
+
+`scripts/qa/fake_model.py`는 이 기기에서만 응답하는 가짜 모델을 엽니다. 요청 본문을 파일에 남기므로 예시 데이터만 사용합니다.
+
+앱은 데이터 폴더마다 하나만 실행됩니다(`src-tauri/src/single.rs`). 이전 식별자의 데이터 복사는 정식 식별자를 쓰는 릴리스 빌드에서 시작합니다. 먼저 연 앱이 답하지 않으면 다음 실행은 창 없이 macOS 알림을 표시하고 끝납니다(`src-tauri/src/stuck.rs`).
+
+### 성능 기록
+
+패치를 적용하지 않은 원래 저장소에서 `npm ci` 후 진행합니다. 아래에서 폴더 자리에는 실제 경로를 넣습니다.
+
+- `sh scripts/qa/perf_build.sh <빈 폴더>`가 작업 트리를 복사해 뒤에 머무는 앱을 만듭니다. `python3 scripts/qa/perf_native.py <빌드 폴더> <빈 결과 폴더>`가 L0·L4·L12를 번갈아 측정해 회차별 JSON과 `table.txt`를 남깁니다. 임시 홈과 가짜 Codex(`scripts/qa/perf-codex`)를 사용합니다. CPU와 메모리는 앱과 WebKit 프로세스 합계이며 WindowServer는 빠집니다.
+- PTY 측정용 앱은 `sh scripts/qa/perf_build.sh <빈 폴더> 1`로 만듭니다. `python3 scripts/qa/pty_native.py <빌드 폴더> <빈 결과 폴더>`로 가짜 Codex(`scripts/qa/pty-codex`)의 출력과 키 응답을 잽니다. 10분 동안 숨기려면 `--hidden 600`을 더합니다. [성능 기준값](mossband-performance-baseline.md)에 조건과 측정값이 있습니다.
+- `sh scripts/qa/forest_native.sh <빈 폴더>`로 앱을 만듭니다. `python3 scripts/qa/forest_native.py <빌드 폴더> <빈 결과 폴더>`는 주민 100명과 200명의 상태를 합성합니다. PTY와 Codex는 띄우지 않습니다. 앱이 앞으로 나오고, 가려지고, 최소화되고, 다른 Space로 갑니다. 기본값으로 60초 동안 입력이 없어야 시작합니다. 측정 중에는 다른 검사를 함께 돌리지 않습니다. `--loads 4,12 --steps front,choose`로 적은 주민도 잽니다. `--rest --loads 1,6 --steps front`는 모두 쉬는 숲을 잽니다.
