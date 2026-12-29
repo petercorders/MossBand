@@ -158,10 +158,26 @@ jobs:
           CODEX_HOME: ${{ runner.temp }}/mossband-codex
           GIT_CONFIG_GLOBAL: /dev/null
 
+  intel-package:
+    name: Intel macOS package
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: rustup target add x86_64-apple-darwin
+      - run: bash scripts/release/macos.sh adhoc x86_64
+        env:
+          CARGO_BUILD_JOBS: 4
+
   result:
     name: PR checks passed
     if: ${{ always() }}
-    needs: [linked-issue, frontend, screen-plan, screen-shards, rust]
+    needs: [linked-issue, frontend, screen-plan, screen-shards, rust, intel-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -170,6 +186,7 @@ jobs:
       FRONTEND_RESULT: ${{ needs.frontend.result }}
       SCREEN_PLAN_RESULT: ${{ needs.screen-plan.result }}
       SCREEN_RESULT: ${{ needs.screen-shards.result }}
+      INTEL_RESULT: ${{ needs.intel-package.result }}
       RUST_RESULT: ${{ needs.rust.result }}
     steps:
       - name: Check required job results
@@ -178,7 +195,7 @@ jobs:
             pull_request:success|push:skipped) ;;
             *) echo "Unexpected linked issue result for $EVENT_NAME: $ISSUE_RESULT" >&2; exit 1 ;;
           esac
-          if [ "$FRONTEND_RESULT" != success ] || [ "$SCREEN_PLAN_RESULT" != success ] || [ "$SCREEN_RESULT" != success ] || [ "$RUST_RESULT" != success ]; then
-            echo "Required checks did not succeed (frontend: $FRONTEND_RESULT, screen plan: $SCREEN_PLAN_RESULT, screens: $SCREEN_RESULT, Rust: $RUST_RESULT)" >&2
+          if [ "$FRONTEND_RESULT" != success ] || [ "$SCREEN_PLAN_RESULT" != success ] || [ "$SCREEN_RESULT" != success ] || [ "$RUST_RESULT" != success ] || [ "$INTEL_RESULT" != success ]; then
+            echo "Required checks did not succeed (frontend: $FRONTEND_RESULT, screen plan: $SCREEN_PLAN_RESULT, screens: $SCREEN_RESULT, Rust: $RUST_RESULT, Intel package: $INTEL_RESULT)" >&2
             exit 1
           fi
