@@ -177,7 +177,7 @@ pub(super) fn apply<G>(
     let Tips::Branch(tip) = &snapshot.tips else {
         return Err(Code::PullChanged.into());
     };
-    if tips(job, &tree.path, &snapshot.target)? != snapshot.tips {
+    if tips(job, &tree.path, &snapshot.target)?.0 != snapshot.tips {
         return Err(Code::PullChanged.into());
     }
     let (local_state, _reservation) = protect()?;

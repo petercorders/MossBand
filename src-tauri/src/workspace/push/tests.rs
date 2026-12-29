@@ -421,7 +421,12 @@ fn the_git_command_keeps_the_reviewed_endpoint_even_if_config_is_replaced() {
         "origin",
         different_server.to_str().unwrap(),
     ]);
-    assert!(tips(&job, &lab.tree.path, &snapshot.target).ok() == Some(Tips::Branch(head)));
+    assert!(
+        tips(&job, &lab.tree.path, &snapshot.target)
+            .map(|(tips, _)| tips)
+            .ok()
+            == Some(Tips::Branch(head))
+    );
     let journal = Journal::new(&lab.workspace, &lab.tree).unwrap();
     assert_eq!(
         send(&lab.tree, &job, &snapshot, &journal)
@@ -841,28 +846,6 @@ fn credentials_are_hidden_and_http_authentication_returns_without_prompting() {
         }
     });
     assert!(opened.load(Ordering::Relaxed));
-}
-
-#[test]
-fn comparison_url_uses_a_fixed_host_and_encodes_the_branch() {
-    for remote in [
-        "git@github.com:owner/repo.git",
-        "https://secret:token@github.com/owner/repo.git?x=y",
-    ] {
-        let url = compare(remote, "feature/a#b").unwrap();
-        assert_eq!(
-            url.as_str(),
-            "https://github.com/owner/repo/compare/feature%2Fa%23b?expand=1"
-        );
-    }
-    for remote in [
-        "https://github.com.example.test/owner/repo",
-        "https://github.com/owner/repo/extra",
-        "https://github.com@other.test/owner/repo",
-        "https://github.com:81/owner/repo",
-    ] {
-        assert!(compare(remote, "branch").is_none());
-    }
 }
 
 impl Lab {

@@ -180,9 +180,11 @@ Choose **Changes → Check remote**, or **Push…** after a commit. This contact
 
 Mossband looks for the branch’s `pushRemote`, then `remote.pushDefault`, the upstream remote, `origin`, or the only configured remote. It targets the same branch name. Use Terminal for a different upstream branch on that remote or separate fetch and push addresses. Mossband stops if the remote rewrites the push and fetch destinations to different addresses.
 
-- **Local branch ahead or new.** Review what will be sent and choose **Push reviewed commits**. Git can use your credential helper or SSH agent and runs the repository’s pre-push hook. If the connection drops, choose **Check remote again** before retrying. For a supported GitHub destination, **Compare and open a PR on GitHub** opens the comparison in your browser. Finish the pull request there.
+- **Local branch ahead or new.** Review what will be sent and choose **Push reviewed commits**. Git can use your credential helper or SSH agent and runs the repository’s pre-push hook. If the connection drops, choose **Check remote again** before retrying.
 - **Remote branch ahead.** Review incoming commits and files. **Pull reviewed commits** fast-forwards to the reviewed commit. End sessions that could write files first. Resolve any overlapping local edits, untracked paths, staged changes or drafts listed under **What blocks the pull**. Use Terminal when the update needs hooks, filters or submodule work.
 - **Both branches have new commits.** Review both lists. **Ask resident to reconcile** prepares a request for you to review. Decide how to handle your work before sending it.
+
+After pushing to GitHub.com or GitLab.com, review the destination shown beside **Open pull request page**. The button opens the host’s page in your browser. Changes also offers the link later when local Git knows both the branch’s upstream and the remote’s default branch. The default branch has no button.
 
 ### Check an interrupted pull
 
@@ -231,7 +233,7 @@ Nearby resting residents can sit together around the campfire on clear evenings 
 
 ## Restore a project list or save diagnostics
 
-Open **About** (ⓘ) for storage details, notification preferences, saved tasks and **Open-source notices**. The app data folder is `~/Library/Application Support/io.github.petercorders.mossband`. It contains actual checkouts under `worktrees`. Move or finish them and save your drafts before removing any app data.
+Open **About** (ⓘ) for the running version, storage details, notification preferences, saved tasks and **Open-source notices**. **See releases** opens the release list in your browser. Mossband does not check for updates automatically. The app data folder is `~/Library/Application Support/io.github.petercorders.mossband`. It contains actual checkouts under `worktrees`. Move or finish them and save your drafts before removing any app data.
 
 ### Restore missing projects
 

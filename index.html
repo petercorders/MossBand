@@ -226,7 +226,11 @@
           <p id="changes-remote-status" role="status"></p>
           <p id="changes-remote-time"></p>
         </div>
-        <button id="changes-push" type="button" data-t="pushCheck"></button>
+        <div class="changes-actions">
+          <button id="changes-push" type="button" data-t="pushCheck"></button>
+          <button id="changes-request" type="button" data-t="pushCompare" aria-describedby="changes-request-address" hidden></button>
+        </div>
+        <p id="changes-request-address" class="request-address" dir="ltr" tabindex="0" hidden></p>
         <details id="changes-remote-commits" hidden>
           <summary id="changes-remote-titles" data-t="pushCommitTitles"></summary>
           <ol id="changes-remote-list" tabindex="0" aria-labelledby="changes-remote-titles"></ol>
@@ -378,10 +382,11 @@
         <p id="push-problem" role="alert"></p>
       </div>
       <footer class="commit-footer">
+        <p id="push-request-address" class="request-address" dir="ltr" tabindex="0" hidden></p>
         <div class="changes-actions">
           <button id="push-check" type="button" data-t="pushCheckAgain"></button>
           <button id="push-cancel" type="button" data-t="pushCancel" hidden></button>
-          <button id="push-compare" type="button" data-t="pushCompare" hidden></button>
+          <button id="push-compare" type="button" data-t="pushCompare" aria-describedby="push-request-address" hidden></button>
           <button id="push-confirm" type="button" data-t="pushConfirm" hidden></button>
           <button id="pull-request" type="button" data-t="pullRequest" hidden></button>
           <button id="pull-confirm" type="button" data-t="pullConfirm" hidden></button>
@@ -525,6 +530,11 @@
       <h2 id="information-title" tabindex="-1"></h2>
       <div class="information-body" tabindex="0" aria-labelledby="information-title">
         <section id="information-about">
+          <p id="information-version" hidden></p>
+          <div class="information-actions information-releases">
+            <button id="information-releases" type="button" role="link" data-t="informationReleases" aria-describedby="information-release-note"></button>
+            <p id="information-release-note" data-t="informationReleaseNote"></p>
+          </div>
           <p data-t="informationLocal"></p>
           <div class="information-actions">
             <button id="nudge-settings" type="button" aria-haspopup="dialog" data-t="nudgeSettings" hidden></button>

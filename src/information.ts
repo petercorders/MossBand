@@ -3,6 +3,7 @@ import { onLanguage } from "./language";
 import { openModal } from "./modal";
 import { showTaskDrafts } from "./task";
 import { t } from "./text";
+import { bindWebLink } from "./web-link-button";
 import "./information.css";
 
 type View = "about" | "preview" | "licenses";
@@ -18,6 +19,9 @@ const scroller = dialog.querySelector<HTMLElement>(".information-body")!;
 const back = element<HTMLButtonElement>("information-back");
 const close = element<HTMLButtonElement>("information-close");
 const diagnosticsButton = element<HTMLButtonElement>("information-diagnostics");
+const releaseButton = element<HTMLButtonElement>("information-releases");
+const version = element("information-version");
+const runningVersion = (window as Window & { __MOSSBAND_VERSION__?: string }).__MOSSBAND_VERSION__;
 const noticesButton = element<HTMLButtonElement>("information-notices");
 const clearNews = element<HTMLButtonElement>("forest-news-clear");
 const clearNotebook = element<HTMLButtonElement>("forest-notebook-clear");
@@ -54,6 +58,8 @@ function showMessage(next?: Message) {
 function showTitle() {
   const titles = { about: t.informationTitle, preview: t.diagnosticsPreview, licenses: t.openSourceNotices };
   title.textContent = titles[view];
+  version.hidden = !runningVersion;
+  version.textContent = runningVersion ? t.informationVersion(runningVersion) : "";
 }
 
 function showAssignments() {
@@ -172,6 +178,11 @@ dialog.addEventListener("close", () => {
   trigger.focus({ preventScroll: true });
 });
 close.addEventListener("click", () => dialog.close());
+bindWebLink(releaseButton, () => {
+  const opened = generation;
+  return { url: "https://github.com/petercorders/MossBand/releases",
+    current: () => dialog.open && view === "about" && opened === generation };
+}, () => showMessage(() => t.editorLinkFailed));
 back.addEventListener("click", () => show("about"));
 diagnosticsButton.addEventListener("click", () => void showPreview());
 noticesButton.addEventListener("click", () => void showNotices());

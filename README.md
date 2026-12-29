@@ -121,7 +121,7 @@ Select a changed line, or hold Shift to select a range in the same block. Choose
 
 Use **Prepare commit…** under **Uncommitted** to choose whole files, write a message, and review the branch and patches before committing locally. Mossband checks that the chosen files still match the review and preserves staged changes in other files. Reopen the commit panel to check the result if the window closed during a commit.
 
-Choose **Check remote** in Changes or **Push…** after a commit to see which commits would go to the remote branch. Review the destination and confirm the push. Git runs the repository’s pre-push hook and uses your credential helper or SSH agent. After pushing to GitHub, open the comparison and pull request page in your browser.
+Choose **Check remote** in Changes or **Push…** after a commit to see which commits would go to the remote branch. Review the destination and confirm the push. Git runs the repository’s pre-push hook and uses your credential helper or SSH agent. After pushing to GitHub.com or GitLab.com, review the displayed address and open the pull request page in your browser.
 
 When the remote is ahead, review the incoming commits and files. **Pull reviewed commits** supports fast-forward updates. If the branches have diverged, review both histories before deciding how to reconcile them.
 
@@ -151,7 +151,7 @@ Mossband keeps project names and paths, repository and conversation identifiers,
 
 Mossband saves first tasks locally in `assignments`. It removes the saved text for an attempt after confirming receipt by the selected tool. Task text may appear in the process list. Leave out secrets. The app also records tool choices in `worktree-agents.json` and Claude Code conversation IDs in `claude-conversations.json`.
 
-Each CLI handles its own requests and history. Depending on its settings, it may send prompts and code to its provider. Trusted Codex hooks and Claude Code session hooks pass activity and conversation identifiers to Mossband through local sockets. Checking, pulling, or pushing contacts the configured Git remote. Pulling downloads remote commits and pushing sends the selected commits. Git can use configured credentials and hooks. Opening the pull request page hands the URL to your browser. Optional notifications go to macOS and show the number of waiting residents.
+Each CLI handles its own requests and history. Depending on its settings, it may send prompts and code to its provider. Trusted Codex hooks and Claude Code session hooks pass activity and conversation identifiers to Mossband through local sockets. Checking, pulling, or pushing contacts the configured Git remote. Pulling downloads remote commits and pushing sends the selected commits. Git can use configured credentials and hooks. Opening a pull request page or choosing **See releases** hands the URL to your browser. Mossband does not check for updates automatically. Optional notifications go to macOS and show the number of waiting residents.
 
 ## Build from source
 

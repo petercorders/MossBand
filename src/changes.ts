@@ -11,6 +11,7 @@ import { openModal } from "./modal";
 import { errorText, type Room, type Said } from "./model";
 import { language, t } from "./text";
 import type { ReviewConnection } from "./terminal-review";
+import { bindWebLink } from "./web-link-button";
 import "./changes.css";
 
 type Status = "added" | "modified" | "deleted" | "renamed" | "untracked" | "conflict";
@@ -37,6 +38,7 @@ interface View {
   partial: boolean;
   submodules: boolean;
   preview: Preview | null;
+  requestPage: string | null;
 }
 interface Shown {
   room: Room;
@@ -104,6 +106,8 @@ export class WorktreeChanges {
   private readonly fileNote = byId<HTMLButtonElement>("changes-note-file");
   private readonly addNote = byId<HTMLButtonElement>("changes-note-add");
   private readonly reviewNotes = byId<HTMLButtonElement>("changes-note-review");
+  private readonly requestButton = byId<HTMLButtonElement>("changes-request");
+  private readonly requestAddress = byId("changes-request-address");
   private readonly commitButton = byId<HTMLButtonElement>("changes-commit");
   private readonly commit: ChangeCommit;
   private readonly push: ChangePush;
@@ -147,6 +151,16 @@ export class WorktreeChanges {
       }
       this.request();
     }, () => this.commitButton.focus(), residentMayWrite, () => this.push.open());
+    bindWebLink(this.requestButton, () => {
+      const shown = this.shown;
+      const url = shown?.view?.requestPage;
+      if (!shown || !url) return;
+      return { url, current: () => this.shown === shown && shown.current() && !this.covered() && shown.view?.requestPage === url };
+    }, () => {
+      if (!this.shown) return;
+      this.shown.error = () => t.editorLinkFailed;
+      this.render();
+    });
     this.commitButton.addEventListener("click", () => {
       const shown = this.shown;
       if (!shown?.view || shown.scope !== "pending" || shown.viewScope !== "pending") return;
@@ -502,6 +516,12 @@ export class WorktreeChanges {
     say(this.reviewNotes, notes.length ? `${t.noteReview} · ${notes.length}` : t.noteReview);
     this.renderPatch(preview?.patch ?? "", folded, switching ? undefined : target);
     if (expandFocused && !folded) (this.patch.hidden ? this.closeButton : this.patch).focus({ preventScroll: true });
+    const address = shown?.view?.requestPage;
+    if (!address && [this.requestButton, this.requestAddress].includes(document.activeElement as HTMLElement)) {
+      byId("changes-push").focus({ preventScroll: true });
+    }
+    this.requestButton.hidden = this.requestAddress.hidden = !address;
+    say(this.requestAddress, address ?? "");
     const status = [shown?.error?.(), view?.partial && t.changesPartialFiles,
       view?.submodules && t.changesSubmoduleScope, book && book.unsaved && t.noteStorage].filter(Boolean).join(" ");
     say(byId("changes-notice"), status);
