@@ -36,6 +36,8 @@ Each worktree can run one Mossband session at a time. To run two sessions in par
 | Find a worktree, including one where no session has started | Use the magnifying glass or ⌘F in the forest. Type part of a name, branch or project. Use ↑, ↓ and Return. |
 | Go from the terminal to the forest | Press ⌘1. The panel stays open. |
 | Open the focused spot’s session | Press ⌘2 or choose **Open session** in its bubble. |
+| Find terminal output | Press ⌘F in the session panel. Use Enter or Shift+Enter to move between matches, and Escape to return to your previous scroll position. You can also search a finished session. |
+| Open files and links | Hover over a path or a web link to see its destination, then ⌘-click. To use the keyboard, copy a path from the output, choose **Open path…** (⌘⇧O), paste it and press Enter. Paths start at the worktree and can include a line and column, such as `src/main.ts:12:5`. |
 | Read output with a screen reader | Find **Terminal output**. Tab and Escape in the terminal go to the CLI. |
 | Hide the panel | Choose **Close session panel**. Reopen it to return to the same terminal. |
 
