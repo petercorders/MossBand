@@ -380,13 +380,15 @@ struct Conversion {
     filter: bool,
     eol: bool,
     text: Option<bool>,
+    crlf: Option<bool>,
 }
 
 impl Conversion {
     fn transforms(&self, text: &str, autocrlf: bool) -> bool {
+        let normalize = self.text.or(self.crlf);
         self.filter
-            || (self.text != Some(false)
-                && (self.eol || self.text == Some(true) || autocrlf)
+            || (normalize != Some(false)
+                && (self.eol || normalize == Some(true) || autocrlf)
                 && text.contains('\r'))
     }
 }
@@ -401,6 +403,7 @@ fn attributes(git: &ReadGit<'_>, names: &[&str]) -> Result<BTreeMap<String, Conv
                 "working-tree-encoding",
                 "ident",
                 "text",
+                "crlf",
                 "eol",
                 "--",
             ][..],
@@ -418,6 +421,7 @@ fn attributes(git: &ReadGit<'_>, names: &[&str]) -> Result<BTreeMap<String, Conv
         match name {
             b"eol" => conversion.eol = active,
             b"text" if value != b"unspecified" => conversion.text = Some(active),
+            b"crlf" if value != b"unspecified" => conversion.crlf = Some(active),
             b"filter" | b"working-tree-encoding" | b"ident" => conversion.filter |= active,
             _ => {}
         }

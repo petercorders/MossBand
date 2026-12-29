@@ -402,6 +402,20 @@ fn tells_why_partly_staged_protected_filtered_binary_and_special_files_are_block
 }
 
 #[test]
+fn legacy_crlf_attribute_cannot_bypass_the_conversion_check() {
+    let repo = Repo::new(false);
+    repo.write(".gitattributes", "*.txt crlf=input\n");
+    repo.write("readme.txt", "changed\r\n");
+    repo.perform(&["add", "--", "readme.txt"]);
+    assert_eq!(repo.git(&["show", ":readme.txt"]), b"changed\n");
+    repo.perform(&["restore", "--staged", "readme.txt"]);
+    assert_eq!(
+        repo.prepare("readme.txt").unwrap_err().code,
+        Code::CommitFilter
+    );
+}
+
+#[test]
 fn permits_text_attributes_when_they_leave_the_reviewed_bytes_alone() {
     let repo = Repo::new(false);
     repo.write(".gitattributes", "*.txt text=auto\n");
