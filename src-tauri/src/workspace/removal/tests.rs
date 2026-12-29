@@ -361,6 +361,25 @@ fn keeps_what_cannot_be_checked() {
 }
 
 #[test]
+fn an_ignored_path_that_disappears_still_produces_a_stamp() {
+    let lab = Lab::new();
+    let relative = Path::new("build/cache.txt");
+    lab.write(relative.to_str().unwrap(), "cache");
+    let mut present = Sha256::new();
+    lab.tree.ignored_stamp(relative, &mut present).unwrap();
+    fs::remove_file(lab.tree.path.join(relative)).unwrap();
+    let mut gone = Sha256::new();
+    lab.tree.ignored_stamp(relative, &mut gone).unwrap();
+    assert_ne!(present.finalize(), gone.finalize());
+
+    let inaccessible = Path::new("readme.txt/cache.txt");
+    assert!(lab
+        .tree
+        .ignored_stamp(inaccessible, &mut Sha256::new())
+        .is_err());
+}
+
+#[test]
 fn removal_review_expires_when_an_existing_ignored_descendant_is_edited() {
     let lab = Lab::new();
     let relative = "build/deep/notes.txt";

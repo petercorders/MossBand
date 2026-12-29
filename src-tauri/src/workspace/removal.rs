@@ -412,7 +412,14 @@ impl Worktree {
 
     fn ignored_stamp(&self, name: &Path, stamp: &mut Sha256) -> Result<(), Fault> {
         let name: PathBuf = name.components().collect();
-        let entry = fs::symlink_metadata(self.path.join(name)).map_err(storage_error)?;
+        let entry = match fs::symlink_metadata(self.path.join(name)) {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                stamp.update(b"missing");
+                return Ok(());
+            }
+            Err(error) => return Err(storage_error(error)),
+        };
         // Another file of the same name is another one to lose.
         stamp.update(format!(
             "{:?}",
