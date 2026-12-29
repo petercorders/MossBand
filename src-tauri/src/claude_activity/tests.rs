@@ -1171,12 +1171,12 @@ fn a_confirmed_task_survives_quit_before_any_frontend_poll() {
             Some(agent::Agent::ClaudeCode),
         )
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let setup_deadline = Instant::now() + Duration::from_secs(30);
     let launch = loop {
         if let Ok(data) = fs::read_to_string(tree.path.join("launch")) {
             break data;
         }
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < setup_deadline, "fake Claude did not start");
         thread::sleep(Duration::from_millis(10));
     };
     let (session, settings) = launch.trim().split_once('\n').unwrap();

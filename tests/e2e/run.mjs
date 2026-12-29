@@ -7,6 +7,7 @@ import * as changes from "./changes.mjs";
 import * as create from "./create.mjs";
 import * as daylight from "./daylight.mjs";
 import * as display from "./display.mjs";
+import * as dressingRoom from "./dressing-room.mjs";
 import * as editor from "./editor.mjs";
 import * as editorFind from "./editor-find.mjs";
 import * as editorLanguages from "./editor-languages.mjs";
@@ -46,8 +47,8 @@ const scenarios = [
   access, assignment, attention, changes, create, daylight, display, editor, editorFind, editorLanguages,
   forestAudio, forestNews, forestNotebook, hidden, information, keyboard, language, layout, lowered, many, narrow,
   nudge, output, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
-  setup, stroll, terminal, walking, wildlife, workRoles, weather,
-].concat(editorPreview).flatMap((suite) => Object.entries(suite));
+  setup, stroll, terminal, walking, wildlife, workRoles, weather, dressingRoom, editorPreview,
+].flatMap((suite) => Object.entries(suite));
 const all = Object.fromEntries(scenarios);
 const names = Object.keys(all);
 assert.equal(names.length, scenarios.length, "Screen scenario names must be unique across suites");

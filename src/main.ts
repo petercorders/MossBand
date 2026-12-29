@@ -20,6 +20,7 @@ import { workSlot } from "./commons";
 import { keepFocus, usable } from "./focus";
 import { ForestNews, type NewsResident, type NewsTarget } from "./forest-news";
 import { ForestNotebook } from "./forest-notebook";
+import { dressingRoom } from "./dressing-room";
 import { forestSettings } from "./forest-settings";
 import "./information";
 import { Lowered } from "./lowered";
@@ -703,6 +704,7 @@ function setFallback(enabled: boolean) {
   renderNotice();
 }
 
+const wardrobe = dressingRoom(forestNotebook.finds, () => scene);
 const forestOptions = forestSettings({
   "always-day": (enabled) => scene?.setAlwaysDay(enabled),
   "always-clear": (enabled) => scene?.setAlwaysClear(enabled),
@@ -737,7 +739,7 @@ try {
       const fresh = forestNotebook.discover(id);
       if (fresh && announce) announcer.sayOnce(t.notebookFound(t.notebookFinds[id].name));
       return fresh;
-    });
+    }, wardrobe.current);
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);

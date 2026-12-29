@@ -22,7 +22,8 @@ import { recordDraw, recordInterval } from "./perf";
 import { compactNames, fitSigns, namePreviewBox, type SignBox } from "./signs";
 import { buildWildlife, wildlifeHabitat } from "./wildlife";
 import { buildForestLanterns } from "./forest-lanterns";
-import { buildSelf } from "./self";
+import { buildSelf, portrait } from "./self";
+import type { Outfit } from "./outfit";
 import type { KeyChange } from "./walk-keys";
 import { aheadStep, claimed, talkReach, Wanderer } from "./wanderer";
 import { hasToolLoop, workRole } from "./work-roles";
@@ -150,7 +151,7 @@ export class OfficeScene {
   private readonly lanterns = buildForestLanterns();
   private readonly wildlife = buildWildlife(this.lanterns.firefly);
   private readonly self = new Wanderer(home);
-  private readonly selfModel = buildSelf();
+  private selfModel: ReturnType<typeof buildSelf>;
   private readonly selfSign = document.createElement("span");
   private readonly findCue: FindCue;
   private catchingCycle?: number;
@@ -240,7 +241,9 @@ export class OfficeScene {
     private readonly openNews: () => boolean,
     private readonly finds: Pick<ForestFinds, "catch">,
     private readonly discover: (id: Find, announce: boolean) => boolean,
+    outfit: Outfit,
   ) {
+    this.selfModel = buildSelf(outfit);
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
     this.findCue = new FindCue(overlay);
     this.renderer.shadowMap.enabled = true;
@@ -458,6 +461,20 @@ export class OfficeScene {
     this.wake();
     this.still = still;
     this.checkMotion();
+  }
+
+  tryOn(canvas: HTMLCanvasElement, outfit: Outfit) {
+    if (!this.lost) portrait(this.renderer, canvas, outfit);
+  }
+
+  wear(outfit: Outfit) {
+    const next = buildSelf(outfit);
+    next.group.rotation.y = this.heading;
+    this.selfModel.group.removeFromParent();
+    this.selfModel.dispose();
+    this.selfModel = next;
+    this.scene.add(next.group);
+    this.invalidate();
   }
 
   setAlwaysDay(alwaysDay: boolean) {
@@ -1057,7 +1074,8 @@ export class OfficeScene {
             this.boardRay.setFromCamera(this.sightline.set(world.x, world.y), this.camera);
             const distance = world.unproject(this.camera).distanceTo(this.boardRay.ray.origin);
             this.boardRay.far = distance - 0.035;
-            const covered = this.boardRay.intersectObjects([square.group, this.board.group, this.residents, this.selfModel.group], true).length > 0;
+            // A sighting can happen beside the player. Their alternate poses also remain in the model while hidden.
+            const covered = this.boardRay.intersectObjects([square.group, this.board.group, this.residents], true).length > 0;
             this.boardRay.far = Infinity;
             if (!covered) {
               this.stopWildlife();
@@ -1328,7 +1346,7 @@ export class OfficeScene {
     const reserved = bubble ? [bubble] : [];
     if (focused && focused !== target) reserved.push(currentBox(focused));
     const preview = this.previewName(target?.parcel, target && currentBox(target), reserved);
-    // Last, so that the sign of the user's own resident takes nobody's place unless they can talk.
+    // The player's name takes precedence over ordinary worksite labels.
     const self = this.measureSelfSign();
     const fit = fitSigns<Omit<typeof candidates[number], "parcel">>(self ? [...candidates, self] : candidates, this.size, bubble, preview);
     this.selfSign.toggleAttribute("data-sign-hidden", !self || !fit.has(self));
@@ -1382,12 +1400,14 @@ export class OfficeScene {
     const text = name ? t.talkTo(this.shortNames.get(name) ?? name) : offer && "needs" in offer ? t.nooks[offer.kind].begin
       : this.reduced && this.self.fishingNook && this.listening() ? t.notebookReel : t.self;
     if (node.textContent !== text) node.textContent = text;
+    const identity = text === t.self ? "" : t.self;
+    if (node.dataset.self !== identity) node.dataset.self = identity;
     node.toggleAttribute("data-talk", !!offer);
     const half = node.offsetWidth / 2;
     const { x, bottom } = anchor;
     return {
       node, box: { left: x - half, top: bottom, right: x + half, bottom: bottom + node.offsetHeight },
-      priority: name ? 4 : offer ? 1 : -1, lift: 0, canLift: false, shown: !node.hasAttribute("data-sign-hidden"),
+      priority: name ? 4 : 1, lift: 0, canLift: false, shown: !node.hasAttribute("data-sign-hidden"),
     };
   }
 
@@ -1398,7 +1418,8 @@ export class OfficeScene {
     if (self.goal) model.mark.position.set(self.goal.x, forestFloor + 0.03, self.goal.z);
     if (model.group.visible) {
       const position = self.position();
-      this.bendFlower(position.pastime?.nook, model.pose(position, this.reduced, this.winter));
+      const layers = this.winter ? "winter" : this.weather.colors.rain >= 0.2 ? "rain" : "outfit";
+      this.bendFlower(position.pastime?.nook, model.pose(position, this.reduced, layers));
     }
     model.group.updateMatrixWorld();
     const feet = model.feet.getWorldPosition(this.point).project(this.camera);
@@ -1569,6 +1590,7 @@ export class OfficeScene {
       const due = this.dirty || this.busy || wasBusy || near.some((parcel) => this.nextPicture(parcel) <= this.time);
       if (animateResidents && due) this.followResident(this.size);
       else if (weatherChanged || wasDressing) this.positionResidents(this.size);
+      if (weatherChanged && (previousWeather.rain >= 0.2) !== (this.weather.colors.rain >= 0.2)) this.positionSelf(this.size);
       // Also while nobody asks for anything: whoever comes by needs room.
       if ((animateResidents || strolls() || enjoys()) && this.stroll(Math.min(elapsed, 100 + this.nap) / 1000, due)) this.busy = true;
       const caller = near.some(({ section: { desk }, residentInView, button }) =>

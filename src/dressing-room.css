@@ -1,0 +1,65 @@
+#outfit-dialog {
+  width: min(44rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--cream);
+  color: inherit;
+  box-shadow: 0 18px 55px #172b224d;
+}
+#outfit-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 0.75rem; }
+#outfit-dialog::backdrop { background: var(--dialog-backdrop, #172b226b); }
+#outfit-title { margin: 0; font-size: 1.3125rem; }
+.outfit-body { min-height: 0; display: grid; grid-template-columns: 2fr 3fr; gap: 1rem; }
+.outfit-mirror { min-width: 0; align-self: start; }
+#outfit-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: radial-gradient(ellipse at 50% 68%, #f5eed8, #dce5cd);
+}
+#outfit-options { min-height: 0; overflow: auto; padding: 3px; }
+#outfit-options fieldset { min-inline-size: 0; border: 0; border-top: 1px solid var(--line); margin: 0 0 0.5rem; padding: 0.3rem 0 0; }
+#outfit-options legend { font-weight: 650; padding-inline: 0 0.5rem; }
+#outfit-options fieldset > div,
+.outfit-actions,
+#forest-settings-dialog form { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+#outfit-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 1.65rem;
+  padding-inline: 0.3rem;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+#outfit-options input { margin: 0; accent-color: var(--green); }
+#outfit-options label:has(:disabled) { cursor: default; color: var(--muted); }
+.outfit-swatch span::before {
+  content: "";
+  display: inline-block;
+  width: 0.75em;
+  height: 0.75em;
+  margin-inline-end: 0.25em;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: var(--dye);
+}
+#outfit-note, #outfit-hint, #outfit-status { color: var(--muted); font-size: 0.875rem; line-height: 1.45; margin: 0.35rem 0 0; }
+#outfit-status:empty { display: none; }
+.outfit-actions { justify-content: end; }
+#outfit-reset { margin-inline-end: auto; }
+#outfit-dialog #outfit-wear { background: #395a42; color: #fffdf4; }
+#outfit-dialog #outfit-wear:hover { background: #2c4933; }
+
+@media (max-width: 42rem) {
+  .outfit-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 0.55rem; }
+  #outfit-preview { width: auto; max-width: 100%; height: min(25dvh, 8rem); margin-inline: auto; }
+}
+
+@media (prefers-color-scheme: dark) {
+  #outfit-preview { background: radial-gradient(ellipse at 50% 68%, #586b56, #354a40); }
+}
