@@ -1133,7 +1133,12 @@ fn directory(path: &Path) -> Result<(PathBuf, Identity), Fault> {
     {
         return Err(Code::PathUnsupported.into());
     }
-    Ok((canonical, Identity::of(&metadata)))
+    let identity = Identity::of(&metadata);
+    #[cfg(target_os = "linux")]
+    if identity.created.is_none() {
+        return Err(Code::FileIdentityUnsupported.into());
+    }
+    Ok((canonical, identity))
 }
 
 fn small_file(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {

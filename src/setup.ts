@@ -1,3 +1,4 @@
+import { mac } from "./platform";
 // The card of an empty forest: whether Git and the session CLIs answer, and what to do when one does not.
 import { invoke } from "@tauri-apps/api/core";
 import { onLanguage } from "./language";
@@ -20,7 +21,7 @@ const checked = "0.180.0";
 const commands: Record<Name, string> = {
   git: "/usr/bin/git --version",
   codex: "npm install -g @openai/codex",
-  claudeCode: "brew install --cask claude-code",
+  claudeCode: mac ? "brew install --cask claude-code" : "",
 };
 
 function describe(name: Name, tool: Tool) {
@@ -30,7 +31,7 @@ function describe(name: Name, tool: Tool) {
     return { label, text: other ? t.toolChecked(tool.detail, checked) : tool.detail, command: "" };
   }
   if (tool.state === "missing") {
-    return name === "git" ? { label, text: t.gitMissing, command: "xcode-select --install" }
+    return name === "git" ? { label, text: t.gitMissing, command: mac ? "xcode-select --install" : "sudo apt install git" }
       : { label, text: name === "codex" ? t.codexMissing : t.claudeMissing, command: commands[name] };
   }
   const help = name === "git" ? t.gitBroken : name === "codex" ? t.codexBroken : t.claudeBroken;

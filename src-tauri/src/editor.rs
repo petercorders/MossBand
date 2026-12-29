@@ -16,11 +16,14 @@ use std::{
     ffi::CString,
     fs::{File, Metadata},
     io::{Read, Seek, SeekFrom, Write},
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Component, Path},
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
 
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_ENTRIES: usize = 2_000;
@@ -341,9 +344,9 @@ fn entry_matches(parent: &File, name: &str, metadata: &Metadata) -> bool {
             && live.st_size as u64 == metadata.len()
             && (
                 live.st_ctime,
-                live.st_ctime_nsec,
+                live.st_ctime_nsec as i64,
                 live.st_mtime,
-                live.st_mtime_nsec,
+                live.st_mtime_nsec as i64,
             ) == (
                 metadata.ctime(),
                 metadata.ctime_nsec(),
@@ -640,18 +643,23 @@ fn new_version(dir: &File, name: &str) -> Result<File, Fault> {
 
 fn write_version_into(mut replacement: File, original: &Snapshot, text: &str) -> Result<(), Fault> {
     replacement.write_all(text.as_bytes())?;
-    // Preserve mode, ownership, ACL and extended attributes while the file is private.
-    if unsafe {
-        libc::fcopyfile(
-            original.file.as_raw_fd(),
-            replacement.as_raw_fd(),
-            std::ptr::null_mut(),
-            libc::COPYFILE_METADATA,
-        )
-    } != 0
+    #[cfg(target_os = "macos")]
     {
-        return Err(std::io::Error::last_os_error().into());
+        // Preserve mode, ownership, ACL and extended attributes while the file is private.
+        if unsafe {
+            libc::fcopyfile(
+                original.file.as_raw_fd(),
+                replacement.as_raw_fd(),
+                std::ptr::null_mut(),
+                libc::COPYFILE_METADATA,
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
     }
+    #[cfg(target_os = "linux")]
+    recovery::copy_metadata(&original.file, &replacement)?;
     replacement.sync_all()?;
     Ok(())
 }
@@ -670,6 +678,7 @@ fn confirm_exchange(file: &File, parent: &File, stage: Option<&File>) -> bool {
     flush_volume(file)
 }
 
+#[cfg(target_os = "macos")]
 fn flush_volume(file: &File) -> bool {
     loop {
         if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
@@ -679,6 +688,12 @@ fn flush_volume(file: &File) -> bool {
             return false;
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn flush_volume(file: &File) -> bool {
+    // Linux fsync flushes file data and metadata, including the device write cache.
+    file.sync_all().is_ok()
 }
 
 struct Prepared {
@@ -1740,22 +1755,14 @@ mod tests {
         fixture.put("file.txt", "base");
         let path = fixture.0.join("file.txt");
         let file = File::open(&path).unwrap();
+        #[cfg(target_os = "macos")]
         let attribute = c"local.mossband.test";
+        #[cfg(target_os = "linux")]
+        let attribute = c"user.mossband.test";
         let set = |value: &[u8]| {
-            assert_eq!(
-                unsafe {
-                    libc::fsetxattr(
-                        file.as_raw_fd(),
-                        attribute.as_ptr(),
-                        value.as_ptr().cast(),
-                        value.len(),
-                        0,
-                        0,
-                    )
-                },
-                0
-            );
+            fs::fsetxattr(&file, attribute, value, fs::XattrFlags::empty()).unwrap();
         };
+        #[cfg(target_os = "macos")]
         set(b"first");
         let data = tempfile::tempdir().unwrap();
         let version = read(Root::fixture(&fixture.0), "file.txt").unwrap().version;
@@ -1773,6 +1780,30 @@ mod tests {
             fs::metadata(path).unwrap().ino(),
             file.metadata().unwrap().ino()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refuses_replacement_that_would_drop_a_linux_inode_policy() {
+        let fixture = Fixture::new();
+        fixture.put("file.txt", "original");
+        let path = fixture.0.join("file.txt");
+        let file = File::open(&path).unwrap();
+        let flags = fs::ioctl_getflags(&file).unwrap();
+        fs::ioctl_setflags(&file, flags | fs::IFlags::NODUMP).unwrap();
+        let version = read(Root::fixture(&fixture.0), "file.txt").unwrap().version;
+
+        let error = save(&fixture.0, "file.txt", &version, "draft").unwrap_err();
+
+        assert_eq!(error.code, Code::FileMetadataUnsupported);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        assert_eq!(
+            fs::metadata(&path).unwrap().ino(),
+            file.metadata().unwrap().ino()
+        );
+        assert!(fs::ioctl_getflags(&file)
+            .unwrap()
+            .contains(fs::IFlags::NODUMP));
     }
 
     #[test]

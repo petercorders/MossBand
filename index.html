@@ -32,7 +32,7 @@
           <label class="room-picker"><span data-t="worktree"></span>
             <select id="room-select" data-t-label="goToWorktree" disabled></select>
           </label>
-          <button id="search-worktrees" class="icon-button" type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+F"
+          <button id="search-worktrees" class="icon-button" type="button" aria-haspopup="dialog"
             data-t-label="searchWorktrees" data-t-title="searchShortcut" disabled><span aria-hidden="true"></span><span id="hidden-sign-count" aria-hidden="true" hidden></span></button>
           <button id="add-desk" type="button" data-t="addSpot" disabled></button>
         </div>
@@ -110,8 +110,8 @@
       <footer class="floor-footer">
         <div id="legend" class="legend" role="group" data-t-label="sessionStates"></div>
         <nav class="map-controls" data-t-label="mapControls">
-          <button id="forest-news" type="button" data-t-label="forestNews" data-t-title="forestNews" aria-haspopup="dialog" aria-controls="forest-news-dialog" aria-keyshortcuts="Meta+3"><span data-t="forestNews"></span></button>
-          <button id="forest-notebook" type="button" aria-haspopup="dialog" aria-controls="forest-notebook-dialog" aria-keyshortcuts="Meta+4"><span class="notebook-icon" aria-hidden="true"></span><span class="notebook-label" data-t="forestNotebook"></span></button>
+          <button id="forest-news" type="button" data-t-label="forestNews" data-t-title="forestNews" aria-haspopup="dialog" aria-controls="forest-news-dialog"><span data-t="forestNews"></span></button>
+          <button id="forest-notebook" type="button" aria-haspopup="dialog" aria-controls="forest-notebook-dialog"><span class="notebook-icon" aria-hidden="true"></span><span class="notebook-label" data-t="forestNotebook"></span></button>
           <button id="forest-settings" type="button" data-t="forestSettings" aria-haspopup="dialog" aria-controls="forest-settings-dialog"></button>
           <button id="still" class="icon-button" type="button" data-t-label="still" data-t-title="still" aria-pressed="false">❚❚</button>
           <button id="previous" class="icon-button" type="button" data-t-label="previous">‹</button>
@@ -122,7 +122,7 @@
           <span class="tip-walk"><kbd>←↑↓→</kbd> <span data-t="tipWalk"></span></span>
           <span><kbd>Tab</kbd> <span data-t="tipMove"></span></span>
           <span><kbd>↵</kbd> <span data-t="tipSelect"></span></span>
-          <span><kbd>⌘2</kbd> <span data-t="tipSession"></span></span>
+          <span><kbd data-primary-key="2"></kbd> <span data-t="tipSession"></span></span>
         </p>
       </footer>
     </main>
@@ -131,7 +131,7 @@
         <div>
           <div class="terminal-title-row">
             <h2 id="terminal-title"></h2>
-            <span class="terminal-shortcut"><kbd>⌘1</kbd> <span data-t="toForest"></span></span>
+            <span class="terminal-shortcut"><kbd data-primary-key="1"></kbd> <span data-t="toForest"></span></span>
           </div>
           <p id="terminal-cwd"></p>
         </div>
@@ -507,7 +507,7 @@
             <li data-t="informationRecovery"></li>
             <li data-t="informationDrafts"></li>
             <li data-t="informationGitRecords"></li>
-            <li data-t="informationNudges"></li>
+            <li id="information-nudges" data-t="informationNudges"></li>
             <li data-t="informationForestNews"></li>
             <li data-t="informationNotebook"></li>
             <li data-t="informationInstance"></li>

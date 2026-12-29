@@ -1,3 +1,4 @@
+import { primaryShortcut } from "./platform";
 import { branchName, type Room } from "./model";
 import { openModal } from "./modal";
 import { t } from "./text";
@@ -29,7 +30,7 @@ export class WorktreeSearch {
   ) {
     button.addEventListener("click", () => this.open(button));
     document.addEventListener("keydown", (event) => {
-      if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.defaultPrevented ||
+      if (!primaryShortcut(event) || event.altKey || event.shiftKey || event.defaultPrevented ||
           event.isComposing || this.composing || event.keyCode === 229 || event.key.toLowerCase() !== "f" ||
           (event.target as Element | null)?.closest?.("#terminal-panel") || !this.canOpen()) return;
       event.preventDefault();

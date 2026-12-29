@@ -102,15 +102,22 @@ fn web_url(input: &str) -> Result<Url, Code> {
 
 pub fn open_web_link(input: &str) -> Result<(), Fault> {
     let url = web_url(input)?;
-    Command::new("/usr/bin/open")
+    open_browser(&url)
+        .then_some(())
+        .ok_or_else(|| Code::System.into())
+}
+
+pub(crate) fn open_browser(url: &Url) -> bool {
+    #[cfg(target_os = "macos")]
+    let opener = "/usr/bin/open";
+    #[cfg(target_os = "linux")]
+    let opener = "/usr/bin/xdg-open";
+    Command::new(opener)
         .arg(url.as_str())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .ok()
-        .filter(|status| status.success())
-        .ok_or(Code::System)?;
-    Ok(())
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(test)]

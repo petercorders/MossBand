@@ -161,6 +161,8 @@ pub enum Code {
     NotText,
     MixedLineEndings,
     FileExchangeUnsupported,
+    FileIdentityUnsupported,
+    FileMetadataUnsupported,
     Disk,
     RecoveryUnavailable,
     RecoveryTooLarge,

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    ffi::{c_int, c_void, CStr, OsStr},
+    ffi::{CStr, OsStr},
     fs::File,
     io::{self, Read, Write},
     os::{
@@ -21,6 +21,13 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(super) use linux::copy_metadata;
+#[cfg(target_os = "linux")]
+use linux::{directory_path, has_acl, metadata_policy};
 
 const FOLDER: &str = "editor-recovery";
 const PREVIOUS: &str = "previous";
@@ -886,7 +893,8 @@ impl Stage {
     }
 
     pub fn swap(&mut self, parent: &File, name: &CStr) -> Result<(), Fault> {
-        if unsafe {
+        #[cfg(target_os = "macos")]
+        let result = if unsafe {
             libc::renameatx_np(
                 self.dir.as_raw_fd(),
                 c"previous".as_ptr(),
@@ -894,10 +902,22 @@ impl Stage {
                 name.as_ptr(),
                 libc::RENAME_SWAP,
             )
-        } != 0
+        } == 0
         {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::ENOTSUP) {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        #[cfg(target_os = "linux")]
+        let result =
+            fs::renameat_with(&self.dir, PREVIOUS, parent, name, fs::RenameFlags::EXCHANGE)
+                .map_err(io::Error::from);
+        if let Err(error) = result {
+            let unsupported = error.raw_os_error() == Some(libc::ENOTSUP);
+            #[cfg(target_os = "linux")]
+            let unsupported =
+                unsupported || matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL));
+            if unsupported {
                 return Err(Code::FileExchangeUnsupported.into());
             }
             return Err(error.into());
@@ -1017,11 +1037,12 @@ fn entry_stamp(dir: &File, name: &CStr) -> rustix::io::Result<EntryStamp> {
     // RENAME_SWAP can change ctime. A write to the inode also changes mtime or size.
     Ok((
         (stat.st_dev as u64, stat.st_ino),
-        (stat.st_mtime, stat.st_mtime_nsec),
+        (stat.st_mtime, stat.st_mtime_nsec as i64),
         stat.st_size,
     ))
 }
 
+#[cfg(target_os = "macos")]
 fn directory_path(dir: &File) -> Option<PathBuf> {
     let mut path = [0; libc::PATH_MAX as usize];
     (unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } == 0).then(|| {
@@ -1168,14 +1189,22 @@ impl Watch {
 
 pub(super) fn check_private(dir: File) -> Result<File, Fault> {
     let meta = dir.metadata()?;
-    if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } || acl(&dir)?.is_some()
-    {
+    if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } || has_acl(&dir)? {
         return Err(Code::RecoveryUnavailable.into());
     }
     Ok(dir)
 }
 
+#[cfg(target_os = "macos")]
+use std::ffi::{c_int, c_void};
+
+#[cfg(target_os = "macos")]
+fn has_acl(file: &File) -> io::Result<bool> {
+    Ok(acl(file)?.is_some())
+}
+
 // Darwin's ACL is separate from the POSIX mode and from the listed xattrs.
+#[cfg(target_os = "macos")]
 extern "C" {
     fn acl_get_fd(fd: c_int) -> *mut c_void;
     fn acl_size(acl: *mut c_void) -> isize;
@@ -1183,6 +1212,7 @@ extern "C" {
     fn acl_free(acl: *mut c_void) -> c_int;
 }
 
+#[cfg(target_os = "macos")]
 fn acl(file: &File) -> io::Result<Option<Vec<u8>>> {
     let acl = unsafe { acl_get_fd(file.as_raw_fd()) };
     if acl.is_null() {
@@ -1202,51 +1232,55 @@ fn acl(file: &File) -> io::Result<Option<Vec<u8>>> {
     result
 }
 
+#[cfg(target_os = "macos")]
 fn checked(size: isize) -> io::Result<usize> {
     usize::try_from(size).map_err(|_| io::Error::last_os_error())
 }
 
-fn attributes(file: &File) -> Result<Vec<u8>, Fault> {
-    let fd = file.as_raw_fd();
-    let list = |buffer: &mut [u8]| {
-        checked(unsafe { libc::flistxattr(fd, buffer.as_mut_ptr().cast(), buffer.len(), 0) })
-    };
-    let mut names = vec![0; list(&mut [])?];
-    let count = list(&mut names)?;
+fn attribute_names(file: &File) -> io::Result<Vec<u8>> {
+    let mut names = vec![0; fs::flistxattr_query(file)?];
+    let count = fs::flistxattr(file, &mut names[..])?;
+    if names.is_empty() && count != 0 {
+        return Err(io::Error::other("file attributes changed"));
+    }
     names.truncate(count);
+    Ok(names)
+}
+
+fn attribute(file: &File, name: &CStr) -> Result<Vec<u8>, Fault> {
+    let size = fs::fgetxattr_query(file, name)?;
+    if size as u64 > BYTE_LIMIT {
+        return Err(Code::RecoveryUnavailable.into());
+    }
+    let mut value = vec![0; size];
+    if fs::fgetxattr(file, name, &mut value[..])? != size {
+        return Err(Code::FileChanged.into());
+    }
+    Ok(value)
+}
+
+fn attributes(file: &File) -> Result<Vec<u8>, Fault> {
+    let names = attribute_names(file)?;
     let mut names: Vec<_> = names.split_inclusive(|byte| *byte == 0).collect();
     names.sort_unstable();
     let mut hash = Sha256::new();
     for name in names {
         let name = CStr::from_bytes_with_nul(name).map_err(|_| Code::FileChanged)?;
-        let get = |buffer: &mut [u8]| {
-            checked(unsafe {
-                libc::fgetxattr(
-                    fd,
-                    name.as_ptr(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                    0,
-                    0,
-                )
-            })
-        };
-        let size = get(&mut [])?;
-        if size as u64 > BYTE_LIMIT {
-            return Err(Code::RecoveryUnavailable.into());
-        }
-        let mut value = vec![0; size];
-        if get(&mut value)? != size {
-            return Err(Code::FileChanged.into());
-        }
+        let value = attribute(file, name)?;
         hash.update(name.to_bytes_with_nul());
-        hash.update((size as u64).to_le_bytes());
+        hash.update((value.len() as u64).to_le_bytes());
         hash.update(value);
     }
-    let stat = fs::fstat(file)?;
-    hash.update(stat.st_flags.to_le_bytes());
-    if let Some(bytes) = acl(file)? {
-        hash.update(bytes);
+    #[cfg(target_os = "macos")]
+    {
+        hash.update(fs::fstat(file)?.st_flags.to_le_bytes());
+        if let Some(bytes) = acl(file)? {
+            hash.update(bytes);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for word in metadata_policy(file)? {
+        hash.update(word.to_le_bytes());
     }
     Ok(hash.finalize().to_vec())
 }

@@ -174,10 +174,52 @@ jobs:
         env:
           CARGO_BUILD_JOBS: 4
 
+  linux-package:
+    name: Ubuntu package and Rust tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: 4
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_CONFIG_NOSYSTEM: 1
+      CODEX_HOME: ${{ runner.temp }}/mossband-codex
+      CLAUDE_CONFIG_DIR: ${{ runner.temp }}/mossband-claude
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install Tauri and desktop test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf file libfuse2t64 xdg-utils xvfb xauth xdotool dbus-x11 openbox at-spi2-core python3-pyatspi
+      - run: npm ci
+      - run: npm run build
+      - name: Test with system Git
+        run: |
+          /usr/bin/git --version
+          export MOSSBAND_TEST_REMOTE_GIT=/usr/bin/git
+          cargo test -j 4 --locked --manifest-path src-tauri/Cargo.toml -- --show-output
+      - name: Bundle AppImage and Debian package
+        run: npm run tauri -- build --ci --bundles appimage,deb -- --locked -j 4
+      - name: Start the packaged app under Xvfb
+        run: |
+          shopt -s failglob
+          set -- src-tauri/target/release/bundle/appimage/*.AppImage
+          test "$#" -eq 1
+          deb=(src-tauri/target/release/bundle/deb/*.deb)
+          dpkg-deb --info "${deb[0]}"
+          xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- bash -c '
+            openbox &
+            exec /usr/bin/python3 scripts/qa/linux-smoke.py "$1"
+          ' bash "$1"
+
   result:
     name: PR checks passed
     if: ${{ always() }}
-    needs: [linked-issue, frontend, screen-plan, screen-shards, rust, intel-package]
+    needs: [linked-issue, frontend, screen-plan, screen-shards, rust, intel-package, linux-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -186,6 +228,7 @@ jobs:
       FRONTEND_RESULT: ${{ needs.frontend.result }}
       SCREEN_PLAN_RESULT: ${{ needs.screen-plan.result }}
       SCREEN_RESULT: ${{ needs.screen-shards.result }}
+      LINUX_RESULT: ${{ needs.linux-package.result }}
       INTEL_RESULT: ${{ needs.intel-package.result }}
       RUST_RESULT: ${{ needs.rust.result }}
     steps:
@@ -195,7 +238,7 @@ jobs:
             pull_request:success|push:skipped) ;;
             *) echo "Unexpected linked issue result for $EVENT_NAME: $ISSUE_RESULT" >&2; exit 1 ;;
           esac
-          if [ "$FRONTEND_RESULT" != success ] || [ "$SCREEN_PLAN_RESULT" != success ] || [ "$SCREEN_RESULT" != success ] || [ "$RUST_RESULT" != success ] || [ "$INTEL_RESULT" != success ]; then
-            echo "Required checks did not succeed (frontend: $FRONTEND_RESULT, screen plan: $SCREEN_PLAN_RESULT, screens: $SCREEN_RESULT, Rust: $RUST_RESULT, Intel package: $INTEL_RESULT)" >&2
+          if [ "$FRONTEND_RESULT" != success ] || [ "$SCREEN_PLAN_RESULT" != success ] || [ "$SCREEN_RESULT" != success ] || [ "$RUST_RESULT" != success ] || [ "$INTEL_RESULT" != success ] || [ "$LINUX_RESULT" != success ]; then
+            echo "Required checks did not succeed (frontend: $FRONTEND_RESULT, screen plan: $SCREEN_PLAN_RESULT, screens: $SCREEN_RESULT, Rust: $RUST_RESULT, Intel package: $INTEL_RESULT, Ubuntu package: $LINUX_RESULT)" >&2
             exit 1
           fi

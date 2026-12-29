@@ -369,14 +369,9 @@ impl Pushes {
                     .get(id)
                     .cloned()
                     .ok_or(Code::PushUnavailable)?;
-                std::process::Command::new("/usr/bin/open")
-                    .arg(url.as_str())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .ok()
-                    .filter(|status| status.success())
-                    .ok_or(Code::PushUnavailable)?;
+                if !crate::editor::preview::open_browser(&url) {
+                    return Err(Code::PushUnavailable.into());
+                }
                 Answer::Done
             }
             Action::Cancel => Answer::Done,

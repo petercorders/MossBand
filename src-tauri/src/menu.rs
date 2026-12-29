@@ -4,12 +4,12 @@
 use crate::stuck::Notice;
 use serde::Deserialize;
 use tauri::{
-    menu::{
-        AboutMetadata, CheckMenuItem, Menu, MenuItem, PredefinedMenuItem as Item, Submenu,
-        HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
-    },
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem as Item, Submenu},
     AppHandle, Wry,
 };
+
+#[cfg(target_os = "macos")]
+use tauri::menu::{AboutMetadata, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
 
 pub const QUIT: &str = "office-quit";
 /// Followed by what the page keeps as its choice.
@@ -51,6 +51,7 @@ pub struct Words {
 /// The same items as the menu of the window library, and the languages.
 pub fn build(app: &AppHandle, choice: &str, words: &Words) -> tauri::Result<Menu<Wry>> {
     let package = app.package_info();
+    #[cfg(target_os = "macos")]
     let about = AboutMetadata {
         name: Some(package.name.clone()),
         version: Some(package.version.to_string()),
@@ -67,6 +68,31 @@ pub fn build(app: &AppHandle, choice: &str, words: &Words) -> tauri::Result<Menu
         )
     };
     let line = || Item::separator(app);
+    #[cfg(target_os = "linux")]
+    return Menu::with_items(
+        app,
+        &[&Submenu::with_items(
+            app,
+            &package.name,
+            true,
+            &[
+                &Submenu::with_items(
+                    app,
+                    &words.language,
+                    true,
+                    &[
+                        &language("system", &words.system_language)?,
+                        &line()?,
+                        &language("ko", &words.korean)?,
+                        &language("en", &words.english)?,
+                    ],
+                )?,
+                &line()?,
+                &quit(app, &words.quit)?,
+            ],
+        )?],
+    );
+    #[cfg(target_os = "macos")]
     Menu::with_items(
         app,
         &[
@@ -142,5 +168,23 @@ pub fn build(app: &AppHandle, choice: &str, words: &Words) -> tauri::Result<Menu
 
 /// The app menu's Quit goes through the same questions as closing the window.
 pub fn quit(app: &AppHandle, name: &str) -> tauri::Result<MenuItem<Wry>> {
-    MenuItem::with_id(app, QUIT, name, true, Some("CmdOrCtrl+Q"))
+    #[cfg(target_os = "macos")]
+    let shortcut = Some("CmdOrCtrl+Q");
+    // Ctrl+Q is terminal input on Linux.
+    #[cfg(target_os = "linux")]
+    let shortcut = None::<&str>;
+    MenuItem::with_id(app, QUIT, name, true, shortcut)
+}
+
+#[cfg(target_os = "linux")]
+pub fn initial(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    Menu::with_items(
+        app,
+        &[&Submenu::with_items(
+            app,
+            &app.package_info().name,
+            true,
+            &[&quit(app, "Quit Mossband")?],
+        )?],
+    )
 }
