@@ -51,6 +51,10 @@ fn main() {
             "quit_approve",
             "quit_cancel",
             "quit_destroy",
+            "update_check",
+            "update_download",
+            "update_cancel",
+            "update_restart",
             "language_set",
         ]),
     ))

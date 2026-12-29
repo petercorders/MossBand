@@ -45,6 +45,7 @@ let preparing: Promise<Preview> | undefined;
 let notices: Notices | undefined;
 let saving = false;
 let generation = 0;
+let returnFocus: HTMLElement = trigger;
 
 function showMessage(next?: Message) {
   message = next;
@@ -154,10 +155,14 @@ async function showNotices() {
 taskDetails.addEventListener("toggle", () => {
   if (dialog.open && view === "about") showAssignments();
 });
-trigger.addEventListener("click", () => {
-  openModal(dialog);
+export function showAbout(opener: HTMLElement = trigger) {
+  if (!dialog.open) {
+    returnFocus = opener;
+    openModal(dialog);
+  }
   show("about");
-});
+}
+trigger.addEventListener("click", () => showAbout());
 dialog.addEventListener("cancel", (event) => { if (saving) event.preventDefault(); });
 dialog.addEventListener("keydown", (event) => {
   if (saving && event.key === "Escape") event.preventDefault();
@@ -169,7 +174,8 @@ dialog.addEventListener("close", () => {
   contents.textContent = "";
   taskDetails.open = false;
   element("information-task-drafts").replaceChildren();
-  trigger.focus({ preventScroll: true });
+  if (returnFocus.getClientRects().length) returnFocus.focus({ preventScroll: true });
+  else trigger.focus({ preventScroll: true });
 });
 close.addEventListener("click", () => dialog.close());
 back.addEventListener("click", () => show("about"));

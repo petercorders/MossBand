@@ -20,13 +20,15 @@ Mossband is an open-source macOS app available in English and Korean. The screen
 
 ## Before you start
 
-There is no download yet. [Build from source](#build-from-source) to try Mossband.
+Look for the macOS download on [GitHub Releases](https://github.com/petercorders/MossBand/releases). You can also [build from source](#build-from-source).
 
 Mossband targets macOS 14 or newer on Apple Silicon. Intel build and runtime verification are pending. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
 
 If you used the earlier app with the identifier `local.agentoffice.desktop`, copy any outstanding task text and quit it first. On first launch, the release build imports supported records if the new data folder has no records and copies WebKit storage if its destination is absent. This skips saved tasks and Claude Code conversation IDs. Old worktrees stay in their original folder. Keep it while those worktrees are in use. macOS manages notification permission separately for the new app.
 
 To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove settings and local records, check `~/Library/Application Support/io.github.petercorders.mossband` and `~/Library/WebKit/io.github.petercorders.mossband`. Move or finish any Git worktrees and save drafts before removing the data folder. Earlier copies may live under `local.agentoffice.desktop`. Each CLI manages its own conversation history.
+
+To move from 0.1.0 to a release with in-app updates, download and install that release once. In that release and later, choose **Check for updates** from the Mossband menu or **About**. Mossband asks before downloading and uses its normal quit questions before installing and restarting.
 
 ## Life in the forest
 
@@ -146,6 +148,8 @@ Open **About** (ⓘ) to see what Mossband stores on your Mac and to read its ope
 </p>
 
 ## Privacy
+
+Mossband checks the public GitHub release listing shortly after startup and at most once a day while it stays open. The request sends no user identifier or project information. Turn automatic checks off in **Forest settings**. Mossband contacts GitHub for the signed archive when you choose **Update**.
 
 Mossband keeps project names and paths, repository and conversation identifiers, editing drafts and recovery copies, forest news, and preferences on your Mac. Records for recovering commits, pulls, and pushes can include commit messages, patches, hook output, destinations, and commit IDs. Pull recovery can leave copies of files and the index inside the repository’s Git administration directory. WebKit stores your appearance and sound preferences, change notes that can include selected code, commit message drafts, and Git operation status. **About** describes local storage. Mossband has no automatic usage reporting or diagnostics upload.
 

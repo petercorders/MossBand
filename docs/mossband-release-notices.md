@@ -13,6 +13,8 @@ Mossband와 [새 앱 아이콘 원본](../src-tauri/icons/mossband.svg)은 [MIT]
 | ident_case 1.0.1 | MIT. 공식 저장소 `LICENSE`의 전문을 적용한다. |
 | selectors 0.41.0 | MPL-2.0. 버전별 소스 머리글이 가리키는 Mozilla MPL-2.0 전문을 적용한다. |
 | serial2 0.2.41 | BSD-2-Clause. 공식 저장소의 BSD-2-Clause 전문을 적용한다. |
+| objc2-osa-kit 0.3.2 | Apache-2.0. 고정된 공식 저장소의 SDK 고지와 Apache 전문을 함께 표시한다. |
+| rustls-pki-types 1.16.0 | Apache-2.0. 배포본에 제공된 두 라이선스 중 Apache 전문을 사용한다. |
 
 - macOS arm64·Intel용 런타임 고지에서 GPL, LGPL, AGPL은 발견되지 않았다. MPL-2.0 패키지는 `cssparser 0.38.0`, `cssparser-macros 0.7.1`, `dtoa-short 0.3.5`, `option-ext 0.2.0`, `selectors 0.41.0`이다. MPL은 Mossband 전체의 MIT 배포와 공존할 수 있으며, 실행 파일 배포에는 해당 MPL 소스의 제공 방법을 함께 안내해야 한다. 이 저장소는 해당 패키지 소스를 수정하지 않는다. [Mozilla MPL 안내](https://www.mozilla.org/en-US/MPL/2.0/FAQ/)
 - 다운로드와 함께 안내할 MPL 원본은 [cssparser](https://crates.io/crates/cssparser/0.38.0), [cssparser-macros](https://crates.io/crates/cssparser-macros/0.7.1), [dtoa-short](https://crates.io/crates/dtoa-short/0.3.5), [option-ext](https://crates.io/crates/option-ext/0.2.0), [selectors](https://crates.io/crates/selectors/0.41.0)에서 받을 수 있다.

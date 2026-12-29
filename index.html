@@ -108,6 +108,10 @@
         </div>
       </div>
       <footer class="floor-footer">
+        <div id="update-notice" hidden>
+          <p id="update-notice-text" role="status"></p>
+          <button id="update-notice-open" type="button" data-t="updateDetails" aria-haspopup="dialog" aria-controls="information-dialog"></button>
+        </div>
         <div id="legend" class="legend" role="group" data-t-label="sessionStates"></div>
         <nav class="map-controls" data-t-label="mapControls">
           <button id="forest-news" type="button" data-t-label="forestNews" data-t-title="forestNews" aria-haspopup="dialog" aria-controls="forest-news-dialog" aria-keyshortcuts="Meta+3"><span data-t="forestNews"></span></button>
@@ -437,22 +441,22 @@
     <dialog id="forest-settings-dialog" aria-labelledby="forest-settings-title">
       <h2 id="forest-settings-title" data-t="forestSettings"></h2>
       <div class="forest-settings-body">
-        <div class="forest-setting">
+        <div class="forest-setting" data-scene-setting>
           <input id="always-day" type="checkbox" aria-describedby="always-day-help" autofocus />
           <label for="always-day" data-t="alwaysDay"></label>
           <p id="always-day-help" data-t="alwaysDayHelp"></p>
         </div>
-        <div class="forest-setting">
+        <div class="forest-setting" data-scene-setting>
           <input id="always-clear" type="checkbox" aria-describedby="always-clear-help" />
           <label for="always-clear" data-t="alwaysClear"></label>
           <p id="always-clear-help" data-t="alwaysClearHelp"></p>
         </div>
-        <div class="forest-setting">
+        <div class="forest-setting" data-scene-setting>
           <input id="southern-seasons" type="checkbox" aria-describedby="southern-seasons-help" />
           <label for="southern-seasons" data-t="southernSeasons"></label>
           <p id="southern-seasons-help" data-t="southernSeasonsHelp"></p>
         </div>
-        <div class="forest-setting">
+        <div class="forest-setting" data-scene-setting>
           <input id="forest-sound" type="checkbox" aria-describedby="forest-sound-help" />
           <label for="forest-sound" data-t="forestSound"></label>
           <p id="forest-sound-help" data-t="forestSoundHelp"></p>
@@ -464,9 +468,14 @@
           <p id="forest-sound-status" role="status"></p>
           <button id="forest-sound-retry" type="button" data-t="forestSoundRetry" hidden></button>
         </div>
+        <div class="forest-setting">
+          <input id="update-auto" type="checkbox" aria-describedby="update-auto-help" checked />
+          <label for="update-auto" data-t="updateAutomatic"></label>
+          <p id="update-auto-help" data-t="updateAutomaticHelp"></p>
+        </div>
       </div>
       <form method="dialog">
-        <button type="button" id="outfit-open" data-t="myResident" aria-haspopup="dialog" aria-controls="outfit-dialog"></button>
+        <button type="button" id="outfit-open" data-t="myResident" data-scene-setting aria-haspopup="dialog" aria-controls="outfit-dialog"></button>
         <button data-t="close"></button>
       </form>
       <p role="status" id="outfit-status"></p>
@@ -491,6 +500,22 @@
       <div class="information-body" tabindex="0" aria-labelledby="information-title">
         <section id="information-about">
           <p data-t="informationLocal"></p>
+          <section id="app-updates" aria-labelledby="update-title">
+            <h3 id="update-title" data-t="updateTitle" tabindex="-1"></h3>
+            <p id="update-installed" hidden></p>
+            <p data-t="updatePrivacy"></p>
+            <p id="update-version" hidden></p>
+            <p id="update-notes" hidden></p>
+            <p id="update-status" role="status"></p>
+            <progress id="update-progress" data-t-label="updateDownloadProgress" max="100" hidden></progress>
+            <div class="information-actions">
+              <button id="update-check" type="button" data-t="updateCheck"></button>
+              <button id="update-download" type="button" data-t="updateDownload" hidden></button>
+              <button id="update-cancel" type="button" data-t="updateCancel" hidden></button>
+              <button id="update-restart" type="button" data-t="updateRestart" hidden></button>
+              <button id="update-later" type="button" data-t="updateLater" hidden></button>
+            </div>
+          </section>
           <div class="information-actions">
             <button id="nudge-settings" type="button" aria-haspopup="dialog" data-t="nudgeSettings" hidden></button>
           </div>

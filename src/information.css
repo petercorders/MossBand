@@ -44,3 +44,23 @@
 #information-status:empty { margin-block-start: -0.6rem; }
 #diagnostics-save { border-color: var(--green); background: var(--green); color: #fffdf4; }
 #diagnostics-save:hover:not(:disabled) { background: #35634d; }
+
+@media (prefers-color-scheme: dark) {
+  #information-dialog {
+    color-scheme: dark;
+    --cream: #202e28;
+    --line: #51645a;
+    --green: #b3d3b8;
+    color: #f1ebdc;
+  }
+  #information-dialog .information-actions button {
+    border-color: #687c71;
+    background: #2c4135;
+    color: inherit;
+  }
+  #information-dialog .information-actions button:hover:not(:disabled) { background: #3b5444; }
+  #information-dialog .information-actions button:disabled { color: #a0ad9f; }
+  #information-dialog .information-body pre { background: #17241e; }
+  #information-dialog :focus-visible { outline-color: var(--green); }
+  #information-dialog #update-later[aria-pressed="true"] { border-color: var(--green); }
+}

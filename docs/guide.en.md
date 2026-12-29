@@ -5,6 +5,7 @@
 Mossband lets you open a terminal for each Git worktree you want to use. A worktree is a checkout in its own folder. Several worktrees can share a repository while you work on different branches. In the forest, a resident represents a session. You can work directly in the session panel without walking through the forest.
 
 - [Start a session](#start-a-session)
+- [Update Mossband](#update-mossband)
 - [Give a resident a task](#give-a-resident-a-task)
 - [Create a separate worktree](#create-a-separate-worktree)
 - [Return to a conversation](#return-to-a-conversation)
@@ -16,9 +17,17 @@ Mossband lets you open a terminal for each Git worktree you want to use. A workt
 - [Explore and adjust the forest](#explore-and-adjust-the-forest)
 - [Restore a project list or save diagnostics](#restore-a-project-list-or-save-diagnostics)
 
+## Update Mossband
+
+Install the first release with in-app updates manually if you are using 0.1.0. In an installed build with updates enabled, a quiet notice appears at the foot of the forest when a newer release is available. Choose **View update** to read what changed. You can also choose **Check for updates** in the Mossband menu or **About**.
+
+Choose **Update** to download and verify the archive. You can cancel during the download. When it is ready, choose **Install and restart** or **Install when I quit**. Mossband asks about unsaved edits and running sessions through the usual quit flow. If you stay, your sessions continue. Installation needs space on the app’s volume and a writable app folder. If you opened Mossband from a disk image, drag it to Applications and open that copy.
+
+Automatic checks read the public GitHub release listing shortly after opening the app, then at most once a day while it stays open. They send no user identifier or project information. Turn them off in **Forest settings** and continue checking manually when you choose.
+
 ## Start a session
 
-1. [Build Mossband from source](../README.md#build-from-source). There is no download yet. The target is an Apple Silicon Mac running macOS 14 or later.
+1. Check [GitHub Releases](https://github.com/petercorders/MossBand/releases) for a macOS download or [build Mossband from source](../README.md#build-from-source). The target is an Apple Silicon Mac running macOS 14 or later.
 2. Check `/usr/bin/git --version` in Terminal. Install Apple’s Command Line Tools with `xcode-select --install` if needed. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the tool you plan to use. Check it with `codex --version` or `claude --version`.
 3. Open Mossband. With no projects, **Before you start** checks Git and the session tools. **Check again** repeats the check. Returning from Terminal also refreshes the card. A ready tool has answered a version check. You may still need to sign in or approve a folder.
 4. Choose **Add a Git project** on the card or **Add project** at the top. Select the top folder of a Git checkout you trust. The forest lists its worktrees. You can register a project and edit files before starting a CLI.

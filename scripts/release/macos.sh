@@ -1,4 +1,5 @@
 #!/bin/bash
+set +x
 set -euo pipefail
 
 mode=${1:-adhoc}
@@ -58,12 +59,28 @@ if [ "$mode" = release ]; then
   export MOSSBAND_PLAYWRIGHT
   : "${MOSSBAND_SIGN_IDENTITY:?Set MOSSBAND_SIGN_IDENTITY to a Developer ID Application identity}"
   : "${MOSSBAND_NOTARY_PROFILE:?Set MOSSBAND_NOTARY_PROFILE to the notarization profile name}"
+  : "${TAURI_SIGNING_PRIVATE_KEY:?Provide the updater signing key in the environment}"
+  : "${MOSSBAND_RELEASE_NOTES_EN:?Set the path to the English release notes}"
+  : "${MOSSBAND_RELEASE_NOTES_KO:?Set the path to the Korean release notes}"
+  MOSSBAND_RELEASE_NOTES_EN="$(cd "$(dirname "$MOSSBAND_RELEASE_NOTES_EN")" && pwd -P)/$(basename "$MOSSBAND_RELEASE_NOTES_EN")"
+  MOSSBAND_RELEASE_NOTES_KO="$(cd "$(dirname "$MOSSBAND_RELEASE_NOTES_KO")" && pwd -P)/$(basename "$MOSSBAND_RELEASE_NOTES_KO")"
+  test -s "$MOSSBAND_RELEASE_NOTES_EN"
+  test -s "$MOSSBAND_RELEASE_NOTES_KO"
+  node -e 'if (!require(process.argv[1]).plugins.updater.pubkey.trim()) {
+    console.error("Commit the production updater public key in src-tauri/tauri.conf.json before releasing.");
+    process.exit(1);
+  }' "$root/src-tauri/tauri.conf.json"
   [[ "$MOSSBAND_SIGN_IDENTITY" == 'Developer ID Application: '* ]]
   if [ -n "$(git -C "$root" status --porcelain)" ]; then
     echo "Commit release changes before building public artifacts." >&2
     exit 1
   fi
 fi
+# Only the signing command receives the updater secret.
+unset updater_key updater_password
+updater_key=${TAURI_SIGNING_PRIVATE_KEY:-}
+updater_password=${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}
+unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_SIGNING_PRIVATE_KEY_PATH
 scratch=${MOSSBAND_RELEASE_DIR:-${TMPDIR:-/tmp}}
 scratch=$(cd "$scratch" && pwd -P)
 build=$(mktemp -d "$scratch/mossband-build.XXXXXXXX")
@@ -175,7 +192,45 @@ xcrun stapler validate "$packed"
 spctl --assess --type execute --verbose=4 "$packed"
 done_step
 
+begin 'signed updater archive'
+update_archive="Mossband-$version-macos-$arch.app.tar.gz"
+/usr/bin/tar --no-mac-metadata -czf "$build/artifacts/$update_archive" -C "$(dirname "$app")" Mossband.app
+sign_update() (
+  export TAURI_SIGNING_PRIVATE_KEY="$updater_key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$updater_password"
+  if ! npm run --silent tauri -- signer sign --app-version "$version" "$1" >/dev/null 2>&1; then
+    echo "Updater signing failed. Check the signing key and its password." >&2
+    exit 1
+  fi
+)
+sign_update "$build/artifacts/$update_archive"
+manifest_source="$build/update-metadata"
+node scripts/release/update-manifest.mjs prepare "$manifest_source" "$build/artifacts/$update_archive" \
+  "$version" "$arch" "$MOSSBAND_RELEASE_NOTES_EN" "$MOSSBAND_RELEASE_NOTES_KO"
+for slice in "${slices[@]}"; do
+  sign_update "$manifest_source/darwin-${slice%%-*}.json"
+done
+unset updater_key updater_password
+node scripts/release/update-manifest.mjs create "$build/artifacts/latest.json" "$manifest_source"
+host=$(rustc -vV | awk '$1 == "host:" { print $2 }')
+verifier="$binary"
+if [ "$arch" != universal ] && [ "$target" != "$host" ]; then
+  cargo build --locked --release -j 4 --target "$host" --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+  verifier="$build/target/$host/release/agent-office"
+fi
+for slice in "${slices[@]}"; do
+  "$verifier" --verify-update "$build/artifacts/latest.json" "$build/artifacts/$update_archive" "darwin-${slice%%-*}"
+done
+mkdir "$build/extracted-update"
+/usr/bin/tar -xzf "$build/artifacts/$update_archive" -C "$build/extracted-update"
+packed_update="$build/extracted-update/Mossband.app"
+node scripts/release/audit-artifact.mjs "$packed_update"
+codesign --verify --deep --strict "$packed_update"
+xcrun stapler validate "$packed_update"
+spctl --assess --type execute --verbose=4 "$packed_update"
+done_step
+
 begin 'save verified artifacts'
-mv "$build/artifacts/$archive" "$build/artifacts/$archive.sha256" "$out/"
+mv "$build/artifacts/$archive" "$build/artifacts/$archive.sha256" \
+  "$build/artifacts/$update_archive" "$build/artifacts/$update_archive.sig" "$build/artifacts/latest.json" "$out/"
 done_step
 echo "Release files: $out"

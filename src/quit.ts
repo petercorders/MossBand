@@ -41,6 +41,7 @@ export class QuitGuard {
     private readonly approve: (ids: number[] | null) => Promise<boolean | null>,
     private readonly interval = 1000,
     private readonly extra = () => "",
+    private readonly action = () => "",
   ) {
     onLanguage(() => { if (this.dialog.open) this.render(); });
   }
@@ -138,6 +139,6 @@ export class QuitGuard {
   private render() {
     const text = [describeQuit(this.shown), this.extra()].filter(Boolean).join("\n");
     if (this.text.textContent !== text) this.text.textContent = text;
-    this.agree.textContent = this.shown?.length === 0 ? t.quitNow : t.quitAgree;
+    this.agree.textContent = this.action() || (this.shown?.length === 0 ? t.quitNow : t.quitAgree);
   }
 }

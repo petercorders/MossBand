@@ -92,13 +92,13 @@
                              }
                              if office.is_staying() && bring_forward(&window) {
 @@ -975,6 +1000,7 @@
-         return codex::hook::run_hook();
+         return;
      }
-     let app = tauri::Builder::default()
+     let builder = tauri::Builder::default()
 +        .activate_ignoring_other_apps(false)
          .manage(Office::default())
          .manage(Diagnostics::default())
-         .plugin(tauri_plugin_dialog::init())
+         .manage(update::Updates::default())
 @@ -1003,11 +1029,13 @@
                  nudge::wake();
              }
@@ -198,7 +198,7 @@
 +                    if let Some(index) = pressed.ok().and_then(|text| text.trim().parse::<isize>().ok()) {
 +                        let item: *mut AnyObject = msg_send![bar, itemAtIndex: 0isize];
 +                        let menu: *mut AnyObject = msg_send![item, submenu];
-+                        let item: *mut AnyObject = msg_send![menu, itemAtIndex: 2isize];
++                        let item: *mut AnyObject = msg_send![menu, itemAtIndex: 3isize];
 +                        let menu: *mut AnyObject = msg_send![item, submenu];
 +                        let _: () = msg_send![menu, performActionForItemAtIndex: index];
 +                    }
@@ -258,7 +258,7 @@
 @@ -1099,7 +1246,13 @@
      #[cfg(target_os = "macos")]
      nudge::start(app.handle());
-     app.run(|app, event| {
+     let events = |app: &tauri::AppHandle, event| {
 +        if matches!(event, RunEvent::Exit) {
 +            step("exit");
 +        }

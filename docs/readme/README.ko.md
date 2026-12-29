@@ -20,7 +20,7 @@ Mossband는 한국어와 영어를 지원하는 macOS용 오픈소스 앱입니�
 
 ## 시작 전 준비
 
-아직 내려받을 배포본이 없습니다. [소스에서 빌드](#소스에서-빌드하기)해 사용하세요.
+[GitHub Releases](https://github.com/petercorders/MossBand/releases)에서 macOS 배포본을 확인하거나 [소스에서 빌드](#소스에서-빌드하기)해 사용하세요.
 
 macOS 14 이상 Apple Silicon Mac을 대상으로 합니다. Intel 빌드와 실행은 확인이 남았습니다. Git을 쓰려면 Apple 명령어 라인 도구(`xcode-select --install`)를 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요.
 
@@ -28,7 +28,11 @@ macOS 14 이상 Apple Silicon Mac을 대상으로 합니다. Intel 빌드와 실
 
 제거할 때는 앱을 종료하고 응용 프로그램의 **Mossband.app**을 휴지통으로 옮깁니다. 기록과 설정까지 지우려면 `~/Library/Application Support/io.github.petercorders.mossband`와 `~/Library/WebKit/io.github.petercorders.mossband`를 확인합니다. 기록 폴더를 지우기 전에 작업 중인 Git 워크트리와 초안을 보관합니다. 이전 앱의 기록은 `local.agentoffice.desktop` 이름으로 남아 있을 수 있습니다. 대화 기록은 각 도구가 관리합니다.
 
+0.1.0에서 앱 업데이트 기능이 있는 버전으로 옮길 때는 새 버전을 한 번 내려받아 설치합니다. 이후에는 Mossband 메뉴나 **정보**에서 **업데이트 확인**을 선택합니다. Mossband는 확인을 받고 다운로드하며, 설치하고 다시 시작하기 전에 평소와 같은 종료 질문을 합니다.
+
 ## 개인정보
+
+Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 확인하고, 앱이 계속 열려 있으면 하루에 한 번만 자동으로 확인합니다. 사용자 식별자나 프로젝트 정보는 보내지 않습니다. **숲 설정**에서 자동 확인을 끌 수 있습니다. **업데이트**를 선택하면 GitHub에서 서명된 파일을 받습니다.
 
 프로젝트 이름과 경로, 저장소와 대화 식별자, 편집 초안과 복구본, 숲 소식과 설정은 이 Mac에 저장됩니다. 커밋·받아오기·푸시 복구 기록에는 메시지, 패치, 훅 출력, 대상과 커밋 ID가 들어갈 수 있습니다. 받아오기에서 만든 파일과 index 복구본은 저장소의 Git 관리 폴더에 남을 수 있습니다. WebKit에는 선택한 코드가 들어갈 수 있는 변경 메모, 커밋 메시지 초안, Git 작업 상태도 남습니다. Mossband는 이용 통계나 진단을 자동으로 보내지 않습니다. 진단은 미리 본 뒤 선택한 파일에 저장할 수 있습니다.
 
