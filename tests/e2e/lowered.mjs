@@ -19,6 +19,7 @@ async function start(options) {
     // The forest alone, without the signs and marks over it.
     forest: async () => {
       const style = await p.page.addStyleTag({ content: "#placards, #robot-bubble, #attention { visibility: hidden !important }" });
+      await p.page.evaluate(() => new Promise(requestAnimationFrame));
       const picture = await p.page.locator("#stage").screenshot();
       await style.evaluate((one) => one.remove());
       return picture;
@@ -48,7 +49,6 @@ export async function loweredHand() {
   assert((await p.see(3)).label.includes("승인 필요, 잠시 내림"));
   assert.deepEqual([await lower(p).textContent(), await lower(p).getAttribute("aria-disabled")], ["잠시 내림", "true"]);
   assert.equal(await label(p), "확인 필요 · 1분째");
-  await page.waitForTimeout(200);
   assert(!raised.equals(await p.forest()), "the hand is still up");
   assert.equal(await p.count(), "확인 필요 1");
   await p.shot("lowered-1");
@@ -237,7 +237,13 @@ export async function stoppedMovement() {
   ] });
   const { page } = p;
   const still = page.locator("#still");
-  const moves = async () => { const a = await p.stage(); await page.clock.runFor(700); return !a.equals(await p.stage()); };
+  const moves = async () => {
+    // Run the next virtual animation frame so the picture reflects the last change.
+    await page.clock.runFor(16);
+    const a = await p.stage();
+    await page.clock.runFor(700);
+    return !a.equals(await p.stage());
+  };
   await p.wait(0, "permission", 5);
   await p.wait(6, "question", 5);
   await p.ok("raised", p.mark(6), "답변 필요");
@@ -246,14 +252,11 @@ export async function stoppedMovement() {
   await still.click();
   await page.mouse.move(0, 0);
   assert.equal(await still.getAttribute("aria-pressed"), "true");
-  await page.clock.runFor(300);
   assert.equal(await moves(), false);
   assert.deepEqual([await p.mark(0)(), await p.mark(6)()], ["승인 필요", "답변 필요"]);
   // New states are still shown, and nobody walks to a seat.
   await p.set(3, "done");
   await p.until(3, (seen) => seen.log && !seen.out);
-  // Let the frame that reflects the new state reach the canvas before comparing pictures.
-  await page.clock.runFor(32);
   assert.equal(await moves(), false);
   await p.shot("still-1");
   await page.reload();
@@ -264,17 +267,16 @@ export async function stoppedMovement() {
   assert.equal(await moves(), false);
   await still.click();
   assert.equal(await moves(), true);
-  // The system's setting stops everything already, and going back to it does not start anything.
+  // The system setting stops movement. Once it is off, the button can pause movement again.
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await p.ok("not needed", () => still.isVisible(), false);
+  await still.waitFor({ state: "hidden" });
   assert.equal(await moves(), false);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await still.click();
-  await page.clock.runFor(300);
   assert.equal(await moves(), false);
 }
 
-// The button leaves while it has the focus, and nothing else renders.
+// The button leaves while it has the focus.
 export async function stoppedFocus() {
   const p = await start();
   await p.page.click("#still");
