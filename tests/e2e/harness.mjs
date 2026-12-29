@@ -199,7 +199,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       assignments: [], assignedWork: {}, createAgentFault: null, taskLaunchError: null, taskResponseLost: false, taskDrafts: [],
       // What removal.rs finds per worktree, and what the removal ends with.
-      removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
+      removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], unclearedConversations: [],
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: {}, editorMissing: false, editorVersions: [],
       // What the page told the menu bar.
       menus: [],
@@ -702,7 +702,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           if (now.blocks.length) throw now.blocks[0];
           fake.missingRooms = [...fake.missingRooms ?? [], args.worktreeId];
           delete fake.sessions[args.worktreeId];
-          return !fake.keepsRecord;
+          return fake.unclearedConversations;
         }
         if (cmd === "terminal_activity") {
           fake.calls++;
