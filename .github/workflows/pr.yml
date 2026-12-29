@@ -182,8 +182,6 @@ jobs:
       CARGO_BUILD_JOBS: 4
       GIT_CONFIG_GLOBAL: /dev/null
       GIT_CONFIG_NOSYSTEM: 1
-      CODEX_HOME: ${{ runner.temp }}/mossband-codex
-      CLAUDE_CONFIG_DIR: ${{ runner.temp }}/mossband-claude
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,6 +196,9 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Test with system Git
+        env:
+          CODEX_HOME: ${{ runner.temp }}/mossband-codex
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/mossband-claude
         run: |
           /usr/bin/git --version
           export MOSSBAND_TEST_REMOTE_GIT=/usr/bin/git
