@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { languages, route, routes } from "./config.mjs";
+import { github, languages, route, routes } from "./config.mjs";
+import { pageContext } from "./html.mjs";
 import { preview } from "./preview.mjs";
+import { resolvePlatforms } from "./releases.mjs";
 
 const { chromium } = createRequire(join(resolve(process.env.MOSSBAND_PLAYWRIGHT ?? "."), "package.json"))("playwright-core");
 const capture = process.env.MOSSBAND_SITE_SHOTS;
@@ -80,9 +82,6 @@ async function renderAll() {
             const tree = await session.send("Accessibility.getFullAXTree");
             assert(tree.nodes.some(node => node.role.value === "heading" && node.name?.value === data.heading), "Unannounced title");
             assert(tree.nodes.some(node => node.role.value === "navigation"), "Missing navigation landmark");
-            if (device === "phone" && name === "home") {
-              assert.match(await page.locator("[data-download]").getAttribute("href"), /#ios$/);
-            }
             assert.deepEqual(await context.cookies(), []);
             if (capture) {
               await page.evaluate(async () => {
@@ -137,7 +136,7 @@ async function controls() {
     await lang.click();
     await page.waitForURL(home);
     const download = page.locator("[data-download]");
-    assert.match(await download.textContent(), /Download/);
+    assert.match(await download.textContent(), /download/i);
     await page.goto(origin + "/MossBand/unknown/path/");
     await page.locator("header a.brand").click();
     await page.waitForURL(home);
@@ -148,6 +147,52 @@ async function controls() {
     await context.close();
   }
   console.log("Keyboard tabs, screenshot dialog, FAQ, 200% CSS zoom, language switch and mounted 404 navigation passed");
+}
+
+async function downloadRecommendations() {
+  const file = "Mossband-0.1.0-macos-arm64.zip";
+  const release = { tag_name: "v0.1.0", assets: [{
+    name: file, state: "uploaded", size: 12345678, digest: "sha256:" + "a".repeat(64),
+    browser_download_url: github + "/releases/download/v0.1.0/" + file,
+  }] };
+  const visitors = [
+    { name: "iPhone", agent: mobileAgent, platform: "iPhone" },
+    { name: "Windows", platform: "Win32", hints: { platform: "Windows", architecture: "x86", bitness: "64" } },
+    { name: "Mac Apple Silicon", platform: "MacIntel", hints: { platform: "macOS", architecture: "arm" } },
+    { name: "Mac Intel", platform: "MacIntel", hints: { platform: "macOS", architecture: "x86" } },
+    { name: "Mac without architecture hints", platform: "MacIntel" },
+    { name: "Linux", platform: "Linux x86_64" },
+    { name: "Android", agent: "Mozilla/5.0 (Linux; Android 15) Chrome/159.0.0.0 Mobile", platform: "Linux armv8l" },
+    { name: "Mac Apple Silicon without JavaScript", platform: "MacIntel", hints: { platform: "macOS", architecture: "arm" }, noScript: true },
+  ];
+  for (const visitor of visitors) {
+    const { context, page } = await open({ userAgent: visitor.agent, javaScriptEnabled: !visitor.noScript });
+    try {
+      await page.addInitScript(({ platform, hints }) => {
+        Object.defineProperty(navigator, "platform", { value: platform });
+        Object.defineProperty(navigator, "userAgentData", {
+          value: hints ? { platform: hints.platform, getHighEntropyValues: async () => hints } : undefined,
+        });
+      }, visitor);
+      for (const [ready, releases] of [[false, []], [true, [release]]]) {
+        for (const lang of languages) {
+          const html = pageContext(lang, "home", { stars: null }).home(resolvePlatforms(releases));
+          const path = home + route(lang, "home");
+          await page.route(path, request => request.fulfill({ contentType: "text/html", body: html }), { times: 1 });
+          await show(page, lang, "home");
+          const button = page.locator("[data-download]");
+          const eligible = ready && !visitor.noScript && visitor.hints?.architecture === "arm" && visitor.hints.platform === "macOS";
+          const fallback = lang === "ko" ? "다운로드 환경 보기" : "See available downloads";
+          const label = lang === "ko" ? "macOS Apple Silicon용 다운로드" : "Download for macOS Apple Silicon";
+          assert.equal(await button.textContent(), eligible ? label : fallback, visitor.name + " · " + lang + (ready ? " · v0.1.0" : " · no release"));
+          assert.equal(await button.evaluate(node => node.href), home + route(lang, "download") + (eligible ? "#mac-arm64" : ""));
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  }
+  console.log("Home download labels and destinations passed in both locales with no release and mocked v0.1.0");
 }
 
 async function feedback() {
@@ -343,7 +388,7 @@ async function measurement() {
   }
 }
 try {
-  for (const scenario of [renderAll, controls, feedback, live, measurement]) {
+  for (const scenario of [renderAll, controls, downloadRecommendations, feedback, live, measurement]) {
     if (only ? only === scenario.name : scenario !== measurement || capture) await scenario();
   }
   assert.deepEqual(browserProblems, []);

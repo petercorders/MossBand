@@ -94,7 +94,8 @@ export function pageContext(lang, page, metadata) {
     return [key, name, desc, photo];
   });
 
-  function home() {
+  function home(platforms) {
+    const available = platforms.filter(item => item.state === "available" && item.url).map(item => item.id).join(" ");
     const otherPlatforms = [
       ["mac-arm64", "macOS Apple Silicon"], ["mac-x64", "macOS Intel"], ["windows", "Windows"], ["linux", "Linux"], ["mobile", t("mobilePlatforms")],
     ].map(([key, label]) => '<a data-platform="' + key + '" href="' + href("download") + '#' + key + '">' + label + '</a>').join(" ");
@@ -123,7 +124,8 @@ export function pageContext(lang, page, metadata) {
       text(answer) + ' ' + link(dest) + '</p></details>').join("");
     return layout(t("hero"), t("intro"),
       '<section class="hero wrap"><h1>' + t("hero") + '</h1><p class="lead">' + t("intro") + '</p>' +
-      '<div class="row">' + link("download", t("download"), 'class="button" data-download data-prefix="' + t("download") + '"') +
+      '<div class="row">' + link("download", t("availableDownloads"), 'class="button" data-download data-prefix="' + t("download") +
+        '" data-available="' + escape(available) + '"') +
       external(github, t("github"), 'class="button secondary"') + '</div><div class="platform-links row"><span>' + t("also") +
       '</span>' + otherPlatforms + '</div></section>' +
       '<section class="demo wrap" data-demo-src="' + base + 'demo/?lang=' + lang + '"><div class="frame">' + demo + '</div></section>' +

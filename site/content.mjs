@@ -5,6 +5,7 @@ export const copy = {
   docs: ["Guide", "사용 안내"],
   changelog: ["Changelog", "변경 기록"],
   download: ["Download", "다운로드"],
+  availableDownloads: ["See available downloads", "다운로드 환경 보기"],
   report: ["Give feedback", "의견 보내기"],
   privacy: ["Privacy", "개인정보"],
   license: ["Licence", "라이선스"],

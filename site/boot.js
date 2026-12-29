@@ -28,6 +28,7 @@ for (const group of document.querySelectorAll("[data-tabs]")) {
 
 const download = document.querySelector("[data-download]");
 if (download) {
+  const available = new Set((download.dataset.available ?? "").split(" "));
   const os = navigator.userAgentData?.platform ?? navigator.platform;
   const agent = navigator.userAgent;
   const ios = /iPhone|iPad|iPod/i.test(agent + " " + os) || /Mac/i.test(os) && navigator.maxTouchPoints > 1;
@@ -39,9 +40,11 @@ if (download) {
   if (platform) {
     const [name, section] = platform;
     function recommend(label, destination, hide = destination) {
-      download.hash = destination;
-      download.textContent = document.documentElement.lang === "ko"
-        ? label + "용 " + download.dataset.prefix : download.dataset.prefix + " for " + label;
+      if (available.has(destination)) {
+        download.hash = destination;
+        download.textContent = document.documentElement.lang === "ko"
+          ? label + "용 " + download.dataset.prefix : download.dataset.prefix + " for " + label;
+      }
       const other = document.querySelector('[data-platform="' + hide + '"]');
       if (other) other.hidden = true;
     }

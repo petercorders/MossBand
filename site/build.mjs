@@ -58,7 +58,7 @@ for (const lang of languages) {
     const heading = title => '<h2>' + title + '</h2>';
     let html;
     switch (page) {
-      case "home": html = ctx.home(); break;
+      case "home": html = ctx.home(platforms); break;
       case "download": html = ctx.download(platforms); break;
       case "report": html = ctx.report(); break;
       case "docs":
