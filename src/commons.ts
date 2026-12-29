@@ -143,8 +143,7 @@ const dipX = bridgeX - creekSteps * bankStep;
 export const creekLedge = { x: dipX, z: creekZ(dipX) + creekWidth(dipX) + 0.12, height: 0.27, face: -2.12 };
 export const newsBoard = { x: -7.18, z: -0.67, width: 1.52, depth: 0.27, reach: 1.34 };
 export const skyMat = { x: -5.68, z: -1.82, face: 0.52, width: 1.04, length: 2.34, center: -0.34 };
-// Keep the east seat clear of the first worksite's aisle, even when someone is called back.
-export const winterFire = { x: -6.58, z: -2.23, radius: 0.56 };
+export const winterFire = { x: -6.58, z: -2.86, radius: 0.56 };
 
 // Residents walk along the trail, but swing out around the feet of anyone on a log bench.
 export function walkZ(x: number) {
@@ -302,7 +301,7 @@ export const fireSeats = [
     [onTrail(-treeAisle), { x: -treeAisle, z: fireZ - 1.52 }], 0.12, "tea"),
 ];
 
-// At either end of the same blanket a single resident can lie on.
+// Two places on the blanket leave room for feet and a cup.
 export const picnicSeats = [
   groundSeat("picnic", "far", -6.36, -2.98, [onTrail(-treeAisle), { x: -treeAisle, z: -2.98 }], 0.68, "tea"),
   groundSeat("picnic", "near", -5.36, -1.29, [onTrail(-5.36)], -2.33, "tea"),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  benchSpot, berryRing, bridgeLift, bridgeX, creekLedge, creekWidth, creekZ, fishingCreekZ, foregroundTreeX, logBench, logPlace, restPlaces, siteLength,
+  benchSpot, berryRing, bridgeLift, bridgeX, creekLedge, creekWidth, creekZ, fireSeats, fishingCreekZ, foregroundTreeX, logBench, logPlace, restPlaces, siteLength,
   nearTreeWalk, potRing, siteCenter, stillRestPlace, trailZ, treeBench, treePlace, walkZ, workPlace, workSlot,
 } from "../src/commons.ts";
 import {
@@ -911,6 +911,66 @@ test("new pastimes hold still in the middle and reduced motion returns to the as
     world.grove.settle(world.time);
     assert.equal(progress(world.at(0)), 0);
     assert.equal(world.at(0).seat, "log");
+  }
+});
+
+test("a campfire has room for three and yields to work, a caller and rain", () => {
+  const world = forest(Array(5).fill("answered"), { seed: 41 });
+  const fire = (position) => position.look === "fire";
+  world.grove.setOutdoors(false, true, false, 0);
+  assert(world.run(90, (positions) => {
+    assertApart(positions);
+    if (positions.filter(fire).length === 3) return "stop";
+  }), "three residents sit together");
+  const guests = world.all().flatMap((position, index) => fire(position) ? [index] : []);
+  const [called, working, staying] = guests;
+  const before = world.at(working);
+  // A busy approach can keep them in place for a moment after the call.
+  const go = world.grove.go;
+  world.grove.go = () => false;
+  world.residents[called] = { ...world.residents[called], waiting: true };
+  world.set(working, "running");
+  assert(guests.slice(0, 2).every((index) => !world.at(index).snack), "both put their props down right away");
+  world.grove.go = go;
+  world.run(2);
+  assert(apart(world.at(working), before) > 0.3, "new work starts the trip back right away");
+  assert(fire(world.at(staying)));
+
+  world.grove.setOutdoors(false, true, true, world.time);
+  world.run(5);
+  assert(!world.at(staying).snack, "the shower interrupts a long visit");
+  world.run(30, (positions) => assertApart(positions));
+  assert(world.all().every((position) => !position.snack));
+  assert.equal(world.at(called).action, "wave");
+  assert.equal(world.at(working).action, "work");
+});
+
+test("a picnic shares the blanket, and the user's spot stays free even when motion pauses", () => {
+  const world = forest(["answered", "answered"], { seed: 41 });
+  assert(world.run(90, (positions) => {
+    if (positions.every(({ snack, look }) => snack === "tea" && look !== "fire")) return "stop";
+  }), "both share the blanket by day");
+  assertApart(world.all());
+
+  const occupied = fireSeats[0].approach.at(-1);
+  const grove = new Grove(seeded(41), (step) => apart(step, occupied) < 0.62);
+  grove.setOutdoors(false, true, false, 0);
+  grove.update(world.residents, 0, false);
+  let sharing = false;
+  for (let time = 0; time <= 60; time += 0.05) {
+    grove.advance(time, everywhere);
+    const poses = world.residents.map(({ id }) => grove.position(id, time));
+    assert(poses.every((position) => !position.snack || apart(position, occupied) > 0.9));
+    sharing ||= poses.every(({ look }) => look === "fire");
+  }
+  assert(sharing, "the other two fire seats can still be used");
+  grove.settle(60);
+  for (const { id } of world.residents) {
+    const pose = grove.position(id, 60);
+    assert.equal(pose.look, "fire");
+    assert(apart(pose, occupied) > 0.9, "settling leaves the user's place empty");
+    assert.deepEqual(grove.position(id, 70), pose);
+    assert(!grove.moving(id, 60));
   }
 });
 

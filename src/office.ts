@@ -24,7 +24,7 @@ import { buildWildlife, wildlifeHabitat } from "./wildlife";
 import { buildForestLanterns } from "./forest-lanterns";
 import { buildSelf } from "./self";
 import type { KeyChange } from "./walk-keys";
-import { aheadStep, claimed, talkReach, Wanderer } from "./wanderer";
+import { aheadStep, claimed, room, talkReach, Wanderer } from "./wanderer";
 import { hasToolLoop, workRole } from "./work-roles";
 
 // The bridge, shelter and tree line of the first site reach past its own chunk.
@@ -144,7 +144,7 @@ export class OfficeScene {
   private lastCreekRain = 0;
   private readonly squares = new Map<number, Square>();
   private readonly parcels = new Map<string, Parcel>();
-  private readonly grove = new Grove();
+  private readonly grove = new Grove(Math.random, ({ x, z }) => Math.hypot(this.self.x - x, this.self.z - z) < room);
   private readonly residents = new T.Group();
   private readonly cast = buildCast();
   private readonly lanterns = buildForestLanterns();
