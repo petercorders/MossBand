@@ -82,6 +82,7 @@ impl Recovery {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Record {
     original: PathBuf,
     fingerprint: String,
@@ -1368,6 +1369,31 @@ pub mod tests {
         // A late write to a file that was replaced on another volume is copied every second.
         let folder = File::open(kept.parent().unwrap()).unwrap();
         let mut watch = Watch::new(File::open(&kept).unwrap(), folder, String::new());
+    #[test]
+    fn unfamiliar_recovery_records_survive_automatic_pruning() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        std::fs::write(path.join("file.txt"), "original").unwrap();
+        let root = Root::fixture(&path);
+        let version = crate::editor::read(root, "file.txt").unwrap().version;
+        let editor = Editor::default();
+        editor
+            .save(data.path(), root, "file.txt", &version, "saved")
+            .unwrap();
+        let kept = editor.recoveries(data.path()).unwrap().entries.remove(0);
+        let previous = kept.path.unwrap();
+        let record = previous.with_file_name(RECORD);
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        json["format"] = 2.into();
+        std::fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
+        let checkout = File::open(path).unwrap();
+        let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
+        store.sweep(SystemTime::now() + AGE_LIMIT, true).unwrap();
+        assert_eq!(std::fs::read_to_string(previous).unwrap(), "original");
+    }
+
         let reading = read_at_next_lock(data.path());
         watch.refresh();
         assert_eq!(found(reading), 2, "the watch hides a file");
