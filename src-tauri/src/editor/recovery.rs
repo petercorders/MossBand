@@ -1049,8 +1049,9 @@ impl Drop for Stage {
 }
 
 pub(super) fn copy_version(dir: &File, source: &Snapshot, baseline: &str) -> Result<String, Fault> {
+    let pending = super::new_version(dir, "pending")?;
     let result = (|| {
-        super::write_version(dir, "pending", source, &source.document.text)?;
+        super::write_version_into(pending, source, &source.document.text)?;
         let copy = snapshot(dir, "pending", OFlags::RDONLY)?;
         let permissions =
             |metadata: &std::fs::Metadata| (metadata.mode(), metadata.uid(), metadata.gid());
@@ -1543,6 +1544,18 @@ pub mod tests {
         let checkout = outer.path().join("inner");
         std::fs::create_dir(&data).unwrap();
         std::fs::create_dir(&checkout).unwrap();
+    #[test]
+    fn a_failed_copy_cannot_delete_a_foreign_pending_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        std::fs::write(root.path().join("old.txt"), "initial").unwrap();
+        let source = snapshot(&dir, "old.txt", OFlags::RDONLY).unwrap();
+        let pending = root.path().join("pending");
+        std::fs::write(&pending, "other work").unwrap();
+        assert!(copy_version(&dir, &source, &fingerprint(&source).unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(pending).unwrap(), "other work");
+    }
+
         let root = File::open(checkout).unwrap();
         assert!(Store::for_save(&Store::location(&data, false), &root).is_err());
         assert!(std::fs::read_dir(data).unwrap().next().is_none());
