@@ -181,6 +181,9 @@
           <label><input type="radio" name="changes-scope" id="changes-all"><span data-t="changesAll"></span></label>
         </fieldset>
         <button id="changes-refresh" type="button" data-t="refresh"></button>
+        <label><input id="changes-split" type="checkbox" aria-describedby="changes-narrow"><span data-t="changesSplit"></span></label>
+        <span id="changes-narrow" role="status"></span>
+        <span id="changes-keys" data-t="changesKeys"></span>
         <p id="changes-base"></p>
       </div>
       <section id="changes-remote" data-t-label="pushTitle">
@@ -201,18 +204,21 @@
             <span id="changes-count"></span>
           </header>
           <p id="changes-list-note" role="status"></p>
-          <ul id="changes-list"></ul>
+          <ul id="changes-list" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" aria-describedby="changes-keys"></ul>
         </section>
         <section class="changes-detail" aria-labelledby="changes-path">
           <header>
             <h3 id="changes-path"></h3>
             <div class="changes-actions">
+              <button id="changes-read" type="button" hidden></button>
               <button id="changes-edit" type="button" data-t="changesEdit" hidden></button>
               <button id="changes-note-file" type="button" data-t="noteFile" hidden></button>
             </div>
           </header>
           <p id="changes-preview-note" role="status"></p>
-          <div id="changes-patch" tabindex="0" aria-labelledby="changes-path" hidden></div>
+          <button id="changes-expand" type="button" aria-controls="changes-patch" data-t="changesExpand" hidden></button>
+          <div id="changes-columns" hidden><span data-t="changesBefore"></span><span data-t="changesAfter"></span></div>
+          <div id="changes-patch" tabindex="0" role="region" aria-labelledby="changes-path" aria-describedby="changes-keys" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" hidden></div>
           <div id="changes-file-notes" hidden></div>
         </section>
       </div>

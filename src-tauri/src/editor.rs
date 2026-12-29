@@ -499,8 +499,12 @@ pub(crate) fn read_preview(root: Root<'_>, path: &str, limit: usize) -> Result<S
 }
 
 pub(crate) fn preview_size(root: Root<'_>, path: &str) -> Result<u64, Fault> {
+    Ok(preview_stat(root, path)?.st_size as u64)
+}
+
+pub(crate) fn preview_stat(root: Root<'_>, path: &str) -> Result<rustix::fs::Stat, Fault> {
     let (parent, name) = file_target(root, path)?;
-    Ok(preview_entry(&parent, name)?.st_size as u64)
+    preview_entry(&parent, name)
 }
 
 fn preview_entry(parent: &File, name: &str) -> Result<rustix::fs::Stat, Fault> {
