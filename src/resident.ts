@@ -1,8 +1,7 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight } from "./forest";
-import { celadon, clayPot, combCell, honey, jar, terracotta } from "./craft-shapes";
-import { capColors, mushroomCap, strawColor, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
+import { capColors, celadon, clayPot, combCell, honey, jar, mushroomCap, strawColor, terracotta, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
 import { departmentColors, potRing, wateringFlower, type WorkSlot } from "./commons";
 import {
   armLength, chopLift, crouched, fishingPose, gatheringPose, hips, ladle, shoulders, stirringPose, thighLength, wateringPose, waveSwing,

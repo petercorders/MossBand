@@ -441,6 +441,24 @@ test("the smoker lets one puff drift away and the stoker reaches the side port",
   assert(gap(1.52) < 0.10);
 });
 
+test("beekeepers and potters step back to wave and return to the same work spot", () => {
+  for (const kind of ["beekeeping", "pottery"]) for (const steady of [false, true]) {
+    const { grove, crew, models } = workCrew(kind, workRoles[kind]);
+    const byId = (id, time) => grove.position(id, time, steady);
+    const starts = crew.map(({ id }) => byId(id, 0));
+    grove.update(crew.map((one) => ({ ...one, waiting: true })), 1, steady);
+    for (const [i, { id, model, tool, slot }] of models.entries()) {
+      const waiting = byId(id, 4);
+      assert.equal(waiting.action, "wave", id);
+      assert((waiting.x - starts[i].x) * Math.sign(slot.worker.x) > 0.45, id);
+      model.pose(waiting, 4, 1, steady, true);
+      assert.equal(tool.visible, false, id);
+    }
+    grove.update(crew, 5, steady);
+    for (const [i, { id }] of crew.entries()) assert.deepEqual(byId(id, 9), starts[i], id);
+  }
+});
+
 test("the stacker's log settles on top of the pile", () => {
   const { grove, models } = workCrew("haul", workRoles.haul);
   const { id, slot, model, tool } = models[1];
@@ -479,17 +497,18 @@ test("a wait interrupts each job and returning to work restores the same tool", 
       assert(!float || (float.visible && line.visible));
       grove.update(withState({ waiting: true }), start, false);
       assert.deepEqual(neighbors(start), beforeWait, `${id} waits while the others keep working`);
-      const up = kind === "basket" ? start + 1 : start;
+      const up = ["basket", "beekeeping", "pottery"].includes(kind) ? start + 1 : start;
       const waiting = grove.position(id, up);
       assert.equal(waiting.action, id === "carry" ? "walk" : "wave", id);
       model.pose(waiting, up, grove.workStarted(id), false, true);
       assert(!tool.visible, `${id} puts the tool away`);
       assert(!float || (!float.visible && !line.visible));
       assert(arms[1].rotation.z > 2, `${id} waves`);
-      const beforeReturn = neighbors(start + 0.15);
-      grove.update(crew, start + 0.15, false);
-      assert.deepEqual(neighbors(start + 0.15), beforeReturn, `${id} returns while the others keep working`);
-      for (let time = start + 0.15; time <= 10; time += 0.035) grove.advance(time, () => true);
+      const reply = up + 0.15;
+      const beforeReturn = neighbors(reply);
+      grove.update(crew, reply, false);
+      assert.deepEqual(neighbors(reply), beforeReturn, `${id} returns while the others keep working`);
+      for (let time = reply; time <= 10; time += 0.035) grove.advance(time, () => true);
       const back = grove.position(id, 10, true);
       assert.equal(back.action, "work", id);
       model.pose(back, 10, grove.workStarted(id), true);
@@ -740,7 +759,7 @@ test("the craft supplies use only the static batches, including in winter", () =
     const before = single.children.length;
     const { group, shapes } = batchStatic(single, plants);
     assert(before > 20);
-    assert.equal(group.children.length, 2, `${kind} in ${season} splits only by shadow casting`);
+    assert.equal(group.children.length, kind === "pottery" ? 3 : 2, `${kind} in ${season} batches its scenery and any kiln flame`);
     assert.equal(shapes.length, 2);
   }
 });

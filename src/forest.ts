@@ -5,8 +5,7 @@ import {
   logBench, nearTreeWalk, potRing, shoreRoom, shoreSpots, siteCenter, skyMat, southTrailZ, trailZ, treeBench, treeWalkFront, wateringFlower, waysideFlowers, winterFire, workPlace, workSlot, type WorkSlot,
 } from "./commons";
 import { seasonFor, type Season, type SeasonSample } from "./forest-season";
-import { celadon, clayPot, combCell, honey, jar, terracotta } from "./craft-shapes";
-import { capColors, mushroomCap, strawColor, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
+import { capColors, celadon, clayPot, combCell, honey, jar, mushroomCap, strawColor, terracotta, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
 import { seatsPerSite } from "./seats";
 import { workRole } from "./work-roles";
 
@@ -655,7 +654,7 @@ function blossomHives(parent: T.Group, site: number, season: Season) {
     piece(parent, cylinder, cream, [size * 1.01, size * 0.41, size * 1.01], [x, y + size * 0.92, depth], false);
     piece(parent, wick, x > 0.9 ? clay : glaze, [size, 0.084, size], [x, y + size * 1.93, depth]);
   }
-  for (const [x, h, dz] of [[-0.88, 0.68, 0.78], [-0.38, 1.31, 0.64], [0.31, 1.63, 0.03], [1.15, 0.79, 0.32]]) {
+  if (!winter) for (const [x, h, dz] of [[-0.88, 0.68, 0.78], [-0.38, 1.31, 0.64], [0.31, 1.63, 0.03], [1.15, 0.79, 0.32]]) {
     piece(parent, stone, amber, [0.103, 0.065, 0.062], [x, y + h, z + dz], false);
     piece(parent, stone, coal, [0.036, 0.07, 0.066], [x, y + h, z + dz], false);
     for (const side of [-1, 1]) piece(parent, stone, drift, [0.037, 0.068, 0.03],
@@ -695,10 +694,14 @@ function potteryYard(parent: T.Group, site: number, season: Season) {
   for (const side of [-1, 1]) {
     piece(kiln, box, wood, [0.18, 0.31, 0.25], [side * 0.56, 0.25, 1]);
     firewood(kiln, side * 0.16, 0.22, 1.15, 0.58, 0.093, side * 0.25);
-    piece(kiln, pineTier, clay, [0.17, 0.4, 0.10], [side * 0.17, 0.43, 1.13], false).rotation.z = side * 0.18;
+    const tip = piece(kiln, pineTier, flame, [0.17, 0.4, 0.10], [side * 0.17, 0.43, 1.13], false);
+    tip.rotation.z = side * 0.18;
+    tip.userData.tint = flameTints[0];
   }
-  piece(kiln, pineTier, amber, [0.19, 0.56, 0.11], [0, 0.53, 1.155], false).rotation.z = -0.16;
-  piece(kiln, pineTier, cream, [0.095, 0.31, 0.06], [0, 0.39, 1.225], false);
+  const middle = piece(kiln, pineTier, flame, [0.19, 0.56, 0.11], [0, 0.53, 1.155], false);
+  middle.rotation.z = -0.16;
+  middle.userData.tint = flameTints[1];
+  piece(kiln, pineTier, flame, [0.095, 0.31, 0.06], [0, 0.39, 1.225], false).userData.tint = flameTints[2];
   // Stoking port on the side of the dome, in line with the back row's armful.
   const stoker = workSlot({ kind: "pottery", site, seat: 2 });
   const { target } = stoker;

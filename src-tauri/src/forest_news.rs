@@ -560,7 +560,10 @@ mod tests {
         assert!(older.entries[1..].iter().all(|entry| entry.place.is_none()));
         // An older release marks the news read and rewrites its own file.
         older.seen = 3;
-        staged_json(folder.path(), &older).unwrap().persist(&path).unwrap();
+        staged_json(folder.path(), &older)
+            .unwrap()
+            .persist(&path)
+            .unwrap();
         let mut reopened = Store::open(path.clone(), at);
         let view = reopened.view(Action::Read);
         assert_eq!(view.seen, 3);
@@ -584,7 +587,10 @@ mod tests {
             at: at - 1,
             place: Place::Pottery,
         };
-        staged_json(folder.path(), &[stale]).unwrap().persist(&labels).unwrap();
+        staged_json(folder.path(), &[stale])
+            .unwrap()
+            .persist(&labels)
+            .unwrap();
         let view = Store::open(path.clone(), at).view(Action::Read);
         assert!(view.entries[0].place.is_none());
         fs::write(&labels, "{unfamiliar").unwrap();

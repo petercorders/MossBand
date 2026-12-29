@@ -932,7 +932,14 @@ export class Grove {
 
   private add(resident: Resident, time: number) {
     const work = workPlace(resident.slot);
-    const standingWork = work.approach.at(-1)?.basketSeat
+    const { kind, worker } = resident.slot;
+    const clearOfTools = kind === "beekeeping" || kind === "pottery";
+    const last = work.approach.at(-1)!;
+    if (clearOfTools) {
+      // Both destinations share the approach, so a caller only takes one step away from the tools.
+      work.approach.splice(-1, 0, { x: last.x + Math.sign(worker.x) * 0.55, z: last.z });
+    }
+    const standingWork = last.basketSeat || clearOfTools
       ? { ...work, key: `${work.key}/standing`, face: 0, approach: work.approach.slice(0, -1) } : undefined;
     const walker: Walker = {
       ...resident, work, standingWork, frames: [], next: time + between(2, 8, this.random()), recent: [], strolls: 0,
