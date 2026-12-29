@@ -475,7 +475,8 @@ impl Assignments {
             else {
                 continue;
             };
-            let Some(mut draft) = read(data, attempt)? else {
+            // One unreadable or newer record should not hide the other saved drafts.
+            let Ok(Some(mut draft)) = read(data, attempt) else {
                 continue;
             };
             if draft.stage == Stage::Retired {
@@ -495,8 +496,9 @@ impl Assignments {
             .iter()
             .filter_map(|draft| draft.replaces.clone())
             .collect();
-        for source in &replaced {
-            retire(data, id(source)?)?;
+        // Only retire sources that were readable in this scan.
+        for draft in drafts.iter().filter(|draft| replaced.contains(&draft.id)) {
+            retire(data, id(&draft.id)?)?;
         }
         drafts.retain(|draft| !replaced.contains(&draft.id));
         drafts.sort_unstable_by(|left, right| {
@@ -1050,6 +1052,39 @@ mod tests {
         assert_eq!(kept[0].stage, Stage::Failed);
         assert_eq!(kept[0].worktree.as_deref(), Some(child.id.as_str()));
         assert_eq!(workspace.resolve(&child.id).unwrap().path, child.path);
+    }
+
+    #[test]
+    fn a_newer_assignment_record_does_not_hide_other_saved_drafts() {
+        const NEWER: &str = "8942016d-018c-430e-a7f9-47baf45974c0";
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let mut tasks = Assignments::default();
+        tasks
+            .create(data, instruction(), "fern".into(), Agent::Codex)
+            .unwrap();
+        let path = folder(data).unwrap();
+        let ordinary = path.join(format!("{ID}.json"));
+        let newer = path.join(format!("{NEWER}.json"));
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&ordinary).unwrap()).unwrap();
+        record["replaces"] = NEWER.into();
+        fs::write(&ordinary, serde_json::to_vec(&record).unwrap()).unwrap();
+        record["replaces"] = serde_json::Value::Null;
+        record["id"] = NEWER.into();
+        record["futureField"] = "keep this".into();
+        let bytes = serde_json::to_vec(&record).unwrap();
+        fs::write(&newer, &bytes).unwrap();
+
+        let mut reopened = Assignments::default();
+        let drafts = reopened.list(data).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].id, ID);
+        assert_eq!(drafts[0].text, TASK);
+        assert!(reopened.discard(data, NEWER).is_err());
+        reopened.discard(data, ID).unwrap();
+        assert!(reopened.list(data).unwrap().is_empty());
+        assert_eq!(fs::read(newer).unwrap(), bytes);
     }
 
     #[test]
