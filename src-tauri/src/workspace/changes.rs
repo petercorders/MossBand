@@ -32,6 +32,7 @@ pub struct View {
     partial: bool,
     submodules: bool,
     preview: Option<Preview>,
+    request_page: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -688,6 +689,7 @@ fn look(tree: &Worktree, scope: Scope, selected: Option<&str>) -> Result<View, F
                 partial: true,
                 submodules: false,
                 preview: None,
+                request_page: None,
             })
         }
         Err(error) => return Err(error),
@@ -779,6 +781,7 @@ fn look(tree: &Worktree, scope: Scope, selected: Option<&str>) -> Result<View, F
         }
         files.push(row);
     }
+    let request_page = super::push::request_page::upstream(&tree.path);
     tree.verify()?;
     Ok(View {
         base,
@@ -786,6 +789,7 @@ fn look(tree: &Worktree, scope: Scope, selected: Option<&str>) -> Result<View, F
         partial,
         submodules,
         preview,
+        request_page,
     })
 }
 

@@ -3,12 +3,13 @@
 mod process;
 pub mod pull;
 pub(super) mod remote;
+pub(super) mod request_page;
 #[cfg(test)]
 mod tests;
 
 use self::{
     process::{Job, Output},
-    remote::{compare, printable, Config, Destination, Target},
+    remote::{printable, Config, Destination, Target},
 };
 use super::{Workspace, Worktree};
 use crate::{
@@ -22,7 +23,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::Url;
 
 const LOCAL: Duration = Duration::from_secs(5);
 const NETWORK: Duration = Duration::from_secs(35);
@@ -35,7 +35,6 @@ pub enum Action {
     Push { review: u32 },
     Pull { review: u32 },
     AcknowledgePull { attempt: String },
-    Compare,
     Cancel,
 }
 
@@ -98,7 +97,7 @@ pub struct View {
     review: Option<u32>,
     observed: Option<bool>,
     unresolved: bool,
-    compare: bool,
+    request_page: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -121,6 +120,7 @@ struct Snapshot {
     target: Box<Target>,
     config: String,
     tips: Tips,
+    default_branch: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -180,7 +180,6 @@ struct Operations {
     active: HashMap<String, Arc<Job>>,
     reviews: HashMap<String, (u32, Snapshot)>,
     pulls: HashMap<String, (u32, Snapshot, pull::Plan)>,
-    compare: HashMap<String, (String, Url)>,
     sequence: u32,
 }
 
@@ -285,21 +284,10 @@ impl Pushes {
                         journal.store(&target.key, None)?;
                     }
                 }
-                let mut state = self.state.lock().map_err(|_| Code::System)?;
                 if view.observed == Some(true) {
-                    if let Some(snapshot) = &snapshot {
-                        if let Some(url) = compare(&snapshot.target.url, &snapshot.target.branch) {
-                            state
-                                .compare
-                                .insert(id.to_owned(), (snapshot.target.key.clone(), url));
-                        }
-                    }
+                    view.request_page = snapshot.as_ref().and_then(|snap| snap.request_page(&job));
                 }
-                view.compare = state.compare.get(id).is_some_and(|(key, _)| {
-                    view.remote
-                        .as_ref()
-                        .is_some_and(|remote| &remote.key == key)
-                });
+                let mut state = self.state.lock().map_err(|_| Code::System)?;
                 if job.canceled() {
                     return Err(Code::PushCanceled.into());
                 }
@@ -332,15 +320,6 @@ impl Pushes {
                 }
                 let (mut view, tracking_warning) = send(&tree, &job, &snapshot, &journal)?;
                 view.unresolved = !pending.is_empty();
-                let mut state = self.state.lock().map_err(|_| Code::System)?;
-                if let Some(url) = compare(&snapshot.target.url, &snapshot.target.branch) {
-                    state
-                        .compare
-                        .insert(id.to_owned(), (snapshot.target.key.clone(), url));
-                } else {
-                    state.compare.remove(id);
-                }
-                view.compare = state.compare.contains_key(id);
                 Answer::Pushed {
                     view,
                     tracking_warning,
@@ -358,20 +337,6 @@ impl Pushes {
             }
             Action::AcknowledgePull { attempt } => {
                 pull::acknowledge(&tree, workspace.data(), &job, &attempt)?;
-                Answer::Done
-            }
-            Action::Compare => {
-                let (_, url) = self
-                    .state
-                    .lock()
-                    .map_err(|_| Code::System)?
-                    .compare
-                    .get(id)
-                    .cloned()
-                    .ok_or(Code::PushUnavailable)?;
-                if !crate::editor::preview::open_browser(&url) {
-                    return Err(Code::PushUnavailable.into());
-                }
                 Answer::Done
             }
             Action::Cancel => Answer::Done,
@@ -438,7 +403,7 @@ impl View {
             review: None,
             observed: None,
             unresolved: false,
-            compare: false,
+            request_page: None,
         }
     }
 
@@ -552,11 +517,31 @@ fn network_fault(output: Output, target: &Target, checking: bool) -> Fault {
     }
 }
 
-fn tips(job: &Job, cwd: &Path, target: &Target) -> Result<Tips, Fault> {
+impl Snapshot {
+    fn request_page(&self, job: &Job) -> Option<String> {
+        request_page::build(
+            job,
+            &self.target.url,
+            &self.target.branch,
+            self.default_branch.as_deref()?,
+            true,
+        )
+        .map(Into::into)
+    }
+}
+
+fn tips(job: &Job, cwd: &Path, target: &Target) -> Result<(Tips, Option<String>), Fault> {
     let output = target.run(
         job,
         cwd,
-        &["ls-remote", "--refs", "--heads", "--", &target.name],
+        &[
+            "ls-remote",
+            "--symref",
+            "--",
+            &target.name,
+            "HEAD",
+            "refs/heads/*",
+        ],
         NETWORK,
         None,
         false,
@@ -565,17 +550,31 @@ fn tips(job: &Job, cwd: &Path, target: &Target) -> Result<Tips, Fault> {
         return Err(network_fault(output, target, true));
     }
     let mut branches = BTreeMap::new();
+    let mut default = None;
     for line in string(output.readable()?)?.lines() {
         let (commit, reference) = line.split_once('\t').ok_or(Code::PushCheckFailed)?;
-        if !oid(commit) || !reference.starts_with("refs/heads/") {
+        if reference == "HEAD" {
+            if let Some(branch) = commit.strip_prefix("ref: refs/heads/") {
+                default = Some(branch.to_owned());
+            }
+            continue;
+        }
+        // ls-remote patterns match a ref's tail too, so a tag named HEAD can
+        // accompany the advertised symbolic ref.
+        if !reference.starts_with("refs/heads/") {
+            continue;
+        }
+        if !oid(commit) {
             return Err(Code::PushCheckFailed.into());
         }
         branches.insert(reference.to_owned(), commit.to_owned());
     }
-    Ok(match branches.remove(&target.reference) {
+    let default = default.filter(|branch| branches.contains_key(&format!("refs/heads/{branch}")));
+    let tips = match branches.remove(&target.reference) {
         Some(commit) => Tips::Branch(commit),
         None => Tips::New(branches),
-    })
+    };
+    Ok((tips, default))
 }
 
 fn hydrate(job: &Job, cwd: &Path, target: &Target, tips: &Tips) -> Result<Vec<String>, Fault> {
@@ -739,7 +738,7 @@ fn inspect(
         view.unresolved = !pending.is_empty();
         return Ok((view, None));
     }
-    let tips = tips(job, cwd, &target)?;
+    let (tips, default_branch) = tips(job, cwd, &target)?;
     let checked_at = now();
     let exclude = hydrate(job, cwd, &target, &tips)?;
     let (state, behind) = match &tips {
@@ -777,6 +776,7 @@ fn inspect(
         target,
         config: config.stamp(),
         tips,
+        default_branch,
     };
     unchanged(tree, job, &snapshot)?;
     view.unresolved = pending
@@ -866,7 +866,7 @@ fn send(
     let target = &snapshot.target;
     // Recheck the advertised branch. Between advertisement and receive, Git's normal
     // non-forced protocol also protects the server's ref against a concurrent update.
-    let current_tips = tips(job, cwd, target)?;
+    let (current_tips, current_default) = tips(job, cwd, target)?;
     if current_tips != snapshot.tips {
         return Err(
             if matches!((&snapshot.tips, current_tips), (Tips::New(_), Tips::New(_))) {
@@ -940,13 +940,16 @@ fn send(
     // Git acknowledged the update. If the filesystem cannot clear the marker, a future
     // check will verify that same commit instead of resending anything.
     let _ = journal.store(&target.key, None);
-    Ok((
-        View::new(
-            State::Current,
-            Some(target.redact.label(&snapshot.local_branch)),
-            Some(snapshot.head.clone()),
-        )
-        .destination(target),
-        tracking_warning,
-    ))
+    let mut view = View::new(
+        State::Current,
+        Some(target.redact.label(&snapshot.local_branch)),
+        Some(snapshot.head.clone()),
+    )
+    .destination(target);
+    if !job.canceled() && unchanged(tree, job, snapshot).is_ok() {
+        view.request_page = current_default.as_deref().and_then(|default| {
+            request_page::build(job, &target.url, &target.branch, default, true).map(Into::into)
+        });
+    }
+    Ok((view, tracking_warning))
 }

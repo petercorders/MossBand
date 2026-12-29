@@ -124,6 +124,8 @@ export async function searchLeavesTerminalKeys() {
   });
   await page.keyboard.type("one");
   await page.keyboard.press("Meta+f");
+  await p.ok("terminal Find opens instead of forest search", () => page.locator("#terminal-find").isVisible());
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Escape");
   await page.keyboard.type("two");

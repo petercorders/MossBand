@@ -3,6 +3,7 @@ import { onLanguage } from "./language";
 import { openModal } from "./modal";
 import { errorText, isFault, type Fault, type Room } from "./model";
 import { language, t } from "./text";
+import { bindWebLink } from "./web-link-button";
 
 type State = "noRemote" | "chooseRemote" | "noBranch" | "noCommit" | "addresses" | "unsupported"
   | "tracking" | "signing" | "recursive" | "upstream" | "current" | "newBranch" | "ahead" | "behind" | "diverged" | "pullRecovery";
@@ -42,7 +43,7 @@ interface View {
   review: number | null;
   observed: boolean | null;
   unresolved: boolean;
-  compare: boolean;
+  requestPage: string | null;
 }
 
 type Answer = { kind: "checked"; view: View }
@@ -71,7 +72,7 @@ interface Review {
   phase?: "check" | "push" | "pull" | "acknowledge" | "cancel";
   canceled?: boolean;
   problem?: unknown;
-  comparing?: boolean;
+  linkFailed?: boolean;
 }
 
 function id<T extends HTMLElement = HTMLElement>(name: string) {
@@ -117,7 +118,16 @@ export class ChangePush {
     this.check.addEventListener("click", () => void this.checkRemote());
     this.confirm.addEventListener("click", () => void this.send());
     this.cancel.addEventListener("click", () => void this.stop());
-    this.compare.addEventListener("click", () => void this.openComparison());
+    bindWebLink(this.compare, () => {
+      const review = this.review;
+      const url = review?.view?.requestPage;
+      if (!review || !url) return;
+      return { url, current: () => this.valid(review) && !review.phase && review.view?.requestPage === url };
+    }, () => {
+      if (!this.review) return;
+      this.review.linkFailed = true;
+      this.render();
+    });
     this.pull.addEventListener("click", () => void this.receive());
     this.request.addEventListener("click", () => this.requestResolution());
     this.recoveryConfirmed.addEventListener("change", () => this.render());
@@ -206,6 +216,7 @@ export class ChangePush {
     review.canceled = false;
     review.problem = undefined;
     review.view = undefined;
+    review.linkFailed = false;
     const { checkout } = review;
     this.render();
     this.cancel.focus({ preventScroll: true });
@@ -368,21 +379,6 @@ export class ChangePush {
     this.propose(review.checkout.room, `${review.checkout.key}.${view.head}.${incoming.tip}`, text);
   }
 
-  private async openComparison() {
-    const review = this.review;
-    if (!review || review.comparing || !this.valid(review)) return;
-    review.comparing = true;
-    try { await this.invoke(review, { kind: "compare" }); }
-    catch (error) {
-      if (this.valid(review)) {
-        review.problem = error;
-        this.render();
-      }
-    } finally {
-      review.comparing = false;
-    }
-  }
-
   private description(view: View) {
     const messages: Record<State, string> = {
       noRemote: t.pushNoRemote, chooseRemote: t.pushChooseRemote, noBranch: t.pushNoBranch,
@@ -522,7 +518,9 @@ export class ChangePush {
     this.confirm.hidden = !canPush || busy;
     this.cancel.hidden = !busy || phase === "acknowledge";
     this.cancel.disabled = phase === "cancel";
-    this.compare.hidden = busy || !view?.compare;
+    const address = id("push-request-address");
+    this.compare.hidden = address.hidden = busy || !view?.requestPage;
+    address.textContent = address.hidden ? "" : view?.requestPage ?? "";
     const previous = view?.recovery?.previous === "applied" ? t.pullRecovered
       : view?.recovery?.previous === "stopped" ? t.pullStopped : "";
     const checkProblem = view?.checkProblem ? errorText(view.checkProblem) : "";
@@ -530,6 +528,6 @@ export class ChangePush {
       ? `${t.faults.pushRejected}\n${problem.detail}`
       : problem ? errorText(problem) : !busy && pending && !view ? t.faults.pushUnknown
       : checkout.status.trackingWarning ? t.pushTrackWarning : view?.unresolved ? t.pushPendingOther : "";
-    id("push-problem").textContent = [notice, previous, checkProblem].filter(Boolean).join("\n");
+    id("push-problem").textContent = [notice, previous, checkProblem, review.linkFailed && t.editorLinkFailed].filter(Boolean).join("\n");
   }
 }

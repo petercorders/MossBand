@@ -42,6 +42,7 @@ export class Reading {
   active = false;
   private actual = false;
   private position?: { doc: Text; from: number; delta: number };
+  private restoredTop?: number;
   private scroll = { top: 0, left: 0 };
   private controller?: AbortController;
   private element?: HTMLElement;
@@ -59,13 +60,16 @@ export class Reading {
 
   hide(view?: EditorView) {
     const article = this.element;
-    if (view && article?.classList.contains("editor-reading") && article.firstElementChild?.hasAttribute("data-from")) {
+    // While images are loading, a restored offset can still point beyond its placeholder.
+    if (view && article?.classList.contains("editor-reading") && article.firstElementChild?.hasAttribute("data-from") &&
+        (this.position?.doc !== view.state.doc || article.scrollTop !== this.restoredTop)) {
       const top = article.scrollTop;
       const block = top ? this.blockAt(article, top) : undefined;
       this.position = {
         doc: view.state.doc, from: Number(block?.dataset.from ?? 0), delta: block ? top - this.blockTop(block) : 0,
       };
     }
+    this.restoredTop = undefined;
     this.controller?.abort();
     this.controller = undefined;
     this.element = undefined;
@@ -152,10 +156,9 @@ export class Reading {
           target = block;
         }
       }
-      let restoredTop: number | undefined;
       if (target) {
         article.scrollTop = this.blockTop(target) + delta;
-        restoredTop = article.scrollTop;
+        this.restoredTop = article.scrollTop;
       }
       // One IPC response and decoder at a time. Stop requesting once over budget.
       const budget = { bytes: 16 * 1024 * 1024, pixels: 32 * 1024 * 1024 };
@@ -168,12 +171,12 @@ export class Reading {
             const top = article.scrollTop;
             // A saved position inside an image can land past its short placeholder.
             // Keep that source block until the reader scrolls away from the restored position.
-            const restoring = top === restoredTop;
+            const restoring = top === this.restoredTop;
             const anchor = restoring ? target : top > 0 ? this.blockAt(article, top) : undefined;
             const offset = restoring ? delta : anchor ? top - this.blockTop(anchor) : 0;
             placeholder.replaceWith(image);
             if (anchor) article.scrollTop = this.blockTop(anchor) + offset;
-            restoredTop = restoring ? article.scrollTop : undefined;
+            this.restoredTop = restoring ? article.scrollTop : undefined;
           }
         } catch { /* The original description remains readable. */ }
       }
@@ -195,6 +198,7 @@ export class Reading {
         loading.textContent = message;
       }
     } finally {
+      if (this.controller === controller) this.restoredTop = undefined;
       article.removeAttribute("aria-busy");
     }
   }

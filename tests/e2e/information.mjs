@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { windowSizes } from "./geometry.mjs";
 import { open, shots } from "./harness.mjs";
+import { recordWebLinks } from "./web-links-fixture.mjs";
 
 const contents = JSON.stringify({
   versions: { mossband: "0.1.0", macos: "26.2", codex: null },
@@ -199,5 +200,37 @@ export async function releaseNoticesShowLicenseChoiceAndStandardMit() {
     const texts = await page.locator("#notice-contents").textContent();
     assert.match(texts, /Copyright \(c\) <year> <copyright holders>/);
     assert.match(texts, /## Apple SDKs/);
+  }
+}
+
+export async function informationReleaseLink() {
+  for (const [locale, colorScheme, name, version] of [
+    ["ko-KR", "light", "릴리스 보기", "현재 버전 0.4.2"],
+    ["en-US", "dark", "See releases", "Running version 0.4.2"],
+    ["ko-KR", "dark", "릴리스 보기", "현재 버전 0.4.2"],
+  ]) {
+    const p = await open({ locale, colorScheme, viewport: { width: 520, height: 650 },
+      initPage: () => { window.__MOSSBAND_VERSION__ = "0.4.2"; } });
+    const { page } = p;
+    await recordWebLinks(page);
+    const requests = [];
+    page.on("request", (request) => { if (request.url().includes("github.com")) requests.push(request.url()); });
+    await page.focus("#information");
+    await page.keyboard.press("Enter");
+    const dialog = page.locator("#information-dialog");
+    const release = dialog.getByRole("link", { name, exact: true });
+    assert.equal(await dialog.locator("#information-version").textContent(), version);
+    assert.equal(await release.isVisible(), true);
+    if (colorScheme === "dark") {
+      assert.equal(await dialog.evaluate((node) => getComputedStyle(node).colorScheme), "dark");
+    }
+    await p.shot(`about-releases-${locale}-${colorScheme}`);
+    assert.deepEqual(await page.evaluate(() => fake.webLinks), []);
+    assert.deepEqual(requests, []);
+    await release.focus();
+    await page.keyboard.press("Enter");
+    await p.ok("the native browser opener receives the release list", () => page.evaluate(() => fake.webLinks),
+      ["https://github.com/petercorders/MossBand/releases"]);
+    assert.deepEqual(requests, []);
   }
 }

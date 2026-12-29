@@ -21,6 +21,7 @@ export function patchElements(rows: PatchRow[], comparison: ReturnType<typeof co
     }
     code.dataset.old = line?.old?.toString() ?? "";
     code.dataset.next = line?.next?.toString() ?? "";
+    if (rows[index + 1]?.raw.startsWith("\\ No newline at end of file")) code.dataset.noNewline = "";
     const marker = document.createElement("span");
     marker.className = "changes-marker";
     marker.ariaHidden = "true";
@@ -82,7 +83,9 @@ export function copyPatch(event: ClipboardEvent, patch: HTMLElement) {
     part.setStartAfter(code.firstChild!);
     if (part.compareBoundaryPoints(Range.START_TO_START, range) < 0) part.setStart(range.startContainer, range.startOffset);
     if (part.compareBoundaryPoints(Range.END_TO_END, range) > 0) part.setEnd(range.endContainer, range.endOffset);
-    text += part.toString();
+    const selected = part.toString();
+    // Git adds a line break before its diagnostic. It is absent from the source.
+    text += code.hasAttribute("data-no-newline") ? selected.replace(/\n$/, "") : selected;
   }
   if (!text) return;
   event.preventDefault();

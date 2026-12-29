@@ -1529,6 +1529,10 @@ fn main() {
                         || (cfg!(debug_assertions)
                             && url.origin().ascii_serialization() == "http://127.0.0.1:1420")
                 })
+                .initialization_script(format!(
+                    "window.__MOSSBAND_VERSION__ = {};",
+                    serde_json::to_string(&app.package_info().version.to_string())?
+                ))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 // A page that loads again has no question open, no close under way and no file open.
                 .on_page_load(|window, payload| {
