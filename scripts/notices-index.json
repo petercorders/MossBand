@@ -16,7 +16,7 @@
     "src-tauri/icons/icon.icns": "82c48c55282df40217cfae8a53f225a5482cd67923de67dcf2b84ca931cb1946",
     "src-tauri/icons/icon.png": "6274b87854f7fa87895c0dcb8956819b9eb014fc2e39934b3a25c4d6369c395d",
     "src-tauri/icons/mossband.svg": "9de67b3ac68d45b7d0bd0bb25854e4ad9bf0bb203fea12713ef3722800eb3db1",
-    "src-tauri/tauri.conf.json": "b35c8147c0b9a72e832728760a4f23adf195e9957abc50190b61ac5ff953595d",
+    "src-tauri/tauri.conf.json": "cb0529b1ed2fc03df8d23ff79da65662ed66d76607468fe2f7d3dd3116d4b491",
     "vite.config.ts": "603b6bc7d19924388e1eb57d835f10c6a3e8ec054b2d4a80c2ce55198b19dc93"
   },
   "outputSha256": "160942ce79f362f8cfc46fdc8dd8ec844376ad5ae640ebc3beda356f0bb3edd3",
