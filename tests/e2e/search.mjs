@@ -282,6 +282,7 @@ export async function linuxShortcutsPreserveTerminalInput() {
   const { page } = p;
   const button = page.locator("#search-worktrees");
   const terminal = page.locator("#terminal-panel");
+  const typing = () => page.evaluate(() => document.activeElement.classList.contains("xterm-helper-textarea"));
   assert.equal(await button.getAttribute("aria-keyshortcuts"), "Control+F");
   assert.match(await button.getAttribute("aria-label"), /Ctrl\+F/);
   await button.focus();
@@ -291,16 +292,18 @@ export async function linuxShortcutsPreserveTerminalInput() {
   await p.ok("search closed", p.visible, false);
   await page.locator(".worksite[data-desk=w0]").click();
   await page.click("#robot-open");
-  await p.ok("typing in xterm", () => page.evaluate(() => document.activeElement.classList.contains("xterm-helper-textarea")));
+  await p.ok("typing in xterm", typing);
   await page.keyboard.press("Control+f");
   await page.keyboard.press("Control+q");
   await page.keyboard.press("Control+1");
   assert.equal(await p.visible(), false);
+  assert.equal(await typing(), true, "Ctrl+1 keeps terminal focus");
   assert.equal(await terminal.isVisible(), true);
   assert.equal(await terminal.locator(".terminal-shortcut kbd").textContent(), "Ctrl+1");
   await p.ok("the PTY received Ctrl+F and Ctrl+Q", () => page.evaluate(() =>
     fake.writes.flatMap(({ bytes }) => bytes).filter((byte) => byte === 6 || byte === 17)), [6, 17]);
   await page.locator("#terminal-close").focus();
   await page.keyboard.press("Control+1");
-  await p.ok("Ctrl+1 returns to the forest outside xterm", () => terminal.isVisible(), false);
+  await p.ok("Ctrl+1 returns focus to the forest outside xterm", () => page.evaluate(() =>
+    document.activeElement.getAttribute("data-desk")), "w0");
 }
