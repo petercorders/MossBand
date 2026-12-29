@@ -22,9 +22,9 @@ Mossband is an open-source macOS app available in English and Korean. The screen
 
 There is no download yet. [Build from source](#build-from-source) to try Mossband.
 
-The release targets macOS 14 or newer on Apple Silicon. Intel build and runtime verification are pending. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
+Mossband targets macOS 14 or newer on Apple Silicon. Intel build and runtime verification are pending. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
 
-If you used the earlier app with the identifier `local.agentoffice.desktop`, copy any outstanding task text and quit it first. On first launch, the release build imports supported records into an empty data folder and copies WebKit storage if its destination is absent. This skips saved tasks and Claude Code conversation IDs. Old worktrees stay in their original folder. Keep it while those worktrees are in use. macOS manages notification permission separately for the new app.
+If you used the earlier app with the identifier `local.agentoffice.desktop`, copy any outstanding task text and quit it first. On first launch, the release build imports supported records if the new data folder has no records and copies WebKit storage if its destination is absent. This skips saved tasks and Claude Code conversation IDs. Old worktrees stay in their original folder. Keep it while those worktrees are in use. macOS manages notification permission separately for the new app.
 
 To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove settings and local records, check `~/Library/Application Support/io.github.petercorders.mossband` and `~/Library/WebKit/io.github.petercorders.mossband`. Move or finish any Git worktrees and save drafts before removing the data folder. Earlier copies may live under `local.agentoffice.desktop`. Each CLI manages its own conversation history.
 
@@ -79,7 +79,9 @@ When Mossband is in the background, its Dock badge counts waits with raised hand
 
 ### Walk through the forest yourself
 
-Look for the resident with a backpack and the label **You**. Click the ground or use the arrow keys to walk, and the view follows. Next to a resident, press <kbd>↵</kbd> to open their speech bubble. A nearby resident can nod and return to work. At a log bench, on the bank of the creek, or by the flowers along the path, <kbd>↵</kbd> or a click lets you sit down, fish, or water them. You never take a place at a worksite, and you step aside for anyone on their way to work.
+Look for the resident with the label **You**. Click the ground or use the arrow keys to walk, and the view follows. Next to a resident, press <kbd>↵</kbd> to open their speech bubble. A nearby resident can nod and return to work. At a log bench, on the bank of the creek, or by the flowers along the path, <kbd>↵</kbd> or a click lets you sit down, fish, or water them. You never take a place at a worksite, and you step aside for anyone on their way to work.
+
+Open **Forest settings → Dress your resident** to try different clothes, hair and accessories. Choose **Wear** to save your choices. Open the **Forest notebook** below the forest or press **⌘4** to revisit fish you caught and wildlife you met. Your first fish unlocks a cloak pattern.
 
 ## Work alongside the forest
 
@@ -113,7 +115,7 @@ In a crowded or narrow window, selected, focused, and waiting residents get prio
 
 ### Review changes, edit files, and recover drafts
 
-Open **Changes** in a resident’s session to see changed files, line counts, and the surrounding lines. Switch from **Uncommitted** to **All changes** when Mossband can verify where the branch was created. Select **Open in editor** to edit an available file.
+Open **Changes** in a resident’s session to see changed files, line counts, and the surrounding lines. Switch from **Uncommitted** to **All changes** when Mossband can verify where the branch was created. Use **Side by side** to compare before and after, or **Mark as read** to fold a file you have reviewed. Select **Open in editor** to edit an available file.
 
 Select a changed line, or hold Shift to select a range in the same block. Choose **Note on selected lines** or **Note on file**. **Review and send notes** lets you edit the combined message and send it to that resident when Codex has a verified empty composer. You can also copy the message. Notes stay on this device, and a changed location keeps its original code.
 
@@ -127,7 +129,7 @@ Open **Edit files** for quick edits in a worktree. Mossband warns you if the fil
 
 The editor recognizes JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS, JSON, Markdown, YAML, TOML, shell scripts such as `setup.sh`, SQL, and files such as `Dockerfile`. Syntax colors, indentation, and bracket matching work offline. Files with unrecognized names open as plain text.
 
-After an unexpected quit, open **Editing drafts** to compare a recovered draft with the file on disk. Choose **Continue editing** to reopen the draft, then save to apply it. If Mossband cannot confirm the save, it tries to keep the draft and tells you what happened.
+After an unexpected quit, open **Editing drafts** to compare a recovered draft with the file on disk. Choose **Continue editing** to reopen the draft, then save to apply it. If Mossband cannot confirm the save, it tries to keep the draft and tells you what happened. **Recovery history** holds earlier file versions. Read the [recovery steps](docs/guide.en.md#edit-files-and-recover-work) before discarding a draft or replacing a file.
 
 <p align="center">
   <img src="docs/assets/readme/en/draft.webp" alt="The draft comparison shows the file on disk and the recovered edit side by side, with a Continue editing button" width="960" />
@@ -169,7 +171,7 @@ open "${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle/macos/Mossband.app"
 
 Press <kbd>⌘1</kbd> to go back to the forest or <kbd>⌘2</kbd> to open the selected resident’s session. The **Larger text** button (Aa) enlarges the interface, and **Pause motion** (❚❚) stops forest movement. Choose English or Korean from **Mossband › Language** in the menu bar.
 
-Before removing a finished worktree, review any commits found only in that worktree’s HEAD reflog. Create branches at the commits you want to keep. Removal requires a fresh confirmation if the list changes. If `projects.json` is missing and the latest usable backup contains projects, **Check backup…** offers to restore it. When a second Mossband process starts during a quit request, it waits for the decision. If the decision is still pending after 15 seconds, Mossband cancels that quit request and brings the existing window forward.
+Before removing a finished worktree, review any commits found only in that worktree’s refs or reflogs. Create branches at the commits you want to keep. Removal requires a fresh confirmation if the list changes. If `projects.json` is missing and the latest usable backup contains projects, **Check backup…** offers to restore it. When a second Mossband process starts during a quit request, it waits for the decision. If the decision is still pending after 15 seconds, Mossband cancels that quit request and brings the existing window forward.
 
 ## Development
 
@@ -190,7 +192,7 @@ node tests/e2e/run.mjs --check-shards
 )
 ```
 
-See the [development guide (English quick start and Korean reference)](docs/development.md) for screen tests and performance measurements. Report [security concerns privately](.github/SECURITY.md). Share bugs or ideas on [GitHub Issues](https://github.com/petercorders/MossBand/issues).
+See the [development guide](docs/development.md) for screen tests and performance measurements. Report [security concerns privately](.github/SECURITY.md). Share bugs or ideas on [GitHub Issues](https://github.com/petercorders/MossBand/issues).
 
 Mossband is built with [Tauri](https://tauri.app/), [Three.js](https://threejs.org/), [xterm.js](https://xtermjs.org/), and [CodeMirror](https://codemirror.net/).
 

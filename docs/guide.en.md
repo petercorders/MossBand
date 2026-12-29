@@ -2,7 +2,7 @@
 
 [한국어 사용 안내](guide.md) · [README](../README.md) · [Build and test](development.md)
 
-Mossband opens a terminal for each Git worktree you want to use. A worktree is a checkout in its own folder. Several worktrees can share a repository while you work on different branches. In the forest, a resident represents a session. You can work directly in the session panel without walking through the forest.
+Mossband lets you open a terminal for each Git worktree you want to use. A worktree is a checkout in its own folder. Several worktrees can share a repository while you work on different branches. In the forest, a resident represents a session. You can work directly in the session panel without walking through the forest.
 
 - [Start a session](#start-a-session)
 - [Give a resident a task](#give-a-resident-a-task)
@@ -22,8 +22,8 @@ Mossband opens a terminal for each Git worktree you want to use. A worktree is a
 2. Check `/usr/bin/git --version` in Terminal. Install Apple’s Command Line Tools with `xcode-select --install` if needed. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the tool you plan to use. Check it with `codex --version` or `claude --version`.
 3. Open Mossband. With no projects, **Before you start** checks Git and the session tools. **Check again** repeats the check. Returning from Terminal also refreshes the card. A ready tool has answered a version check. You may still need to sign in or approve a folder.
 4. Choose **Add a Git project** on the card or **Add project** at the top. Select the top folder of a Git checkout you trust. The forest lists its worktrees. You can register a project and edit files before starting a CLI.
-5. Choose a worktree under **Not started**, then **Open session** in its speech bubble. You can also use Tab and Return. The panel appears beside the forest or below it in a narrow window.
-6. Existing worktrees default to Codex until you choose a tool. To use Claude Code, select it under **Session tool** when available. Mossband remembers the choice for that checkout. Leave **Task** empty and choose **Start Codex** or **Start Claude Code** to type in the terminal yourself.
+5. Choose a worktree under **Not started**, then **Open session** in its speech bubble. You can also use Tab and Return. If the 3D view is unavailable, use the resident list. The panel appears beside the forest or below it in a narrow window.
+6. Existing worktrees default to Codex until you choose a tool. Select Claude Code under **Session tool** if you want to use it, including when only Claude Code is installed. Mossband remembers the choice for that checkout. Leave **Task** empty and choose **Start Codex** or **Start Claude Code** to type in the terminal yourself.
 
 If the app cannot find a tool, check where the executable is installed. Finder may give the app a different PATH from your shell. Mossband searches absolute PATH entries and common locations including `~/.local/bin`, `~/.volta/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. It also checks `~/.codex/bin` for Codex. When Codex is ready, the setup card hides a missing Claude Code installation.
 
@@ -33,7 +33,7 @@ Each worktree can run one Mossband session at a time. To run two sessions in par
 
 | To do this | In the forest or session panel |
 | --- | --- |
-| Find a worktree, including one without a resident | Use the magnifying glass or ⌘F in the forest. Type part of a name, branch or project. Use ↑, ↓ and Return. |
+| Find a worktree, including one where no session has started | Use the magnifying glass or ⌘F in the forest. Type part of a name, branch or project. Use ↑, ↓ and Return. |
 | Go from the terminal to the forest | Press ⌘1. The panel stays open. |
 | Open the focused spot’s session | Press ⌘2 or choose **Open session** in its bubble. |
 | Read output with a screen reader | Find **Terminal output**. Tab and Escape in the terminal go to the CLI. |
@@ -41,7 +41,7 @@ Each worktree can run one Mossband session at a time. To run two sessions in par
 
 Closing the panel or hiding the window leaves the process running. If unread output exceeds 16 MiB per session, Mossband can skip older output and tells you in the panel. After the process exits you can still read the final screen. Save anything you need before quitting.
 
-Quit from the app menu to end your sessions. Review unsaved edits, then confirm **End sessions and quit** if prompted. Opening another copy of the app normally brings the existing window forward. After a restart, worktrees are back under **Not started**. Starting a session brings its resident back to its seat.
+Quit from the app menu to end your sessions. If asked about unsaved edits, review the listed files. Choose **Keep draft and quit** to keep those edits without saving them to the worktree. Then confirm **End sessions and quit** if prompted. Opening another copy of the app normally brings the existing window forward. After a restart, worktrees are back under **Not started**. Starting a session brings its resident back to its seat.
 
 ## Give a resident a task
 
@@ -58,10 +58,10 @@ Use up to 32 KiB of UTF-8 text. A Codex task cannot start with `!`. A Claude Cod
 
 ### Recover a task without sending it twice
 
-Mossband saves the submitted text on this Mac. After it confirms receipt, it removes the saved text for that attempt and retains the attempt ID. Receipt only means the tool received the request. Check the terminal for the result.
+Mossband saves the text on this Mac when you assign it. Closing the panel before assigning can clear what you typed. After it confirms receipt, it removes the saved text for that attempt and retains the attempt ID. Receipt only means the tool received the request. Check the terminal for the result.
 
 - **The launch failed.** Open the worktree, select the same tool and choose **Load saved text**. Read it before submitting again.
-- **Delivery is uncertain.** Check the terminal and the conversation first. A trust prompt or missing hook may delay or prevent confirmation. For Claude Code, Mossband looks for a matching first prompt followed by tool use or a displayed response. If the task already arrived, avoid resending it. Use **Review text before retrying** when offered.
+- **Delivery is uncertain.** Check the terminal and the conversation first. A trust prompt or missing hook may delay or prevent confirmation. For Claude Code, Mossband looks for a matching first prompt followed by a tool call from the main session or a final response for that same prompt. If the task already arrived, avoid resending it. Use **Review text before retrying** when offered.
 - **The app closed during creation.** Check the spot list and **About → Saved tasks**. Copy the text if the app could not associate it with a worktree. Some messages call **About** “Information.” Use **Delete saved text** when you no longer need the local copy.
 
 ## Create a separate worktree
@@ -82,7 +82,7 @@ Open the same worktree and select the same tool. When Mossband has a usable reco
 
 A side question in `/side` leaves the main conversation as the resume target. After an unexpected quit, the saved ID may be older than the last conversation. Check the conversation in the terminal. If another Codex process is using it, finish there first. Resuming a long conversation can use more of your plan.
 
-**Claude Code.** Mossband remembers a conversation after it observes a final response and completion in a session it opened. Resume opens a **copy** with a new ID. If you exit before a completed reply, the last saved conversation may still be the previous one. Missing or disabled session hooks can leave activity unavailable, tasks unconfirmed and no new conversation to resume.
+**Claude Code.** Mossband remembers a conversation after it sees a final response and its matching completion signal. It tracks conversations it can verify for this checkout. Resume opens a **copy** with a new ID. You can also assign a first task to that copy. If you exit before a completed reply, the last saved conversation may still be the previous one. Missing or disabled session hooks can leave activity unavailable, tasks unconfirmed and no new conversation to resume.
 
 Claude Code integration was checked only with **2.1.358** in an isolated setup. No real account session was tested. Other versions and managed settings may give different signals.
 
@@ -90,16 +90,16 @@ Claude Code integration was checked only with **2.1.358** in an isolated setup. 
 
 Open **Needs you** to see waiting residents, longest wait first. Choose a name to jump to its bubble, then **Open session** to respond. From the button, press ↓ to open the list. Use ↑, ↓, Home, End and Return to choose. Escape closes the list.
 
-- **Lower for 10 min** hides a hand and pauses outside alerts for that wait. The resident stays on the list. If the hand goes up again, **Keep lowered** lasts until that wait ends. A new question can raise it again.
+- **Lower for 10 min** hides a hand and pauses outside alerts for that wait. The resident stays on the list. If the hand goes up again, **Keep lowered** lasts until that wait ends. A new request can raise the hand again. If the request changes while you are lowering the hand, check the new request.
 - **Doing now** describes activity. A resident can rest or walk after a reply while the process is still running. A quiet terminal alone does not mean the work finished. If activity is unavailable or stale, check the terminal.
 - **Codex** reports blocked approvals and questions through its terminal status signal (OSC 7501), independently of the activity hooks. This was checked with Codex CLI 0.180.0. Login, trust prompts and ordinary idle input may need attention even without a raised hand.
-- **Claude Code** uses session hooks for both activity and waits. A prompt may show as a general confirmation if Mossband cannot identify a single tool. Read the request in the terminal. Mossband never answers it for you.
+- **Claude Code** uses hooks added for the session without editing your settings files. They report broad activity such as working, resting after a reply, or being interrupted. A wait can show as a general confirmation if Mossband cannot identify a single tool. Some prompts may have no signal. Check the terminal to read and answer the request.
 
 ### Catch up after time away
 
 Press ⌘3 or open **Forest news** below the map. Current waits appear first, then recent events such as completed replies, interruptions, commits and pushes. Select an entry to visit its session if the worktree is still available.
 
-The board keeps up to 100 items for seven days on this Mac. It records names, event types, times and identifiers. It excludes conversations, command output and file contents. **About → Clear all forest news** clears saved news and your reading position. Current waits remain.
+The board keeps up to 100 items for seven days on this Mac. It records names, worksites, event types, times and identifiers. It excludes conversations, command output and file contents. **About → Clear all forest news** clears saved news and your reading position. Current waits remain.
 
 ### Control alerts outside the app
 
@@ -110,9 +110,11 @@ macOS notifications are off by default and unavailable in unsigned builds. In a 
 ## Review changes and send notes
 
 1. Open **Changes** in the session panel. **Uncommitted** compares saved work with HEAD. When Git history identifies the branch’s starting commit, **All changes** includes commits since that point. Check the base shown in the panel.
-2. Pick a file to read changed lines in context. **Open in editor** opens eligible files. The list and patches can be partial. Binary files, protected paths, links and submodule contents may have no preview.
-3. Choose **Note on file**, or select a changed line and use **Note on selected lines**. Shift-click another line in the same block to extend the range. With the keyboard, use the arrows, Shift and Return.
-4. Open **Review and send notes**. Read the paths, line numbers, code and comments in the combined message. Edit it before sharing. If the code moved, check the original excerpt kept with the note.
+2. Pick a file to read changed lines in context. Changes highlights changed words on paired lines. Turn on **Side by side** to compare before and after. Narrow windows use one column. You can select and copy source text without line numbers and diff signs.
+3. Use ⌥↑ and ⌥↓ to jump between changed blocks in the file. Use ⌥← and ⌥→ to switch files. **Mark as read** folds the current patch until you show it again. If the file changes, its read mark clears. Mossband saves read marks and your layout choice on this Mac.
+4. **Open in editor** opens eligible files. The list and patches can be partial. Binary files, protected paths, links and submodule contents may have no preview.
+5. Choose **Note on file**, or select a changed line and use **Note on selected lines**. Shift-click another line in the same block to extend the range. With the keyboard, use the arrows, Shift and Return.
+6. Open **Review and send notes**. Read the paths, line numbers, code and comments in the combined message. Edit it before sharing. If the code moved, check the original excerpt kept with the note.
 
 **Send** requires a verified Codex conversation and an empty, available composer. For a new session, send a request in the terminal first. If Codex is busy or waiting, use **Copy message**. For Claude Code, copy the message and paste it into the terminal yourself. If delivery is uncertain, read the conversation before retrying.
 
@@ -122,7 +124,7 @@ Notes and message edits stay on this Mac. After a commit or a change of comparis
 
 ## Edit files and recover work
 
-Open **Edit files** in a worktree, even before starting a session. Select a file in the folder list. The editor handles UTF-8 text up to 1 MiB. Mixed line endings make a file read-only. It skips sensitive names such as `.env` and most dotfiles. Exceptions include `.gitignore`, `.gitattributes`, `.editorconfig` and `.github`.
+Open **Edit files** in a worktree, even before starting a session. Select a file in the folder list. On save, Mossband checks whether another program has changed the file. The editor handles UTF-8 text up to 1 MiB. Mixed line endings make a file read-only. It skips sensitive names such as `.env` and most dotfiles. Exceptions include `.gitignore`, `.gitattributes`, `.editorconfig` and `.github`.
 
 | In the editor | Action |
 | --- | --- |
@@ -135,7 +137,7 @@ Open **Edit files** in a worktree, even before starting a session. Select a file
 | ⇧⌃W | Close the current tab. |
 | ⌘S | Save the current file. |
 
-Worktree searches omit ignored untracked files and files the editor cannot open. Search returns at most 200 results. Check for a partial-results message and narrow your query. Use ↑, ↓ and Return to open a result. Editing a preview keeps its tab. You can have up to 16 tabs.
+Worktree searches omit ignored untracked files and files the editor cannot open. Search returns at most 200 results. Check for a partial-results message and narrow your query. Use ↑, ↓ and Return to open a result. Editing a file opened from search keeps its tab open. You can have up to 16 tabs.
 
 In **Find in file**, choose **Match case** or **Whole word** as needed. **Replace** changes one match or all matches in this file. Undo **Replace all** with one ⌘Z. Save to write the changes. If another program changed the file, copy your edits with **Copy buffer text** before choosing **Open disk version**. **Check disk** retries a failed check.
 
@@ -145,13 +147,13 @@ Open **Editing drafts** from the forest or editor. Choose **Compare editing draf
 
 ![Draft comparison with the saved file on the left, an extra line on the right and Continue editing below.](assets/readme/en/draft.webp)
 
-The editor reserves space for up to 16 drafts of 1 MiB each. If all slots are in use, new files can open read-only. Close unused tabs or review old drafts, then reopen the disk version. Drafts older than 30 days remain available in the list even when no comparison opens automatically.
+The editor reserves space for up to 16 drafts of 1 MiB each. It keeps a newer draft if an earlier save finishes first. Check the editor warning if it could not keep or remove a draft. If all slots are in use, new files can open read-only. Close unused tabs or review old drafts, then reopen the disk version. Drafts older than 30 days remain available in the list even when no comparison opens automatically.
 
 ### Recover an earlier save
 
 Open **Recovery history** and check the path, reason and time. Choose **Compare contents** and then **Load into editor**. Review the result and save it to replace the file. If the original cannot be opened, copy the text or use **Copy recovery path** to locate the backup.
 
-Ordinary recovery copies have limits of 16 files, 16 MiB total and seven days per storage location. Temporary storage can disappear sooner. Interrupted saves have separate protection. Check the contents before choosing **Delete recovery file**. If a save on another volume was interrupted, reconnect it before opening recovery history. Late writes by other editors may be missed. Keep a separate backup of important work.
+Ordinary recovery copies have limits of 16 files, 16 MiB total and seven days per storage location. Temporary storage can disappear sooner. Interrupted saves have separate protection. Check the contents before choosing **Delete recovery file**. If you find an unfamiliar recovery record, leave the files in place while you review it. If a save on another volume was interrupted, reconnect it before opening recovery history. Mossband briefly checks for late writes to a replaced file. If you edited its recovery copy in the meantime, Mossband keeps the copy and puts a late write it detects in another entry. Late writes can still be missed. Keep a separate backup of important work.
 
 ## Commit and sync a branch
 
@@ -168,7 +170,7 @@ Closing the commit panel leaves the operation running. If you quit or lose the r
 
 Choose **Changes → Check remote**, or **Push…** after a commit. This contacts the remote. Check the address, branch, commit titles and time of the check. Use Apple Git 2.46 or later (`/usr/bin/git`). If the app reports an unsupported version, update Xcode or Command Line Tools, or use Terminal.
 
-Mossband looks for the branch’s `pushRemote`, then `remote.pushDefault`, the upstream remote, `origin`, or the only configured remote. It targets the same branch name. Use Terminal for a different upstream branch on that remote or separate fetch and push addresses.
+Mossband looks for the branch’s `pushRemote`, then `remote.pushDefault`, the upstream remote, `origin`, or the only configured remote. It targets the same branch name. Use Terminal for a different upstream branch on that remote or separate fetch and push addresses. Mossband stops if the remote rewrites the push and fetch destinations to different addresses.
 
 - **Local branch ahead or new.** Review what will be sent and choose **Push reviewed commits**. Git can use your credential helper or SSH agent and runs the repository’s pre-push hook. If the connection drops, choose **Check remote again** before retrying. For a supported GitHub destination, **Compare and open a PR on GitHub** opens the comparison in your browser. Finish the pull request there.
 - **Remote branch ahead.** Review incoming commits and files. **Pull reviewed commits** fast-forwards to the reviewed commit. End sessions that could write files first. Resolve any overlapping local edits, untracked paths, staged changes or drafts listed under **What blocks the pull**. Use Terminal when the update needs hooks, filters or submodule work.
@@ -188,15 +190,27 @@ Pull backups can contain files and the Git index. Look under `mossband-pull-reco
 
 - Resolve blockers such as a live session, unsaved edits or drafts, uncommitted or untracked files, unpushed commits, a worktree lock or an unfinished merge.
 - Review **Items deleted as well**. Ignored directories may be listed by name only. Copy anything irreplaceable, such as a local `.env` file, out of the checkout.
-- Review **Commits that can be lost**. Create a branch for each commit you want to keep that is reachable only through this worktree’s HEAD reflog.
+- Review **Commits that can be lost**. Create branches for commits you want to keep if they are reachable only through this worktree’s refs or reflogs.
 
-Only confirm losses you accept. **Remove** deletes the folder and frees its seat. Mossband then tries to clear both conversation links. A warning about a saved conversation can appear even though the folder is already gone. The branch, the CLI’s own history and editor recovery history remain. If the review changes, read it again before confirming.
+Only confirm losses you accept. If an ignored file changes inside an ignored directory, read the updated review before confirming. **Remove** deletes the folder and frees its seat. Mossband then tries to clear both conversation links. A warning about a saved conversation can appear even though the folder is already gone. The branch, the CLI’s own history and editor recovery history remain. If the review changes, read it again before confirming.
 
 ## Explore and adjust the forest
 
-Look for **You** by the resident with a backpack. Click the ground or use arrow keys with the forest focused. The view follows you until you scroll away. Walk again to resume following. Use the trackpad, wheel or map controls to move the view alone.
+Look for **You** under your resident. Click the ground or use arrow keys with the forest focused. The view follows you until you scroll away. Walk again to resume following. Use the trackpad, wheel or map controls to move the view alone.
 
 Stop beside a resident and read the prompt under your feet. Press Return once to talk and again to open the session. Click an empty bench, the creek or flowers beside the path to sit, fish or water flowers. Walk away to stop. These actions leave your sessions alone.
+
+### Dress your resident
+
+Open **Forest settings → Dress your resident**. Choose a hat or hairstyle, cloak colour and pattern, backpack or basket, skin tone and hair colour. Check the front and back preview, then choose **Wear** to apply it and save it on this Mac. **Try defaults** resets the preview. Select **Wear** to keep that look. Catch your first fish to unlock the fish pattern. Your hat can change with rain or winter weather.
+
+### Keep a forest notebook
+
+Open **Forest notebook** below the forest or press ⌘4. It records fish you catch and butterflies and fireflies you see nearby. Check the hints for discoveries you still need. The fish you can catch depend on the season, time of day and weather. With motion paused or reduced, press Return or click the fishing spot again to reel in the line.
+
+The notebook keeps your discoveries and their first-found dates on this Mac. If a resident needs your attention, a new discovery appears as a dot on the notebook button. Use **About → Clear forest notebook** to clear the record.
+
+### Worksites and settings
 
 A worksite seats up to four residents. Jobs include chopping and carrying wood, gardening, fishing, gathering berries, cooking, growing mushrooms and weaving baskets. These jobs are decorative. Read the bubble for the actual session state. In a crowded view, hover or focus a shortened nameplate to see the full name. Search still finds hidden names.
 

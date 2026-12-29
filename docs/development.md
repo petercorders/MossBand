@@ -35,7 +35,7 @@ node scripts/notices.mjs
 node scripts/notices.mjs --check
 ```
 
-The tracked files are `scripts/notices-index.json` and `scripts/notice-sources/email-notices.json`. The generated `src/third-party-notices.json` stays local.
+Review the changes in `scripts/notices-index.json`. The input `scripts/notice-sources/index.json` lists pinned sources and hashes. Generated `src/third-party-notices.json` stays local.
 
 배포 패키지 외에 확인한 원문의 주소와 해시는 `scripts/notice-sources/index.json`에 있습니다. 고지 목록과 확인하지 못한 항목은 `scripts/notices-index.json`에 남습니다. 앱에 들어가는 `src/third-party-notices.json`은 커밋하지 않습니다.
 
@@ -71,9 +71,15 @@ git --version
 )
 ```
 
+## Checks on GitHub
+
+The [pull request workflow](../.github/workflows/pr.yml) runs the type check, build and Node tests on Ubuntu 24.04. The workflow splits the Chromium scenarios across Ubuntu jobs with software rendering and Korean fonts. The Rust job on macOS 15 checks formatting, runs the suite with Apple Git, and repeats the remote tests with the runner’s bundled Git. **PR checks passed** collects these results and the linked-issue check. The scheduled Chromium job runs the full screen suite on macOS 15.
+
+[풀 리퀘스트 검사](../.github/workflows/pr.yml)에서 타입 확인, 웹 빌드와 Node 시험은 Ubuntu 24.04에서 실행합니다. Ubuntu의 Chromium 작업은 화면 시험을 나누어 실행하며 소프트웨어 렌더링과 한글 글꼴을 사용합니다. macOS 15의 Rust 작업은 서식을 확인하고 Apple Git으로 전체 Rust 시험을 실행한 뒤 러너의 Git으로 원격 시험을 다시 실행합니다. **PR checks passed**는 이 검사와 연결 이슈 결과를 모읍니다. 예약 화면 시험은 macOS 15에서 전체를 실행합니다.
+
 ## Screen tests
 
-Chromium runs the built UI with a fake backend. Rebuild after editing the frontend. Use the same terminal for setup and test runs. This installs the [CI version of Playwright](../.github/workflows/screen-shard.yml) outside the project. To use an existing Chromium, set `MOSSBAND_CHROMIUM` to the executable path and skip the browser install line.
+Chromium runs the built UI with a fake backend. Rebuild after editing the frontend. Use the same terminal for setup and test runs. The commands install the [CI version of Playwright](../.github/workflows/screen-shard.yml) outside the project. To use an existing Chromium, set `MOSSBAND_CHROMIUM` to the executable path and skip the browser install line.
 
 빌드한 화면을 가짜 백엔드와 함께 Chromium에서 엽니다. 화면을 고친 뒤 다시 빌드합니다. 아래 명령은 같은 터미널에서 실행합니다. Playwright는 프로젝트 밖에 설치합니다. 이미 설치한 Chromium은 실행 파일 경로를 `MOSSBAND_CHROMIUM`에 지정하고 브라우저 설치 줄을 건너뜁니다.
 
@@ -87,9 +93,9 @@ export MOSSBAND_E2E_JOBS=1
 node tests/e2e/run.mjs languageEnglishFirstRun createWithClaudeFromForest
 ```
 
-Pass exported function names from `tests/e2e/*.mjs` to select scenarios. The default locale is Korean. With no arguments, `node tests/e2e/run.mjs` runs all scenarios. CI splits them into two jobs and skips the two timing measurements. Run those alone with `node tests/e2e/run.mjs --performance`.
+Pass exported function names from `tests/e2e/*.mjs` to select scenarios. The default locale is Korean. With no arguments, `node tests/e2e/run.mjs` runs all scenarios. GitHub Actions splits the scenarios across jobs. To run just the two timing measurements, use `node tests/e2e/run.mjs --performance`.
 
-`tests/e2e/*.mjs`에서 내보내는 함수 이름으로 시나리오를 고릅니다. 기본 언어는 한국어입니다. 예를 들어 두 언어의 배치는 `languageFitsKorean`과 `languageFitsEnglish`로 봅니다. `node tests/e2e/run.mjs`는 전체를 실행합니다. CI에서는 두 작업으로 나누고 실제 프레임 속도를 재는 두 시험은 건너뜁니다. 두 시험만 실행하려면 `node tests/e2e/run.mjs --performance`를 사용합니다.
+`tests/e2e/*.mjs`에서 내보내는 함수 이름으로 시나리오를 고릅니다. 기본 언어는 한국어입니다. 예를 들어 두 언어의 배치는 `languageFitsKorean`과 `languageFitsEnglish`로 봅니다. `node tests/e2e/run.mjs`는 전체를 실행합니다. GitHub Actions에서는 여러 작업으로 나눠 실행합니다. 실제 프레임 속도를 재는 두 시험만 실행하려면 `node tests/e2e/run.mjs --performance`를 사용합니다.
 
 On failure, look for `failed-<scenario>.png` and `failed-<scenario>.json` in `src-tauri/target/qa/e2e` or `MOSSBAND_SHOTS`. Capture requires a page that is still available. Review these files before sharing them.
 
