@@ -468,7 +468,7 @@ export class WorktreeChanges {
     const marked = !!file && read.has(file.path);
     const folded = marked && !shown?.expanded && !!preview?.patch;
     this.mark.hidden = switching || !file?.version || !preview || !!shown?.error;
-    say(this.mark, marked ? t.changesUnmark : t.changesMark);
+    say(this.mark, this.mark.hidden ? "" : marked ? t.changesUnmark : t.changesMark);
     const expandFocused = document.activeElement === this.expand;
     this.expand.hidden = !folded;
     say(byId("changes-narrow"), this.split.checked && !this.wide ? t.changesNarrow : "");
