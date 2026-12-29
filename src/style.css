@@ -689,7 +689,7 @@ kbd {
 @media (max-width: 760px) {
   /* A long status wraps, and stays inside the bar. */
   .connection { gap: 8px; }
-  .connection > :is(#register, #projects) { flex: 0 1 auto; white-space: normal; line-height: 1.15; }
+  .connection > :is(#register, #projects) { flex: 0 1 auto; white-space: normal; line-height: 1; }
   :root:not([data-large-text]) body:not(:has(#terminal-panel:not([hidden]))) .office-actions { flex-wrap: wrap; justify-content: end; }
   .tip { display: none; }
   .floor-footer { grid-template-columns: 1fr auto; }
@@ -711,6 +711,9 @@ kbd {
   }
   :root:not([data-large-text]) body:has(#terminal-panel:not([hidden])):has(#waiting:not([hidden])) {
     grid-template-rows: 58px var(--forest-row, minmax(260px, 55fr)) var(--terminal-row, minmax(200px, 45fr));
+  }
+  :root:not([data-large-text]) body:has(#terminal-panel:not([hidden])):has(#waiting:not([hidden])):has(#attention:not([hidden])) {
+    grid-template-rows: 58px var(--forest-row, minmax(275px, 58fr)) var(--terminal-row, minmax(185px, 42fr));
   }
   #terminal-panel { border-inline-start: 0; border-top: 1px solid #5a7162; }
   body:has(#terminal-panel:not([hidden])) .office-toolbar { padding-block: 6px; }

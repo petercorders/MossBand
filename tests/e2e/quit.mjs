@@ -257,6 +257,10 @@ export async function quitLateStay() {
     await p.quit();
     await p.settle();
     assert.equal(await p.closed(), 0, how);
+    if (how === "closed") {
+      // The native close event is delivered on a browser frame, even though close() returned.
+      await p.page.waitForFunction(() => closes > 0);
+    }
     // A browser closes a dialog on a second Escape; it comes back, so nothing can be edited meanwhile.
     assert.equal(await p.asked(), true, how);
     if (how !== "cancel twice" && how !== "closed") assert.equal(await p.page.evaluate(() => closes), 0, `the question never left: ${how}`);
