@@ -369,7 +369,10 @@ fn removal_review_expires_when_an_existing_ignored_descendant_is_edited() {
     assert_eq!(before.ignored, ["build/"]);
     lab.write(relative, "user edits");
     assert_eq!(
-        lab.workspace.remove(&lab.tree, &before.stamp).unwrap_err().code,
+        lab.workspace
+            .remove(&lab.tree, &before.stamp)
+            .unwrap_err()
+            .code,
         Code::WorktreeRemovalChanged
     );
     assert_eq!(

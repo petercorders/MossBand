@@ -380,16 +380,29 @@ impl Worktree {
                 }
             }
         }
-        if files.ignored.iter().any(|name| name.as_os_str().as_bytes().ends_with(b"/")) {
+        if files
+            .ignored
+            .iter()
+            .any(|name| name.as_os_str().as_bytes().ends_with(b"/"))
+        {
             // Status groups ignored files for display. An in-place edit to a file
             // in a grouped directory does not change the directory's timestamps.
             let descendants = careful(
                 &self.path,
-                &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+                &[
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "-z",
+                ],
                 CHECKING,
             )?;
             stamp.update(&descendants);
-            for name in descendants.split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+            for name in descendants
+                .split(|byte| *byte == 0)
+                .filter(|name| !name.is_empty())
+            {
                 self.ignored_stamp(Path::new(OsStr::from_bytes(name)), &mut stamp)?;
             }
         }
@@ -401,10 +414,18 @@ impl Worktree {
         let name: PathBuf = name.components().collect();
         let entry = fs::symlink_metadata(self.path.join(name)).map_err(storage_error)?;
         // Another file of the same name is another one to lose.
-        stamp.update(format!("{:?}", (
-            entry.dev(), entry.ino(), entry.len(), entry.mtime(), entry.mtime_nsec(),
-            entry.ctime(), entry.ctime_nsec(),
-        )));
+        stamp.update(format!(
+            "{:?}",
+            (
+                entry.dev(),
+                entry.ino(),
+                entry.len(),
+                entry.mtime(),
+                entry.mtime_nsec(),
+                entry.ctime(),
+                entry.ctime_nsec(),
+            )
+        ));
         Ok(())
     }
 
