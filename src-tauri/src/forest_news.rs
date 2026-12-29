@@ -24,7 +24,7 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Finished,
@@ -37,7 +37,7 @@ pub enum Kind {
     Pushed,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Place {
     Chop,
@@ -50,7 +50,7 @@ pub enum Place {
     Basket,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Resident {
     id: String,
@@ -79,7 +79,7 @@ impl Resident {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {
     number: u64,
@@ -91,7 +91,7 @@ struct Entry {
     commit: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     format: u32,
@@ -155,23 +155,28 @@ fn load(path: &Path) -> io::Result<Record> {
     Ok(saved.content)
 }
 
-fn save(path: &Path, record: &Record) -> io::Result<()> {
-    // Preserve unreadable and unfamiliar files at their original path, including one that was
-    // replaced after startup. Unlike the project registry, this history has no backup copies.
-    load(path)?;
+fn save(path: &Path, record: &Record, saved: &mut Record) -> io::Result<()> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
     let mut file = NamedTempFile::new_in(parent)?;
     serde_json::to_writer(file.as_file_mut(), record)?;
     file.flush()?;
     file.as_file().sync_all()?;
+    let directory = File::open(parent)?;
+    directory.lock()?;
+    // A replacement may be valid but contain another writer's clear or newer observations.
+    if load(path)? != *saved {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     file.persist(path)?;
-    File::open(parent)?.sync_all()
+    *saved = record.clone();
+    directory.sync_all()
 }
 
 struct Store {
     path: PathBuf,
     record: Record,
+    saved: Record,
     storage: Storage,
     dirty: bool,
     places: HashMap<String, Place>,
@@ -209,6 +214,7 @@ impl Store {
             Ok(record) => (record, Storage::Ready),
             Err(_) => (Record::default(), Storage::Protected),
         };
+        let saved = record.clone();
         let dirty = record.trim(at);
         let commits = record
             .entries
@@ -218,6 +224,7 @@ impl Store {
         Self {
             path,
             record,
+            saved,
             storage,
             dirty,
             places: HashMap::new(),
@@ -229,6 +236,10 @@ impl Store {
         if self.storage == Storage::Protected || entry.at <= now().saturating_sub(RETENTION_MS) {
             return false;
         }
+        if self.record.sequence == MAX_SEQUENCE {
+            self.storage = Storage::Protected;
+            return false;
+        }
         if let Some(commit) = &entry.commit {
             let key = (entry.resident.checkout.clone(), commit.clone());
             if !valid_commit(commit) || !self.commits.insert(key) {
@@ -236,10 +247,6 @@ impl Store {
             }
             // The commit command also consults an on-disk journal. This in-process guard remembers
             // retried responses even if their news rows have been cleared or rolled off the board.
-        if self.record.sequence == MAX_SEQUENCE {
-            self.storage = Storage::Protected;
-            return false;
-        }
             if self.commits.len() > 2 * LIMIT {
                 self.commits.retain(|(checkout, hash)| {
                     *checkout == entry.resident.checkout && hash == commit
@@ -262,7 +269,7 @@ impl Store {
         if !self.dirty || self.storage == Storage::Protected {
             return;
         }
-        match save(&self.path, &self.record) {
+        match save(&self.path, &self.record, &mut self.saved) {
             Ok(()) => {
                 self.storage = Storage::Ready;
                 self.dirty = false;
@@ -283,7 +290,7 @@ impl Store {
             entries: Vec::new(),
             ..self.record.clone()
         };
-        match save(&self.path, &cleared) {
+        match save(&self.path, &cleared, &mut self.saved) {
             Ok(()) => {
                 self.record = cleared;
                 self.dirty = false;
@@ -474,13 +481,6 @@ mod tests {
     }
 
     #[test]
-    fn mushroom_and_basket_places_survive_on_the_board_after_restart() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("forest-news.json");
-        let at = now();
-        let mut store = Store::open(path.clone(), at);
-        for place in ["mushroom", "basket"] {
-    #[test]
     fn sequence_exhaustion_cannot_make_the_history_unreadable() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("forest-news.json");
@@ -498,6 +498,13 @@ mod tests {
         assert!(store.storage == Storage::Protected);
     }
 
+    #[test]
+    fn mushroom_and_basket_places_survive_on_the_board_after_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let mut store = Store::open(path.clone(), at);
+        for place in ["mushroom", "basket"] {
             let action = serde_json::from_value(serde_json::json!({
                 "kind": "places", "places": { "worktree": place },
             }))
@@ -558,6 +565,7 @@ mod tests {
             .map(|number| row(number, at - number * 1000, Kind::Finished))
             .collect::<Vec<_>>();
         entries.push(row(126, at - RETENTION_MS, Kind::Ended));
+        let mut saved = Record::default();
         save(
             &path,
             &Record {
@@ -565,13 +573,15 @@ mod tests {
                 entries,
                 ..Record::default()
             },
+            &mut saved,
         )
         .unwrap();
         let mut store = Store::open(path.clone(), at);
         let view = store.view(Action::Read);
         assert_eq!(view.entries.len(), LIMIT);
         assert_eq!(view.entries.last().unwrap().number, 100);
-        assert_eq!(load(&path).unwrap().entries.len(), LIMIT);
+        saved = load(&path).unwrap();
+        assert_eq!(saved.entries.len(), LIMIT);
 
         save(
             &path,
@@ -583,6 +593,7 @@ mod tests {
                 ],
                 ..Record::default()
             },
+            &mut saved,
         )
         .unwrap();
         assert_eq!(
@@ -607,6 +618,21 @@ mod tests {
         store.path = path.clone();
         assert_eq!(store.view(Action::Read).entries.len(), 1);
         assert_eq!(load(&path).unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn stale_history_cannot_resurrect_a_cleared_board() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let mut store = Store::open(path.clone(), at);
+        assert!(store.note(row(0, at, Kind::Question)));
+        store.flush();
+        Store::open(path.clone(), at).view(Action::Clear);
+        assert!(store.note(row(0, at, Kind::Finished)));
+        store.flush();
+        assert!(load(&path).unwrap().entries.is_empty());
+        assert!(store.storage == Storage::Protected);
     }
 
     #[test]
