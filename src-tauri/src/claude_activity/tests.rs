@@ -1,6 +1,230 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[test]
+fn a_missed_first_submit_cannot_be_replaced_by_a_later_submit() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("s");
+    assert!(claim_first_prompt(&socket));
+    assert!(!claim_first_prompt(&socket));
+}
+
+#[test]
+fn assignment_receipt_requires_the_exact_first_prompt_and_its_own_response() {
+    const PROMPT: &str = "c1711500-bafd-40fc-a200-1269707f5294";
+    const OTHER_PROMPT: &str = "d07380cb-fdc6-4d23-9806-8406a42439a9";
+    let text = "-- fixture receipt\nsecond line";
+    let fingerprint = task_fingerprint(text);
+    for (submit, display, extra_submit, expected) in [
+        (Some(text), PROMPT, false, true),
+        (Some(text), OTHER_PROMPT, false, false),
+        (Some("different"), PROMPT, false, false),
+        (None, PROMPT, false, false),
+        (Some(text), PROMPT, true, false),
+    ] {
+        let mut replay = Replay::new();
+        replay.tracker.receipt = Some(Receipt::FirstPrompt);
+        replay
+            .event(json!({"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}));
+        let mut send = |row: Value| {
+            let hook: Hook = serde_json::from_value(row).unwrap();
+            replay.at += 1;
+            let signal = hook.signal_for(Some(&fingerprint)).unwrap();
+            let wire = serde_json::to_string(&signal).unwrap();
+            assert!(!wire.contains("fixture receipt"));
+            assert!(!wire.contains(&fingerprint));
+            replay.tracker.apply(
+                Packet {
+                    stamp: replay.at + 1,
+                    signal: Some(signal),
+                },
+                replay.base + Duration::from_millis(replay.at),
+            );
+        };
+        if let Some(prompt) = submit {
+            send(
+                json!({"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":prompt,"prompt_id":PROMPT}),
+            );
+        }
+        if extra_submit {
+            send(
+                json!({"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":text,"prompt_id":OTHER_PROMPT}),
+            );
+        }
+        send(
+            json!({"hook_event_name":"MessageDisplay","session_id":"foreign","final":true,"prompt_id":display}),
+        );
+        assert!(!replay.tracker.task_received);
+        let row = json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":display});
+        replay.event(row);
+        assert_eq!(replay.tracker.task_received, expected);
+    }
+}
+
+const TASK_PROMPT: &str = "c1711500-bafd-40fc-a200-1269707f5294";
+
+fn task_replay() -> Replay {
+    let mut replay = Replay::new();
+    replay.tracker.task_started = Some(replay.base);
+    replay.tracker.receipt = Some(Receipt::FirstPrompt);
+    replay
+}
+
+fn begin_task(replay: &mut Replay) {
+    replay.event(json!({"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}));
+    replay.at += 1;
+    let hook: Hook = serde_json::from_value(json!({"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"fixture","prompt_id":TASK_PROMPT})).unwrap();
+    let signal = hook.signal_for(Some(&task_fingerprint("fixture"))).unwrap();
+    replay.tracker.apply(
+        Packet {
+            stamp: replay.at + 1,
+            signal: Some(signal),
+        },
+        replay.now(),
+    );
+}
+
+#[test]
+fn tool_first_proves_receipt_through_long_work_and_clears_when_resting() {
+    let mut replay = task_replay();
+    begin_task(&mut replay);
+    assert!(!replay.task().unconfirmed);
+    for (session, prompt, child) in [
+        ("foreign", TASK_PROMPT, false),
+        ("s1", ORIGINAL, false),
+        ("s1", TASK_PROMPT, true),
+    ] {
+        let mut row = json!({"hook_event_name":"PreToolUse","session_id":session,"tool_name":"Bash","tool_use_id":"wrong","prompt_id":prompt});
+        if child {
+            row["agent_transcript_path"] = json!("fixture");
+        }
+        replay.event(row);
+        assert!(!replay.task().received);
+    }
+    replay.event(json!({"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_use_id":"right","prompt_id":TASK_PROMPT}));
+    assert!(replay.task().received && replay.task().active);
+    replay.tick(HOURS);
+    assert!(!replay.task().unconfirmed);
+    assert!(replay.task().active);
+    replay.event(json!({"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Bash","tool_use_id":"right","prompt_id":TASK_PROMPT}));
+    replay.event(json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":TASK_PROMPT}));
+    replay.event(json!({"hook_event_name":"Stop","session_id":"s1","background_tasks":[],"prompt_id":TASK_PROMPT}));
+    replay.tick(2_999);
+    assert_eq!(replay.state(), Some(Report::Working));
+    assert!(replay.task().active);
+    assert_finished(&replay, 0);
+    replay.tick(1);
+    assert_eq!(replay.state(), Some(Report::Done));
+    assert!(replay.task().received && !replay.task().active);
+    assert_finished(&replay, 1);
+    replay.event(root("MessageDisplay"));
+    assert_eq!(replay.state(), Some(Report::Working));
+    assert!(!replay.task().active);
+}
+
+#[test]
+fn task_is_only_unconfirmed_after_a_decision() {
+    for event in [
+        "idle_prompt",
+        "StopFailure",
+        "Interrupt",
+        "loss",
+        "SessionEnd",
+    ] {
+        let mut replay = task_replay();
+        begin_task(&mut replay);
+        assert!(!replay.task().unconfirmed, "{event}");
+        match event {
+            "idle_prompt" => {
+                replay.tick(60_000);
+                assert!(!replay.task().unconfirmed);
+                replay.event(json!({"hook_event_name":"Notification","session_id":"s1","notification_type":"idle_prompt","prompt_id":TASK_PROMPT}));
+            }
+            "loss" => {
+                replay.tracker.apply(
+                    Packet {
+                        stamp: replay.at + 2,
+                        signal: None,
+                    },
+                    replay.now(),
+                );
+                assert_eq!(replay.state(), None);
+            }
+            _ => replay.event(root(event)),
+        }
+        assert!(
+            !replay.task().received && replay.task().unconfirmed,
+            "{event}"
+        );
+    }
+}
+
+#[test]
+fn missing_hooks_time_out_but_a_late_first_response_still_confirms() {
+    let mut replay = task_replay();
+    replay.tick(29_999);
+    assert!(!replay.task().unconfirmed);
+    replay.tick(1);
+    assert!(replay.task().unconfirmed);
+    begin_task(&mut replay);
+    assert!(!replay.task().unconfirmed);
+    replay.tick(179_999);
+    assert!(!replay.task().unconfirmed);
+    replay.tick(1);
+    assert!(replay.task().unconfirmed);
+    replay.event(json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":TASK_PROMPT}));
+    assert!(replay.task().received && !replay.task().unconfirmed);
+}
+
+#[test]
+fn a_late_matching_response_can_confirm_after_stop_without_redisplaying_the_task() {
+    let mut replay = task_replay();
+    begin_task(&mut replay);
+    replay.event(json!({"hook_event_name":"Stop","session_id":"s1","background_tasks":[],"prompt_id":TASK_PROMPT}));
+    replay.tick(3_000);
+    assert!(replay.task().unconfirmed);
+    assert_eq!(replay.state(), Some(Report::Done));
+    replay.event(json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":TASK_PROMPT}));
+    assert!(replay.task().received && !replay.task().unconfirmed && !replay.task().active);
+    assert_eq!(replay.state(), Some(Report::Done));
+}
+
+#[test]
+fn the_first_final_display_and_stop_can_arrive_in_either_order() {
+    for (display_first, older_stamp) in [(true, false), (false, false), (false, true)] {
+        let mut replay = task_replay();
+        begin_task(&mut replay);
+        replay.event(json!({"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_use_id":"tool","prompt_id":TASK_PROMPT}));
+        replay.event(json!({"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Bash","tool_use_id":"tool","prompt_id":TASK_PROMPT}));
+        let stop = json!({"hook_event_name":"Stop","session_id":"s1","background_tasks":[],"prompt_id":TASK_PROMPT});
+        let display = json!({"hook_event_name":"MessageDisplay","session_id":"s1","final":true,"prompt_id":TASK_PROMPT});
+        if display_first {
+            replay.event(display);
+            replay.at += 1;
+            replay.packet(stop, replay.tracker.display_stamp - 1);
+            replay.tick(2_999);
+        } else {
+            replay.event(stop);
+            if older_stamp {
+                replay.at += 1;
+                replay.packet(display, replay.tracker.stamp - 1);
+            } else {
+                replay.event(display);
+            }
+            replay.tick(2_998);
+        }
+        assert_ne!(replay.tracker.display_stamp, 0);
+        assert!(replay.tracker.stopped_prompt.is_none());
+        assert_eq!(replay.state(), Some(Report::Working));
+        assert!(replay.task().active);
+        assert_finished(&replay, 0);
+        replay.tick(1);
+        assert_eq!(replay.state(), Some(Report::Done));
+        assert!(!replay.task().active);
+        assert_finished(&replay, 1);
+    }
+}
+
 struct Replay {
     tracker: Tracker,
     base: Instant,
@@ -39,7 +263,7 @@ impl Replay {
         if let Some(news) = self.tracker.apply(
             Packet {
                 stamp,
-                signal: hook.signal(),
+                signal: hook.signal_for(None),
             },
             self.base + Duration::from_millis(self.at),
         ) {
@@ -63,6 +287,14 @@ impl Replay {
             .0
     }
 
+    fn now(&self) -> Instant {
+        self.base + Duration::from_millis(self.at)
+    }
+
+    fn task(&self) -> TaskStatus {
+        self.tracker.view().task_status(self.now())
+    }
+
     fn wait(&self) -> Option<Kind> {
         self.tracker.waiting.map(|wait| wait.kind)
     }
@@ -75,6 +307,225 @@ fn fixture(case: &str) -> Vec<Value> {
     .unwrap();
     assert_eq!(raw["cli_version"], "2.1.358");
     raw["traces"][case].as_array().unwrap().clone()
+}
+
+const ORIGINAL: &str = "12341234-1234-4234-8234-123412341234";
+const FORKED: &str = "23452345-2345-4345-8345-234523452345";
+const OTHER: &str = "34563456-3456-4456-8456-345634563456";
+
+struct ConversationReplay {
+    _fixture: crate::workspace::tests::Fixture,
+    record: Record,
+    replay: Replay,
+    path: std::path::PathBuf,
+}
+
+impl ConversationReplay {
+    fn new(resume: bool) -> Self {
+        let fixture = crate::workspace::tests::Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let record = Record::new(workspace.data(), &tree).unwrap();
+        record.remember(Thread::parse(ORIGINAL).unwrap()).unwrap();
+        let mut replay = Replay::new();
+        let mut claims = crate::claude_conversation::Claims::default().for_terminal();
+        let id = Thread::parse(FORKED).unwrap();
+        claims.take(id).unwrap();
+        replay.tracker.observation = Some(Observation::new(
+            Record::new(workspace.data(), &tree).unwrap(),
+            claims,
+            &tree.path,
+            id,
+            resume,
+        ));
+        Self {
+            _fixture: fixture,
+            record,
+            path: tree.path,
+            replay,
+        }
+    }
+
+    fn event(&mut self, event: &str, id: &str, fields: Value) {
+        let mut row = json!({"hook_event_name":event, "session_id":id, "cwd":self.path});
+        if let Value::Object(fields) = fields {
+            row.as_object_mut().unwrap().extend(fields);
+        }
+        self.replay.event(row);
+    }
+
+    fn saved(&self) -> Option<String> {
+        self.record.last().unwrap().map(|value| value.to_string())
+    }
+}
+
+#[test]
+fn a_shell_cd_does_not_lose_the_admitted_checkout() {
+    let trace: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/claude-cwd-2.1.358.json")).unwrap();
+    assert_eq!(trace["cli_version"], "2.1.358");
+    let mut case = ConversationReplay::new(false);
+    for incoming in trace["trace"].as_array().unwrap() {
+        let mut row = incoming.clone();
+        let id = if row["generation"] == "first" {
+            FORKED
+        } else {
+            OTHER
+        };
+        row["session_id"] = json!(id);
+        row["cwd"] = if row["folder"] == "src" {
+            json!(case.path.join("src"))
+        } else {
+            json!(case.path)
+        };
+        let event = row["hook_event_name"].as_str().unwrap().to_owned();
+        case.replay.event(row);
+        if event == "Stop" {
+            assert_eq!(case.saved().as_deref(), Some(id));
+        }
+        if event == "SessionStart" {
+            assert_eq!(case.replay.tracker.session.as_deref(), Some(id));
+        }
+    }
+    for name in ["before-clear", "after-clear"] {
+        let observed = &trace["fork_starts"][name];
+        assert_eq!(observed["folder"], "root");
+        assert_eq!(observed["response_marker"], true);
+        let mut case = ConversationReplay::new(true);
+        case.event(
+            observed["hook_event_name"].as_str().unwrap(),
+            FORKED,
+            json!({"source":observed["source"], "seconds_since_last_response":1}),
+        );
+        assert_eq!(case.replay.tracker.session.as_deref(), Some(FORKED));
+        assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+    }
+}
+
+#[test]
+fn fork_accepts_only_its_pinned_generation_and_follows_a_paired_clear() {
+    let mut case = ConversationReplay::new(true);
+    case.event(
+        "SessionStart",
+        ORIGINAL,
+        json!({"source":"fork", "seconds_since_last_response":1}),
+    );
+    case.event("SessionStart", FORKED, json!({"source":"startup"}));
+    case.event(
+        "SessionStart",
+        FORKED,
+        json!({"source":"fork", "cwd":"/foreign", "seconds_since_last_response":1}),
+    );
+    assert!(!case.replay.tracker.started);
+    case.event(
+        "SessionStart",
+        FORKED,
+        json!({"source":"fork", "seconds_since_last_response":1}),
+    );
+    case.event("UserPromptSubmit", FORKED, json!({}));
+    assert_eq!(case.replay.state(), Some(Report::Working));
+    case.event("SessionEnd", FORKED, json!({"reason":"clear"}));
+    case.event("SessionStart", OTHER, json!({"source":"clear"}));
+    case.event("MessageDisplay", FORKED, json!({"final":true}));
+    case.event("Stop", FORKED, json!({"background_count":0}));
+    assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+    case.event("UserPromptSubmit", OTHER, json!({}));
+    case.event("MessageDisplay", OTHER, json!({"final":true}));
+    case.event("Stop", OTHER, json!({"background_count":0}));
+    assert_eq!(case.saved().as_deref(), Some(OTHER));
+}
+
+#[test]
+fn startup_and_an_interrupted_turn_leave_the_previous_conversation_after_a_crash() {
+    for resume in [false, true] {
+        let mut case = ConversationReplay::new(resume);
+        let start = if resume {
+            json!({"source":"fork", "seconds_since_last_response":1})
+        } else {
+            json!({"source":"startup"})
+        };
+        case.event("SessionStart", FORKED, start);
+        assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+        case.event("UserPromptSubmit", FORKED, json!({}));
+        case.event("MessageDisplay", FORKED, json!({"final":true}));
+        case.event("Interrupt", FORKED, json!({}));
+        case.event("Stop", FORKED, json!({"background_count":0}));
+        assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+        case.event("UserPromptSubmit", FORKED, json!({}));
+        case.event(
+            "MessageDisplay",
+            FORKED,
+            json!({"final":true, "agent_id":"child"}),
+        );
+        case.event("Stop", FORKED, json!({"background_count":0}));
+        assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+        case.event("UserPromptSubmit", FORKED, json!({}));
+        case.event("MessageDisplay", FORKED, json!({"final":true}));
+        case.event("Stop", FORKED, json!({"background_count":0}));
+        assert_eq!(case.saved().as_deref(), Some(FORKED));
+    }
+}
+
+#[test]
+fn native_resume_can_follow_a_known_id_and_withholds_an_uncertain_owner() {
+    for target in [ORIGINAL, OTHER] {
+        let mut case = ConversationReplay::new(false);
+        case.event("SessionStart", FORKED, json!({"source":"startup"}));
+        case.event("SessionEnd", FORKED, json!({"reason":"resume"}));
+        case.event(
+            "SessionStart",
+            target,
+            json!({"source":"resume", "seconds_since_last_response":10}),
+        );
+        if target == ORIGINAL {
+            assert_eq!(case.replay.tracker.session.as_deref(), Some(ORIGINAL));
+            assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
+        } else {
+            assert!(case.replay.tracker.session.is_none());
+            assert!(matches!(
+                case.record.offer(),
+                crate::conversation::Offer::Unsure
+            ));
+        }
+    }
+}
+
+#[test]
+fn an_old_display_cannot_save_a_conversation_reopened_in_the_same_pty() {
+    let mut case = ConversationReplay::new(false);
+    case.event("SessionStart", FORKED, json!({"source":"startup"}));
+    case.event("UserPromptSubmit", FORKED, json!({}));
+    case.event("MessageDisplay", FORKED, json!({"final":true}));
+    case.event("Stop", FORKED, json!({"background_count":0}));
+    let old_display = case.replay.at;
+    case.event("SessionEnd", FORKED, json!({"reason":"resume"}));
+    case.event(
+        "SessionStart",
+        ORIGINAL,
+        json!({"source":"resume", "seconds_since_last_response":1}),
+    );
+    case.event("SessionEnd", ORIGINAL, json!({"reason":"resume"}));
+    case.event(
+        "SessionStart",
+        FORKED,
+        json!({"source":"resume", "seconds_since_last_response":1}),
+    );
+    case.event("UserPromptSubmit", FORKED, json!({}));
+    case.record
+        .remember(Thread::parse(ORIGINAL).unwrap())
+        .unwrap();
+    case.replay.packet(
+        json!({"hook_event_name":"MessageDisplay", "session_id":FORKED, "cwd":case.path, "final":true}),
+        old_display,
+    );
+    case.replay.packet(
+        json!({"hook_event_name":"Stop", "session_id":FORKED, "cwd":case.path, "background_count":0}),
+        old_display + 1,
+    );
+    assert_eq!(case.replay.state(), Some(Report::Working));
+    case.event("Stop", FORKED, json!({"background_count":0}));
+    assert_eq!(case.saved().as_deref(), Some(ORIGINAL));
 }
 
 fn root(event: &str) -> Value {
@@ -117,7 +568,7 @@ fn real_stop_settles_at_three_seconds_without_idle_and_new_processing_works() {
         replay.event(row);
     }
     replay.tick(2_999);
-    assert_ne!(replay.state(), Some(Report::Done));
+    assert_eq!(replay.state(), Some(Report::Working));
     assert_finished(&replay, 0);
     replay.tick(1);
     assert_eq!(replay.state(), Some(Report::Done));
@@ -583,8 +1034,15 @@ fn wire_payload_keeps_only_event_metadata() {
 #[test]
 fn launch_settings_are_private_and_observe_without_overriding_user_settings() {
     let mut command = CommandBuilder::new("/bin/false");
-    let activity = Activity::attach(&mut command, None).unwrap();
-    let folder = activity._folder.path();
+    let mut case = ConversationReplay::new(false);
+    let mut activity = Activity::attach(
+        &mut command,
+        None,
+        case.replay.tracker.observation.take().unwrap(),
+    )
+    .unwrap();
+    let settings_path = std::path::Path::new(&command.get_argv()[2]);
+    let folder = settings_path.parent().unwrap();
     assert_eq!(
         folder.metadata().unwrap().permissions().mode() & 0o777,
         0o700
@@ -601,6 +1059,7 @@ fn launch_settings_are_private_and_observe_without_overriding_user_settings() {
         settings["hooks"]["Notification"][0]["hooks"][0]["timeout"],
         1
     );
+    activity.finish().unwrap().join().unwrap();
 }
 
 #[test]
@@ -622,4 +1081,131 @@ fn an_api_failure_and_an_interrupt_clear_completion_with_distinct_reports() {
         assert_eq!(replay.state(), Some(report));
         assert_finished(&replay, 0);
     }
+}
+
+#[test]
+fn a_child_exit_does_not_hide_an_open_root_permission() {
+    let mut replay = start();
+    replay.event(json!({"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"child"}));
+    replay.event(json!({"hook_event_name":"PreToolUse","session_id":"s1","tool_use_id":"root"}));
+    replay.event(json!({"hook_event_name":"SubagentStop","session_id":"s1","agent_id":"child"}));
+    replay.event(wait_signal());
+    assert_eq!(replay.wait(), Some(Kind::Permission));
+}
+
+#[test]
+fn a_rejected_idle_task_is_no_longer_working() {
+    let mut replay = task_replay();
+    begin_task(&mut replay);
+    replay.tick(60_000);
+    replay.event(json!({"hook_event_name":"Notification","session_id":"s1","notification_type":"idle_prompt","prompt_id":TASK_PROMPT}));
+    assert_eq!(replay.state(), None);
+    assert!(replay.task().unconfirmed);
+    assert_finished(&replay, 0);
+}
+
+#[test]
+fn matching_final_after_stop_saves_the_conversation_and_settles() {
+    for resume in [false, true] {
+        for order in ["stop-first", "display-first", "older-display"] {
+            let mut case = ConversationReplay::new(resume);
+            let source = if resume {
+                json!({"source":"fork","seconds_since_last_response":1})
+            } else {
+                json!({"source":"startup"})
+            };
+            case.event("SessionStart", FORKED, source);
+            case.event("UserPromptSubmit", FORKED, json!({"prompt_id":TASK_PROMPT}));
+            let stop = json!({"hook_event_name":"Stop","session_id":FORKED,"background_tasks":[],"prompt_id":TASK_PROMPT});
+            let display = json!({"hook_event_name":"MessageDisplay","session_id":FORKED,"final":true,"prompt_id":TASK_PROMPT});
+            case.replay.at = 20;
+            match order {
+                "display-first" => {
+                    case.replay.packet(display, 12);
+                    case.replay.packet(stop, 11);
+                }
+                _ => {
+                    case.replay.packet(stop, 11);
+                    case.replay
+                        .packet(display, if order == "older-display" { 10 } else { 12 });
+                }
+            }
+            case.replay.tick(3_000);
+            assert_eq!(case.saved().as_deref(), Some(FORKED), "{order}");
+            assert_eq!(case.replay.state(), Some(Report::Done), "{order}");
+            assert_finished(&case.replay, 1);
+        }
+    }
+}
+
+#[test]
+fn a_confirmed_task_survives_quit_before_any_frontend_poll() {
+    use crate::{agent, task, workspace::tests::Fixture, Office};
+    use std::fs;
+    let fixture = Fixture::new(true);
+    let room = fixture.register();
+    let workspace = fixture.workspace();
+    let tree = workspace.resolve(&room.id).unwrap();
+    agent::select(&workspace, &tree, agent::Agent::ClaudeCode).unwrap();
+    let bin = fixture.dir.path().join("test-bin");
+    fs::create_dir(&bin).unwrap();
+    let cli = bin.join("claude");
+    fs::write(
+        &cli,
+        b"#!/bin/sh\nprintf '%s\\n' \"$2\" \"$4\" > launch.tmp && /bin/mv launch.tmp launch\nread -r line\n",
+    )
+    .unwrap();
+    fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
+    agent::TEST_PATHS.set(Some(vec![bin]));
+    let office = Office::default();
+    let assignment =
+        serde_json::from_value(json!({"kind":"new","id":ORIGINAL,"text":"fixture"})).unwrap();
+    office
+        .start_assignment(
+            &workspace,
+            tree.clone(),
+            assignment,
+            None,
+            false,
+            (80, 24),
+            Some(agent::Agent::ClaudeCode),
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let launch = loop {
+        if let Ok(data) = fs::read_to_string(tree.path.join("launch")) {
+            break data;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    };
+    let (session, settings) = launch.trim().split_once('\n').unwrap();
+    let socket = Path::new(settings).with_file_name("s");
+    let sender = UnixDatagram::unbound().unwrap();
+    for (index, fields) in [
+        json!({"hook_event_name":"SessionStart","source":"startup","cwd":tree.path}),
+        json!({"hook_event_name":"UserPromptSubmit","prompt":"fixture"}),
+        json!({"hook_event_name":"MessageDisplay","final":true}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = fields;
+        row["session_id"] = json!(session);
+        row["prompt_id"] = json!(TASK_PROMPT);
+        let hook: Hook = serde_json::from_value(row).unwrap();
+        let packet = Packet {
+            stamp: index as u64 + 1,
+            signal: hook.signal_for(Some(&task_fingerprint("fixture"))),
+        };
+        sender
+            .send_to(&serde_json::to_vec(&packet).unwrap(), &socket)
+            .unwrap();
+    }
+    office.stop_terminals();
+    let saved = task::Assignments::default().list(workspace.data()).unwrap();
+    assert!(
+        saved.is_empty(),
+        "confirmed task remained after clean shutdown"
+    );
 }

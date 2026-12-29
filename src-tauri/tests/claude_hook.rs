@@ -1,5 +1,6 @@
 //! Exercise the shipped helper with the same pipe and datagram boundaries used by Claude Code.
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     io::Write,
     os::unix::net::UnixDatagram,
@@ -10,9 +11,14 @@ use std::{
 use wait_timeout::ChildExt;
 
 fn hook(path: &Path, input: &[u8]) {
+    run_hook(path, input, &[]);
+}
+
+fn run_hook(path: &Path, input: &[u8], args: &[&str]) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_agent-office"))
         .arg("--mossband-claude-hook")
         .arg(path)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -30,6 +36,37 @@ fn hook(path: &Path, input: &[u8]) {
     }
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success() && result.stdout.is_empty() && result.stderr.is_empty());
+}
+
+#[test]
+fn a_dropped_first_submit_does_not_confirm_a_second_identical_prompt() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("s");
+    let task = "private first task text";
+    let expected: String = Sha256::digest(task.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let input = json!({
+        "hook_event_name":"UserPromptSubmit",
+        "session_id":"test-session",
+        "prompt_id":"12341234-1234-4234-8234-123412341234",
+        "prompt":task,
+    })
+    .to_string();
+    // First invocation has no listening socket.
+    run_hook(&path, input.as_bytes(), &[&expected, "submit"]);
+    let socket = UnixDatagram::bind(&path).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    run_hook(&path, input.as_bytes(), &[&expected, "submit"]);
+    let mut buffer = [0; 1024];
+    let size = socket.recv(&mut buffer).unwrap();
+    let wire = std::str::from_utf8(&buffer[..size]).unwrap();
+    let value: Value = serde_json::from_str(wire).unwrap();
+    assert!(!wire.contains(task) && !wire.contains(&expected));
+    assert_eq!(value["signal"]["assignment_matches"], false);
 }
 
 #[test]

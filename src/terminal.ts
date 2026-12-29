@@ -6,7 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { recordOutput } from "./perf";
 import { onLanguage } from "./language";
 import { errorText, isFault, type Agent, type Desk, type Room, type Said, type SessionState } from "./model";
-import { draftStage, instruction, outcomeUnknown, taskDrafts, taskIssue, writingTask, type AssignmentDraft } from "./task";
+import { draftStage, instruction, outcomeUnknown, taskDrafts, taskIssue, taskUnknown, writingTask, type AssignmentDraft } from "./task";
 import { language, t } from "./text";
 import { reviewConnection } from "./terminal-review";
 
@@ -21,6 +21,7 @@ interface Opened {
   sent: number;
   // Codex ended before the earlier conversation was open.
   failed: boolean;
+  taskUnconfirmed?: boolean;
 }
 
 // What conversation.rs knows of an earlier conversation in a worktree.
@@ -56,6 +57,7 @@ interface Session extends Opened {
 
 interface AgentChoice {
   agent: Agent | null;
+  pendingAgent?: Agent;
   claudeAvailable: boolean;
 }
 
@@ -367,7 +369,11 @@ export class WorktreeTerminal {
 
   refreshActivity(desk?: Desk) {
     const selection = this.selection;
-    if (!selection || !desk || desk.id !== selection.room.id || this.visibleSession()?.agent !== "claude-code") return;
+    const session = this.visibleSession();
+    if (!selection || !desk || desk.id !== selection.room.id || session?.agent !== "claude-code") return;
+    if (!session.drained && desk.taskObservation?.sessionId === session.id) {
+      session.taskUnconfirmed = desk.taskObservation.unconfirmed;
+    }
     selection.desk = desk;
     this.render();
   }
@@ -393,23 +399,24 @@ export class WorktreeTerminal {
     this.choiceInput.value = selection.choice?.agent ?? "";
     this.startButton.hidden = !startable;
     const known = !!offer && offer !== "none";
-    const assigning = !claude && !!this.taskInput.value.trim();
-    const issue = claude ? "" : taskIssue(this.taskInput.value);
-    this.taskBox.hidden = !startable || claude;
+    const assigning = !!this.taskInput.value.trim();
+    const issue = taskIssue(this.taskInput.value, selection.choice?.agent ?? undefined);
+    this.taskBox.hidden = !startable;
     this.taskInput.readOnly = !!selection.taskUncertain;
-    this.startButton.disabled = this.resumeButton.disabled = !!issue || (!claude && !!selection.taskUncertain);
-    this.startButton.textContent = claude ? t.startClaude : assigning ? t.taskStart
+    this.startButton.disabled = this.resumeButton.disabled = !!issue || !!selection.taskUncertain;
+    this.startButton.textContent = assigning ? (claude ? t.claudeTaskStart : t.taskStart)
+      : claude ? (known ? t.newCodex : t.startClaude)
       : known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
-    this.resumeButton.hidden = claude || !startable || !resumable(offer);
-    this.resumeButton.textContent = assigning ? t.taskResume : t.resumeCodex;
+    this.resumeButton.hidden = !startable || !resumable(offer);
+    this.resumeButton.textContent = assigning ? (claude ? t.claudeTaskResume : t.taskResume) : t.resumeCodex;
     this.taskRecover.hidden = !selection.taskUncertain && (!selection.savedTask || assigning);
     this.taskRecover.textContent = assigning ? t.taskReviewAgain : t.taskRecover;
-    const taskState = selection.taskUncertain ? t.taskUnknown
-      : selection.savedTask ? draftStage(selection.savedTask.stage) : "";
+    const taskState = selection.taskUncertain ? taskUnknown(selection.choice?.agent ?? undefined)
+      : selection.savedTask ? draftStage(selection.savedTask.stage, selection.savedTask.agent) : "";
     const taskMessage = issue || taskState;
     if (this.taskError.textContent !== taskMessage) this.taskError.textContent = taskMessage;
     // Why there is one button or two.
-    const choice = startable && known ? (offer === "ready" ? t.resumeReady
+    const choice = startable && known ? (offer === "ready" ? (claude ? t.claudeResumeReady : t.resumeReady)
       : typeof offer === "object" ? this.recoveryMessage(offer)
       : offer === "unwritten" ? t.faults.conversationNotSaved
       : offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure) : "";
@@ -417,7 +424,7 @@ export class WorktreeTerminal {
       running: selection.desk.activityMessage
         ? `Claude Code · ${selection.desk.activityMessage}`
         : t.claudeRunning,
-      exited: session.drained ? t.claudeExited : t.claudeDraining,
+      exited: !session.drained ? t.claudeDraining : session.failed ? t.claudeResumeFailed : t.claudeExited,
       unknown: t.claudeUnknown,
     }[session.state] : {
       running: t.codexRunning,
@@ -426,10 +433,12 @@ export class WorktreeTerminal {
     }[session.state]);
     this.status.textContent = confirming ? t.faults.conversationChecking : busy
       ? (selection.checking || selection.choosing ? t.worktreeChecking : claude ? t.claudeStarting : t.codexStarting)
-      : selection.taskUncertain && !claude ? t.taskUnknown
+      : selection.taskUncertain ? taskUnknown(selection.choice?.agent ?? undefined)
       : selection.error?.() || session?.error?.()
-        || state && [state, session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
-        || (selection.choice?.agent === null ? t.chooseAgent : "")
+        || state && [state, session.taskUnconfirmed && (session.state === "exited" ? t.claudeTaskUnknown : t.claudeTaskStillUnconfirmed), session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
+        || (selection.choice?.pendingAgent
+          ? t.agentCreationPending(selection.choice.pendingAgent === "claude-code" ? t.claudeName : t.codexName)
+          : selection.choice?.agent === null ? t.chooseAgent : "")
         || choice || (claude ? t.claudeReady : t.codexReady);
   }
 
@@ -457,7 +466,13 @@ export class WorktreeTerminal {
       const choice = await write;
       if (this.selection !== selection || !selection.verified) return;
       selection.choice = choice;
-      if (choice.agent === "codex") void this.loadTask(selection);
+      if (selection.recoveredTask && (selection.recoveredTask.agent ?? "codex") !== choice.agent) {
+        this.taskInput.value = "";
+        selection.recoveredTask = undefined;
+        selection.taskUncertain = false;
+      }
+      selection.savedTask = undefined;
+      if (choice.agent) void this.loadTask(selection);
       await this.ask(selection);
     } catch (error) {
       if (this.selection !== selection) return;
@@ -482,14 +497,16 @@ export class WorktreeTerminal {
     const room = this.worktrees.get(selection.room.id);
     if (!room) return;
     const asked = ++this.asked;
-    const current = () => this.selection === selection && this.worktrees.get(selection.room.id) === room && asked === this.asked;
-    selection.offer = selection.choice?.agent === "codex" ? undefined : "none";
+    const agent = selection.choice?.agent;
+    const current = () => this.selection === selection && this.worktrees.get(selection.room.id) === room
+      && selection.choice?.agent === agent && asked === this.asked;
+    selection.offer = agent ? undefined : "none";
     this.render();
-    if (selection.choice?.agent !== "codex") return;
+    if (!agent) return;
     while (current()) {
       let offer: Offer = "none";
       try {
-        offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.room.id });
+        offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.room.id, expectedAgent: agent });
       } catch (error) {
         if (!current()) return;
         if (this.retryAfterSnapshot(room, error)) {
@@ -534,7 +551,7 @@ export class WorktreeTerminal {
         const choice = await invoke<AgentChoice>("session_agent", { worktreeId });
         if (!current()) return;
         selection.choice = choice;
-        if (choice.agent === "codex") void this.loadTask(selection);
+        if (choice.agent) void this.loadTask(selection);
         await this.ask(selection);
       }
     } catch (error) {
@@ -553,9 +570,11 @@ export class WorktreeTerminal {
   }
 
   private async loadTask(selection: Selection, attempted?: string) {
+    const agent = selection.choice?.agent;
     const drafts = await taskDrafts().catch(() => undefined);
-    if (this.selection !== selection || !drafts) return;
+    if (this.selection !== selection || selection.choice?.agent !== agent || !drafts) return;
     const tasks = drafts.filter((draft) => !!draft.checkout && draft.checkout === selection.room.checkoutKey &&
+      (draft.agent ?? "codex") === agent &&
       (draft.stage === "ready" || draft.stage === "failed" || draft.stage === "uncertain"));
     if (attempted) {
       const source = selection.recoveredTask;
@@ -571,14 +590,12 @@ export class WorktreeTerminal {
   private start(resume: boolean) {
     const selection = this.selection;
     const agent = selection?.choice?.agent;
-    if (!selection || !agent || !this.startable(selection)) return;
-    if (agent === "codex" && (selection.taskUncertain || this.composingTask()
-        || taskIssue(this.taskInput.value) || (resume && !resumable(selection.offer)))) return;
-    if (agent === "claude-code" && resume) return;
+    if (!selection || !agent || !this.startable(selection) || (resume && !resumable(selection.offer))) return;
+    if (selection.taskUncertain || this.composingTask() || taskIssue(this.taskInput.value, agent)) return;
     const room = this.worktrees.get(selection.room.id);
     if (!room) return;
     this.closeButton.focus({ preventScroll: true });
-    const text = agent === "codex" ? this.taskInput.value : "";
+    const text = this.taskInput.value;
     const source = selection.recoveredTask?.id;
     const task = this.launch(selection, room, agent, resume, text.trim() ? instruction(text, source) : undefined);
     this.starts.set(selection.room.id, task);
@@ -608,7 +625,7 @@ export class WorktreeTerminal {
       if (this.selection?.room.id === worktreeId && this.worktrees.get(worktreeId) === room) {
         const current = this.selection;
         current.taskUncertain = !!task && outcomeUnknown(error);
-        current.error = current.taskUncertain ? () => t.taskUnknown
+        current.error = current.taskUncertain ? () => taskUnknown(agent)
           : isFault(error) && error.code === "conversationChecking" ? undefined : () => errorText(error);
         if (task) await this.loadTask(current, task.id);
         if (isFault(error) && error.code === "agentSelection") {
@@ -630,7 +647,10 @@ export class WorktreeTerminal {
   private accept(room: Room, opened: Opened) {
     const previous = this.sessions.get(room.id);
     const session = previous?.id === opened.id ? previous : this.newSession(room, opened);
-    if (!session.drained) session.state = opened.state;
+    if (!session.drained) {
+      session.state = opened.state;
+      if (opened.state === "exited") session.taskUnconfirmed = opened.taskUnconfirmed;
+    }
     session.unavailable = false;
     // The last change may not have arrived.
     const { cols, rows } = session.terminal;
@@ -790,6 +810,7 @@ export class WorktreeTerminal {
       if (bytes[0] & 1) {
         session.error = undefined;
         session.failed = !!(bytes[0] & 8);
+        if (session.agent === "claude-code") session.taskUnconfirmed = !!(bytes[0] & 16);
         this.finish(session);
       } else if (output.length) {
         if (session.position < session.sent) {
@@ -822,7 +843,7 @@ export class WorktreeTerminal {
     this.allowInput(session);
     if (this.selection && this.visibleSession() === session) {
       if (this.selection.choice) {
-        if (this.selection.choice.agent === "codex") void this.loadTask(this.selection);
+        if (this.selection.choice.agent) void this.loadTask(this.selection);
         void this.ask(this.selection).then(() => this.focusAction());
       } else if (!this.selection.checking) void this.attach(this.selection);
     }
