@@ -52,8 +52,8 @@ pub enum Stage {
     Retired,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Draft {
     pub id: String,
     pub text: String,
@@ -324,6 +324,7 @@ impl Assignments {
     ) -> Result<(), Fault> {
         let attempt = id(&draft.id)?;
         self.busy.remove(&attempt);
+        let previous = draft.clone();
         draft.stage = match room {
             Ok(room) => {
                 draft.worktree = Some(room.id.clone());
@@ -332,7 +333,7 @@ impl Assignments {
             }
             Err(stage) => stage,
         };
-        write(data, &draft)
+        write(data, &draft, Some(&previous))
     }
 
     #[cfg(test)]
@@ -410,8 +411,9 @@ impl Assignments {
                     return Err(Code::TaskUnavailable.into());
                 }
                 validate_for(&draft.text, agent)?;
+                let previous = draft.clone();
                 draft.stage = Stage::Starting;
-                write(data, &draft)?;
+                write(data, &draft, Some(&previous))?;
                 draft
             }
         };
@@ -425,12 +427,13 @@ impl Assignments {
         if self.accepted.contains(&attempt) {
             return self.publish_receipt(data, attempt);
         }
+        let previous = draft.clone();
         draft.stage = if stage == Stage::Failed && draft.earlier_delivery_unknown {
             Stage::Uncertain
         } else {
             stage
         };
-        write(data, &draft)
+        write(data, &draft, Some(&previous))
     }
 
     pub fn accepted(&mut self, data: &Path, raw: &str) -> Result<(), Fault> {
@@ -516,7 +519,7 @@ impl Assignments {
         if read(data, attempt)?.is_some() {
             return Err(Code::TaskUnavailable.into());
         }
-        write(data, draft)
+        write(data, draft, None)
     }
 }
 
@@ -578,7 +581,7 @@ fn read(data: &Path, attempt: Thread) -> Result<Option<Draft>, Fault> {
     Ok(Some(draft))
 }
 
-fn write(data: &Path, draft: &Draft) -> Result<(), Fault> {
+fn write(data: &Path, draft: &Draft, previous: Option<&Draft>) -> Result<(), Fault> {
     let dir = folder(data)?;
     let mut file = Builder::new()
         .prefix(".assignment-stage-")
@@ -586,15 +589,23 @@ fn write(data: &Path, draft: &Draft) -> Result<(), Fault> {
         .map_err(storage)?;
     serde_json::to_writer(file.as_file_mut(), draft).map_err(|_| Code::TaskStorage)?;
     file.as_file().sync_all().map_err(storage)?;
-    file.persist(dir.join(format!("{}.json", draft.id)))
-        .map_err(|error| storage(error.error))?;
-    File::open(dir)
-        .and_then(|dir| dir.sync_all())
-        .map_err(storage)
+    let directory = File::open(&dir).map_err(storage)?;
+    directory.lock().map_err(storage)?;
+    let path = dir.join(format!("{}.json", draft.id));
+    if let Some(previous) = previous {
+        if read(data, id(&draft.id)?)?.as_ref() != Some(previous) {
+            return Err(Code::TaskStorage.into());
+        }
+        file.persist(path).map_err(|error| storage(error.error))?;
+    } else {
+        file.persist_noclobber(path)
+            .map_err(|error| storage(error.error))?;
+    }
+    directory.sync_all().map_err(storage)
 }
 
 fn retire(data: &Path, attempt: Thread) -> Result<(), Fault> {
-    if read(data, attempt)?.is_some_and(|draft| draft.stage != Stage::Retired) {
+    if let Some(previous) = read(data, attempt)?.filter(|draft| draft.stage != Stage::Retired) {
         // Keep a durable replay fence without the instruction or its location.
         write(
             data,
@@ -610,6 +621,7 @@ fn retire(data: &Path, attempt: Thread) -> Result<(), Fault> {
                 earlier_delivery_unknown: false,
                 stage: Stage::Retired,
             },
+            Some(&previous),
         )?;
     }
     Ok(())
@@ -1038,6 +1050,35 @@ mod tests {
         assert_eq!(kept[0].stage, Stage::Failed);
         assert_eq!(kept[0].worktree.as_deref(), Some(child.id.as_str()));
         assert_eq!(workspace.resolve(&child.id).unwrap().path, child.path);
+    }
+
+    #[test]
+    fn late_assignment_completion_preserves_a_replaced_record() {
+        let fixture = Fixture::new(true);
+        let main = fixture.register();
+        let workspace = fixture.workspace();
+        let data = workspace.data();
+        let mut tasks = Assignments::default();
+        let reserved = tasks
+            .create(data, instruction(), "fern".into(), Agent::Codex)
+            .unwrap();
+        let child = workspace.create(&main.id, "fern").unwrap();
+        tasks.created(data, reserved, Ok(&child)).unwrap();
+        let tree = workspace.resolve(&child.id).unwrap();
+        let started = tasks
+            .start(data, Assignment::Created { id: ID.into() }, &tree)
+            .unwrap();
+        let path = folder(data).unwrap().join(format!("{ID}.json"));
+        let mut replacement: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        replacement["text"] = "newer instructions".into();
+        let bytes = serde_json::to_vec(&replacement).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            tasks.finish(data, started, Stage::Failed).unwrap_err().code,
+            Code::TaskStorage
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
     #[test]
