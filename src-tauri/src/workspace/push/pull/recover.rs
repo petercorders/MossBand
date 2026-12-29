@@ -871,6 +871,13 @@ impl Journal {
     }
 }
 
+// Linux process visibility can omit open files owned by other users or confined processes.
+#[cfg(target_os = "linux")]
+fn closed_archive(_: &Path) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
 fn closed_archive(stage: &Path) -> bool {
     use std::process::{Command, Stdio};
     use wait_timeout::ChildExt;

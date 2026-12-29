@@ -1,6 +1,6 @@
 import { catalog, ForestFinds, type Find } from "./forest-finds";
 import { onLanguage } from "./language";
-import { openModal } from "./modal";
+import { focusIfLost, openModal } from "./modal";
 import { language, t } from "./text";
 import "./forest-notebook.css";
 
@@ -11,6 +11,8 @@ const title = element("forest-notebook-title");
 const body = element("forest-notebook-body");
 const rows = element("forest-notebook-entries");
 const hints = element("forest-notebook-hints");
+const blossoms = element("forest-notebook-flowers");
+const noBlossoms = element("forest-notebook-flowers-empty");
 const discoveries = element("forest-notebook-discoveries");
 const traces = element("forest-notebook-traces");
 const status = element("forest-notebook-status");
@@ -41,6 +43,13 @@ function drawing(id: Find) {
       <path fill="${back}" d="M17 24c9-11 30-15 42-3-14-4-25-3-42 3Z"/>
       <path stroke="${back}" stroke-width="1.2" stroke-linecap="round" fill="none" d="M49 21q-4 3-1 8m-9-4-6 4m-3-7-5 3"/>
       <circle cx="54" cy="23" r="1.8" fill="#302f28"/></g>`;
+  } else if (sketch.kind === "flower") {
+    const [petal, center] = sketch.colors;
+    svg.innerHTML = `<path stroke="#597548" stroke-width="2" stroke-linecap="round" fill="none" d="M34 19q4 12-2 22"/>
+      <path fill="#78964f" d="M34 32q-13-2-12-9 9 1 12 9Zm1 2q12-2 13-10-9 0-13 10Z"/>
+      ${Array.from({ length: sketch.petals }, (_, index) =>
+        `<ellipse cx="34" cy="12" rx="4.6" ry="7" fill="${petal}" transform="rotate(${index * 360 / sketch.petals} 34 19)"/>`).join("")}
+      <circle cx="34" cy="19" r="4.9" fill="${center}"/>`;
   } else if (id === "butterfly") {
     svg.innerHTML = `<path fill="#ba8469" stroke="#79584b" stroke-width="1.1" d="M34 26C22 2 8 8 10 19c1 6 7 9 11 9-3 5 0 10 5 10 4 0 7-5 8-11Zm0 0C46 2 60 8 58 19c-1 6-7 9-11 9 3 5 0 10-5 10-4 0-7-5-8-11Z"/>
       <path fill="#edc091" d="M14 18c4-6 10 1 14 6-5 0-11-2-14-6Zm40 0c-4-6-10 1-14 6 5 0 11-2 14-6Z"/>
@@ -68,7 +77,7 @@ export class ForestNotebook {
     opener.addEventListener("click", () => this.open());
     close.addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => {
-      if (!dialog.open) (this.returnTo?.getClientRects().length ? this.returnTo : opener).focus({ preventScroll: true });
+      if (!dialog.open) focusIfLost(this.returnTo?.getClientRects().length ? this.returnTo : opener);
     });
     clear.addEventListener("click", () => {
       openModal(confirmation, "alertdialog");
@@ -116,10 +125,12 @@ export class ForestNotebook {
     const message = storage === "ready" ? "" : t.notebookStorage[storage];
     status.textContent = message;
     const date = new Intl.DateTimeFormat(language, { dateStyle: "long", timeZone: "UTC" });
-    const known: HTMLElement[] = [], unknown: HTMLElement[] = [];
+    const known: HTMLElement[] = [], unknown: HTMLElement[] = [], garden: HTMLElement[] = [];
     for (const id of Object.keys(catalog) as Find[]) {
       const first = this.finds.firstFound(id);
       const { name, hint } = t.notebookFinds[id];
+      const flower = catalog[id].kind === "flower";
+      if (flower && !first) continue;
       const row = document.createElement("li");
       if (!first) {
         row.textContent = hint;
@@ -137,10 +148,13 @@ export class ForestNotebook {
       time.textContent = t.notebookFirst(date.format(new Date(first)));
       words.append(label("h4", name), label("p", hint), time);
       row.append(plate, words);
-      known.push(row);
+      (flower ? garden : known).push(row);
     }
     rows.replaceChildren(...known);
     hints.replaceChildren(...unknown);
+    blossoms.replaceChildren(...garden);
+    blossoms.hidden = !garden.length;
+    noBlossoms.hidden = !!garden.length;
     discoveries.hidden = !known.length;
     traces.hidden = !unknown.length;
   }

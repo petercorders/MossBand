@@ -139,6 +139,14 @@ export function southTrailZ(x: number) {
   return creekZ(x) + 2.08;
 }
 
+export const gardenBeds = [-4.40, -3.13, -1.86].map((x) => ({ x, z: southTrailZ(x) + 1.04 }));
+export const gardenBedSize = { x: 0.56, z: 0.43 };
+
+// The garden sits on the far side of the commons path. Keep the wild plants out of the tended soil.
+export function nearGarden(x: number, z: number) {
+  return gardenBeds.some((bed) => Math.abs(x - bed.x) < 0.71 && Math.abs(z - bed.z) < 0.60);
+}
+
 const bankStep = 0.68;
 const creekSteps = 7;
 const dipX = bridgeX - creekSteps * bankStep;

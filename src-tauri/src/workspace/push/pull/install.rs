@@ -4,10 +4,13 @@ use super::{finish::git, recover, *};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::OwnedFd,
     os::unix::fs::OpenOptionsExt,
     process::Stdio,
 };
+
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
 
 pub(super) struct Install<'a> {
     roots: Vec<Unit>,

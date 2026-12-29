@@ -107,7 +107,8 @@ export async function languageOfMacOS() {
     // The menu bar speaks it as well, and shows that nobody has chosen.
     const [menu] = await p.page.evaluate(() => fake.menus);
     assert.equal(menu.choice, "system");
-    assert.deepEqual(menu.words, sentences[language].menu);
+    const systemLanguage = { ko: "macOS 언어 따르기", en: "Follow macOS" };
+    assert.deepEqual(menu.words, { ...sentences[language].menu, systemLanguage: systemLanguage[language] });
     await p.page.context().close();
   }
 }

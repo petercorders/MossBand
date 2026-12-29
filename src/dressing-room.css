@@ -48,7 +48,7 @@
   border-radius: 50%;
   background: var(--dye);
 }
-#outfit-note, #outfit-hint, #outfit-status { color: var(--muted); font-size: 0.875rem; line-height: 1.45; margin: 0.35rem 0 0; }
+#outfit-note, #outfit-hint, #outfit-pin-hint, #outfit-status { color: var(--muted); font-size: 0.875rem; line-height: 1.45; margin: 0.35rem 0 0; }
 #outfit-status:empty { display: none; }
 .outfit-actions { justify-content: end; }
 #outfit-reset { margin-inline-end: auto; }

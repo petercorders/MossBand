@@ -32,7 +32,7 @@
           <label class="room-picker"><span data-t="worktree"></span>
             <select id="room-select" data-t-label="goToWorktree" disabled></select>
           </label>
-          <button id="search-worktrees" class="icon-button" type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+F"
+          <button id="search-worktrees" class="icon-button" type="button" aria-haspopup="dialog"
             data-t-label="searchWorktrees" data-t-title="searchShortcut" disabled><span aria-hidden="true"></span><span id="hidden-sign-count" aria-hidden="true" hidden></span></button>
           <button id="add-desk" type="button" data-t="addSpot" disabled></button>
         </div>
@@ -114,8 +114,8 @@
         </div>
         <div id="legend" class="legend" role="group" data-t-label="sessionStates"></div>
         <nav class="map-controls" data-t-label="mapControls">
-          <button id="forest-news" type="button" data-t-label="forestNews" data-t-title="forestNews" aria-haspopup="dialog" aria-controls="forest-news-dialog" aria-keyshortcuts="Meta+3"><span data-t="forestNews"></span></button>
-          <button id="forest-notebook" type="button" aria-haspopup="dialog" aria-controls="forest-notebook-dialog" aria-keyshortcuts="Meta+4"><span class="notebook-icon" aria-hidden="true"></span><span class="notebook-label" data-t="forestNotebook"></span></button>
+          <button id="forest-news" type="button" data-t-label="forestNews" data-t-title="forestNews" aria-haspopup="dialog" aria-controls="forest-news-dialog"><span data-t="forestNews"></span></button>
+          <button id="forest-notebook" type="button" aria-haspopup="dialog" aria-controls="forest-notebook-dialog"><span class="notebook-icon" aria-hidden="true"></span><span class="notebook-label" data-t="forestNotebook"></span></button>
           <button id="forest-settings" type="button" data-t="forestSettings" aria-haspopup="dialog" aria-controls="forest-settings-dialog"></button>
           <button id="still" class="icon-button" type="button" data-t-label="still" data-t-title="still" aria-pressed="false">❚❚</button>
           <button id="previous" class="icon-button" type="button" data-t-label="previous">‹</button>
@@ -126,7 +126,7 @@
           <span class="tip-walk"><kbd>←↑↓→</kbd> <span data-t="tipWalk"></span></span>
           <span><kbd>Tab</kbd> <span data-t="tipMove"></span></span>
           <span><kbd>↵</kbd> <span data-t="tipSelect"></span></span>
-          <span><kbd>⌘2</kbd> <span data-t="tipSession"></span></span>
+          <span><kbd data-primary-key="2"></kbd> <span data-t="tipSession"></span></span>
         </p>
       </footer>
     </main>
@@ -135,7 +135,7 @@
         <div>
           <div class="terminal-title-row">
             <h2 id="terminal-title"></h2>
-            <span class="terminal-shortcut"><kbd>⌘1</kbd> <span data-t="toForest"></span></span>
+            <span class="terminal-shortcut"><kbd data-primary-key="1"></kbd> <span data-t="toForest"></span></span>
           </div>
           <p id="terminal-cwd"></p>
         </div>
@@ -166,8 +166,8 @@
         </label>
         <button id="terminal-resume" type="button" data-t="resumeCodex" hidden></button>
         <button id="terminal-start" type="button" hidden></button>
-        <button id="terminal-find-open" type="button" data-t="terminalFind" data-t-title="terminalFindShortcut" aria-keyshortcuts="Meta+F" aria-controls="terminal-find" hidden></button>
-        <button id="terminal-path-open" type="button" aria-controls="terminal-path" aria-keyshortcuts="Meta+Shift+O" data-t="terminalOpenPath" data-t-title="terminalPathShortcut" hidden></button>
+        <button id="terminal-find-open" type="button" data-t="terminalFind" data-t-title="terminalFindShortcut" aria-controls="terminal-find" hidden></button>
+        <button id="terminal-path-open" type="button" aria-controls="terminal-path" data-t="terminalOpenPath" data-t-title="terminalPathShortcut" hidden></button>
         <button id="terminal-check" type="button" data-t="checkWorktree" hidden></button>
       </div>
       <div class="terminal-content">
@@ -194,7 +194,7 @@
           </div>
           <span role="status"></span>
         </form>
-        <div id="terminal-link-preview" hidden aria-hidden="true"><span>⌘</span> <bdi dir="ltr"></bdi></div>
+        <div id="terminal-link-preview" hidden aria-hidden="true"><span data-t="terminalClickModifier"></span> <bdi dir="ltr"></bdi></div>
       </div>
     </aside>
     <dialog id="terminal-link-confirm" class="editor-prompt editor-owned" aria-labelledby="terminal-link-title">
@@ -436,6 +436,11 @@
           <h3 id="forest-notebook-discoveries-title" data-t="notebookDiscoveries"></h3>
           <ul id="forest-notebook-entries" role="list"></ul>
         </section>
+        <section aria-labelledby="forest-notebook-flowers-title">
+          <h3 id="forest-notebook-flowers-title" data-t="notebookFlowers"></h3>
+          <p id="forest-notebook-flowers-empty" data-t="notebookFlowersEmpty"></p>
+          <ul id="forest-notebook-flowers" role="list" hidden></ul>
+        </section>
         <section id="forest-notebook-traces" aria-labelledby="forest-notebook-traces-title">
           <h3 id="forest-notebook-traces-title" data-t="notebookTraces"></h3>
           <ul id="forest-notebook-hints" role="list"></ul>
@@ -450,6 +455,14 @@
       <footer>
         <button id="forest-notebook-confirm-cancel" type="button" data-t="cancel"></button>
         <button id="forest-notebook-confirm-clear" type="button" data-t="notebookClear"></button>
+      </footer>
+    </dialog>
+    <dialog id="garden-confirm" class="forest-news-dialog" aria-labelledby="garden-confirm-title" aria-describedby="garden-confirm-help">
+      <header><h2 id="garden-confirm-title" data-t="gardenClear"></h2></header>
+      <p id="garden-confirm-help" data-t="gardenClearHelp"></p>
+      <footer>
+        <button id="garden-confirm-cancel" type="button" data-t="cancel"></button>
+        <button id="garden-confirm-clear" type="button" data-t="gardenClear"></button>
       </footer>
     </dialog>
     <dialog id="forest-news-dialog" class="forest-news-dialog" aria-labelledby="forest-news-title">
@@ -576,13 +589,15 @@
             <li data-t="informationRecovery"></li>
             <li data-t="informationDrafts"></li>
             <li data-t="informationGitRecords"></li>
-            <li data-t="informationNudges"></li>
+            <li id="information-nudges" data-t="informationNudges"></li>
             <li data-t="informationForestNews"></li>
             <li data-t="informationNotebook"></li>
+            <li data-t="informationGarden"></li>
             <li data-t="informationInstance"></li>
           </ul>
           <p id="forest-news-clear-status" role="status"></p>
           <p id="forest-notebook-clear-status" role="status"></p>
+          <p id="garden-clear-status" role="status"></p>
           <p data-t="informationWebkit"></p>
           <p data-t="informationEditor"></p>
           <p data-t="informationHooks"></p>
@@ -613,6 +628,7 @@
       <div class="information-actions information-footer">
         <button id="forest-news-clear" type="button" aria-haspopup="dialog" aria-controls="forest-news-confirm" data-t="forestNewsClear"></button>
         <button id="forest-notebook-clear" type="button" aria-haspopup="dialog" aria-controls="forest-notebook-confirm" data-t="notebookClear"></button>
+        <button id="garden-clear" type="button" aria-haspopup="dialog" aria-controls="garden-confirm" data-t="gardenClear"></button>
         <button id="information-diagnostics" type="button" data-t="diagnostics"></button>
         <button id="information-notices" type="button" data-t="openSourceNotices"></button>
         <button id="information-back" type="button" data-t="informationBack" hidden></button>

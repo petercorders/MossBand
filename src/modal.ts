@@ -6,6 +6,12 @@
 const SETTLED = 200;
 const waiting = new WeakMap<HTMLDialogElement, number>();
 
+// The browser gives focus back when a dialog closes, and the close event comes later. By then the person
+// may have moved on, so this only steps in when nothing holds the focus.
+export function focusIfLost(target: HTMLElement) {
+  if (!document.activeElement || document.activeElement === document.body) target.focus({ preventScroll: true });
+}
+
 export function openModal(dialog: HTMLDialogElement, role: "dialog" | "alertdialog" = "dialog") {
   clearTimeout(waiting.get(dialog));
   dialog.removeAttribute("role");

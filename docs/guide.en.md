@@ -28,13 +28,15 @@ Automatic checks read the public GitHub release listing shortly after opening th
 ## Start a session
 
 1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). To install from a ZIP, open it, move **Mossband.app** to **Applications**, then open the app. The Apple Silicon version requires macOS 14 or later.
-2. Check `/usr/bin/git --version` in Terminal. Install Apple’s Command Line Tools with `xcode-select --install` if needed. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the tool you plan to use. Check it with `codex --version` or `claude --version`.
+2. Check `/usr/bin/git --version` in Terminal. Install Apple’s Command Line Tools with `xcode-select --install` on macOS or Git from your package manager on Ubuntu. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the tool you plan to use. Check it with `codex --version` or `claude --version`.
 3. Open Mossband. With no projects, **Before you start** checks Git and the session tools. **Check again** repeats the check. Returning from Terminal also refreshes the card. A ready tool has answered a version check. You may still need to sign in or approve a folder.
 4. Choose **Add a Git project** on the card or **Add project** at the top. Select the top folder of a Git checkout you trust. The forest lists its worktrees. You can register a project and edit files before starting a CLI.
 5. Choose a worktree under **Not started**, then **Open session** in its speech bubble. You can also use Tab and Return. If the 3D view is unavailable, use the resident list. The panel appears beside the forest or below it in a narrow window.
 6. Existing worktrees default to Codex until you choose a tool. Select Claude Code under **Session tool** if you want to use it, including when only Claude Code is installed. Mossband remembers the choice for that checkout. Leave **Task** empty and choose **Start Codex** or **Start Claude Code** to type in the terminal yourself.
 
-If the app cannot find a tool, check where the executable is installed. Finder may give the app a different PATH from your shell. Mossband searches absolute PATH entries and common locations including `~/.local/bin`, `~/.volta/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. It also checks `~/.codex/bin` for Codex. When Codex is ready, the setup card hides a missing Claude Code installation.
+If the app cannot find a tool, check where the executable is installed. A desktop launcher may give the app a different PATH from your shell. Mossband searches absolute PATH entries and common locations including `~/.local/bin`, `~/.volta/bin`, and `/usr/local/bin`. It also checks `/opt/homebrew/bin` on macOS. It also checks `~/.codex/bin` for Codex. When Codex is ready, the setup card hides a missing Claude Code installation.
+
+On Linux, use Ctrl in place of ⌘ in the app. Press Ctrl+Shift+F to find terminal output. Plain Ctrl chords go to the session while terminal input has focus. Use the session panel controls to move focus back to the forest.
 
 ### Switch between sessions
 
@@ -228,6 +230,12 @@ Open **Forest settings → Dress your resident**. Choose a hat or hairstyle, clo
 Open **Forest notebook** below the forest or press ⌘4. It records fish you catch and butterflies and fireflies you see nearby. Check the hints for discoveries you still need. The fish you can catch depend on the season, time of day and weather. With motion paused or reduced, press Return or click the fishing spot again to reel in the line.
 
 The notebook keeps your discoveries and their first-found dates on this Mac. If a resident needs your attention, a new discovery appears as a dot on the notebook button. Use **About → Clear forest notebook** to clear the record.
+
+### Tend your garden
+
+Cross the bridge and turn left to find three stone-edged beds. Click an empty bed or press Return beside it to plant the season’s seed. While the soil is moist, it grows in real time from seed to sprout to bud to flower. A dry plant waits for you to water it or for rain in the forest. Moist soil supports growth while the app is closed, too.
+
+Pick a bloom to record the date in **Forest notebook → Garden flowers**. Your first flower unlocks the **Petal pin** in the dressing room. To remove your plantings, use **About → Clear garden**.
 
 ### Worksites and settings
 

@@ -659,8 +659,7 @@ fn unwritten(error: io::Error) -> LookupError {
     }
 }
 
-/// Whether Codex holds the conversation's writer lock. Where the OS cannot report that lock,
-/// Codex still decides whether it can resume the conversation.
+/// Whether the writer lock is held. Codex still takes its own lock at the point of resuming.
 pub fn in_use(codex_home: &Path, thread: Thread) -> bool {
     held(&codex_home.join(format!("thread-writer-locks/{thread}.lock")))
 }
@@ -693,9 +692,26 @@ fn held(path: &Path) -> bool {
     result == 0 && lock.l_type == libc::F_WRLCK
 }
 
-#[cfg(not(target_os = "macos"))]
-fn held(_: &Path) -> bool {
-    false
+#[cfg(target_os = "linux")]
+fn held(path: &Path) -> bool {
+    use rustix::fs::{flock, FlockOperation};
+
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) => return error.kind() != io::ErrorKind::NotFound,
+    };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return true;
+    }
+    // Linux fcntl locks do not interact with flock. Take a nonblocking shared lock and
+    // explicitly release it so a descriptor inherited across fork cannot keep it held.
+    flock(&file, FlockOperation::NonBlockingLockShared)
+        .and_then(|()| flock(&file, FlockOperation::Unlock))
+        .is_err()
 }
 
 #[cfg(test)]
@@ -1542,7 +1558,6 @@ mod tests {
         lost.worked();
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_conversation_is_in_use_only_while_its_writer_holds_the_lock() {
         use rustix::fs::{flock, FlockOperation};

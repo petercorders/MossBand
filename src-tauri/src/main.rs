@@ -40,9 +40,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(target_os = "macos")]
+use tauri::menu::{Menu, MenuItemKind};
 use tauri::{
     ipc::Response,
-    menu::{Menu, MenuItemKind},
     webview::{NewWindowResponse, PageLoadEvent},
     Emitter, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent,
 };
@@ -1531,25 +1532,30 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     let app = builder
         .menu(|app| {
-            let menu = Menu::default(app)?;
-            if let Some(MenuItemKind::Submenu(application)) = menu.items()?.first() {
-                // Route the app menu's Quit through the same questions as window close.
-                let quit = application.items()?.len() - 1;
-                application.remove_at(quit)?;
-                application.insert(
-                    &tauri::menu::MenuItem::with_id(
-                        app,
-                        menu::UPDATE,
-                        "Check for updates",
-                        true,
-                        None::<&str>,
-                    )?,
-                    1,
-                )?;
-                let quit_label = format!("Quit {}", app.package_info().name);
-                application.append(&menu::quit(app, &quit_label)?)?;
+            #[cfg(target_os = "linux")]
+            return menu::initial(app);
+            #[cfg(target_os = "macos")]
+            {
+                let menu = Menu::default(app)?;
+                if let Some(MenuItemKind::Submenu(application)) = menu.items()?.first() {
+                    // Route the app menu's Quit through the same questions as window close.
+                    let quit = application.items()?.len() - 1;
+                    application.remove_at(quit)?;
+                    application.insert(
+                        &tauri::menu::MenuItem::with_id(
+                            app,
+                            menu::UPDATE,
+                            "Check for updates",
+                            true,
+                            None::<&str>,
+                        )?,
+                        1,
+                    )?;
+                    let quit_label = format!("Quit {}", app.package_info().name);
+                    application.append(&menu::quit(app, &quit_label)?)?;
+                }
+                Ok(menu)
             }
-            Ok(menu)
         })
         .on_menu_event(|app, event| {
             if event.id() == menu::QUIT {
