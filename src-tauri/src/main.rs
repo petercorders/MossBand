@@ -4,6 +4,7 @@ mod agent;
 mod appkit;
 mod attention;
 mod claude_activity;
+mod claude_conversation;
 mod codex;
 mod conversation;
 mod diagnostics;
@@ -59,7 +60,7 @@ struct Office {
     unsaved: Mutex<Option<String>>,
     unsaved_files: Mutex<Option<UnsavedFiles>>,
     terminal: Mutex<Terminals>,
-    assignments: Mutex<task::Assignments>,
+    assignments: std::sync::Arc<Mutex<task::Assignments>>,
     known: Known,
     /// What the window calls things, once it has said so.
     words: Mutex<Option<menu::Words>>,
@@ -300,8 +301,8 @@ impl Office {
             if expected_agent.is_some_and(|expected| expected != chosen) {
                 return Err(Code::AgentSelection.into());
             }
-            if chosen != Agent::Codex && (resume || instruction.is_some()) {
-                return Err(Code::CodexOnlyAction.into());
+            if instruction.is_some_and(|draft| draft.agent != chosen) {
+                return Err(Code::AgentSelection.into());
             }
             match terminals.begin_start(tree, previous_id, resume, cols, rows, chosen)? {
                 StartCheck::Existing(opened) => {
@@ -319,7 +320,9 @@ impl Office {
                 }
             }
         };
-        let mut prepared = start.prepare(workspace.data(), instruction);
+        let mut prepared = start.prepare(workspace.data(), instruction, |draft| {
+            self.claude_receipt(workspace.data(), draft)
+        });
         let mut terminals = self.terminal()?;
         let opened = terminals.finish_start(&start, &mut prepared)?;
         #[cfg(target_os = "macos")]
@@ -423,10 +426,11 @@ impl Office {
             .terminal()
             .map(|mut terminals| terminals.forget_worktree(&tree));
         Ok(conversations
-            .and_then(|known| {
-                known
-                    .forget(workspace.data(), &tree.checkout()?)
-                    .map_err(Fault::from)
+            .and_then(|(codex, claude)| {
+                let key = tree.checkout()?;
+                let codex = codex.forget(workspace.data(), &key).map_err(Fault::from);
+                let claude = claude.forget(workspace.data(), &key);
+                codex.and(claude)
             })
             .is_ok())
     }
@@ -640,9 +644,10 @@ async fn worktree_create(
     worktree_id: String,
     name: String,
     expected: workspace::Start,
-) -> Result<workspace::Room, Fault> {
+    agent: Option<Agent>,
+) -> Result<workspace::CreatedSpot, Fault> {
     let created =
-        blocking(move || workspace(&app)?.create_confirmed(&worktree_id, &name, &expected));
+        blocking(move || workspace(&app)?.create_spot(&worktree_id, &name, &expected, agent));
     diagnostics.measure(Action::WorktreeCreate, created).await
 }
 
@@ -846,6 +851,10 @@ async fn session_agent(
             let mut terminals = office.terminal()?;
             workspace.check_registered(&tree)?;
             terminals.check_agent_change(&tree)?;
+            // A checkout can appear in a refresh while Git is still creating it.
+            let _creation = workspace
+                .try_lock("worktrees.lock")
+                .map_err(|_| Code::AgentSelection)?;
             agent::select(&workspace, &tree, selected)?;
         }
         agent::Choice::read(&workspace, &tree)
@@ -870,16 +879,15 @@ async fn terminal_start(
         let tree = workspace.resolve(&worktree_id)?;
         let office = worker.state::<Office>();
         match assignment {
-            Some(assignment) if expected_agent != Some(Agent::ClaudeCode) => office
-                .start_assignment(
-                    &workspace,
-                    tree,
-                    assignment,
-                    previous_id,
-                    resume,
-                    (cols, rows),
-                ),
-            Some(_) => Err(Code::CodexOnlyAction.into()),
+            Some(assignment) => office.start_assignment(
+                &workspace,
+                tree,
+                assignment,
+                previous_id,
+                resume,
+                (cols, rows),
+                expected_agent,
+            ),
             None => office.start_terminal(
                 &workspace,
                 tree,
@@ -902,14 +910,23 @@ async fn conversation_offer(
     app: tauri::AppHandle,
     diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
+    expected_agent: Option<Agent>,
 ) -> Result<conversation::Offer, Fault> {
     let began = Instant::now();
     let offer = blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
         let office = app.state::<Office>();
-        let check = office.terminal()?.conversation_check(&tree);
+        let mut terminals = office.terminal()?;
+        let chosen = agent::selected(&workspace, &tree)?.ok_or(Code::AgentSelection)?;
+        if expected_agent.is_some_and(|expected| expected != chosen) {
+            return Err(Code::AgentSelection.into());
+        }
+        let check = terminals.conversation_check(&tree);
+        let claude = terminals.claude_records();
+        drop(terminals);
         Ok(match check {
+            Ok(_) if chosen == Agent::ClaudeCode => claude.record(workspace.data(), &tree)?.offer(),
             Ok(conversations) => conversations.offer(
                 workspace.data(),
                 &tree.checkout()?,
@@ -937,13 +954,20 @@ async fn conversation_offer(
 
 #[tauri::command]
 fn terminal_read(
+    app: tauri::AppHandle,
     office: State<Office>,
     worktree_id: String,
     id: u32,
     from: u64,
     hidden: bool,
 ) -> Result<Response, Fault> {
-    office.terminal()?.read(&worktree_id, id, from, hidden)
+    let (output, accepted) = {
+        let mut terminals = office.terminal()?;
+        let output = terminals.read(&worktree_id, id, from, hidden)?;
+        (output, terminals.take_accepted_tasks())
+    };
+    save_task_receipts(app, accepted);
+    Ok(output)
 }
 
 #[tauri::command]
@@ -955,6 +979,11 @@ fn terminal_activity(
         let mut terminals = office.terminal()?;
         (terminals.activity(), terminals.take_accepted_tasks())
     };
+    save_task_receipts(app, accepted);
+    Ok(conditions)
+}
+
+fn save_task_receipts(app: tauri::AppHandle, accepted: Vec<String>) {
     if !accepted.is_empty() {
         tauri::async_runtime::spawn_blocking(move || -> Result<(), Fault> {
             let workspace = workspace(&app)?;
@@ -966,7 +995,6 @@ fn terminal_activity(
             Ok(())
         });
     }
-    Ok(conditions)
 }
 
 #[tauri::command]

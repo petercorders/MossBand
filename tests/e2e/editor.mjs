@@ -1,6 +1,6 @@
 // The file editor belongs to the worktree it was opened for, and closing it loses nothing unasked.
 import assert from "node:assert/strict";
-import { open } from "./harness.mjs";
+import { open, pauseClock } from "./harness.mjs";
 
 async function start(options) {
   const p = await open(options);
@@ -881,7 +881,7 @@ export async function editorAppearanceContrast() {
 }
 
 export async function editorTabsKeepStateAndFenceLateResponses() {
-  const p = await start({ locale: "en-US", colorScheme: "light", viewport: { width: 660, height: 570 } });
+  const p = await start({ locale: "en-US", colorScheme: "light", viewport: { width: 660, height: 570 }, controlledTime: true });
   const { page } = p;
   const select = (path) => page.getByRole("tab", { name: new RegExp("^" + path.replace(/[.]/g, "\\.")) });
   const path = () => page.locator("#editor-path").textContent();
@@ -944,6 +944,8 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   await page.keyboard.press("Meta+Shift+z");
   await p.ok("redo history restored", () => page.locator(".cm-activeLine").textContent(), "Kept First line 70");
 
+  // Keep the periodic disk check out of the explicit delayed-reply sequence.
+  await pauseClock(page);
   await page.evaluate(() => {
     fake.versions["w1/shared.txt"] = "2";
     gate("version:shared.txt");
@@ -969,6 +971,7 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   assert.match(await page.locator(".cm-activeLine").textContent(), /Kept First line 70/);
   assert.equal(await page.locator("#editor-alert").isVisible(), true);
   assert.equal(await checks(), before + 2);
+  await page.clock.resume();
   await page.keyboard.press("Control+Tab");
   await p.ok("next tab by keyboard", path, "notes/shared.txt");
   assert.equal(await page.locator("#editor-alert").isVisible(), false);

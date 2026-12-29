@@ -1,0 +1,124 @@
+#forest-notebook {
+  position: relative;
+  display: inline-flex;
+  gap: 0.42em;
+  justify-content: center;
+  align-items: center;
+}
+
+.notebook-icon {
+  width: 0.86em;
+  height: 1em;
+  border: 1px solid currentColor;
+  border-inline-start-width: 3px;
+  border-radius: 2px;
+}
+
+#forest-notebook[data-new-find]::after {
+  content: "";
+  position: absolute;
+  inset: 3px 3px auto auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #a14e33;
+}
+
+#forest-notebook-body { overflow: auto; padding: 1rem 1.25rem 1.25rem; }
+#forest-notebook-body:lang(ko) { word-break: keep-all; }
+#forest-notebook-intro { margin: 0 0 0.9rem; color: var(--muted-news); }
+#forest-notebook-body section + section { margin-top: 1rem; }
+#forest-notebook-body section[hidden] + section { margin-top: 0; }
+#forest-notebook-entries { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.55rem; }
+#forest-notebook-entries li {
+  display: grid;
+  grid-template-columns: 3.8rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.55rem;
+  background: var(--sheet);
+  overflow-wrap: anywhere;
+}
+#forest-notebook-entries h4 { margin: 0 0 0.18rem; font-size: 1rem; }
+#forest-notebook-entries p, #forest-notebook-entries time { margin: 0; color: var(--muted-news); font-size: 0.85rem; }
+#forest-notebook-entries time { display: block; margin-top: 0.22rem; font-size: 0.78rem; }
+.notebook-plate {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 5 / 4;
+  border: 1px solid var(--rule);
+  border-radius: 0.5rem;
+  background: #f4e8cb;
+}
+.notebook-plate svg { width: 100%; }
+#forest-notebook-hints { border-top: 1px solid var(--rule); margin: 0; padding: 0; list-style: none; }
+#forest-notebook-hints li {
+  display: grid;
+  grid-template-columns: 0.65em minmax(0, 1fr);
+  gap: 0.6em;
+  align-items: baseline;
+  padding: 0.52em 0.05em;
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted-news);
+  overflow-wrap: anywhere;
+}
+#forest-notebook-hints li::before {
+  content: "";
+  width: 0.45em;
+  height: 0.6em;
+  border-radius: 80% 15% 80% 15%;
+  border: 1px solid var(--pin);
+  transform: rotate(21deg);
+}
+#forest-notebook-confirm { max-width: 27rem; }
+#forest-notebook-confirm p { padding: 0 1.25rem; }
+#forest-notebook-confirm footer { display: flex; flex-wrap: wrap; justify-content: end; gap: 0.55rem; }
+#forest-notebook-clear-status:empty { margin: 0; }
+
+#forest-find:not([hidden]) {
+  position: absolute;
+  z-index: 2;
+  display: inline-flex;
+  gap: 0.2rem;
+  align-items: center;
+  width: max-content;
+  max-width: min(12rem, calc(100% - 10px));
+  padding: 0.12rem 0.5rem 0.12rem 0.2rem;
+  border: 1px solid #9b8156;
+  border-radius: 0.65rem;
+  background: #fff3d8;
+  color: #433828;
+  box-shadow: 0 2px 5px #1b211b40;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.18;
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+}
+#forest-find svg { width: 2rem; flex: none; }
+#forest-find:not([data-steady]) { animation: forest-find-note 2.9s ease both; }
+@keyframes forest-find-note {
+  0% { opacity: 1; transform: translate(-50%, calc(-100% + 2px)); }
+  12%, 76% { opacity: 1; transform: translate(-50%, -100%); }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) { #forest-find:not([data-steady]) { animation: none; } }
+@media (prefers-color-scheme: dark) {
+  #forest-notebook[data-new-find]::after { background: #edb183; }
+  #forest-find:not([hidden]) { background: #343023; border-color: #d0a973; color: #fff1d6; }
+}
+@media (max-width: 840px) {
+  #forest-notebook { width: 34px; padding: 0; }
+  #forest-notebook .notebook-label { display: none; }
+}
+@container (max-width: 840px) {
+  #forest-notebook { width: 34px; padding: 0; }
+  #forest-notebook .notebook-label { display: none; }
+}
+@media (max-width: 450px) {
+  #forest-notebook-body { padding-inline: 0.8rem; }
+  #forest-notebook-entries li { grid-template-columns: 3.3rem minmax(0, 1fr); gap: 0.55rem; }
+}

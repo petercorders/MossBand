@@ -1,4 +1,4 @@
-#forest-news {
+#forest-news, #forest-notebook {
   border: 1px solid #bba98a;
   border-radius: 0.45rem;
   padding: 0.28em 0.62em;
@@ -62,7 +62,7 @@
 #forest-news-waiting { margin-bottom: 1.15rem; }
 #forest-news-empty { color: var(--muted-news); margin: 0.4rem 0 0.7rem; }
 .forest-news-dialog button,
-#forest-news-clear {
+#forest-news-clear, #forest-notebook-clear {
   border: 1px solid var(--rule, #bba98a);
   background: var(--sheet, #fff9ea);
   color: var(--ink, #2e3d2e);
@@ -131,5 +131,5 @@
     --pin: #c1a977;
     --outline-news: #e0c18d;
   }
-  #forest-news, #forest-news-clear { background: #303b2d; border-color: #80765f; color: #f8ecd4; }
+  #forest-news, #forest-news-clear, #forest-notebook, #forest-notebook-clear { background: #303b2d; border-color: #80765f; color: #f8ecd4; }
 }

@@ -211,6 +211,32 @@ fn keeps_commits_that_no_branch_has() {
 }
 
 #[test]
+fn private_worktree_refs_are_included_in_the_removal_review() {
+    let lab = Lab::new();
+    let before = lab.look();
+    let commit = git(
+        &lab.tree.path,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture",
+            "commit-tree",
+            "HEAD^{tree}",
+            "-m",
+            "private work",
+        ],
+        CHECKING,
+    )
+    .unwrap();
+    let hash = std::str::from_utf8(&commit).unwrap().trim();
+    lab.git(&["update-ref", "refs/worktree/saved", hash]);
+    let after = lab.look();
+    assert!(after.commits.iter().any(|commit| commit.hash == hash));
+    assert_ne!(before.stamp, after.stamp);
+}
+
+#[test]
 fn keeps_a_worktree_with_a_git_operation_under_way() {
     let lab = Lab::new();
     lab.commit();
@@ -332,6 +358,46 @@ fn keeps_what_cannot_be_checked() {
     // A branch without a commit has nothing to compare with a remote.
     lab.git(&["switch", "-q", "--orphan", "empty"]);
     lab.keeps(Code::WorktreeUnchecked);
+}
+
+#[test]
+fn an_ignored_path_that_disappears_still_produces_a_stamp() {
+    let lab = Lab::new();
+    let relative = Path::new("build/cache.txt");
+    lab.write(relative.to_str().unwrap(), "cache");
+    let mut present = Sha256::new();
+    lab.tree.ignored_stamp(relative, &mut present).unwrap();
+    fs::remove_file(lab.tree.path.join(relative)).unwrap();
+    let mut gone = Sha256::new();
+    lab.tree.ignored_stamp(relative, &mut gone).unwrap();
+    assert_ne!(present.finalize(), gone.finalize());
+
+    let inaccessible = Path::new("readme.txt/cache.txt");
+    assert!(lab
+        .tree
+        .ignored_stamp(inaccessible, &mut Sha256::new())
+        .is_err());
+}
+
+#[test]
+fn removal_review_expires_when_an_existing_ignored_descendant_is_edited() {
+    let lab = Lab::new();
+    let relative = "build/deep/notes.txt";
+    lab.write(relative, "before");
+    let before = lab.look();
+    assert_eq!(before.ignored, ["build/"]);
+    lab.write(relative, "user edits");
+    assert_eq!(
+        lab.workspace
+            .remove(&lab.tree, &before.stamp)
+            .unwrap_err()
+            .code,
+        Code::WorktreeRemovalChanged
+    );
+    assert_eq!(
+        fs::read_to_string(lab.tree.path.join(relative)).unwrap(),
+        "user edits"
+    );
 }
 
 #[test]

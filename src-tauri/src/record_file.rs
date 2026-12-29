@@ -244,7 +244,14 @@ fn encoded(record: &impl Serialize) -> io::Result<Vec<u8>> {
     for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
         entry.insert(FIELD.into(), FORMAT.into());
     }
-    Ok(serde_json::to_vec_pretty(&value)?)
+    let bytes = serde_json::to_vec_pretty(&value)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "record file reached its size limit",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Keeps a copy of the list as it is on the disk, to restore when that is damaged. It is no link,
@@ -1122,6 +1129,17 @@ mod tests {
         assert!(damage::<Value>(&path).unwrap().unwrap().backup.is_some());
         assert!(child("full", data).status().unwrap().success());
         assert_eq!(everything(data), before);
+    }
+
+    #[test]
+    fn oversized_save_preserves_the_last_readable_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_of(dir.path());
+        store(&path, &one("saved")).unwrap();
+        let original = fs::read(&path).unwrap();
+        let result = store(&path, &one(&"x".repeat(LIMIT as usize)));
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
     }
 
     #[test]

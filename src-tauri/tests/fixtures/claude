@@ -1,13 +1,27 @@
 #!/bin/sh
 # Local stand-in for the interactive Claude Code executable. It makes no requests.
-case "$#" in
-  0) ;;
-  1) [ "$1" = "--version" ] || exit 64
-     printf '%s\n' "2.1.42 (Claude Code)"
-     exit 0 ;;
-  2) [ "$1" = "--settings" ] && [ -r "$2" ] || exit 64 ;;
-  *) exit 64 ;;
-esac
+if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+  printf '%s\n' "2.1.42 (Claude Code)"
+  exit 0
+fi
+resume=
+fork=no
+session=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --settings) [ -r "$2" ] || exit 64; shift 2 ;;
+    --session-id) [ -n "$2" ] || exit 64; session="$2"; shift 2 ;;
+    --resume) [ -n "$2" ] || exit 64; resume="$2"; shift 2 ;;
+    --fork-session) fork=yes; shift ;;
+    --) [ "$#" -eq 2 ] || exit 64; shift 2 ;;
+    *) exit 64 ;;
+  esac
+done
+if [ -n "$resume" ]; then
+  [ "$fork" = yes ] && [ -n "$session" ] && [ "$session" != "$resume" ] || exit 64
+  printf 'No conversation found with session ID: %s\n' "$resume"
+  exit 1
+fi
 printf 'FAKE CLAUDE READY\n'
 while IFS= read -r line; do
   case "$line" in

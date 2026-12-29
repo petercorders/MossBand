@@ -33,6 +33,13 @@ fn require_remote_pin() -> bool {
 }
 
 #[test]
+fn redirect_output_with_unicode_punctuation_is_safe() {
+    let redact = remote::Redact::default();
+    let safe = redact.text("→https://user:dummy@example.test/repo");
+    assert_eq!(safe, "→https://example.test/repo");
+}
+
+#[test]
 fn legacy_git_cannot_review_or_change_a_remote() {
     let fixture = Fixture::new(true);
     let fake = fixture.dir.path().join("legacy-git");
@@ -243,6 +250,29 @@ fn new_remote_branch_uploads_one_reviewed_ref_and_unlocks_removal() {
         .any(|fault| fault.code == Code::WorktreeUnpushed));
     lab.workspace.remove(&lab.tree, &removal.stamp).unwrap();
     assert!(!lab.tree.path.exists());
+}
+
+#[test]
+fn a_retargeted_local_remote_invalidates_the_review() {
+    if !require_remote_pin() {
+        return;
+    }
+    let lab = Lab::new(false);
+    let other = lab.fixture.dir.path().join("other.git");
+    fixture_git(
+        &lab.tree.path,
+        &["init", "--bare", "-q", other.to_str().unwrap()],
+    );
+    let link = lab.fixture.dir.path().join("link");
+    std::os::unix::fs::symlink(&lab.bare, &link).unwrap();
+    lab.git(&["remote", "set-url", "origin", link.to_str().unwrap()]);
+    let view = lab.check();
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let result = lab.publish(&view);
+    assert!(!other.join("refs/heads/topic").exists());
+    assert!(lab.tip().is_none());
+    assert_eq!(result.err().unwrap().code, Code::PushChanged);
 }
 
 #[test]
@@ -730,6 +760,28 @@ fn lost_response_is_reconciled_by_an_explicit_read_without_another_push() {
 }
 
 #[test]
+fn unreadable_push_remote_cannot_fall_back_to_origin() {
+    let lab = Lab::new(false);
+    let path = lab.fixture.repo.join(".git/config");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"[branch \"topic\"]\n\tpushRemote = team\xff\n");
+    fs::write(path, bytes).unwrap();
+    let job = Job::default();
+    let config = Config::read(&job, &lab.tree.path).unwrap();
+    assert!(matches!(
+        config.destination(&job, &lab.tree.path, "topic"),
+        Ok(Destination::Unavailable(State::Unsupported))
+    ));
+}
+
+#[test]
+fn adjacent_redirect_urls_hide_both_passwords() {
+    let redact = remote::Redact::default();
+    let safe = redact.text("https://one.test/path,https://user:dummy@two.test/repo");
+    assert!(!safe.contains("dummy"));
+}
+
+#[test]
 fn credentials_are_hidden_and_http_authentication_returns_without_prompting() {
     if !require_remote_pin() {
         return;
@@ -982,6 +1034,25 @@ fn fast_forward_matches_git_pull_in_a_linked_checkout() {
     assert_eq!(
         head(&job, &lab.fixture.repo).unwrap().as_deref(),
         Some(old.as_str())
+    );
+}
+
+#[test]
+fn pull_checks_push_storage_before_changing_files() {
+    if !require_remote_pin() {
+        return;
+    }
+    let lab = Lab::new(true);
+    lab.update_remote(|cwd| fs::write(cwd.join("readme.txt"), "remote").unwrap());
+    let view = lab.check();
+    let journal = Journal::new(&lab.workspace, &lab.tree).unwrap().0;
+    fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    fs::write(&journal, b"{damaged").unwrap();
+    assert_eq!(lab.pull(&view).err().unwrap().code, Code::PushStorage);
+    assert_eq!(fs::read(&journal).unwrap(), b"{damaged");
+    assert_eq!(
+        fs::read(lab.tree.path.join("readme.txt")).unwrap(),
+        b"original\n"
     );
 }
 

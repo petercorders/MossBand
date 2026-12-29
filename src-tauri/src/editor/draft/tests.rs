@@ -211,6 +211,18 @@ fn stale_writes_cannot_replace_a_newer_checkpoint_or_a_completed_save() {
 }
 
 #[test]
+fn late_save_completion_preserves_a_newer_checkpoint() {
+    let lab = Lab::new();
+    let opened = lab.open();
+    lab.write(&opened, 3, "new edits").unwrap();
+    let result = lab
+        .drafts
+        .saved(&lab.data, stamp(&opened, 2), &opened.disk.version, "saved");
+    assert_eq!(lab.record(&lab.offer()).text, "new edits");
+    assert_eq!(result.unwrap_err().code, Code::DraftChanged);
+}
+
+#[test]
 fn out_of_order_writes_and_discard_have_one_result() {
     let lab = Lab::new();
     let opened = lab.open();

@@ -15,18 +15,33 @@ const dist = process.env.MOSSBAND_DIST ?? path.join(root, "dist");
 export const shots = process.env.MOSSBAND_SHOTS ?? path.join(root, "src-tauri/target/qa/e2e");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 
-let server, url, browser;
+let server, url, browser, macIdentity;
 export async function launch({ reportRenderer = false } = {}) {
   const { chromium } = createRequire(path.join(process.env.MOSSBAND_PLAYWRIGHT ?? root, "/"))("playwright-core");
   fs.mkdirSync(shots, { recursive: true });
   const software = process.env.MOSSBAND_E2E_SOFTWARE_GPU === "1";
+  // Use SwiftShader for WebGL without putting Chromium's compositor on the same ANGLE driver.
+  const softwareAngle = process.platform === "linux" ? "swiftshader-webgl" : "swiftshader";
   browser = await chromium.launch({
     channel: process.env.MOSSBAND_CHROMIUM ? undefined : "chromium",
     executablePath: process.env.MOSSBAND_CHROMIUM,
     args: software
-      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+      ? ["--use-gl=angle", `--use-angle=${softwareAngle}`, "--enable-unsafe-swiftshader"]
       : ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--enable-unsafe-swiftshader"],
   });
+  if (process.platform === "linux") {
+    const version = browser.version();
+    const major = version.split(".")[0];
+    macIdentity = {
+      userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
+      platform: "MacIntel",
+      userAgentMetadata: {
+        brands: [{ brand: "Chromium", version: major }],
+        fullVersionList: [{ brand: "Chromium", version }],
+        platform: "macOS", platformVersion: "10.15.7", architecture: "x86", bitness: "64", model: "", mobile: false,
+      },
+    };
+  }
   server = http.createServer((request, response) => {
     const file = path.join(dist, request.url === "/" ? "index.html" : request.url);
     if (!fs.existsSync(file)) return response.writeHead(404).end();
@@ -106,11 +121,16 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
   if (own) own.context = context;
   const page = await context.newPage();
-  if (process.env.MOSSBAND_E2E_CPU_RATE) {
-    const rate = Number(process.env.MOSSBAND_E2E_CPU_RATE);
-    if (!Number.isFinite(rate) || rate < 1) throw new Error("MOSSBAND_E2E_CPU_RATE must be at least 1");
+  const cpuRate = process.env.MOSSBAND_E2E_CPU_RATE;
+  if (macIdentity || cpuRate) {
     const session = await context.newCDPSession(page);
-    await session.send("Emulation.setCPUThrottlingRate", { rate });
+    // Set the Mac key map before the app, CodeMirror and xterm read the browser identity.
+    if (macIdentity) await session.send("Emulation.setUserAgentOverride", macIdentity);
+    if (cpuRate) {
+      const rate = Number(cpuRate);
+      if (!Number.isFinite(rate) || rate < 1) throw new Error("MOSSBAND_E2E_CPU_RATE must be at least 1");
+      await session.send("Emulation.setCPUThrottlingRate", { rate });
+    }
   }
   if (controlledTime) {
     await page.clock.install({ time: forestTime ?? new Date("2026-07-26T12:00:00Z") });
@@ -158,7 +178,6 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
   await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage]) => {
-    Object.defineProperty(navigator, "platform", { value: "MacIntel" });
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const fake = window.fake = {
       reduceTransparency,
@@ -172,13 +191,13 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
       // for a worktree with no session here; scenarios that start their own set it to null.
       sessions: sessions ?? {}, nextId: 1, starts: [], reads: [], writes: [], startErrors: [], held: {}, release: {},
       // What conversation.rs knows, by worktree: "ready" or "unsure", or a list of answers in turn. `failsToResume` ends Codex at once.
-      offers: {}, asked: [], failsToResume: false,
+      offers: {}, claudeOffers: {}, asked: [], failsToResume: false,
       files: {}, versions: {}, saves: [], recoveries: [], recoveryReads: [], recoveryReplies: [],
       changes: {}, changeReads: [], reviews: [], reviewStatus: {}, reviewSent: [], reviewLost: false,
       commits: [], commitResults: {}, commitFaults: {}, commitEffects: undefined, commitExecution: undefined,
       pushes: [], pushView: null, pushedView: null, pushFaults: {},
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
-      assignments: [], assignedWork: {}, taskLaunchError: null, taskResponseLost: false, taskDrafts: [],
+      assignments: [], assignedWork: {}, createAgentFault: null, taskLaunchError: null, taskResponseLost: false, taskDrafts: [],
       // What removal.rs finds per worktree, and what the removal ends with.
       removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], keepsRecord: false,
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: {}, editorMissing: false, editorVersions: [],
@@ -631,20 +650,33 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         }
         if (cmd === "worktree_create" || cmd === "task_create") {
           const instruction = args.instruction;
-          if (instruction) fake.assignments.push({ name: args.name, instruction: structuredClone(instruction) });
+          const agent = args.agent ?? "codex";
+          const draft = instruction && { ...instruction, agent, name: args.name, checkout: null, stage: "creating" };
+          if (draft) {
+            fake.assignments.push({ name: args.name, agent, instruction: structuredClone(instruction) });
+            fake.taskDrafts.push(draft);
+          }
           fake.creates.push({ worktreeId: args.worktreeId, name: args.name, expected: args.expected });
           await fake.held["create"];
-          if (fake.createErrors.length) throw fake.createErrors.shift();
+          if (fake.createErrors.length) {
+            const fault = fake.createErrors.shift();
+            if (draft) draft.stage = fault.code === "worktreePartlyCreated" ? "creationUnknown" : "failed";
+            throw fault;
+          }
           const id = "w" + (names.length + fake.added.length);
-          const added = { id, projectId: "p0", name: args.name, project, branch: args.name, path: "/x/" + args.name, state: "idle" };
-          if (instruction) added.checkoutKey = "added-" + id;
+          const checkoutKey = "added-" + id;
+          const added = { id, checkoutKey, projectId: "p0", name: args.name, project, branch: args.name, path: "/x/" + args.name, state: "idle" };
           fake.added.push(added);
-          if (!instruction) return added;
-          const err = fake.taskLaunchError;
-          fake.taskDrafts.push({ ...instruction, name: added.name, checkout: added.checkoutKey, stage: err ? "failed" : "uncertain" });
-          if (err) return { room: added, launch: { Err: err } };
-          const active = fake.sessions[id] = { id: ++fake.nextId, state: "running", queue: ["SESSION " + id], input: "" };
+          const agentFault = fake.createAgentFault;
+          fake.agentChoices[checkoutKey] = agentFault ? null : agent;
+          const room = agentFault ? { ...added, agentFault } : added;
+          if (!draft) return room;
+          const err = agentFault ?? fake.taskLaunchError;
+          Object.assign(draft, { checkout: checkoutKey, stage: agentFault ? "ready" : err ? "failed" : "uncertain" });
+          if (err) return { room, launch: { Err: err } };
+          const active = fake.sessions[id] = { id: ++fake.nextId, state: "running", agent, queue: ["SESSION " + id], input: "" };
           fake.assignedWork[id] = instruction.text.trim().split("\n")[0];
+          if (agent === "claude-code") fake.reports[Number(id.slice(1))] = "working";
           if (fake.taskResponseLost) throw "lost";
           return { room: added, launch: { Ok: { id: active.id, state: active.state } } };
         }
@@ -680,6 +712,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
             const wait = fake.waits[i];
             if (i >= names.length && !wait && !fake.assignedWork[id]) return [];
             return [[id, { sessionId: sessionId(id, i), report: fake.reports[i], assignedWork: fake.assignedWork[id],
+              taskUnconfirmed: fake.sessions[id]?.taskUnconfirmed,
               waiting: wait && { number: wait[3], kind: wait[0], seconds: wait[2] === null
                 ? wait[1] : Math.floor(wait[1] + (performance.now() - wait[2]) / 1000) } }]];
           }));
@@ -716,7 +749,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
         }
         if (cmd === "conversation_offer") {
           fake.asked.push(id);
-          const known = fake.offers[id] ?? "none";
+          const known = (args.expectedAgent === "claude-code" ? fake.claudeOffers : fake.offers)[id] ?? "none";
           const next = Array.isArray(known) ? (known.length > 1 ? known.shift() : known[0]) : known;
           const answer = session && session.state !== "exited" ? "none" : next;
           await fake.held["offer " + id + " " + fake.asked.filter((one) => one === id).length];
@@ -731,7 +764,7 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
           // An exited session remains until the window confirms its last output.
           const drained = !session?.queue?.length && (session?.taken ?? 0) >= (session?.out?.length ?? 0);
           if (!session || (session.id === args.previousId && session.state === "exited" && drained)) {
-            const offer = fake.offers[id];
+            const offer = (args.expectedAgent === "claude-code" ? fake.claudeOffers : fake.offers)[id];
             if (args.resume && offer !== "ready" && !offer?.interrupted) throw { code: "conversationUnsure" };
             if (args.assignment) {
               const instruction = structuredClone(args.assignment);
@@ -741,13 +774,15 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
               fake.assignments.push({ worktreeId: id, resume: args.resume, instruction });
               fake.taskDrafts = fake.taskDrafts.filter((draft) => draft.id !== instruction.replaces);
               const stage = fake.taskRetryError && replaced?.stage !== "uncertain" ? "failed" : "uncertain";
-              fake.taskDrafts.push({ ...instruction, name: names[Number(id.slice(1))] ?? id, checkout, stage });
+              fake.taskDrafts.push({ ...instruction, name: names[Number(id.slice(1))] ?? id, checkout, stage, agent: args.expectedAgent });
               if (fake.taskRetryError) throw fake.taskRetryError;
             }
             one = fake.sessions[id] = { id: ++fake.nextId, state: "running", agent: args.expectedAgent, queue: [(args.resume ? "RESUMED " : "SESSION ") + id], input: "" };
+            if (args.expectedAgent === "claude-code" && args.assignment) one.taskUnconfirmed = false;
             // It is started before it fails.
             if (args.resume && fake.failsToResume) {
-              one.queue = ["Error: no rollout found"];
+              one.queue = [args.expectedAgent === "claude-code"
+                ? "No conversation found with session ID: fixture" : "Error: no rollout found"];
               const started = one;
               setTimeout(() => Object.assign(started, { state: "exited", failed: true }), 100);
             }
@@ -826,6 +861,17 @@ export async function open({ first, sessions, slow, states, seats, storageLost, 
   const ready = storageLost || damage ? "#notice:not([hidden])" : first ? "#setup:not([hidden])" : states?.every((state) => state === "idle")
     ? "#waiting-list [data-desk]" : ".resident:not([hidden])";
   await page.waitForSelector(ready, { state: "attached" });
+  if (macIdentity) {
+    assert.deepEqual(await page.evaluate(() => ({
+      userAgent: navigator.userAgent,
+      platform: navigator.platform,
+      clientPlatform: navigator.userAgentData?.platform,
+    })), {
+      userAgent: macIdentity.userAgent,
+      platform: macIdentity.platform,
+      clientPlatform: macIdentity.userAgentMetadata.platform,
+    }, "Chromium must expose the Mac identity to the page");
+  }
   await page.evaluate(() => { fake.found = true; });
   // Scenes that wait for animation can advance the browser clock while polling their assertions.
   const paused = controlledTime === "paused";

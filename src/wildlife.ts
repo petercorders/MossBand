@@ -2,6 +2,13 @@ import * as T from "three";
 import { creekZ, fishingCreekZ, siteLength, southTrailZ, waysideFlowers } from "./commons";
 import { forestFloor, oval } from "./forest";
 import { wildlifePose, type WildlifeKind } from "./wildlife-motion";
+import type { Sighting } from "./forest-finds";
+
+export function wildlifeHabitat(kind: Sighting, site: number, side = 1) {
+  const x = site * siteLength + (kind === "butterfly" ? side * waysideFlowers.x : -2.65);
+  return kind === "butterfly" ? { x, y: forestFloor + 0.86, z: waysideFlowers.z + 0.28 }
+    : { x, y: forestFloor + 1.32, z: southTrailZ(x) + 0.28 };
+}
 
 export function buildWildlife(firefly: (x: number, y: number, z: number, opacity: number) => void) {
   const group = new T.Group();
@@ -26,6 +33,7 @@ export function buildWildlife(firefly: (x: number, y: number, z: number, opacity
   group.add(butterfly, ring);
   group.visible = false;
   let effect: { kind: WildlifeKind; began: number; x: number; z: number } | undefined;
+  let perched: Sighting | undefined;
 
   return {
     group,
@@ -40,11 +48,27 @@ export function buildWildlife(firefly: (x: number, y: number, z: number, opacity
       group.visible = true;
     },
     stop() {
-      const active = !!effect;
-      if (effect?.kind === "firefly") firefly(0, 0, 0, 0);
+      const active = !!effect || !!perched;
+      if (effect?.kind === "firefly" || perched === "firefly") firefly(0, 0, 0, 0);
       effect = undefined;
+      perched = undefined;
       group.visible = false;
       return active;
+    },
+    perch(kind: Sighting, { x, y, z }: ReturnType<typeof wildlifeHabitat>) {
+      this.stop();
+      perched = kind;
+      group.visible = true;
+      ring.visible = false;
+      butterfly.visible = kind === "butterfly";
+      if (kind === "firefly") firefly(x, y, z, 0.72);
+      else {
+        butterfly.position.set(x, y, z);
+        butterfly.rotation.y = -0.4;
+        left.rotation.z = 0.37;
+        right.rotation.z = -0.37;
+        wings.opacity = body.opacity = 1;
+      }
     },
     get active() { return !!effect; },
     update(now: number, leftEdge: number, rightEdge: number) {

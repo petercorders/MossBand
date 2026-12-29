@@ -14,6 +14,7 @@ use tempfile::NamedTempFile;
 const LIMIT: usize = 100;
 const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 const FORMAT: u32 = 1;
+const MAX_SEQUENCE: u64 = (1 << 53) - 2;
 const LABEL_LIMIT: usize = 160;
 
 fn now() -> u64 {
@@ -23,7 +24,7 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Finished,
@@ -36,7 +37,7 @@ pub enum Kind {
     Pushed,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Place {
     Chop,
@@ -51,7 +52,7 @@ pub enum Place {
     Pottery,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Resident {
     id: String,
@@ -80,7 +81,7 @@ impl Resident {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {
     number: u64,
@@ -92,7 +93,7 @@ struct Entry {
     commit: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     format: u32,
@@ -117,7 +118,7 @@ impl Record {
         let mut numbers = HashSet::new();
         self.format == FORMAT
             && self.seen <= self.sequence
-            && self.sequence < (1 << 53) - 1
+            && self.sequence <= MAX_SEQUENCE
             && self.entries.iter().all(|entry| {
                 entry.number > 0
                     && entry.number <= self.sequence
@@ -189,10 +190,7 @@ fn load(path: &Path) -> io::Result<Record> {
     Ok(saved.content)
 }
 
-fn save(path: &Path, record: &Record) -> io::Result<()> {
-    // Preserve unreadable and unfamiliar files at their original path, including one that was
-    // replaced after startup. Unlike the project registry, this history has no backup copies.
-    load(path)?;
+fn save(path: &Path, record: &Record, saved: &mut Record) -> io::Result<()> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
     let mut board = record.clone();
@@ -207,30 +205,41 @@ fn save(path: &Path, record: &Record) -> io::Result<()> {
             entry.place = None;
         }
     }
-    replace_json(path, &board)?;
+    let file = staged_json(parent, &board)?;
+    let directory = File::open(parent)?;
+    directory.lock()?;
+    // A replacement may be valid but contain another writer’s clear or newer observations.
+    if load(path)? != *saved {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    file.persist(path)?;
+    *saved = board;
+    directory.sync_all()?;
+
     let labels = place_notes(path);
     if let Ok(old) = record_file::read::<Vec<PlaceNote>>(&labels) {
         if !old.newer() && (!notes.is_empty() || !old.content.is_empty()) {
-            // If only these labels fail to save, the history itself was still written.
-            let _ = replace_json(&labels, &notes);
+            // The board remains usable if writing the optional labels fails.
+            let _ = staged_json(parent, &notes)
+                .and_then(|file| file.persist(&labels).map_err(Into::into))
+                .and_then(|_| directory.sync_all());
         }
     }
     Ok(())
 }
 
-fn replace_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+fn staged_json(parent: &Path, value: &impl Serialize) -> io::Result<NamedTempFile> {
     let mut file = NamedTempFile::new_in(parent)?;
     serde_json::to_writer(file.as_file_mut(), value)?;
     file.flush()?;
     file.as_file().sync_all()?;
-    file.persist(path)?;
-    File::open(parent)?.sync_all()
+    Ok(file)
 }
 
 struct Store {
     path: PathBuf,
     record: Record,
+    saved: Record,
     storage: Storage,
     dirty: bool,
     places: HashMap<String, Place>,
@@ -268,6 +277,7 @@ impl Store {
             Ok(record) => (record, Storage::Ready),
             Err(_) => (Record::default(), Storage::Protected),
         };
+        let saved = record.clone();
         let dirty = record.trim(at);
         restore_places(&path, &mut record);
         let commits = record
@@ -278,6 +288,7 @@ impl Store {
         Self {
             path,
             record,
+            saved,
             storage,
             dirty,
             places: HashMap::new(),
@@ -287,6 +298,10 @@ impl Store {
 
     fn note(&mut self, mut entry: Entry) -> bool {
         if self.storage == Storage::Protected || entry.at <= now().saturating_sub(RETENTION_MS) {
+            return false;
+        }
+        if self.record.sequence == MAX_SEQUENCE {
+            self.storage = Storage::Protected;
             return false;
         }
         if let Some(commit) = &entry.commit {
@@ -318,7 +333,7 @@ impl Store {
         if !self.dirty || self.storage == Storage::Protected {
             return;
         }
-        match save(&self.path, &self.record) {
+        match save(&self.path, &self.record, &mut self.saved) {
             Ok(()) => {
                 self.storage = Storage::Ready;
                 self.dirty = false;
@@ -339,7 +354,7 @@ impl Store {
             entries: Vec::new(),
             ..self.record.clone()
         };
-        match save(&self.path, &cleared) {
+        match save(&self.path, &cleared, &mut self.saved) {
             Ok(()) => {
                 self.record = cleared;
                 self.dirty = false;
@@ -545,7 +560,7 @@ mod tests {
         assert!(older.entries[1..].iter().all(|entry| entry.place.is_none()));
         // An older release marks the news read and rewrites its own file.
         older.seen = 3;
-        replace_json(&path, &older).unwrap();
+        staged_json(folder.path(), &older).unwrap().persist(&path).unwrap();
         let mut reopened = Store::open(path.clone(), at);
         let view = reopened.view(Action::Read);
         assert_eq!(view.seen, 3);
@@ -569,7 +584,7 @@ mod tests {
             at: at - 1,
             place: Place::Pottery,
         };
-        replace_json(&labels, &[stale]).unwrap();
+        staged_json(folder.path(), &[stale]).unwrap().persist(&labels).unwrap();
         let view = Store::open(path.clone(), at).view(Action::Read);
         assert!(view.entries[0].place.is_none());
         fs::write(&labels, "{unfamiliar").unwrap();
@@ -579,6 +594,24 @@ mod tests {
         assert!(view.storage == Storage::Ready);
         assert_eq!(view.entries.len(), 2);
         assert_eq!(fs::read_to_string(labels).unwrap(), "{unfamiliar");
+    }
+
+    #[test]
+    fn sequence_exhaustion_cannot_make_the_history_unreadable() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let last = Record {
+            sequence: (1 << 53) - 2,
+            entries: vec![row(1, at, Kind::Question)],
+            ..Record::default()
+        };
+        save(&path, &last, &mut Record::default()).unwrap();
+        let mut store = Store::open(path.clone(), at);
+        store.note(row(0, at, Kind::Finished));
+        store.flush();
+        assert_eq!(load(&path).unwrap().entries.len(), 1);
+        assert!(store.storage == Storage::Protected);
     }
 
     #[test]
@@ -648,6 +681,7 @@ mod tests {
             .map(|number| row(number, at - number * 1000, Kind::Finished))
             .collect::<Vec<_>>();
         entries.push(row(126, at - RETENTION_MS, Kind::Ended));
+        let mut saved = Record::default();
         save(
             &path,
             &Record {
@@ -655,13 +689,15 @@ mod tests {
                 entries,
                 ..Record::default()
             },
+            &mut saved,
         )
         .unwrap();
         let mut store = Store::open(path.clone(), at);
         let view = store.view(Action::Read);
         assert_eq!(view.entries.len(), LIMIT);
         assert_eq!(view.entries.last().unwrap().number, 100);
-        assert_eq!(load(&path).unwrap().entries.len(), LIMIT);
+        saved = load(&path).unwrap();
+        assert_eq!(saved.entries.len(), LIMIT);
 
         save(
             &path,
@@ -673,6 +709,7 @@ mod tests {
                 ],
                 ..Record::default()
             },
+            &mut saved,
         )
         .unwrap();
         assert_eq!(
@@ -697,6 +734,21 @@ mod tests {
         store.path = path.clone();
         assert_eq!(store.view(Action::Read).entries.len(), 1);
         assert_eq!(load(&path).unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn stale_history_cannot_resurrect_a_cleared_board() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("forest-news.json");
+        let at = now();
+        let mut store = Store::open(path.clone(), at);
+        assert!(store.note(row(0, at, Kind::Question)));
+        store.flush();
+        Store::open(path.clone(), at).view(Action::Clear);
+        assert!(store.note(row(0, at, Kind::Finished)));
+        store.flush();
+        assert!(load(&path).unwrap().entries.is_empty());
+        assert!(store.storage == Storage::Protected);
     }
 
     #[test]
