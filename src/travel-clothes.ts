@@ -44,13 +44,21 @@ function embroidery({ pattern, cloak }: Outfit): Piece[] {
 }
 
 export function travelCloak(outfit: Outfit): Piece[] {
+  const pin: Piece[] = outfit.pin === "petalPin" ? [
+    ...Array.from({ length: 5 }, (_, index): Piece => {
+      const angle = index * 2 * Math.PI / 5;
+      return [oval, 0xf0b7b4, [0.036, 0.057, 0.019],
+        [0.135 - 0.052 * Math.sin(angle), 0.456 + 0.052 * Math.cos(angle), 0.205], angle];
+    }),
+    [oval, 0xe7bd69, [0.034, 0.032, 0.028], [0.135, 0.456, 0.215]],
+  ] : [];
   return [
     [new T.CylinderGeometry(0.21, 0.43, 0.66, 9), colors[outfit.cloak], [1, 1, 0.76], [0, 0.27, 0]],
     [new T.CylinderGeometry(0.432, 0.445, 0.055, 9), trim[outfit.cloak], [1, 1, 0.76], [0, -0.05, 0]],
     [oval, moss, [0.262, 0.115, 0.236], [0, 0.575, 0.004]],
     [box, moss, [0.10, 0.25, 0.06], [-0.12, 0.45, 0.225], -0.22],
     [oval, leather, [0.032, 0.032, 0.025], [0.05, 0.36, 0.252]],
-    ...embroidery(outfit), ...luggage(outfit.bag),
+    ...embroidery(outfit), ...pin, ...luggage(outfit.bag),
   ];
 }
 

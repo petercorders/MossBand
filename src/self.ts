@@ -139,7 +139,8 @@ export function buildSelf(outfit = defaultOutfit) {
     arm.scale.y = T.MathUtils.lerp(1, arm.scale.y, share);
   };
   // Answers how far the watered flower bends.
-  const enjoy = ({ nook: { kind, site, x, z, target }, share: out, clock }: Pastime, steady: boolean) => {
+  const enjoy = ({ nook, share: out, clock }: Pastime, steady: boolean) => {
+    const { kind, site, x, z, target } = nook;
     // Nothing can be drawn at a size of zero.
     const share = Math.max(0.02, out);
     const distance = Math.hypot(target.x - x, target.z - z);
@@ -153,7 +154,14 @@ export function buildSelf(outfit = defaultOutfit) {
       hold(right, share, x, y, z);
       return 0;
     }
-    const { pour, flow, sway } = leisurePose(clock, steady);
+    if (kind === "garden" && nook.action !== "water") {
+      const reach = (nook.action === "look" ? 0.28 : 0.70) * share;
+      upper.rotation.x += reach;
+      head.rotation.x = 0.18 * share;
+      if (nook.action !== "look") hold(right, share, 0.08, -0.02, 0.48);
+      return 0;
+    }
+    const { pour, flow, sway } = leisurePose(kind === "garden" ? Math.min(clock * 1.25, 2.78) : clock, steady);
     can.visible = true;
     can.scale.setScalar(share);
     pourPose(upper, can, pour * share, canHands);
@@ -163,7 +171,8 @@ export function buildSelf(outfit = defaultOutfit) {
     // The can goes along with the hand that takes it out.
     right.updateMatrix();
     can.position.lerpVectors(hand.set(0, -0.375, 0.02).applyMatrix4(right.matrix), can.position, share ** 3);
-    landing.set(0, waysideFlowerHeight(site, Math.sign(target.x - site * siteLength)), distance);
+    landing.set(0, kind === "garden" ? forestFloor + 0.16 :
+      waysideFlowerHeight(site, Math.sign(target.x - site * siteLength)), distance);
     drops.pose(share < 1 ? 0 : flow, clock);
     return sway * share;
   };

@@ -15,6 +15,7 @@ import * as editorPreview from "./editor-preview.mjs";
 import * as forestAudio from "./forest-audio.mjs";
 import * as forestNews from "./forest-news.mjs";
 import * as forestNotebook from "./forest-notebook.mjs";
+import * as garden from "./garden.mjs";
 import * as hidden from "./hidden.mjs";
 import * as information from "./information.mjs";
 import * as keyboard from "./keyboard.mjs";
@@ -46,7 +47,7 @@ import * as weather from "./weather.mjs";
 
 const scenarios = [
   access, assignment, attention, changes, create, daylight, display, editor, editorFind, editorLanguages,
-  forestAudio, forestNews, forestNotebook, hidden, information, keyboard, language, layout, lowered, many, narrow,
+  forestAudio, forestNews, forestNotebook, garden, hidden, information, keyboard, language, layout, lowered, many, narrow,
   nudge, output, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
   setup, stroll, terminal, terminalFind, walking, wildlife, workRoles, weather, dressingRoom, editorPreview,
 ].flatMap((suite) => Object.entries(suite));
@@ -63,6 +64,7 @@ const preferredShards = new Map([
   ["seasonPictures", 1],
   ["signals", 2],
   ["notebookFirstCatchAndClear", 6],
+  ["gardenKeyboardToNotebook", 3],
   ["strollWorksiteDisappears", 4],
   ["wildlifeYieldsToWait", 6],
 ]);

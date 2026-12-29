@@ -111,12 +111,17 @@ export class Wanderer {
   // The seconds until somebody who fishes or waters looks different. Whoever sits stays as they are.
   get idle() {
     const { settled } = this;
-    return !settled || settled === "log" ? undefined : Math.max(0, nextPastimePicture(settled, this.drawn) - this.clock);
+    if (!settled || settled === "log") return undefined;
+    return settled === "garden" ? 0 : Math.max(0, nextPastimePicture(settled, this.drawn) - this.clock);
   }
 
   get fishingClock() { return this.settled === "fish" ? this.clock : undefined; }
 
   get fishingNook() { return this.settled === "fish" ? this.nook : undefined; }
+
+  get tending() { return this.nook?.kind === "garden"; }
+  get gardenNook() { return this.settled === "garden" && this.nook?.kind === "garden" ? this.nook : undefined; }
+  get gardenClock() { return this.gardenNook ? this.clock : 0; }
 
   // What the user asked for is not done yet. Making room for others is not that.
   get led() {

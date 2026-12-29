@@ -1,6 +1,8 @@
 import type { Season } from "./forest-season.ts";
+import { flowers } from "./garden.ts";
 
 export const notebookKey = "agent-office.forest-notebook";
+export const flowersKey = "agent-office.forest-flowers";
 
 interface Habitat {
   season: Season;
@@ -29,6 +31,7 @@ export const catalog = {
   rainTrout: fish(["#4e7d7e", "#9dc7ab"], 1.14, ({ rain }) => rain),
   butterfly: { kind: "wildlife" },
   firefly: { kind: "wildlife" },
+  ...flowers,
 } as const;
 
 export type Find = keyof typeof catalog;
@@ -42,41 +45,42 @@ export function wildlifeAt({ season, night, rain }: Habitat): Sighting | undefin
 type Records = Partial<Record<Find, string>>;
 type NotebookStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-function records(raw: string | null): Records {
+function records(raw: string | null, flower: boolean): Records {
   if (raw === null) return {};
   const saved = JSON.parse(raw);
   if (saved?.version !== 1 || Object.keys(saved).length !== 2 || !saved.finds ||
       Object.getPrototypeOf(saved.finds) !== Object.prototype) throw new Error();
   for (const [id, day] of Object.entries(saved.finds)) {
-    if (!Object.hasOwn(catalog, id) || typeof day !== "string" || !/^\d{4}-\d\d-\d\d$/.test(day) ||
+    if (!Object.hasOwn(catalog, id) || (catalog[id as Find].kind === "flower") !== flower ||
+        typeof day !== "string" || !/^\d{4}-\d\d-\d\d$/.test(day) ||
         new Date(day).toISOString().slice(0, 10) !== day) throw new Error();
   }
   return saved.finds;
 }
 
-export class ForestFinds {
+class DiscoveryRecords {
   private finds: Records = {};
   private checked = false;
   private blocked = false;
   private unsaved = false;
+  private raw: string | null = null;
   private readonly storage: NotebookStorage;
-  private readonly now: () => Date;
-  private readonly random: () => number;
+  private readonly key: string;
 
-  constructor(storage: NotebookStorage, now = () => new Date(), random = Math.random) {
+  constructor(storage: NotebookStorage, key: string) {
     this.storage = storage;
-    this.now = now;
-    this.random = random;
+    this.key = key;
     this.read();
   }
 
   private read() {
     if (this.checked) return;
     let raw: string | null;
-    try { raw = this.storage.getItem(notebookKey); }
+    try { raw = this.storage.getItem(this.key); }
     catch { return; }
     this.checked = true;
-    try { this.finds = { ...this.finds, ...records(raw) }; }
+    this.raw = raw;
+    try { this.finds = { ...this.finds, ...records(raw, this.key === flowersKey) }; }
     catch { this.blocked = true; }
   }
 
@@ -85,6 +89,69 @@ export class ForestFinds {
   }
 
   firstFound(id: Find) { return this.finds[id]; }
+
+  find(id: Find, date: Date) {
+    this.read();
+    if (this.firstFound(id)) return false;
+    this.finds[id] = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+      .map((value, index) => String(value).padStart(index ? 2 : 4, "0")).join("-");
+    if (this.canWrite()) {
+      try {
+        const raw = JSON.stringify({ version: 1, finds: this.finds });
+        this.storage.setItem(this.key, raw);
+        this.raw = raw;
+        this.unsaved = false;
+        return true;
+      } catch { /* Keep this run's record and try again with the next find. */ }
+    }
+    this.unsaved = true;
+    return true;
+  }
+
+  canWrite() {
+    this.read();
+    if (!this.checked || this.blocked) return false;
+    try {
+      if (this.storage.getItem(this.key) === this.raw) return true;
+      this.blocked = true;
+    } catch { /* Storage may be available again later. */ }
+    return false;
+  }
+
+  clear() {
+    if (!this.canWrite()) return false;
+    try { this.storage.removeItem(this.key); }
+    catch { return false; }
+    this.raw = null;
+    this.finds = {};
+    this.unsaved = false;
+    return true;
+  }
+}
+
+export class ForestFinds {
+  private readonly creekAndTrail: DiscoveryRecords;
+  private readonly flowers: DiscoveryRecords;
+  private readonly now: () => Date;
+  private readonly random: () => number;
+
+  constructor(storage: NotebookStorage, now = () => new Date(), random = Math.random) {
+    this.creekAndTrail = new DiscoveryRecords(storage, notebookKey);
+    this.flowers = new DiscoveryRecords(storage, flowersKey);
+    this.now = now;
+    this.random = random;
+  }
+
+  get status() {
+    const statuses = [this.creekAndTrail.status, this.flowers.status];
+    for (const status of ["protected", "unsaved", "unavailable"] as const) if (statuses.includes(status)) return status;
+    return "ready";
+  }
+
+  private recordsFor(id: Find) { return catalog[id].kind === "flower" ? this.flowers : this.creekAndTrail; }
+
+  firstFound(id: Find) { return this.recordsFor(id).firstFound(id); }
+  find(id: Find) { return this.recordsFor(id).find(id, this.now()); }
 
   catch(habitat: Habitat) {
     const available = entries.filter((id) => {
@@ -96,30 +163,7 @@ export class ForestFinds {
     return pool[Math.floor(this.random() * pool.length)];
   }
 
-  find(id: Find) {
-    this.read();
-    if (this.firstFound(id)) return false;
-    const date = this.now();
-    this.finds[id] = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
-      .map((value, index) => String(value).padStart(index ? 2 : 4, "0")).join("-");
-    if (this.checked && !this.blocked) {
-      try {
-        this.storage.setItem(notebookKey, JSON.stringify({ version: 1, finds: this.finds }));
-        this.unsaved = false;
-        return true;
-      } catch { /* Keep this run's record and try again with the next find. */ }
-    }
-    this.unsaved = true;
-    return true;
-  }
-
   clear() {
-    this.read();
-    if (!this.checked || this.blocked) return false;
-    try { this.storage.removeItem(notebookKey); }
-    catch { return false; }
-    this.finds = {};
-    this.unsaved = false;
-    return true;
+    return this.creekAndTrail.canWrite() && this.flowers.canWrite() && this.creekAndTrail.clear() && this.flowers.clear();
   }
 }

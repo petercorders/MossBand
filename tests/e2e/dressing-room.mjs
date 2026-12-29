@@ -69,7 +69,8 @@ export async function dressingRoomRoundTrip() {
   await dialog.getByRole("radio", { name: "Fruit basket" }).check();
   await dialog.getByRole("radio", { name: "Lagoon" }).check();
   await dialog.getByRole("button", { name: "Wear", exact: true }).click();
-  assert.deepEqual(JSON.parse(await read(page)), { version: 1, ...defaultOutfit, cloak: "lagoon", bag: "basket" });
+  const { pin, ...base } = defaultOutfit;
+  assert.deepEqual(JSON.parse(await read(page)), { version: 1, ...base, cloak: "lagoon", bag: "basket" });
   await page.reload();
   await dress(page);
   assert(await dialog.getByRole("radio", { name: "Fruit basket" }).isChecked());
