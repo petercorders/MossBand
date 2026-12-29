@@ -4,34 +4,46 @@ import { t } from "./text";
 
 export const raster = /\.(?:png|jpe?g|gif|webp)$/i;
 export const vector = /\.svg$/i;
+const svgBytes = 256 * 1024;
 
 export interface PictureBudget { bytes: number; pixels: number }
 
-function dataUrl(bytes: Uint8Array<ArrayBuffer>, type: string) {
+function dataUrl(bytes: Uint8Array<ArrayBuffer>, type: string, signal: AbortSignal) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
+    const cancel = () => reader.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    reader.onloadend = () => signal.removeEventListener("abort", cancel);
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(reader.error);
+    reader.onabort = () => reject(signal.reason);
     reader.readAsDataURL(new Blob([bytes], { type }));
   });
 }
 
 export async function picture(worktreeId: string, path: string, signal: AbortSignal, budget?: PictureBudget, source?: string) {
+  signal.throwIfAborted();
   let pixels: number, bytes: Uint8Array<ArrayBuffer>;
+  let size: number;
   if (source !== undefined) {
+    if (source.length > svgBytes) throw { code: "fileTooLarge" };
     pixels = 0;
     bytes = new TextEncoder().encode(source);
+    size = bytes.length;
   } else {
     // Native checks the raster format and dimensions before the webview decodes.
-    // The first four bytes account for all frames, or zero for untrusted SVG.
+    // The response includes the cost of all frames and the original file size.
     const result = await invoke<ArrayBuffer>("editor_image", { worktreeId, path });
     signal.throwIfAborted();
-    pixels = new DataView(result).getUint32(0, true);
-    bytes = new Uint8Array(result, 4);
+    const metadata = new DataView(result);
+    pixels = metadata.getUint32(0, true);
+    size = metadata.getUint32(4, true);
+    bytes = new Uint8Array(result, 8);
   }
-  const size = bytes.length;
+  if (budget && (budget.bytes -= size) < 0) throw new Error();
   let type: string;
   if (vector.test(path)) {
+    if (size > svgBytes) throw { code: "fileTooLarge" };
     const safe = staticSvg(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     pixels = safe.pixels;
     bytes = safe.bytes;
@@ -40,12 +52,14 @@ export async function picture(worktreeId: string, path: string, signal: AbortSig
     if (!pixels || !raster.test(path)) throw new Error();
     type = "image/" + path.slice(path.lastIndexOf(".") + 1).toLowerCase().replace(/^jpg$/, "jpeg");
   }
-  if (budget && ((budget.bytes -= size) < 0 || (budget.pixels -= pixels) < 0)) throw new Error();
-  const url = await dataUrl(bytes, type);
+  if (budget && (budget.pixels -= pixels) < 0) throw new Error();
+  const url = await dataUrl(bytes, type, signal);
   signal.throwIfAborted();
   const image = new Image();
   image.decoding = "async";
   image.draggable = false;
+  // Clearing src cancels a pending decode and stops an animated image on detach.
+  signal.addEventListener("abort", () => image.removeAttribute("src"), { once: true });
   image.src = url;
   await image.decode();
   signal.throwIfAborted();
@@ -57,8 +71,6 @@ export function showPicture(parent: HTMLElement, path: string, { image, size }: 
   const bar = document.createElement("div");
   bar.className = "editor-picture-bar";
   const info = document.createElement("span");
-  const format = new Intl.NumberFormat(document.documentElement.lang);
-  info.textContent = t.editorImageSize(image.naturalWidth, image.naturalHeight, format.format(size));
   info.dataset.imageSize = String(size);
   info.setAttribute("role", "status");
   const frame = document.createElement("div");
@@ -86,4 +98,13 @@ export function showPicture(parent: HTMLElement, path: string, { image, size }: 
   bar.append(info, fit, original);
   select(actual);
   parent.replaceChildren(bar, frame);
+  labelPicture(parent);
+}
+
+export function labelPicture(parent: HTMLElement) {
+  const info = parent.querySelector<HTMLElement>("[data-image-size]");
+  const image = parent.querySelector("img");
+  if (!info || !image) return;
+  const size = new Intl.NumberFormat(document.documentElement.lang).format(Number(info.dataset.imageSize));
+  info.textContent = t.editorImageSize(image.naturalWidth, image.naturalHeight, size);
 }

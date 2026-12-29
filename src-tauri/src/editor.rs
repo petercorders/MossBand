@@ -441,7 +441,17 @@ fn snapshot_text(file: &mut File, links: u64, limit: usize) -> Result<(Metadata,
 
 pub fn read(root: Root<'_>, path: &str) -> Result<Document, Fault> {
     let (parent, name) = file_target(root, path)?;
-    Ok(snapshot(&parent, name, OFlags::RDONLY)?.document)
+    let opened = snapshot(&parent, name, OFlags::RDONLY)?;
+    verify_read_path(root, path, &opened.metadata)?;
+    Ok(opened.document)
+}
+
+fn verify_read_path(root: Root<'_>, path: &str, metadata: &Metadata) -> Result<(), Fault> {
+    let (parent, name) = file_target(root, path)?;
+    if !entry_matches(&parent, name, metadata) || metadata.dev() != parent.metadata()?.dev() {
+        return Err(Code::FileChanged.into());
+    }
+    Ok(())
 }
 
 pub(crate) fn replacement_version(root: Root<'_>, path: &str) -> Result<String, Fault> {

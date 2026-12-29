@@ -3,7 +3,7 @@ import type { EditorView } from "@codemirror/view";
 import type { Highlighter } from "@lezer/highlight";
 import { invoke } from "@tauri-apps/api/core";
 import { localPath, webLink } from "./editor-links";
-import { picture, raster, showPicture, vector } from "./editor-picture";
+import { labelPicture, picture, raster, showPicture, vector } from "./editor-picture";
 import { isFault } from "./model";
 import { t } from "./text";
 
@@ -21,6 +21,12 @@ function link(raw: string, label: string, path: string, open: (path: string) => 
   control.textContent = label || raw;
   control.title = web ?? file!;
   control.setAttribute("aria-description", control.title);
+  if (web) {
+    const destination = document.createElement("small");
+    destination.textContent = new URL(web).host;
+    destination.setAttribute("aria-hidden", "true");
+    control.append(destination);
+  }
   control.addEventListener("click", (event) => {
     if (!event.isTrusted || signal.aborted) return;
     if (file) open(file);
@@ -35,8 +41,8 @@ function link(raw: string, label: string, path: string, open: (path: string) => 
 export class Reading {
   active = false;
   private actual = false;
-  private position?: { doc: Text; top: number; source: number };
-  private start = 0;
+  private position?: { doc: Text; from: number; delta: number };
+  private sourceTop = 0;
   private controller?: AbortController;
   private element?: HTMLElement;
 
@@ -44,24 +50,29 @@ export class Reading {
     this.element?.focus({ preventScroll: true });
   }
 
+  relabel(path: string) {
+    if (!this.element) return;
+    const loading = this.element.querySelector<HTMLElement>("[data-preview-loading]");
+    if (loading) loading.textContent = t.editorReading(path);
+    if (this.element.classList.contains("editor-picture")) labelPicture(this.element);
+  }
+
   hide(view?: EditorView) {
     const article = this.element;
+    if (view && article?.classList.contains("editor-reading") && !article.hasAttribute("aria-busy")) {
+      const top = article.scrollTop;
+      const block = top ? this.blockAt(article, top) : undefined;
+      this.position = {
+        doc: view.state.doc, from: Number(block?.dataset.from ?? 0), delta: block ? top - block.offsetTop : 0,
+      };
+    }
     this.controller?.abort();
     this.controller = undefined;
     this.element = undefined;
-    if (view && article?.classList.contains("editor-reading") && !article.hasAttribute("aria-busy")) {
-      const top = article.scrollTop;
-      let source = this.position?.source ?? 0;
-      if (top !== this.start) {
-        const block = this.blockAt(article, top);
-        source = top && block ? view.lineBlockAt(Number(block.dataset.from)).top : 0;
-      }
-      this.position = { doc: view.state.doc, top, source };
-    }
     article?.remove();
     if (view) {
       view.dom.hidden = false;
-      if (this.position) view.scrollDOM.scrollTop = this.position.source;
+      view.scrollDOM.scrollTop = this.sourceTop;
       view.requestMeasure();
     }
   }
@@ -78,7 +89,7 @@ export class Reading {
   }
 
   async show(panel: HTMLElement, view: EditorView | undefined, worktreeId: string, path: string,
-    highlight: Highlighter, open: (path: string) => void, resume = false) {
+    highlight: Highlighter, open: (path: string) => void, sourceTop: number) {
     const controller = this.controller = new AbortController();
     const { signal } = controller;
     const article = this.element = document.createElement("article");
@@ -88,16 +99,18 @@ export class Reading {
     article.setAttribute("aria-busy", "true");
     article.tabIndex = 0;
     const loading = document.createElement("p");
+    loading.dataset.previewLoading = "";
     loading.textContent = t.editorReading(path);
     article.append(loading);
     let from = 0;
+    let delta = 0;
     if (view) {
-      const source = view.scrollDOM.scrollTop;
-      const doc = view.state.doc;
-      if (!resume && (this.position?.doc !== doc || Math.abs(this.position.source - source) > 2)) {
-        this.position = { doc, top: -1, source };
+      if (this.position?.doc === view.state.doc) {
+        ({ from, delta } = this.position);
+      } else if (sourceTop) {
+        from = view.lineBlockAtHeight(sourceTop).from;
       }
-      from = view.lineBlockAtHeight(this.position?.source ?? 0).from;
+      this.sourceTop = sourceTop;
       view.dom.hidden = true;
     }
     panel.append(article);
@@ -119,22 +132,20 @@ export class Reading {
           const file = localPath(path, raw);
           if (!file || !(raster.test(file) || vector.test(file)) || images.length >= 16) return null;
           const placeholder = document.createElement("span");
-          placeholder.textContent = alt || raw;
+          placeholder.textContent = `![${alt}](${raw})`;
           images.push({ file, alt, placeholder });
           return placeholder;
         },
       });
       if (signal.aborted) return;
-      if (this.position && this.position.top >= 0) article.scrollTop = this.position.top;
-      else if (from) {
-        let target: HTMLElement | undefined;
+      let target: HTMLElement | undefined;
+      if (from || delta) {
         for (const block of article.querySelectorAll<HTMLElement>(":scope > [data-from]")) {
           if (Number(block.dataset.from) > from) break;
           target = block;
         }
-        if (target) article.scrollTop = target.offsetTop;
       }
-      this.start = article.scrollTop;
+      if (target) article.scrollTop = target.offsetTop + delta;
       article.removeAttribute("aria-busy");
       // One IPC response and decoder at a time. Stop requesting once over budget.
       const budget = { bytes: 16 * 1024 * 1024, pixels: 32 * 1024 * 1024 };
@@ -143,7 +154,13 @@ export class Reading {
         try {
           const { image } = await picture(worktreeId, file, signal, budget);
           image.alt = alt;
-          if (!signal.aborted) placeholder.replaceWith(image);
+          if (!signal.aborted) {
+            const top = article.scrollTop;
+            const anchor = top > 0 ? this.blockAt(article, top) : undefined;
+            const offset = anchor ? top - anchor.offsetTop : 0;
+            placeholder.replaceWith(image);
+            if (anchor) article.scrollTop = anchor.offsetTop + offset;
+          }
         } catch { /* The original description remains readable. */ }
       }
     } catch (error) {
@@ -156,6 +173,7 @@ export class Reading {
       } else {
         const key = isFault(error) && error.code === "fileTooLarge" ? "editorImageLimit" : "editorImageFailed";
         loading.dataset.t = key;
+        delete loading.dataset.previewLoading;
         loading.textContent = t[key];
       }
     } finally {

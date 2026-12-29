@@ -194,6 +194,105 @@
 #editor-content { flex: 1; min-height: 0; padding-top: 10px; }
 #editor-content:empty { flex: none; padding-top: 0; }
 #editor-content > [role="tabpanel"] { height: 100%; }
+.editor-reading, .editor-picture { height: 100%; min-width: 0; }
+.editor-reading {
+  position: relative;
+  overflow: auto;
+  padding-block: 0 36px;
+  padding-inline: max(clamp(14px, 3vw, 42px), calc((100% - 74ch) / 2));
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.editor-reading > * { margin-inline: 0; }
+.editor-reading > :first-child { margin-top: 0.65em; }
+.editor-reading :is(h1, h2, h3, h4, h5, h6) { line-height: 1.25; margin-block: 1.2em 0.5em; }
+.editor-reading h1 { font-size: 1.8em; }
+.editor-reading h2 { font-size: 1.4em; }
+.editor-reading h3 { font-size: 1.15em; }
+.editor-reading :is(h4, h5, h6) { font-size: 1em; }
+.editor-reading p { margin-block: 0.65em; }
+.editor-reading > h1 + p { margin-top: 0.85em; }
+.editor-reading :is(ul, ol) { padding-inline-start: 1.6em; }
+.editor-reading li > p { margin-block: 0.18em; }
+.md-task { list-style: none; }
+.md-task input { margin: 0 0.55em 0 -1.35em; accent-color: var(--code-focus); }
+.editor-reading blockquote {
+  margin-block: 1em;
+  margin-inline: 0;
+  padding: 0.1em 0.9em;
+  border-inline-start: 3px solid var(--code-focus);
+  background: var(--code-gutter);
+}
+.editor-reading code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; }
+.editor-reading :not(pre) > code { padding: 0.12em 0.32em; border-radius: 4px; background: var(--code-gutter); }
+.editor-reading pre {
+  padding: 0.7em 0.85em;
+  overflow: auto;
+  border: 1px solid var(--editor-divider, #d5dbcc);
+  border-radius: 7px;
+  background: var(--code-gutter);
+  font: 0.9em/1.55 ui-monospace, Menlo, monospace;
+}
+.editor-reading pre code { font-size: inherit; }
+.editor-reading .md-plain { white-space: pre-wrap; }
+.editor-reading > .md-plain {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 14rem;
+}
+.editor-reading img { display: block; max-width: 100%; max-height: min(44vh, 480px); object-fit: contain; }
+.editor-reading .md-table { overflow: auto; margin-block: 1em; }
+.editor-reading table { width: 100%; border-collapse: collapse; }
+.editor-reading :is(th, td) {
+  padding: 0.32em 0.65em;
+  border: 1px solid var(--editor-divider, #d5dbcc);
+  text-align: start;
+}
+.editor-reading th { background: var(--code-gutter); }
+.editor-reading hr { border: 0; border-top: 1px solid var(--editor-divider, #d5dbcc); }
+.editor .editor-reading button.md-link {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--code-name);
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+.editor .editor-reading button.md-link:hover { background: var(--code-gutter); }
+.md-link small { margin-inline-start: 0.35em; font-size: 0.8em; unicode-bidi: isolate; }
+.editor-picture { display: flex; flex-direction: column; }
+.editor-picture > p { margin: 16px; overflow-wrap: anywhere; }
+.editor-picture-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 10px;
+  border-bottom: 1px solid var(--editor-divider, #d5dbcc);
+}
+.editor-picture-bar span { margin-inline-end: auto; font-size: 0.8125rem; }
+.editor .editor-picture-bar button[aria-pressed="true"] {
+  border-color: var(--code-focus);
+  background: var(--code-line-gutter);
+  font-weight: 650;
+}
+.editor-picture-frame {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  background: var(--code-gutter);
+}
+.editor-picture-frame img { display: block; }
+.editor-picture-frame:not(.actual) { grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; }
+.editor-picture-frame:not(.actual) img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.editor :is(.editor-reading, .editor-picture, .editor-picture-frame):focus-visible { outline-offset: -3px; }
 #editor-empty { margin: auto; padding: 16px; color: var(--code-gutter-ink); font-size: 0.875rem; }
 .editor .cm-editor { height: 100%; font-size: 0.8125rem; }
 .editor .cm-editor.cm-focused { outline: 2px solid var(--code-focus); outline-offset: -2px; }

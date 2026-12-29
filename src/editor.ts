@@ -1069,6 +1069,8 @@ export class WorktreeEditor {
     if (!this.room || worktreeIds.has(this.room.id)) return;
     this.worktreeMissing = true;
     this.find.close();
+    if (this.buffer?.picture) this.buffer.reading?.hide();
+    else this.showSource();
     for (const buffer of this.tabs.values()) {
       buffer.conflict ||= () => `${t.editorWorktree} ${t.editorKept}`;
     }
@@ -1093,6 +1095,7 @@ export class WorktreeEditor {
     if (this.lineDialog.open) this.renderLine();
     if (!this.room) return;
     if (!this.inComposition) this.view?.dispatch({ effects: this.wording.reconfigure(codeWords()) });
+    this.buffer?.reading?.relabel(this.buffer.path);
     this.renderLeave();
     this.render();
     this.renderRecoveries();
@@ -1134,7 +1137,7 @@ export class WorktreeEditor {
     const edited = dirty(buffer);
     const held = document.activeElement;
     this.readButton.hidden = !buffer?.reading || !!buffer.picture;
-    this.readButton.disabled = this.transitioning;
+    this.readButton.disabled = this.transitioning || this.worktreeMissing;
     this.readButton.textContent = buffer?.reading?.active ? t.editorSource : t.editorRead;
     this.readButton.title = this.readButton.textContent + " (⌘⇧V)";
     this.saveButton.hidden = !!buffer?.picture;
@@ -1362,7 +1365,7 @@ export class WorktreeEditor {
 
   private async selectFile(path: string, reload = false, target?: FindTarget) {
     const room = this.room;
-    if (!room || this.transitioning || this.inComposition) return;
+    if (!room || this.transitioning || this.inComposition || this.worktreeMissing) return;
     const here = this.tabs.get(path);
     if (here && reload && here.saving) return;
     if (here && !reload && (!target || here.picture)) {
@@ -1377,6 +1380,7 @@ export class WorktreeEditor {
     try {
       if (raster.test(path) && !target && (!here || here.picture)) {
         if (!here && !await this.makeRoom()) return;
+        if (this.worktreeMissing) return;
         this.installPicture(path);
         return;
       }
@@ -1400,6 +1404,10 @@ export class WorktreeEditor {
       this.info = () => t.editorReading(path);
       this.render();
       const opened = await invoke<Opened>("editor_open", { worktreeId: room.id, path, discard });
+      if (this.worktreeMissing) {
+        void draft({ kind: "closeEditor", ticket: opened.ticket }).catch(() => {});
+        return;
+      }
       const buffer = this.install(path, opened, { preview: here?.preview ?? (!!target && !opened.offer),
         reading: !target && (here?.reading?.active ?? (vector.test(path) && !opened.offer)) });
       if (target) this.revealFind(target, buffer, opened.disk.version);
@@ -1568,18 +1576,19 @@ export class WorktreeEditor {
 
   private toggleReading() {
     const buffer = this.buffer;
-    if (!buffer?.reading || !this.view || this.transitioning || this.inComposition || this.fileSearch.inComposition) return;
+    if (!buffer?.reading || !this.view || this.transitioning || this.worktreeMissing ||
+        this.inComposition || this.fileSearch.inComposition) return;
     if (buffer.reading.active) return this.showSource();
     buffer.reading.active = true;
-    this.read(buffer);
+    this.read(buffer, this.view.scrollDOM.scrollTop);
     this.render();
     buffer.reading.focus();
   }
 
-  private read(buffer: Buffer, resume = false) {
+  private read(buffer: Buffer, sourceTop: number) {
     this.fileSearch.attach();
     void buffer.reading!.show(buffer.panel, this.view, this.room!.id, buffer.path, codeStyle,
-      (path) => { if (this.buffer === buffer) void this.selectFile(path); }, resume);
+      (path) => { if (this.buffer === buffer) void this.selectFile(path); }, sourceTop);
   }
 
   private switchTab(buffer: Buffer, focusEditor: boolean) {
@@ -1600,7 +1609,7 @@ export class WorktreeEditor {
       this.content.hidden = false;
       buffer.panel.hidden = false;
       if (!buffer.picture) this.attachSource(buffer);
-      if (buffer.reading?.active) this.read(buffer, true);
+      if (buffer.reading?.active && !this.worktreeMissing) this.read(buffer, buffer.scroll?.top ?? 0);
       this.renderList();
     }
     this.render();
@@ -1612,39 +1621,38 @@ export class WorktreeEditor {
   }
 
   private attachSource(buffer: Buffer) {
-      buffer.state = buffer.state.update({ effects: this.editorEffects(buffer) }).state;
-      const view = this.view = new EditorView({ parent: buffer.panel, state: buffer.state });
-      const scroll = buffer.scroll;
-      if (scroll) view.requestMeasure({
-        read: () => scroll,
-        write: ({ top, left }) => {
-          if (this.view === view && !buffer.reading?.active) view.scrollDOM.scrollTo(left, top);
-        },
-      });
-      view.contentDOM.addEventListener("compositionstart", () => {
-        this.composing = true;
-        this.fileSearch.render();
-      });
-      view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(() => {
-        if (this.view !== view) return;
-        this.composing = false;
-        this.render();
-      }));
-      if (!buffer.reading?.active) this.fileSearch.attach(view);
-      void this.applyLanguage(buffer, view);
-      // Let the tab and its layout mount before reading geometry. WebKit can
-      // pause the animation frame CodeMirror uses to measure a hidden window.
-      if (document.hidden) queueMicrotask(() => {
-        if (this.view !== view) return;
-        view.requestMeasure();
-        view.coordsAtPos(0);
-      });
+    buffer.state = buffer.state.update({ effects: this.editorEffects(buffer) }).state;
+    const view = this.view = new EditorView({ parent: buffer.panel, state: buffer.state });
+    const scroll = buffer.scroll;
+    if (scroll) view.requestMeasure({
+      read: () => scroll,
+      write: ({ top, left }) => {
+        if (this.view === view && !buffer.reading?.active) view.scrollDOM.scrollTo(left, top);
+      },
+    });
+    view.contentDOM.addEventListener("compositionstart", () => {
+      this.composing = true;
+      this.fileSearch.render();
+    });
+    view.contentDOM.addEventListener("compositionend", () => requestAnimationFrame(() => {
+      if (this.view !== view) return;
+      this.composing = false;
+      this.render();
+    }));
+    if (!buffer.reading?.active) this.fileSearch.attach(view);
+    void this.applyLanguage(buffer, view);
+    // Let the tab and its layout mount before reading geometry. WebKit can
+    // pause the animation frame CodeMirror uses to measure a hidden window.
+    if (document.hidden) queueMicrotask(() => {
+      if (this.view !== view) return;
+      view.requestMeasure();
+      view.coordsAtPos(0);
+    });
   }
 
   private detach() {
     this.clearDraftRetry();
     if (this.buffer?.reading?.active) this.buffer.reading.hide(this.view);
-    if (this.buffer) this.buffer.panel.hidden = true;
     if (this.view && this.buffer) {
       this.buffer.state = this.fileSearch.detach(this.view);
       this.buffer.scroll = { top: this.view.scrollDOM.scrollTop, left: this.view.scrollDOM.scrollLeft };
@@ -1653,6 +1661,7 @@ export class WorktreeEditor {
       void this.checkpointDraft(this.buffer);
       this.view.destroy();
     }
+    if (this.buffer) this.buffer.panel.hidden = true;
     this.view = this.buffer = undefined;
     this.composing = false;
   }

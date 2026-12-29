@@ -12,17 +12,27 @@ export interface Part {
 }
 
 export function parseMarkdown(source: string): Part[] | null {
+  // Bound long chains of block markers before the parser builds containers.
+  if (/^(?: {0,3}(?:>|[*+-] +|\d{1,9}[.)] +)){24}/m.test(source)) return null;
   const stack: Part[][] = [[]];
-  let count = 0;
+  let count = 0, blockStart = 0;
   try {
     markdown.parse(source).iterate({
       enter({ name, from, to }) {
-        if (++count > 12000 || stack.length > 24) throw new RangeError();
+        if (++count > 16000 || stack.length > 24) throw new RangeError();
+        if (stack.length === 2) blockStart = count;
         const children: Part[] = [];
         stack[stack.length - 1].push({ name, from, to, children });
         stack.push(children);
       },
-      leave() { stack.pop(); },
+      leave() {
+        stack.pop();
+        if (stack.length === 2 && count - blockStart > 1400) {
+          const block = stack[1].at(-1)!;
+          block.name = "Literal";
+          block.children = [];
+        }
+      },
     });
     return stack[0][0].children;
   } catch {

@@ -17,13 +17,26 @@ fn image_response_keeps_original_bytes_after_little_endian_cost() {
     fs::write(path.join("사진.PNG"), png).unwrap();
     let result = image(root, "사진.PNG").unwrap();
     assert_eq!(&result[..4], &(512u32 * 512).to_le_bytes());
-    assert_eq!(&result[4..], png);
+    assert_eq!(&result[4..8], &(png.len() as u32).to_le_bytes());
+    assert_eq!(raster::cost(Format::Png, &result[8..]), Ok(512 * 512));
     let text = "<svg viewBox=\"0 0 5 5\"/>";
     fs::write(path.join("source.svg"), text).unwrap();
     let source = image(root, "source.svg").unwrap();
     assert_eq!(&source[..4], &[0; 4]);
-    assert_eq!(&source[4..], text.as_bytes());
+    assert_eq!(&source[8..], text.as_bytes());
     assert_eq!(read(root, "source.svg").unwrap().text, text);
+}
+
+#[test]
+fn png_secondary_compressed_streams_do_not_reach_the_decoder() {
+    let (_temp, path) = checkout();
+    let clean = png(1, 1);
+    let mut data = clean.clone();
+    data.splice(33..33, *b"\0\0\0\x04iCCPx\0\0x\0\0\0\0");
+    fs::write(path.join("profile.png"), &data).unwrap();
+    let response = image(Root::fixture(&path), "profile.png").unwrap();
+    assert_eq!(&response[4..8], &(data.len() as u32).to_le_bytes());
+    assert_eq!(&response[8..], clean);
 }
 
 #[test]
@@ -80,7 +93,7 @@ fn replacing_the_directory_during_read_drops_the_response() {
 }
 
 #[test]
-fn only_raster_images_get_the_larger_listing_and_read_limit() {
+fn raster_listing_allows_larger_files_and_svg_preview_has_its_own_cap() {
     let (_temp, path) = checkout();
     let root = Root::fixture(&path);
     for (name, limit) in [("a.JPG", 8 << 20), ("b.svg", 1 << 20), ("c.txt", 1 << 20)] {
@@ -94,6 +107,9 @@ fn only_raster_images_get_the_larger_listing_and_read_limit() {
         }
         assert_eq!(read(root, name).unwrap_err().code, Code::FileTooLarge);
     }
+    let svg = fs::File::create(path.join("large.svg")).unwrap();
+    svg.set_len((256 << 10) + 1).unwrap();
+    assert_eq!(image(root, "large.svg").unwrap_err().code, Code::FileTooLarge);
 }
 
 #[test]
@@ -111,13 +127,13 @@ fn web_links_accept_only_explicit_http_urls_without_credentials() {
         "javascript://example.org/",
         "data:text/html,hello",
         "ftp://example.org",
-        "mailto:a@example.org",
+        "mailto:help",
         "https:///path",
         "https:example.org",
         "https:example.org://other",
         "//example.org",
         " https://example.org",
-        "https://user:pass@example.org",
+        "https://user:pass@127.0.0.1",
         "https://@example.org",
         "https://example.org\\@host",
         "https://exam\nple.org",
@@ -152,9 +168,9 @@ fn png_limits_sides_area_and_animation() {
     chunks.extend([0; 18]);
     animated.splice(33..33, chunks);
     assert_eq!(cost(Format::Png, &animated), Ok(20));
-    animated[48] = 2; // Declared count and frame headers disagree.
+    animated[44] = 2; // Declared count and frame headers disagree.
     assert_eq!(cost(Format::Png, &animated), Err(Code::FileBlocked));
-    animated[48] = 1;
+    animated[44] = 1;
     animated[68] = 5; // Frame wider than the canvas.
     assert_eq!(cost(Format::Png, &animated), Err(Code::FileBlocked));
 }

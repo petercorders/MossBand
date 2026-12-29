@@ -44,7 +44,7 @@ async function parse(source: string, signal: AbortSignal): Promise<Part[] | null
       event.preventDefault();
       finish(signal.aborted ? null : local());
     };
-    worker.postMessage(source);
+    try { worker.postMessage(source); } catch { finish(local()); }
   });
 }
 
@@ -113,7 +113,7 @@ export async function renderMarkdown(article: HTMLElement, source: string, optio
     for (const child of part.children) {
       if (pos < child.from) parent.append(source.slice(pos, child.from));
       pos = child.to;
-      if (child.name in inlineTags) {
+      if (Object.hasOwn(inlineTags, child.name)) {
         const span = document.createElement(inlineTags[child.name as keyof typeof inlineTags]);
         inline(span, child);
         parent.append(span);
@@ -125,7 +125,7 @@ export async function renderMarkdown(article: HTMLElement, source: string, optio
         }
         const dest = text(url).replace(/^<(.+)>$/, "$1");
         const marks = child.children.filter((part) => part.name === "LinkMark");
-        const label = source.slice(marks[0].to, marks[1].from) || dest;
+        const label = marks.length >= 2 ? source.slice(marks[0].to, marks[1].from) || dest : dest;
         const render = child.name === "Image" ? options.image : options.link;
         parent.append(render(dest, label) ?? text(child));
       } else if (child.name === "HardBreak") {
@@ -168,7 +168,7 @@ export async function renderMarkdown(article: HTMLElement, source: string, optio
   function block(parent: HTMLElement | DocumentFragment, part: Part) {
     const { name, from, children } = part;
     if (name === "ListMark" || name === "QuoteMark") return;
-    if (name in containers) {
+    if (Object.hasOwn(containers, name)) {
       const group = element(containers[name as keyof typeof containers], from);
       if (group instanceof HTMLOListElement) group.start = parseInt(text(part), 10) || 1;
       for (const child of children) block(group, child);
@@ -177,7 +177,8 @@ export async function renderMarkdown(article: HTMLElement, source: string, optio
       const pre = element("pre", from);
       const code = document.createElement("code");
       const info = children.find((p) => p.name === "CodeInfo");
-      const value = children.filter((p) => p.name === "CodeText").map(text).join("");
+      const value = children.filter((p) => p.name === "CodeText").map(text).join("\n");
+      pre.tabIndex = 0;
       code.textContent = value;
       pre.append(code);
       parent.append(pre);
@@ -224,6 +225,7 @@ export async function renderMarkdown(article: HTMLElement, source: string, optio
       }
     }
   }
+  if (signal.aborted) return;
   article.replaceChildren(fragment);
   await Promise.all(colors);
 }

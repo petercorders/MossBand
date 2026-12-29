@@ -96,6 +96,33 @@ fn png(mut bytes: &[u8]) -> Checked<u32> {
     }
 }
 
+// Only called after png() validated the entire chunk layout. In particular,
+// ICC profiles and textual metadata can carry secondary compressed streams
+// unrelated to the pixel budget. Keep only chunks needed to paint the image.
+pub(super) fn strip_png_metadata(bytes: &mut Vec<u8>, header: usize) {
+    let mut read = header + 33;
+    let mut write = read;
+    while read < bytes.len() {
+        let len = u32::from_be_bytes(bytes[read..read + 4].try_into().unwrap()) as usize;
+        let end = read + 12 + len;
+        let kind = &bytes[read + 4..read + 8];
+        if matches!(
+            (kind, len),
+            (b"PLTE" | b"tRNS", 0..=768)
+                | (b"sRGB", 1)
+                | (b"gAMA", 4)
+                | (b"cHRM", 32)
+                | (b"pHYs", 9)
+                | (b"acTL" | b"fcTL" | b"fdAT" | b"IDAT" | b"IEND", _)
+        ) {
+            bytes.copy_within(read..end, write);
+            write += end - read;
+        }
+        read = end;
+    }
+    bytes.truncate(write);
+}
+
 fn jpeg(mut bytes: &[u8]) -> Checked<u32> {
     if take(&mut bytes, 2)? != b"\xff\xd8" {
         return Err(FileBlocked);

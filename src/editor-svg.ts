@@ -6,6 +6,7 @@ const lengths = new Set(["x", "y", "width", "height", "cx", "cy", "r", "rx", "ry
   "opacity", "stroke-width", "stroke-opacity", "fill-opacity", "stroke-miterlimit", "font-size"]);
 const words = new Set(["stroke-linecap", "stroke-linejoin", "fill-rule", "text-anchor", "font-weight", "preserveAspectRatio"]);
 const namespace = "http://www.w3.org/2000/svg";
+const number = /[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?/gi;
 
 function permitted(name: string, value: string) {
   if (lengths.has(name)) return /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:px|%)?$/.test(value);
@@ -14,7 +15,7 @@ function permitted(name: string, value: string) {
     return /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,% ]+\))$/i.test(value);
   }
   if (name === "d") return /^[mlhvcsqtaze\d.,+\s-]*$/i.test(value);
-  if (name === "points" || name === "stroke-dasharray") return /^[e\d.,+\s-]*$/i.test(value);
+  if (name === "points") return /^[e\d.,+\s-]*$/i.test(value);
   if (name === "transform") return value.length <= 256 &&
     /^(?:(?:translate|scale|rotate|matrix|skewX|skewY)\([e\d.,+\s-]+\)[ ,]*)+$/i.test(value);
   return false;
@@ -23,14 +24,14 @@ function permitted(name: string, value: string) {
 function reject(): never { throw new Error(); }
 
 export function staticSvg(input: string) {
-  if (input.length > 1024 * 1024) reject();
+  if (input.length > 256 * 1024) reject();
   const source = input.trim().replace(/^<\?xml\s+[^<>?]*\?>/, "");
   const token = /<!--[\s\S]*?-->|<\/([a-z]+)\s*>|<([a-z]+)|[^<]+/iy;
   const attribute = /\s+([\w-]+)\s*=\s*(?:"([^"<&]*)"|'([^'<&]*)')/y;
   const end = /\s*(\/?)>/y;
   const stack: string[] = [];
   const output: string[] = [];
-  let width = 0, height = 0, count = 0, position = 0;
+  let width = 0, height = 0, count = 0, position = 0, coordinates = 0, textLength = 0;
   while (position < source.length) {
     token.lastIndex = position;
     const part = token.exec(source) ?? reject();
@@ -45,12 +46,13 @@ export function staticSvg(input: string) {
     if (!tag) {
       if (part[0].trim()) {
         if (!["title", "desc", "text", "tspan"].includes(stack.at(-1) ?? "")) reject();
+        if ((textLength += part[0].length) > 4096) reject();
         output.push(part[0].replace(/&(?!(?:amp|lt|gt|quot|apos);)/g, "&amp;").replaceAll(">", "&gt;"));
       }
       continue;
     }
     const root = !stack.length;
-    if (++count > 4096 || stack.length >= 32 || (root ? count !== 1 || tag !== "svg" : !elements.has(tag))) reject();
+    if (++count > 1024 || stack.length >= 32 || (root ? count !== 1 || tag !== "svg" : !elements.has(tag))) reject();
     output.push("<" + tag);
     const attributes = new Map<string, string>();
     for (;;) {
@@ -59,17 +61,22 @@ export function staticSvg(input: string) {
       if (!match) break;
       position = attribute.lastIndex;
       const name = match[1], value = (match[2] ?? match[3]).trim();
-      if (attributes.has(name) || value.length > 65536) reject();
+      if (attributes.has(name) || value.length > 32768) reject();
       attributes.set(name, value);
       if (root && (name === "width" || name === "height" || name === "viewBox" ||
           (name === "xmlns" && value === namespace) || (name === "version" && /^[\d.]+$/.test(value)))) continue;
       if (!permitted(name, value)) reject();
+      if (lengths.has(name) || name === "d" || name === "points" || name === "transform") {
+        for (const match of value.matchAll(number)) {
+          if (++coordinates > 8192 || Math.abs(Number(match[0])) > 1e6) reject();
+        }
+      }
       output.push(" " + name + '="' + value.replaceAll('"', "&quot;") + '"');
     }
     if (root) {
       const box = attributes.get("viewBox")?.split(/[\s,]+/).map(Number);
       if (box) {
-        if (box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0) reject();
+        if (box.length !== 4 || !box.every((part) => Math.abs(part) <= 1e6) || box[2] < 1 || box[3] < 1) reject();
         output.push(' viewBox="' + box.join(" ") + '"');
       }
       const dimension = (name: string, fallback?: number) => {
