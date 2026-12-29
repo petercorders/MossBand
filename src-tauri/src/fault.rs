@@ -161,7 +161,9 @@ pub enum Code {
     NotText,
     MixedLineEndings,
     FileExchangeUnsupported,
+    #[cfg(target_os = "linux")]
     FileIdentityUnsupported,
+    #[cfg(target_os = "linux")]
     FileMetadataUnsupported,
     Disk,
     RecoveryUnavailable,

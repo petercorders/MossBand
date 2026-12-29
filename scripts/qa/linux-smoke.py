@@ -106,7 +106,7 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
                  and n.getState().contains(pyatspi.STATE_FOCUSED))
             key("type", str(repo))
             key("key", "Return")
-            wait("registered sample", lambda n: n.name == "Find a resident or worktree (Ctrl+F)"
+            wait("registered sample", lambda n: n.name == "Find a resident or worktree"
                  and n.getState().contains(pyatspi.STATE_SENSITIVE))
             record = data / "io.github.petercorders.mossband" / "projects.json"
             if not record.is_file() or str(repo) not in record.read_text():

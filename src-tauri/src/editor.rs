@@ -1760,7 +1760,8 @@ mod tests {
         #[cfg(target_os = "linux")]
         let attribute = c"user.mossband.test";
         let set = |value: &[u8]| {
-            fs::fsetxattr(&file, attribute, value, fs::XattrFlags::empty()).unwrap();
+            rustix::fs::fsetxattr(&file, attribute, value, rustix::fs::XattrFlags::empty())
+                .unwrap();
         };
         #[cfg(target_os = "macos")]
         set(b"first");
@@ -1789,8 +1790,8 @@ mod tests {
         fixture.put("file.txt", "original");
         let path = fixture.0.join("file.txt");
         let file = File::open(&path).unwrap();
-        let flags = fs::ioctl_getflags(&file).unwrap();
-        fs::ioctl_setflags(&file, flags | fs::IFlags::NODUMP).unwrap();
+        let flags = rustix::fs::ioctl_getflags(&file).unwrap();
+        rustix::fs::ioctl_setflags(&file, flags | rustix::fs::IFlags::NODUMP).unwrap();
         let version = read(Root::fixture(&fixture.0), "file.txt").unwrap().version;
 
         let error = save(&fixture.0, "file.txt", &version, "draft").unwrap_err();
@@ -1801,9 +1802,9 @@ mod tests {
             fs::metadata(&path).unwrap().ino(),
             file.metadata().unwrap().ino()
         );
-        assert!(fs::ioctl_getflags(&file)
+        assert!(rustix::fs::ioctl_getflags(&file)
             .unwrap()
-            .contains(fs::IFlags::NODUMP));
+            .contains(rustix::fs::IFlags::NODUMP));
     }
 
     #[test]

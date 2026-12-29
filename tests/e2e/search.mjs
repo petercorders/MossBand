@@ -284,7 +284,7 @@ export async function linuxShortcutsPreserveTerminalInput() {
   const terminal = page.locator("#terminal-panel");
   const typing = () => page.evaluate(() => document.activeElement.classList.contains("xterm-helper-textarea"));
   assert.equal(await button.getAttribute("aria-keyshortcuts"), "Control+F");
-  assert.match(await button.getAttribute("aria-label"), /Ctrl\+F/);
+  assert.match(await button.getAttribute("title"), /Ctrl\+F/);
   await button.focus();
   await page.keyboard.press("Control+f");
   await p.ok("Ctrl+F opens search outside the terminal", p.visible);
