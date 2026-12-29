@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Register a disposable Git checkout and read a fake agent in a packaged WebKitGTK window."""
 
+import argparse
 import os
 from pathlib import Path
 import signal
@@ -41,7 +42,7 @@ def key(*args):
     subprocess.run(["xdotool", *args], check=True, timeout=10)
 
 
-def run(package, lab):
+def run(package, lab, startup_only):
     data = lab / "data"
     env = dict(os.environ, HOME=str(lab / "home"), XDG_DATA_HOME=str(data),
                XDG_CONFIG_HOME=str(lab / "config"), XDG_CACHE_HOME=str(lab / "cache"),
@@ -85,7 +86,7 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
             deadline = time.monotonic() + 35
             while time.monotonic() < deadline:
                 if app.poll() is not None:
-                    raise RuntimeError(f"AppImage exited with status {app.returncode} while waiting for {label}")
+                    raise RuntimeError(f"Packaged app exited with status {app.returncode} while waiting for {label}")
                 for node in walk(pyatspi.Registry.getDesktop(0)):
                     try:
                         if showing(node) and match(node):
@@ -102,6 +103,10 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
                 raise RuntimeError(f"Could not activate {name}")
 
         try:
+            if startup_only:
+                wait("Mossband desktop", lambda n: n.name == "Add a Git project"
+                     and n.getRole() == pyatspi.ROLE_PUSH_BUTTON)
+                return
             press("Add a Git project")
             wait("GTK folder picker", lambda n: n.getRole() == pyatspi.ROLE_FILE_CHOOSER
                  or n.name == "Choose a local Git folder")
@@ -160,5 +165,9 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("program", type=Path)
+    parser.add_argument("--startup-only", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mossband-linux-smoke-") as folder:
-        run(Path(sys.argv[1]).resolve(strict=True), Path(folder))
+        run(args.program.resolve(strict=True), Path(folder), args.startup_only)

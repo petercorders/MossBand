@@ -4,10 +4,24 @@ set -euo pipefail
 
 mode=${1:-adhoc}
 arch=${2:-arm64}
-if [ "$#" -gt 2 ] || [[ "$mode" != adhoc && "$mode" != release ]]; then
+usage() {
   echo "Usage: $0 [adhoc|release] [arm64|x86_64|universal]" >&2
+  echo "       $0 prebuild x86_64" >&2
+  echo "       $0 release x86_64 --prebuilt PATH_TO_UNSIGNED_TAR_GZ" >&2
   exit 2
-fi
+}
+prebuilt=
+case "$mode" in
+  adhoc) [ "$#" -le 2 ] || usage ;;
+  prebuild) [[ "$#" == 2 && "$arch" == x86_64 ]] || usage ;;
+  release)
+    if [ "$#" -gt 2 ]; then
+      [[ "$#" == 4 && "$arch" == x86_64 && "$3" == --prebuilt && -n "$4" ]] || usage
+      prebuilt="$(cd "$(dirname "$4")" && pwd -P)/$(basename "$4")"
+    fi
+    ;;
+  *) usage ;;
+esac
 
 case "$arch" in
   arm64) target=aarch64-apple-darwin; slices=(aarch64-apple-darwin) ;;
@@ -46,13 +60,20 @@ test "$(uname -s)" = Darwin
 for command in git node npm cargo rustc xcrun codesign ditto shasum; do
   command -v "$command" >/dev/null
 done
-for slice in "${slices[@]}"; do
-  libdir=$(rustc --print target-libdir --target "$slice")
-  if ! compgen -G "$libdir/libstd-*.rlib" >/dev/null; then
-    echo "Rust standard library for $slice is missing. Use a Rust toolchain with that target installed." >&2
-    exit 1
-  fi
-done
+if [ -z "$prebuilt" ]; then
+  for slice in "${slices[@]}"; do
+    libdir=$(rustc --print target-libdir --target "$slice")
+    if ! compgen -G "$libdir/libstd-*.rlib" >/dev/null; then
+      echo "Rust standard library for $slice is missing. Use a Rust toolchain with that target installed." >&2
+      exit 1
+    fi
+  done
+fi
+revision=$(git -C "$root" rev-parse HEAD)
+if [ "$mode" != adhoc ] && [ -n "$(git -C "$root" status --porcelain)" ]; then
+  echo "Commit release changes before building public artifacts." >&2
+  exit 1
+fi
 if [ "$mode" = release ]; then
   : "${MOSSBAND_PLAYWRIGHT:?Set MOSSBAND_PLAYWRIGHT to a folder containing playwright-core and install its Chromium}"
   MOSSBAND_PLAYWRIGHT=$(cd "$MOSSBAND_PLAYWRIGHT" && pwd -P)
@@ -71,10 +92,6 @@ if [ "$mode" = release ]; then
     process.exit(1);
   }' "$root/src-tauri/tauri.conf.json"
   [[ "$MOSSBAND_SIGN_IDENTITY" == 'Developer ID Application: '* ]]
-  if [ -n "$(git -C "$root" status --porcelain)" ]; then
-    echo "Commit release changes before building public artifacts." >&2
-    exit 1
-  fi
 fi
 # Only the signing command receives the updater secret.
 unset updater_key updater_password
@@ -90,8 +107,8 @@ done_step
 begin build
 mkdir "$build/source" "$build/tmp"
 export TMPDIR="$build/tmp"
-if [ "$mode" = release ]; then
-  git -C "$root" archive HEAD | tar -xf - -C "$build/source"
+if [ "$mode" != adhoc ]; then
+  git -C "$root" archive "$revision" | tar -xf - -C "$build/source"
 else
   # Smoke-test the current code, including new files, in a disposable copy.
   git -C "$root" ls-files --cached --others --exclude-standard -z |
@@ -108,12 +125,42 @@ export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$build=/mossband-build"
 CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$HOME=/build-home"
 CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$(rustc --print sysroot)=/rust"
-npm ci
-node scripts/notices.mjs --check
-npm run tauri -- build --ci --bundles app --no-sign --target "$target" -- --locked
-app="$build/target/$target/release/bundle/macos/Mossband.app"
+version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+unsigned="Mossband-$version-macos-x86_64-unsigned.tar.gz"
+if [ -n "$prebuilt" ]; then
+  begin 'prebuilt Intel provenance'
+  test "$(basename "$prebuilt")" = "$unsigned"
+  # Compare the actual digest and filename, without using the sidecar to select which file to read.
+  actual=$(cd "$(dirname "$prebuilt")" && shasum -a 256 "$unsigned")
+  if [ "$actual" != "$(cat "$prebuilt.sha256")" ]; then
+    echo "The unsigned Intel archive does not match its SHA-256 file." >&2
+    exit 1
+  fi
+  mkdir "$build/prebuilt"
+  /usr/bin/tar -xzf "$prebuilt" -C "$build/prebuilt"
+  if [ "$(cat "$build/prebuilt/source-commit")" != "$revision" ]; then
+    echo "The unsigned Intel archive was built from a different commit." >&2
+    exit 1
+  fi
+  app="$build/prebuilt/Mossband.app"
+  done_step
+else
+  app="$build/target/$target/release/bundle/macos/Mossband.app"
+fi
+if [ -z "$prebuilt" ]; then
+  npm ci
+  node scripts/notices.mjs --check
+  npm run tauri -- build --ci --bundles app --no-sign --target "$target" -- --locked -j 4
+fi
+begin 'bundle identity'
 test -d "$app"
+test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
+test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = "$(node -p 'require("./src-tauri/tauri.conf.json").identifier')"
 binary="$app/Contents/MacOS/agent-office"
+if [ -n "$prebuilt" ] || [ "$mode" = prebuild ]; then
+  test "$(xcrun lipo -archs "$binary")" = x86_64
+fi
 for slice in "${slices[@]}"; do
   mach=${slice%%-*}
   [ "$mach" != aarch64 ] || mach=arm64
@@ -123,8 +170,31 @@ for slice in "${slices[@]}"; do
     END { exit !valid }
   '
 done
+if [ -n "$prebuilt" ]; then
+  node scripts/release/audit-artifact.mjs "$app"
+fi
 install -m 644 LICENSE "$app/Contents/Resources/LICENSE"
 done_step
+
+if [ "$mode" = prebuild ]; then
+  begin 'unsigned Intel archive'
+  printf '%s\n' "$revision" >"$build/source-commit"
+  node scripts/release/audit-artifact.mjs dist "$app" "$build/source-commit"
+  /usr/bin/tar --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -czf "$out/$unsigned" \
+    -C "$build" source-commit -C "$(dirname "$app")" Mossband.app
+  (cd "$out" && shasum -a 256 "$unsigned" >"$unsigned.sha256" && shasum -a 256 -c "$unsigned.sha256")
+  done_step
+  echo "Unsigned Intel files: $out"
+  exit 0
+fi
+
+if [ -n "$prebuilt" ]; then
+  begin 'build frontend for screen checks'
+  npm ci
+  node scripts/notices.mjs --check
+  npm run build
+  done_step
+fi
 
 if [ "$mode" = release ]; then
   begin 'screen performance'
@@ -175,8 +245,6 @@ xcrun stapler validate "$app"
 done_step
 
 begin 'ZIP and SHA-256'
-version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 archive="Mossband-$version-macos-$arch.zip"
 mkdir "$build/artifacts"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$build/artifacts/$archive"
@@ -194,7 +262,8 @@ done_step
 
 begin 'signed updater archive'
 update_archive="Mossband-$version-macos-$arch.app.tar.gz"
-/usr/bin/tar --no-mac-metadata -czf "$build/artifacts/$update_archive" -C "$(dirname "$app")" Mossband.app
+/usr/bin/tar --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -czf "$build/artifacts/$update_archive" \
+  -C "$(dirname "$app")" Mossband.app
 sign_update() (
   export TAURI_SIGNING_PRIVATE_KEY="$updater_key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$updater_password"
   if ! npm run --silent tauri -- signer sign --app-version "$version" "$1" >/dev/null 2>&1; then
