@@ -1564,17 +1564,17 @@ export class OfficeScene {
   }
 
   // Only residents near the view have a model. Walkers come and go without a new layout.
-  private positionResidents({ width, height, halfWidth, minTarget }: ViewSize) {
+  private positionResidents({ width, height, halfWidth, minTarget }: ViewSize, time = this.time) {
     const steady = this.reduced;
     const rain = this.winter ? 0 : this.weather.colors.rain;
     const dressTime = rain || this.dressing || this.dressedRain ? performance.now() : 0;
     const dressSteady = steady || this.lightAway || (dressTime > 0 && !document.hasFocus());
     this.dressing = false;
     this.dressedRain = rain;
-    this.posed = this.time;
+    this.posed = time;
     for (const parcel of this.motionParcels) {
       const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting, activityUnknown }, slot } } = parcel;
-      const position = this.grove.position(id, this.time, steady);
+      const position = this.grove.position(id, time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
         this.removeModel(parcel);
         this.hideResident(parcel);
@@ -1587,7 +1587,7 @@ export class OfficeScene {
       const { model } = parcel;
       const calls = callsOut(parcel);
       this.lookAtSelf(parcel, position);
-      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls, parcel.glance);
+      const sway = model.pose(position, time, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls, parcel.glance);
       if (model.dress(position, rain, this.winter, resting, !!waiting, dressTime, dressSteady)) this.dressing = true;
       this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave" && !position.greeting;
@@ -1732,7 +1732,8 @@ export class OfficeScene {
       this.busy = near.some(moves);
       const due = this.dirty || this.busy || wasBusy || near.some((parcel) => this.nextPicture(parcel) <= this.time);
       if (animateResidents && due) this.followResident(this.size);
-      else if (weatherChanged || wasDressing) this.positionResidents(this.size);
+      // A weather repaint behind another app keeps the last drawn pose.
+      else if (weatherChanged || wasDressing) this.positionResidents(this.size, focused ? this.time : this.posed);
       if (weatherChanged && (previousWeather.rain >= 0.2) !== (this.weather.colors.rain >= 0.2)) this.positionSelf(this.size);
       // Also while nobody asks for anything: whoever comes by needs room.
       if ((animateResidents || strolls() || enjoys()) && this.stroll(Math.min(elapsed, 100 + this.nap) / 1000, due)) this.busy = true;
