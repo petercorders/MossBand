@@ -2,18 +2,18 @@
 
 [한국어 사용 안내](guide.md) · [README](../README.md) · [Build and test](development.md)
 
-Mossband lets you open a terminal for each Git worktree you want to use. A worktree is a checkout in its own folder. Several worktrees can share a repository while you work on different branches. In the forest, a resident represents a session. You can work directly in the session panel without walking through the forest.
+Mossband lets you open agents and terminals in a workspace. A workspace can be any supported working folder. In the forest, each session has its own resident. You can work directly in the session panel without walking through the forest.
 
 - [Start a session](#start-a-session)
 - [Update Mossband](#update-mossband)
 - [Give a resident a task](#give-a-resident-a-task)
-- [Create a separate worktree](#create-a-separate-worktree)
+- [Create a workspace by name](#create-a-workspace-by-name)
 - [Return to a conversation](#return-to-a-conversation)
 - [Find out who needs you](#find-out-who-needs-you)
 - [Review changes and send notes](#review-changes-and-send-notes)
 - [Edit files and recover work](#edit-files-and-recover-work)
 - [Commit and sync a branch](#commit-and-sync-a-branch)
-- [Remove a worktree or project](#remove-a-worktree-or-project)
+- [Remove a workspace or project](#remove-a-workspace-or-project)
 - [Explore and adjust the forest](#explore-and-adjust-the-forest)
 - [Restore a project list or save diagnostics](#restore-a-project-list-or-save-diagnostics)
 
@@ -32,11 +32,11 @@ On macOS, automatic checks read the public GitHub release listing shortly after 
 1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). On macOS 14 or later, pick the `macos-arm64.zip` for Apple Silicon or the `macos-x86_64.zip` for Intel. Open the ZIP and move **Mossband.app** to **Applications**. On Ubuntu 24.04 x86-64, make the `linux-x86_64.AppImage` executable and run it, or install the `linux-x86_64.deb` using `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`.
 2. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup) to run a session. Sign in through your chosen tool. **Check again** on the first screen checks the installed tools. Coming back from Terminal also refreshes the card.
 3. Choose **Choose folder…** on the first screen or **Add folder** at the top. Pick a folder you own. You can browse and edit its files before starting a session.
-4. In the session panel, write a task if you have one, choose the tool and start. Mossband remembers your tool for that place. To open the panel from the forest, choose a place under **Not started**, then **Open session** in its speech bubble. You can use Tab and Return.
+4. In the session panel, write a task if you have one, choose the tool and start. Mossband remembers the tool for that session. To open the panel from the forest, choose a workspace under **Not started**, then **Open session** in its speech bubble. You can use Tab and Return.
 
-Git is optional. To add worktrees and review changes for a folder, install Git and run `git init` in that folder in Terminal. Mossband picks up an ordinary repository on refresh. The same place keeps its sessions, drafts and conversation links. If the repository is removed, the place still opens as a folder. To add an existing Git repository with linked worktrees or separate metadata, choose the top of a checkout.
+A workspace is a folder. Git is optional. To create Git-backed workspaces and review changes for a folder, install Git and run `git init` in that folder in Terminal. Mossband picks up an ordinary repository on refresh. The same workspace keeps its sessions, drafts and conversation links. If the repository is removed, the workspace still opens as a folder. To add an existing Git repository with linked worktrees or separate metadata, choose the top of a checkout.
 
-Use a specific working folder. Mossband refuses your home, disk roots and protected folders. A symbolic link chooses the folder it points to. Folders on other volumes work when the filesystem provides their creation time. A missing folder stays on the list and reappears when the original folder returns. To work in a replacement, add it again. A plain folder can't overlap a registered place. Choose a Git checkout's top folder to work in one of its ordinary subfolders.
+Use a specific working folder. Mossband refuses your home, disk roots and protected folders. A symbolic link chooses the folder it points to. Folders on other volumes work when the filesystem provides their creation time. A missing folder stays on the list and reappears when the original folder returns. To work in a replacement, add it again. A plain folder can't overlap a registered workspace. Choose a Git checkout's top folder to work in one of its ordinary subfolders.
 
 File and content search in a plain folder skip symbolic links, protected files, nested repositories, and common build directories. The search has time, depth, and size limits.
 
@@ -46,25 +46,25 @@ On Linux, use Ctrl in place of ⌘ in the app. Press Ctrl+Shift+F to find termin
 
 ### Switch between sessions
 
-Each place can run one Mossband session at a time. To run two sessions in parallel, use separate places. To end one session, enter `/quit` in Codex or `/exit` in Claude Code. Switch tools after the process exits and the terminal finishes reading its output.
+You can run several agents and terminals in the same workspace. Choose **Add session** in the session panel and pick a tool. Switch using the tabs or choose a resident in the forest. Each session has its own resident. To end a session from its terminal, enter `/quit` in Codex, `/exit` in Claude Code, or `exit` in a shell.
 
 | To do this | In the forest or session panel |
 | --- | --- |
-| Find a place, including one where no session has started | Use the magnifying glass or ⌘F in the forest. Type part of a name, branch or project. Use ↑, ↓ and Return. |
+| Find a workspace, including one where no session has started | Use the magnifying glass or ⌘F in the forest. Type part of a name, branch or project. Use ↑, ↓ and Return. |
 | Go from the terminal to the forest | Press ⌘1. The panel stays open. |
-| Open the focused spot’s session | Press ⌘2 or choose **Open session** in its bubble. |
+| Open the focused workspace’s session | Press ⌘2 or choose **Open session** in its bubble. |
 | Find terminal output | Press ⌘F in the session panel. Use Enter or Shift+Enter to move between matches, and Escape to return to your previous scroll position. You can also search a finished session. |
-| Open files and links | Hover over a path or a web link to see its destination, then ⌘-click. To use the keyboard, copy a path from the output, choose **Open path…** (⌘⇧O), paste it and press Enter. Paths start at the worktree and can include a line and column, such as `src/main.ts:12:5`. |
+| Open files and links | Hover over a path or a web link to see its destination, then ⌘-click. To use the keyboard, copy a path from the output, choose **Open path…** (⌘⇧O), paste it and press Enter. Paths start at the workspace and can include a line and column, such as `src/main.ts:12:5`. |
 | Read output with a screen reader | Find **Terminal output**. Tab and Escape in the terminal go to the CLI. |
 | Hide the panel | Choose **Close session panel**. Reopen it to return to the same terminal. |
 
 Closing the panel or hiding the window leaves the process running. If unread output exceeds 16 MiB per session, Mossband can skip older output and tells you in the panel. After the process exits you can still read the final screen. Save anything you need before quitting.
 
-Quit from the app menu to end your sessions. If asked about unsaved edits, review the listed files. Choose **Keep draft and quit** to keep those edits without saving them to the worktree. Then confirm **End sessions and quit** if prompted. Opening another copy of the app normally brings the existing window forward. After a restart, worktrees are back under **Not started**. Starting a session brings its resident back to its seat.
+Quit from the app menu to end your sessions. If asked about unsaved edits, review the listed files. Choose **Keep draft and quit** to keep those edits without saving them to the workspace. Then confirm **End sessions and quit** if prompted. Opening another copy of the app normally brings the existing window forward. After a restart, workspaces are back under **Not started**. Starting a session brings its resident back to its seat.
 
 ## Give a resident a task
 
-Before starting, put your first request in **Task**. For example, “Find where the date is formatted and explain the current behavior. Leave the files unchanged.” Check the worktree and tool before choosing a button.
+Before starting, put your first request in **Task**. For example, “Find where the date is formatted and explain the current behavior. Leave the files unchanged.” Check the workspace and tool before choosing a button.
 
 | Tool | New conversation | Previous conversation, when available |
 | --- | --- | --- |
@@ -79,21 +79,21 @@ Use up to 32 KiB of UTF-8 text. A Codex task cannot start with `!`. A Claude Cod
 
 Mossband saves the text on this Mac when you assign it. Closing the panel before assigning can clear what you typed. After it confirms receipt, it removes the saved text for that attempt and retains the attempt ID. Receipt only means the tool received the request. Check the terminal for the result.
 
-- **The launch failed.** Open the worktree, select the same tool and choose **Load saved text**. Read it before submitting again.
+- **The launch failed.** Open the workspace, select the same tool and choose **Load saved text**. Read it before submitting again.
 - **Delivery is uncertain.** Check the terminal and the conversation first. A trust prompt or missing hook may delay or prevent confirmation. For Claude Code, Mossband looks for a matching first prompt followed by a tool call from the main session or a final response for that same prompt. If the task already arrived, avoid resending it. Use **Review text before retrying** when offered.
-- **The app closed during creation.** Check the spot list and **About → Saved tasks**. Copy the text if the app could not associate it with a worktree. Some messages call **About** “Information.” Use **Delete saved text** when you no longer need the local copy.
+- **The app closed during creation.** Check the workspace list and **About → Saved tasks**. Copy the text if the app could not associate it with a workspace. Some messages call **About** “Information.” Use **Delete saved text** when you no longer need the local copy.
 
-## Create a separate worktree
+## Create a workspace by name
 
-1. Choose **Add a spot** in the forest or **New worktree** in a session. Check the starting branch and commit. Enter a new branch name. If the starting point changes, review it again.
-2. With both tools ready, **Session tool** defaults to Codex. With only one ready, the form uses that tool. This choice applies to the new checkout.
-3. Leave **Task** blank to create the checkout and save the choice without launching a session. Find it under **Not started**. Or enter a first request and choose **Add spot and assign to Codex** or **Add spot and assign to Claude Code**.
+1. Choose **New workspace** in the forest or in a session panel.
+2. In a Git project, enter a workspace name. Mossband suggests a unique branch and folder name. Open **Details** to change the branch or check the starting commit. If the starting point changes, review it again. From a plain folder, choose another folder for the new workspace.
+3. With both tools ready, **Session tool** defaults to Codex. Leave **Task** blank and choose **Create** to save the choice and add the workspace under **Not started**. Enter a first request to create the workspace and start the chosen tool with that task.
 
-The checkout can exist even if the tool failed to start. Before creating another spot, check the list. If saving the choice was interrupted, verify **Session tool** in the new panel. If Git reports a partial result, check `git worktree list` and the branch in Terminal before retrying.
+If the tool fails to start or the app closes during creation, check the workspace list and **About → Saved tasks** before retrying. If Git reports a partial result, check `git worktree list` and the branch in Terminal.
 
 ## Return to a conversation
 
-Open the same worktree and select the same tool. When Mossband has a usable record, choose **Resume conversation** or **Start new**. A failed resume leaves the CLI’s explanation in the terminal. You decide whether to start a new conversation.
+Open the same workspace and select the same tool. When Mossband has a usable record, choose **Resume conversation** or **Start new**. A failed resume leaves the CLI’s explanation in the terminal. You decide whether to start a new conversation.
 
 **Codex.** If Codex shows **Hooks need review**, review the five Mossband commands ending in `--codex-hook`. Trust them only if you recognize them. These hooks run for the session alongside your own hooks. They let Mossband identify the main conversation and show activity. You can keep using the terminal without them. Without a verified conversation, Mossband cannot offer that session for resume.
 
@@ -116,7 +116,7 @@ Open **Needs you** to see waiting residents, longest wait first. Choose a name t
 
 ### Catch up after time away
 
-Press ⌘3 or open **Forest news** below the map. Current waits appear first, then recent events such as completed replies, interruptions, commits and pushes. Select an entry to visit its session if the worktree is still available.
+Press ⌘3 or open **Forest news** below the map. Current waits appear first, then recent events such as completed replies, interruptions, commits and pushes. Select an entry to visit its session if the workspace is still available.
 
 The board keeps up to 100 items for seven days on this Mac. It records names, worksites, event types, times and identifiers. It excludes conversations, command output and file contents. **About → Clear all forest news** clears saved news and your reading position. Current waits remain.
 
@@ -143,12 +143,12 @@ Notes and message edits stay on this Mac. After a commit or a change of comparis
 
 ## Edit files and recover work
 
-Open **Edit files** in a worktree, even before starting a session. Select a file in the folder list. On save, Mossband checks whether another program has changed the file. The editor handles UTF-8 text up to 1 MiB. Mixed line endings make a file read-only. It skips sensitive names such as `.env` and most dotfiles. Exceptions include `.gitignore`, `.gitattributes`, `.editorconfig` and `.github`.
+Open **Edit files** in a workspace, even before starting a session. Select a file in the folder list. On save, Mossband checks whether another program has changed the file. The editor handles UTF-8 text up to 1 MiB. Mixed line endings make a file read-only. It skips sensitive names such as `.env` and most dotfiles. Exceptions include `.gitignore`, `.gitattributes`, `.editorconfig` and `.github`.
 
 | In the editor | Action |
 | --- | --- |
 | ⌘P | Find files by part of the name or path. |
-| ⇧⌘F | Find text in saved files across the worktree. |
+| ⇧⌘F | Find text in saved files across the workspace. |
 | ⌘F | Find in the current tab, including unsaved text. Return and Shift-Return move between matches. |
 | ⌃G | Go to a line. |
 | ⌃Tab or ⇧⌃Tab | Move to the next or previous tab. |
@@ -156,13 +156,13 @@ Open **Edit files** in a worktree, even before starting a session. Select a file
 | ⇧⌃W | Close the current tab. |
 | ⌘S | Save the current file. |
 
-Worktree searches omit ignored untracked files and files the editor cannot open. Search returns at most 200 results. Check for a partial-results message and narrow your query. Use ↑, ↓ and Return to open a result. Editing a file opened from search keeps its tab open. You can have up to 16 tabs.
+Workspace searches omit ignored untracked files and files the editor cannot open. Search returns at most 200 results. Check for a partial-results message and narrow your query. Use ↑, ↓ and Return to open a result. Editing a file opened from search keeps its tab open. You can have up to 16 tabs.
 
 In **Find in file**, choose **Match case** or **Whole word** as needed. **Replace** changes one match or all matches in this file. Undo **Replace all** with one ⌘Z. Save to write the changes. If another program changed the file, copy your edits with **Copy buffer text** before choosing **Open disk version**. **Check disk** retries a failed check.
 
 ### Preview Markdown and images
 
-In a Markdown tab, choose **Preview** or press ⇧⌘V to read your unsaved edits. Use **Source** or the same shortcut to return to editing. Markdown over 262,144 UTF-16 code units appears as plain text, and complex documents can fall back to text sooner. The preview loads only supported images inside the worktree, up to 16 images with a combined budget of 16 MiB and 33,554,432 pixels across frames. Remote images stay as text.
+In a Markdown tab, choose **Preview** or press ⇧⌘V to read your unsaved edits. Use **Source** or the same shortcut to return to editing. Markdown over 262,144 UTF-16 code units appears as plain text, and complex documents can fall back to text sooner. The preview loads only supported images inside the workspace, up to 16 images with a combined budget of 16 MiB and 33,554,432 pixels across frames. Remote images stay as text.
 
 Open PNG, JPEG, GIF, WebP or SVG from the file list. Raster images can be up to 8 MiB. Pictures are limited to 8,192 pixels per side and 16,777,216 pixels per image. Animations have a further limit of 128 frames and a combined decoding budget of 33,554,432 pixels. SVG preview supports simple static drawings up to 256 KiB. If a drawing cannot be shown, choose **Source** or press ⇧⌘V to read or edit its SVG text, subject to the editor’s usual text limits.
 
@@ -189,7 +189,7 @@ Ordinary recovery copies have limits of 16 files, 16 MiB total and seven days pe
 3. Choose **Commit selected files**. Mossband rechecks the selection and preserves staged changes in other files. If the branch, files or settings changed, review again.
 4. Check the recorded commit and any differences from the review. Repository hooks can change files or the message. **Cancel commit** cannot undo edits a hook already made. A failed post-commit hook can leave a successful commit.
 
-Closing the commit panel leaves the operation running. If you quit or lose the result, reopen the same worktree’s commit panel and choose **Check Git again** when offered. Check `git status` and `git log -1` before repeating a commit. If signing needs an interactive prompt or a hook needs tools from your shell startup files, use Terminal.
+Closing the commit panel leaves the operation running. If you quit or lose the result, reopen the same workspace’s commit panel and choose **Check Git again** when offered. Check `git status` and `git log -1` before repeating a commit. If signing needs an interactive prompt or a hook needs tools from your shell startup files, use Terminal.
 
 ### Check the destination
 
@@ -205,13 +205,13 @@ After pushing to GitHub.com or GitLab.com, review the destination shown beside *
 
 ### Check an interrupted pull
 
-Once local file updates begin, a separate process finishes the operation even if you close the window. After an interruption, choose **Check remote again**. If Mossband cannot finish or roll back safely, it shows the affected paths and backup folder. Save the copies you need and reconcile the worktree in Terminal before choosing **Finish recovery and check remote**.
+Once local file updates begin, a separate process finishes the operation even if you close the window. After an interruption, choose **Check remote again**. If Mossband cannot finish or roll back safely, it shows the affected paths and backup folder. Save the copies you need and reconcile the checkout in Terminal before choosing **Finish recovery and check remote**.
 
 Pull backups can contain files and the Git index. Look under `mossband-pull-recovery-…` in the shared Git directory, usually `.git`. Completed backups are kept for seven days before eligible copies can be cleaned up during another remote check. Changed or unverifiable copies may remain longer.
 
-## Remove a worktree or project
+## Remove a workspace or project
 
-**To take a project off the map**, choose **Manage projects → Remove…**. First end running sessions and deal with unsaved files. Removing a registration closes finished terminals but leaves the repository, branches, worktrees and files in place. If you moved a repository, choose **Add again…** and select the new root. For a missing linked checkout, inspect `git worktree list` in Terminal. Repair a moved checkout before pruning any stale entries.
+**To take a project off the map**, choose **Manage projects → Remove…**. First end running sessions and deal with unsaved files. Removing a registration closes finished terminals but leaves the repository, branches, worktrees and files in place. If you moved a registered folder, choose **Add again…** and select its new location. For a missing linked checkout, inspect `git worktree list` in Terminal. Repair a moved checkout before pruning any stale entries.
 
 **To delete a linked checkout**, open its session panel and choose **Remove…**. This action is unavailable for the main worktree. Check the exact path. Close other programs using it. Mossband checks local Git records, including remote-tracking references, without contacting the remote during removal.
 
