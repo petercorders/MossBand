@@ -584,7 +584,7 @@ removal	src-tauri/src/workspace/removal/kept.rs	.join(self.original.file_name().
 removal	src-tauri/src/workspace/removal/kept.rs	move_exclusive(&self.kept, &source)	fs::rename(&self.kept, &source)	휴지통으로 옮기기 전에 같은 이름의 폴더를 덮음
 removal	src-tauri/src/workspace/removal/kept.rs	path != self.kept && move_exclusive(&path, &self.kept).is_ok()	false	휴지통에 넣지 못한 폴더를 제자리로 돌려보내지 않음
 removal	src-tauri/src/workspace/removal/kept.rs	fs::remove_dir_all(&self.parked)?;		옮긴 뒤 Git 기록이 남음
-removal	src-tauri/src/workspace/removal/kept.rs	checkpoint("trash metadata cleared");\n        fs::remove_file(journal)	checkpoint("trash metadata cleared");\n        Ok(())	옮긴 뒤 정리할 목록이 남음
+removal	src-tauri/src/workspace/removal/kept.rs	checkpoint("trash metadata cleared");\n        self.clear_journal(journal)	checkpoint("trash metadata cleared");\n        Ok(())	옮긴 뒤 정리할 목록이 남음
 removal	src-tauri/src/workspace/removal/kept.rs	let attempted = matches_dir(&source, &self.root);	let attempted = true;	다른 프로그램이 놓은 폴더도 휴지통으로 보냄
 removal	src-tauri/src/workspace/removal.rs	if tree.is_main() {	if false {	기본 작업 폴더도 제거할 수 있다고 함
 removal	src-tauri/src/workspace/removal.rs	note(Ok(entry.locked.as_ref().map(|reason| {	note(Ok(None::<&String>.map(|reason| {	잠금을 보지 않음

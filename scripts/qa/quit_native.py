@@ -817,7 +817,7 @@ def remove_worktree():
     wait_for("Codex 다시 시작")
     click("button", "워크트리 제거")
     # What Git ignores needs an agreement of its own.
-    wait_for("브랜치 finished", "Git이 무시하는 항목 1개", "text .env", "button (disabled) 제거", gone=("아래 이유로",))
+    wait_for("이끼 · finished", "Git이 무시하는 항목 1개", "text .env", "button (disabled) 제거", gone=("아래 이유로",))
     click("이 항목들도 함께 휴지통으로 옮겨도 됩니다")
     call("get-app-state", shot="remove-question")
     click("button 제거")

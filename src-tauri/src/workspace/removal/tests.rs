@@ -606,6 +606,116 @@ fn kept_folder(lab: &Lab) -> PathBuf {
     PathBuf::from(notices[0].value.as_ref().unwrap())
 }
 
+#[test]
+fn a_duplicate_removal_lock_does_not_hide_the_kept_folder() {
+    let lab = Lab::new();
+    lab.write(".env", "keep");
+    remove_with_taken_staging_name(&lab);
+    let journals = lab.workspace.data().join("worktree-removals");
+    let journal = fs::read_dir(&journals)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let lock = lab.workspace.lock("worktrees.lock").unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    let path = Path::new(record["kept"].as_str().unwrap());
+    assert_eq!(fs::read(path.join(".env")).unwrap(), b"keep");
+    let inherited = lock.0.try_clone().unwrap();
+    drop(lock);
+    // The original Git registration is gone, but both the journal and checkout still exist.
+    let snapshot = lab.workspace.snapshot(true).unwrap();
+    assert!(journal.is_file());
+    assert_eq!(fs::read(path.join(".env")).unwrap(), b"keep");
+    assert_eq!(
+        snapshot.kept_removals,
+        [Fault::with(Code::WorktreeFilesKept, path.display())]
+    );
+    drop(inherited);
+}
+
+#[test]
+fn a_missing_kept_folder_is_distinct_from_a_busy_snapshot() {
+    let lab = Lab::new();
+    remove_with_taken_staging_name(&lab);
+    let path = kept_folder(&lab);
+    let journals = lab.workspace.data().join("worktree-removals");
+    assert_eq!(fs::read_dir(&journals).unwrap().count(), 1);
+    let known = Fault::with(Code::WorktreeFilesKept, path.display());
+    assert_eq!(
+        lab.workspace.snapshot(true).unwrap().kept_removals,
+        [known.clone()]
+    );
+    let busy = lab.workspace.lock("worktrees.lock").unwrap();
+    fs::remove_dir_all(path).unwrap();
+    assert_eq!(lab.workspace.snapshot(true).unwrap().kept_removals, [known]);
+    assert_eq!(fs::read_dir(&journals).unwrap().count(), 1);
+    drop(busy);
+    assert!(lab
+        .workspace
+        .snapshot(true)
+        .unwrap()
+        .kept_removals
+        .is_empty());
+    assert_removal_cleaned(&lab);
+    let _busy = lab.workspace.lock("worktrees.lock").unwrap();
+    assert!(lab
+        .workspace
+        .snapshot(true)
+        .unwrap()
+        .kept_removals
+        .is_empty());
+}
+
+#[test]
+fn a_folder_returned_during_cleanup_keeps_its_journal() {
+    let lab = Lab::new();
+    lab.write(".env", "keep");
+    remove_with_taken_staging_name(&lab);
+    let kept = kept_folder(&lab);
+    let elsewhere = lab.fixture.repo.with_file_name("temporarily moved");
+    fs::rename(&kept, &elsewhere).unwrap();
+    kept::CHECKPOINT.set(Some(Box::new(move |phase| {
+        if phase == "trash metadata cleared" {
+            fs::rename(&elsewhere, &kept).unwrap();
+        }
+    })));
+    lab.workspace.snapshot(true).unwrap();
+    kept::CHECKPOINT.set(None);
+    let next = lab.workspace.snapshot(true).unwrap().kept_removals;
+    assert_eq!(next.len(), 1);
+    let path = Path::new(next[0].value.as_ref().unwrap());
+    assert_eq!(fs::read(path.join(".env")).unwrap(), b"keep");
+    assert_eq!(
+        fs::read_dir(lab.workspace.data().join("worktree-removals"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_busy_snapshot_keeps_known_notices_and_does_not_publish_an_active_move() {
+    let lab = Lab::new();
+    let next = lab.workspace.create(&lab.main, "another").unwrap();
+    let next = lab.workspace.resolve(&next.id).unwrap();
+    assert!(!lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
+    let known = lab.workspace.snapshot(true).unwrap().kept_removals;
+    assert_eq!(known.len(), 1);
+    let workspace = lab.fixture.workspace();
+    kept::CHECKPOINT.set(Some(Box::new(move |phase| {
+        if phase == "parked" {
+            assert!(workspace.try_lock("worktrees.lock").is_err());
+            assert_eq!(workspace.snapshot(true).unwrap().kept_removals, known);
+        }
+    })));
+    let shown = lab.workspace.removal(&next).unwrap();
+    assert!(!lab.workspace.remove(&next, &shown.stamp).unwrap());
+    kept::CHECKPOINT.set(None);
+    assert_eq!(lab.workspace.snapshot(true).unwrap().kept_removals.len(), 2);
+}
+
 fn assert_removal_cleaned(lab: &Lab) {
     let vault = lab.fixture.repo.join(".git/mossband-removed");
     let journal = lab.workspace.data().join("worktree-removals");
@@ -680,6 +790,25 @@ fn a_taken_trash_name_and_trash_refusal_leave_the_kept_folder() {
 #[test]
 fn a_taken_staging_name_is_never_replaced() {
     let lab = Lab::new();
+    remove_with_taken_staging_name(&lab);
+    let parent = lab.tree.path.parent().unwrap();
+    assert_eq!(kept_folder(&lab).parent(), Some(parent));
+    assert!(fs::read_dir(parent)
+        .unwrap()
+        .map(Result::unwrap)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".mossband-trash-")
+                && entry
+                    .path()
+                    .join(lab.tree.path.file_name().unwrap())
+                    .is_dir()
+        }));
+}
+
+fn remove_with_taken_staging_name(lab: &Lab) {
     let parent = lab.tree.path.parent().unwrap().to_owned();
     let name = lab.tree.path.file_name().unwrap().to_owned();
     let staging = parent.clone();
@@ -702,20 +831,6 @@ fn a_taken_staging_name_is_never_replaced() {
     assert!(!lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
     kept::CHECKPOINT.set(None);
     assert!(kept::TEST_TRASH.take().is_some());
-    assert_eq!(kept_folder(&lab).parent(), Some(parent.as_path()));
-    assert!(fs::read_dir(parent)
-        .unwrap()
-        .map(Result::unwrap)
-        .any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".mossband-trash-")
-                && entry
-                    .path()
-                    .join(lab.tree.path.file_name().unwrap())
-                    .is_dir()
-        }));
 }
 
 #[test]

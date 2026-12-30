@@ -203,6 +203,13 @@ impl Move {
     }
 
     fn clear_parked(&self, journal: &Path) -> io::Result<()> {
+        if self
+            .kept_path()
+            .map_err(|_| io::ErrorKind::WouldBlock)?
+            .is_some()
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let vault = self.parked.parent().ok_or(io::ErrorKind::NotFound)?;
         let available = directory(vault).is_ok_and(|(path, id)| {
             path == vault
@@ -222,6 +229,17 @@ impl Move {
         unlink_owned(&self.owner, &self.lock)?;
         self.clear_stage();
         checkpoint("trash metadata cleared");
+        self.clear_journal(journal)
+    }
+
+    fn clear_journal(&self, journal: &Path) -> io::Result<()> {
+        if self
+            .kept_path()
+            .map_err(|_| io::ErrorKind::WouldBlock)?
+            .is_some()
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         fs::remove_file(journal)
     }
 
@@ -311,7 +329,7 @@ impl Move {
         }
         self.clear_locks(&self.admin).map_err(|_| unclear())?;
         self.clear_stage();
-        fs::remove_file(journal).map_err(|_| unclear())?;
+        self.clear_journal(journal).map_err(|_| unclear())?;
         Ok(None)
     }
 }
@@ -392,17 +410,34 @@ fn recheck(tree: &Worktree, movement: &Move, shown: &Removal) -> Result<(), Faul
 }
 
 pub(in crate::workspace) fn recover(workspace: &Workspace) -> Vec<Fault> {
-    let folder = workspace.data.join(JOURNAL);
-    if !folder.exists() {
-        return Vec::new();
-    }
-    // A snapshot can run during a removal or worktree creation. Leave recovery to the next one.
-    let Ok(_lock) = workspace.try_lock("worktrees.lock") else {
-        return Vec::new();
+    let cache = || {
+        workspace
+            .known
+            .kept_removals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     };
+    // Keep the last settled notices while a removal or creation owns the lock.
+    // Reading a journal here could mistake a move still in progress for a kept folder.
+    let Ok(_lock) = workspace.try_lock("worktrees.lock") else {
+        return cache().get(workspace.data()).cloned().unwrap_or_default();
+    };
+    let notices = recover_locked(&workspace.data.join(JOURNAL));
+    let mut cache = cache();
+    if notices.is_empty() {
+        cache.remove(workspace.data());
+    } else {
+        cache.insert(workspace.data.clone(), notices.clone());
+    }
+    notices
+}
+
+fn recover_locked(folder: &Path) -> Vec<Fault> {
     let unreadable = || Fault::from(Code::WorktreeRemovalRecovery);
-    let Ok(entries) = fs::read_dir(&folder) else {
-        return vec![unreadable()];
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => return vec![unreadable()],
     };
     let mut notices = Vec::new();
     for entry in entries {
