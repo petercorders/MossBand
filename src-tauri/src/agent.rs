@@ -22,6 +22,7 @@ pub enum Agent {
     #[default]
     Codex,
     ClaudeCode,
+    Shell,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -43,6 +44,14 @@ pub struct Choice {
 }
 
 impl Choice {
+    pub fn fixed(agent: Agent) -> Self {
+        Self {
+            agent: Some(agent),
+            pending_agent: None,
+            claude_available: true,
+        }
+    }
+
     pub fn read(workspace: &Workspace, tree: &Worktree) -> Result<Self, Fault> {
         let (agent, pending_agent) = choice(workspace, tree)?;
         Ok(Self {

@@ -143,6 +143,21 @@
         </div>
         <button id="terminal-close" class="icon-button" type="button" data-t-label="closePanel">×</button>
       </header>
+      <div class="session-bar">
+        <div id="session-tabs" role="tablist" data-t-label="sessionTabs"></div>
+        <button id="session-add" type="button" data-t-label="sessionAdd" data-t-title="sessionAdd"
+          aria-controls="session-picker" aria-expanded="false">+</button>
+        <button id="session-end" type="button" data-t-label="sessionClose" data-t-title="sessionClose" hidden>×</button>
+      </div>
+      <div id="session-picker" hidden>
+        <label><span data-t="taskOptional"></span>
+          <textarea id="session-add-task" rows="2" spellcheck="false" autocomplete="off"></textarea>
+        </label>
+        <label><span data-t="sessionNewAgent"></span>
+          <select id="session-add-tool"></select>
+        </label>
+        <p id="session-shared" data-t="sessionShared" hidden></p>
+      </div>
       <p id="terminal-git-help" data-t="folderGitOptional" hidden></p>
       <div id="terminal-task" hidden>
         <label for="terminal-instruction" data-t="taskOptional"></label>
@@ -167,7 +182,7 @@
         <button id="terminal-path-open" type="button" aria-controls="terminal-path" data-t="terminalOpenPath" data-t-title="terminalPathShortcut" hidden></button>
         <button id="terminal-check" type="button" data-t="checkWorktree" hidden></button>
       </div>
-      <div class="terminal-content">
+      <div class="terminal-content" id="session-content" role="tabpanel">
         <div id="terminal-output" role="group" data-t-label="worktreeTerminal"></div>
         <div id="terminal-find" class="terminal-tools" role="search" data-t-label="terminalFind" hidden>
           <div class="terminal-tool-row">
@@ -744,6 +759,14 @@
         <button id="restore-agree" type="button" data-t="restore"></button>
         <button id="restore-stay" type="button" data-t="cancel"></button>
       </div>
+    </dialog>
+    <dialog id="session-end-dialog" class="projects-dialog" aria-labelledby="session-end-title" aria-describedby="session-end-target">
+      <h2 id="session-end-title" data-t="sessionEndConfirm"></h2>
+      <p id="session-end-target"></p>
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="cancel" autofocus data-t="cancel"></button>
+        <button type="submit" value="end" data-t="sessionEnd"></button>
+      </form>
     </dialog>
     <dialog id="quit-dialog" role="alertdialog" aria-labelledby="quit-title" aria-describedby="quit-text">
       <form method="dialog">

@@ -188,6 +188,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
   await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals]) => {
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const fake = window.fake = {
+      slots: {},
       reduceTransparency,
       calls: 0, fail: false, states: states ?? names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null), waited: 0,
       log: [], hold: null,
@@ -680,10 +681,14 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
             draftNotice: !!fake.draftCorrupt || Object.values(fake.drafts).some((record) => !owned(record)),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added].filter((one) => !fake.missingRooms?.includes(one.id))).map((one, i) => {
-              const joined = fake.sessions[one.id];
+              const sessions = [one.id, ...Object.keys(fake.slots).filter((key) => key.startsWith(one.id + "."))]
+                .map((key) => fake.sessions[key]).filter(Boolean)
+                .sort((first, second) => (first.state === "exited") - (second.state === "exited") || second.id - first.id);
+              const joined = sessions[0];
+              const liveSessions = joined ? sessions.filter((session) => session.state !== "exited").length : undefined;
               const state = joined?.state ?? one.state;
               const agent = state === "idle" ? undefined : joined?.agent ?? "codex";
-              return { ...one, state, agent, sessionId: state === "idle" ? null : sessionId(one.id, i) };
+              return { ...one, state, agent, liveSessions, sessionId: state === "idle" ? null : joined?.id ?? sessionId(one.id, i) };
             }) };
         }
         if (cmd === "worktree_start") {
@@ -773,7 +778,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         const session = fake.sessions[id];
         if (cmd === "session_agent") {
           if (fake.agentChoiceError) throw fake.agentChoiceError;
-          const checkout = fake.added.find((room) => room.id === id)?.checkoutKey
+          const checkout = fake.slots[id]?.checkout ?? fake.added.find((room) => room.id === id)?.checkoutKey
             ?? fake.checkoutKeys?.[Number(id.slice(1))] ?? id;
           if (args.selected) fake.agentChoices[checkout] = args.selected;
           return {
@@ -783,10 +788,41 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         }
         // A page takes up what it finds running. `attach` only answers for a panel that is opened.
         if (cmd === "terminal_attach" && !session && !fake.found) return null;
-        if (cmd !== "conversation_offer") fake.log.push(cmd);
+        if (cmd !== "conversation_offer" && cmd !== "terminal_tabs") fake.log.push(cmd);
         // Like output.rs: what was written stays, and a page asks from a position. A scenario puts text
         // into `queue`. `sent` is what a page was given, and `start` where the kept output begins.
         const opened = (one) => ({ id: one.id, state: one.state, agent: one.agent, cols: one.cols ?? 80, rows: one.rows ?? 24, sent: one.sent ?? 0, failed: !!one.failed });
+        if (cmd === "terminal_tabs") {
+          return Object.values(fake.slots).filter(({ key }) => key === id || key.startsWith(id + ".")).map((slot) => ({
+            ...slot, opened: fake.sessions[slot.key] ? opened(fake.sessions[slot.key]) : null,
+          }));
+        }
+        if (cmd === "terminal_add") {
+          const key = id + "." + (fake.slotNumber = (fake.slotNumber ?? 0) + 1);
+          const added = fake.slots[key] = { key, checkout: key, agent: args.agent };
+          fake.agentChoices[key] = args.agent;
+          return { ...added, opened: null };
+        }
+        if (cmd === "terminal_end") {
+          if ((session?.id ?? null) !== args.id) throw { code: "sessionGone" };
+          if (session && session.state !== "exited" && !args.confirmed) return false;
+          if (fake.closeError) throw fake.closeError;
+          const agent = session?.agent ?? fake.agentChoices[id] ?? "codex";
+          if (agent === "claude-code") fake.claudeOffers[id] = "ready";
+          if (agent === "codex") fake.offers[id] = "ready";
+          if (agent === "shell") delete fake.slots[id];
+          else fake.slots[id] = { key: id, checkout: id, agent, closed: true, recoverable: true };
+          delete fake.sessions[id];
+          fake.saveSlots?.();
+          return true;
+        }
+        if (cmd === "terminal_reopen") {
+          if (!fake.slots[id]?.closed) throw { code: "sessionGone" };
+          if (!id.includes(".")) delete fake.slots[id];
+          else fake.slots[id].closed = false;
+          fake.saveSlots?.();
+          return null;
+        }
         if (cmd === "terminal_attach") {
           // The answer is what was true when the request arrived, however late it leaves.
           const answer = session ? opened(session) : fake.attach;
@@ -815,7 +851,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
             if (args.resume && offer !== "ready" && !offer?.interrupted) throw { code: "conversationUnsure" };
             if (args.assignment) {
               const instruction = structuredClone(args.assignment);
-              const checkout = fake.added.find((room) => room.id === id)?.checkoutKey ?? fake.checkoutKeys?.[Number(id.slice(1))];
+              const checkout = fake.slots[id]?.checkout ?? fake.added.find((room) => room.id === id)?.checkoutKey ?? fake.checkoutKeys?.[Number(id.slice(1))];
               const replaced = fake.taskDrafts.find((draft) => draft.id === instruction.replaces);
               if (instruction.replaces && (!replaced || checkout !== replaced.checkout)) throw { code: "taskUnavailable" };
               fake.assignments.push({ worktreeId: id, resume: args.resume, instruction });

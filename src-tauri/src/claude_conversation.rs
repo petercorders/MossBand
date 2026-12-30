@@ -132,7 +132,8 @@ impl Record {
         }
         let records = read(&self.data)?;
         let Some(checkout) = records.checkouts.get(&self.checkout) else {
-            if self.folder.is_some()
+            if !self.tree.is_secondary_session()
+                && self.folder.is_some()
                 && records
                     .checkouts
                     .values()

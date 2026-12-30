@@ -366,6 +366,7 @@ impl GitPointer {
 #[derive(Clone)]
 pub struct Worktree {
     pub id: String,
+    session_checkout: Option<String>,
     pub path: PathBuf,
     /// Absent when no branch is checked out.
     pub branch: Option<String>,
@@ -432,6 +433,7 @@ impl Worktree {
         };
         let worktree = Self {
             id,
+            session_checkout: None,
             path,
             branch,
             project: project.clone(),
@@ -447,6 +449,7 @@ impl Worktree {
     fn folder(project: &Project, folder: &Folder) -> Result<Self, Fault> {
         Ok(Self {
             id: folder_room_id(project)?,
+            session_checkout: None,
             path: folder.path.clone(),
             branch: None,
             project: project.clone(),
@@ -472,8 +475,37 @@ impl Worktree {
         &self.project.id
     }
 
+    pub fn for_session(mut self, slot: &str) -> Result<Self, Fault> {
+        self.session_checkout = Some(key(&(self.checkout()?, slot))?);
+        self.id = format!("{}.{}", self.id, slot);
+        Ok(self)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn for_place(&self) -> Self {
+        let mut place = self.clone();
+        place.id = self.place_id().to_owned();
+        place.session_checkout = None;
+        place
+    }
+
+    pub fn place_id(&self) -> &str {
+        self.id.split_once('.').map_or(&self.id, |(place, _)| place)
+    }
+
+    pub fn is_secondary_session(&self) -> bool {
+        self.session_checkout.is_some()
+    }
+
     /// Names this very folder, also after it was moved. One made again at the same path has another.
     pub fn checkout(&self) -> Result<String, Fault> {
+        if let Some(checkout) = &self.session_checkout {
+            return Ok(checkout.clone());
+        }
+        self.place_checkout()
+    }
+
+    pub fn place_checkout(&self) -> Result<String, Fault> {
         if self.primary_folder().is_some() {
             return folder_room_id(&self.project);
         }
@@ -482,6 +514,10 @@ impl Worktree {
 
     pub fn same_checkout(&self, other: &Self) -> bool {
         self.identity == other.identity
+    }
+
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.same_checkout(other) && self.session_checkout == other.session_checkout
     }
 
     pub fn matches_root(&self, metadata: &Metadata) -> bool {
@@ -554,6 +590,7 @@ impl Worktree {
             git: self.has_git(),
             state: crate::terminal::Status::Idle,
             session_id: None,
+            live_sessions: 0,
             agent: None,
         }
     }
@@ -576,6 +613,7 @@ pub struct Room {
     pub git: bool,
     pub state: crate::terminal::Status,
     pub session_id: Option<u32>,
+    pub live_sessions: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::agent::Agent>,
 }

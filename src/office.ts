@@ -182,7 +182,6 @@ export class OfficeScene {
   private hovered?: HTMLButtonElement;
   private previewPointer = false;
   private readonly preview = document.createElement("span");
-  private previewResident?: HTMLButtonElement;
   private previewSize?: { width: number; height: number; viewWidth: number; large: boolean };
   private namesKey = "";
   private shortNames = new Map<string, string>();
@@ -1370,12 +1369,6 @@ export class OfficeScene {
   }
 
   private previewName(parcel: Parcel | undefined, box: SignBox | undefined, reserved: SignBox[]) {
-    const resident = parcel?.residentButton;
-    if (resident !== this.previewResident) {
-      this.previewResident?.removeAttribute("data-highlighted");
-      resident?.setAttribute("data-highlighted", "");
-      this.previewResident = resident;
-    }
     if (!parcel || !box || !this.size) { this.preview.hidden = true; return; }
     const { name } = parcel.section.room;
     const viewWidth = this.size.width;

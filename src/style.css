@@ -359,7 +359,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   overflow-wrap: anywhere;
   pointer-events: none;
 }
-#placards .resident[data-highlighted] { outline: 2px solid #ffdf9f; outline-offset: 1px; }
+#placards .resident:focus-visible { outline: 2px solid #ffdf9f; outline-offset: 1px; }
 #placards .worksite:is(:hover, :focus-visible) .desk-label { background: #3f654c; }
 #placards .worksite[aria-current] .desk-label { border-color: #f6cf92; border-left-color: var(--department-color); }
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
@@ -620,6 +620,26 @@ kbd {
   color: #f3eddf;
   background: #15251d;
 }
+.session-bar { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 12px; }
+#session-tabs { display: flex; gap: 4px; overflow-x: auto; padding: 4px; min-width: 0; }
+.session-bar button, #session-picker :is(select, textarea) {
+  min-height: 32px;
+  border: 1px solid #829587;
+  border-radius: 6px;
+  background: #253d30;
+  color: #f4ecdd;
+  font-size: 0.75rem;
+}
+#session-tabs button { flex: none; max-width: 9.25rem; padding: 5px 8px; text-align: start; }
+#session-tabs :is(span, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#session-tabs small { margin-top: 2px; color: #ced8ca; font-size: 0.625rem; }
+#session-tabs button[aria-selected=true] { border-color: #f6cf92; background: #3c4b35; }
+.session-bar button:hover:not(:disabled) { background: #3a5748; }
+#session-add, #session-end { flex: none; min-width: 32px; font: inherit; }
+#session-picker { padding: 4px 16px 8px; font-size: 0.75rem; }
+#session-picker label { display: inline-flex; align-items: center; gap: 6px; margin: 2px 8px 2px 0; }
+#session-picker :is(select, textarea) { max-width: 100%; padding: 4px 6px; color-scheme: dark; }
+#session-shared { margin: 4px 0; }
 #terminal-panel :focus-visible { outline-color: #f6cf92; }
 .terminal-header {
   display: flex;

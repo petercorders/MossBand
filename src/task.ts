@@ -46,8 +46,8 @@ export function outcomeUnknown(error: unknown) {
   return !isFault(error) || ["noAnswer", "taskUncertain", "taskStorage", "worktreePartlyCreated"].includes(error.code);
 }
 
-export function taskDrafts() {
-  return invoke<AssignmentDraft[]>("task_drafts");
+export function taskDrafts(secondary?: boolean) {
+  return invoke<AssignmentDraft[]>("task_drafts", secondary ? { secondary } : undefined);
 }
 
 export function taskUnknown(agent?: Agent) {

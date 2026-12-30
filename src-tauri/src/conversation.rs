@@ -394,6 +394,14 @@ impl Conversations {
         }
     }
 
+    pub fn has_saved_record(data: &Path, key: &str) -> bool {
+        // Preserve an unreadable or newer record. A readable null marks a conversation
+        // that was never identified and contains no thread that could be resumed.
+        record_file::read::<Known>(&data.join(FILE)).map_or(true, |record| {
+            record.newer() || record.content.get(key).and_then(known_as).is_some()
+        })
+    }
+
     #[cfg(test)]
     pub fn of(&self, data: &Path, key: &str) -> Result<Option<Thread>, ()> {
         self.lookup(data, key, None)

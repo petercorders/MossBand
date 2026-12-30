@@ -105,6 +105,12 @@ On failure, look for `failed-<scenario>.png` and `failed-<scenario>.json` in `sr
 
 실패하면 페이지가 남아 있을 때 `src-tauri/target/qa/e2e` 또는 `MOSSBAND_SHOTS`에 화면과 상태를 저장하려고 합니다. 다시 실행하거나 파일을 공유하기 전에 내용을 확인합니다.
 
+## Workspace session records · 워크스페이스 세션 기록
+
+The first session still reads the checkout's existing tool preference, task drafts and conversation records. Additional sessions use stable UUIDs recorded by checkout in `workspace-sessions-v1/slots/`. Their conversation links and task drafts are kept in that versioned directory, keyed by the checkout and session UUID. Each slot records whether its tab is closed. An empty slot ID stores the original tab’s visibility. Closed terminal slots are removed immediately. Closed agent slots are pruned once their conversation and task drafts are known to be empty. Older Mossband versions read and update the original files and leave the additional sessions' directory alone. Process IDs and terminal output belong to the running app and are not saved across restarts.
+
+첫 번째 세션은 기존 폴더의 도구 설정, 작업 초안, 대화 기록을 읽습니다. 추가 세션의 UUID는 `workspace-sessions-v1/slots/` 아래 폴더별로 기록됩니다. 추가 세션의 대화 링크와 작업 초안도 이 버전 디렉터리에 폴더와 UUID로 구분해 저장합니다. 이전 버전은 원래 파일을 계속 사용하며 추가 세션 디렉터리는 건드리지 않습니다. 실행 중인 프로세스 ID와 터미널 출력은 앱을 다시 시작하면 이어지지 않습니다.
+
 ## Further checks · 추가 시험
 
 These are optional. The Python scripts below use Python 3. Native UI scripts that use `orca computer` require Orca. Build patched apps in a disposable copy. Never run the patches in your working checkout. For live CLI compatibility notes, see the [Claude Code observations](mossband-claude-residents.md) in Korean. Only Claude Code 2.1.358 was checked, without a real account session.

@@ -34,6 +34,7 @@ export interface Waiting {
 
 export interface Condition {
   sessionId: number;
+  sessionKey?: string;
   report: Report | null;
   waiting: Waiting | null;
   assignedWork?: string;
@@ -76,6 +77,7 @@ function confirmed(waiting: Waiting | null | undefined): Waiting | undefined {
 }
 
 interface Watched {
+  sessionKey?: string;
   sessionId: number;
   activity: Activity;
   answered: boolean;
@@ -146,6 +148,10 @@ export class ActivityWatch {
       : undefined;
   }
 
+  sessionKey(id: string) {
+    return this.watched.get(id)?.sessionKey ?? id;
+  }
+
   // Claimed only by the last answer itself. After a failed read it may be over.
   waiting(id: string) {
     return this.watched.get(id)?.waiting;
@@ -204,6 +210,7 @@ export class ActivityWatch {
         entry.assignedWork = assigned;
         entry.activity = activity;
         entry.waiting = waiting;
+        entry.sessionKey = condition?.sessionKey;
         if (conditions) entry.answered = activity === "done";
       }
       if (changed) this.changed();
