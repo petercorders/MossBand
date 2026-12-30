@@ -1,5 +1,5 @@
 import type { Condition } from "../src/activity";
-import type { Room, Snapshot } from "../src/model";
+import type { Agent, Room, Snapshot } from "../src/model";
 import "./demo.css";
 
 const ko = new URL(location.href).searchParams.get("lang") === "ko";
@@ -7,6 +7,7 @@ const word = (en: string, kr: string) => ko ? kr : en;
 const projects = [
   { id: "orchard", name: word("Orchard Almanac", "과수원 달력"), path: "/sample/orchard", problem: null, blocked: null },
   { id: "river", name: word("River Almanac", "강가 관찰 일지"), path: "/sample/river", problem: null, blocked: null },
+  { id: "journal", name: word("Field journal", "들판 일지"), path: "/sample/journal", problem: null, blocked: null },
 ];
 const names = [
   word("Orchard map", "과수원 지도"), word("Seed guide", "씨앗 안내"), word("Weather notes", "날씨 기록"),
@@ -14,10 +15,12 @@ const names = [
 ];
 const branches = ["map", "seed-guide", "weather", "river-trail", "bird-log", "journal"];
 const rooms: Room[] = names.map((name, i) => {
-  const project = projects[i < 3 ? 0 : 1];
+  const project = projects[i < 3 ? 0 : i < 5 ? 1 : 2];
+  const git = project.id !== "journal";
   return { id: "sample-" + i, checkoutKey: "grove-" + i, projectId: project.id, name, project: project.name,
-    branch: branches[i], path: project.path + "/" + branches[i], state: i === 5 ? "exited" : "running",
-    sessionId: i + 1, agent: i % 2 ? "claude-code" : "codex", main: i % 3 === 0 };
+    branch: git ? branches[i] : null, path: git ? project.path + "/" + branches[i] : project.path,
+    git, state: i === 5 ? "exited" : "running", liveSessions: i === 0 ? 3 : undefined,
+    sessionId: i + 1, agent: i % 2 ? "claude-code" : "codex", main: !git || i % 3 === 0 };
 });
 const snapshot: Snapshot = { rooms, projects, projectCount: projects.length, warnings: [] };
 const reports: Condition["report"][] = ["edit", "working", "test", "done", "done", "done"];
@@ -48,6 +51,18 @@ const output = rooms.map((room, i) => word(
     "예시 목록을 확인했습니다.",
     "예시 들판 일지 세션이 끝났습니다." ][i] + "\r\n",
 ));
+const extraSessions: { key: string; agent: Agent; id: number; output: string }[] = [
+  { key: "sample-0.1", agent: "codex", id: rooms.length + 1, output: word(
+    "Check the trail markers against the orchard map.\r\nThe creek crossing is marked on both routes.\r\n",
+    "과수원 지도에서 산책길 표지를 확인합니다.\r\n두 경로에 개울 건널목이 표시되어 있습니다.\r\n") },
+  { key: "sample-0.2", agent: "shell", id: rooms.length + 2, output: "$ ls\r\ntrail.md  markers.csv\r\n$ " },
+];
+for (const session of extraSessions) {
+  activity["@" + session.key] = {
+    ...activity["sample-0"], sessionId: session.id, report: session.agent === "shell" ? "done" : "test",
+    assignedWork: undefined, waiting: null,
+  };
+}
 const file = "trail.md";
 const fileText = "# Orchard trail\n\nStart at the pear tree and follow the stone path.\n\n## Trail markers\n\n- Pear tree\n- Creek crossing\n- Orchard gate\n";
 const patch = "@@ -1,4 +1,5 @@\n # Orchard trail\n \n-Start at the gate.\n+Start at the pear tree and follow the stone path.\n+Pause at the creek crossing.\n";
@@ -93,6 +108,10 @@ const browser = Object.assign(window, {
     unregisterCallback(id: number) { callbacks.delete(id); },
     async invoke(command: string, args: Record<string, any> = {}) {
       const room = rooms.find(item => item.id === args.worktreeId);
+      const extra = extraSessions.find(item => item.key === args.worktreeId);
+      const opened = extra
+        ? { id: extra.id, state: "running", agent: extra.agent, cols: 80, rows: 24, sent: 0, failed: false }
+        : room && { id: room.sessionId, state: room.state, agent: room.agent, cols: 80, rows: 24, sent: 0, failed: false };
       switch (command) {
         case "plugin:event|listen": return args.handler;
         case "plugin:event|unlisten": callbacks.delete(args.eventId); return null;
@@ -105,22 +124,27 @@ const browser = Object.assign(window, {
         case "project_register": case "diagnostics_save": return false;
         case "task_drafts": return [];
         case "worktree_start": return base;
+        case "worktree_suggest_branch": return String(args.name).match(/[\p{L}\p{N}]+/gu)?.join("-").toLowerCase() || "workspace";
         case "editor_draft": return { entries: [], unreadable: false };
         case "editor_recovery": return { entries: [] };
-        case "session_agent": return { agent: room?.agent ?? "codex", claudeAvailable: true };
+        case "session_agent": return { agent: extra?.agent ?? room?.agent ?? "codex", claudeAvailable: true };
         case "conversation_offer": return room?.state === "exited" ? "ready" : "none";
         case "forest_news":
           if (args.action.kind === "seen") seen = args.action.through;
           if (args.action.kind === "clear") news.length = 0;
           return { entries: news, seen, storage: "ready" };
-        case "terminal_attach":
-          return room && { id: room.sessionId, state: room.state, agent: room.agent, cols: 80, rows: 24, sent: 0, failed: false };
+        case "terminal_tabs":
+          return room?.id === "sample-0" ? extraSessions.map(session => ({
+            key: session.key, checkout: session.key, agent: session.agent,
+            opened: { id: session.id, state: "running", agent: session.agent, cols: 80, rows: 24, sent: 0, failed: false },
+          })) : [];
+        case "terminal_attach": return opened;
         case "terminal_read": {
-          if (!room?.sessionId) return null;
-          const raw = new TextEncoder().encode(output[room.sessionId - 1]);
+          if (!opened?.id) return null;
+          const raw = new TextEncoder().encode(extra?.output ?? output[opened.id - 1]);
           const data = raw.slice(args.from);
           const packet = new Uint8Array(9 + data.length);
-          packet[0] = room.state === "exited" && !data.length ? 1 : 0;
+          packet[0] = opened.state === "exited" && !data.length ? 1 : 0;
           new DataView(packet.buffer).setBigUint64(1, BigInt(raw.length), true);
           packet.set(data, 9);
           return packet.buffer;
@@ -139,7 +163,9 @@ const browser = Object.assign(window, {
         case "editor_open":
           return { disk: { text: fileText, version: "1", lineSeparator: "\n" }, ticket: 1, offer: null,
             unavailable: false, draftText: null, writeBlocked: "draftLimit" };
-        case "diagnostics_preview": return { id: 1, contents: '{\n  "demo": true,\n  "projects": 2,\n  "sessions": 6\n}' };
+        case "diagnostics_preview": return { id: 1, contents: JSON.stringify({
+          demo: true, projects: projects.length, sessions: rooms.length + extraSessions.length,
+        }, null, 2) };
         default: throw word("This action is unavailable in the browser demo.", "브라우저 데모에서는 이 작업을 실행할 수 없습니다.");
       }
     },
@@ -205,7 +231,10 @@ async function show(view: string) {
         await click("#changes-list button");
         await waitFor("#changes-patch > *", signal);
       }
-      if (view === "terminal") await waitFor("#terminal-panel .xterm", signal);
+      if (view === "terminal") {
+        await waitFor("#terminal-panel .xterm", signal);
+        await waitFor("#session-tab-2", signal);
+      }
     }
     if (id === revision) document.documentElement.dataset.demoView = view;
   } catch {

@@ -5,7 +5,7 @@
 <h2 align="center">A forest for Codex and Claude Code sessions</h2>
 
 <p align="center">
-  Run Codex or Claude Code in separate workspaces. Each session has a resident that works, rests, or waits for you.
+  Run Codex, Claude Code, and terminals together in one workspace. Each session has a resident that works, rests, or waits for you.
 </p>
 
 <p align="center">
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/en/hero.webp" alt="Codex residents at several worksites by a creek in daylight. One raises a hand beneath a Needs approval nameplate. Your own resident, in a straw hat, rests on a log bench." width="960" />
+  <img src="docs/assets/readme/en/hero.webp" alt="Mossband’s forest with residents at several worksites by a creek and one session waiting for approval." width="960" />
 </p>
 
 Mossband is an open-source desktop app available in English and Korean. The screenshots use sample projects.
@@ -113,7 +113,7 @@ Three stone-edged beds lie beside the path. Click one, or press <kbd>↵</kbd> n
 
 ### Open a session
 
-Open a workspace’s session panel to start Codex. If Claude Code is installed, choose it under **Session tool**. Mossband remembers the choice per workspace.
+Open a workspace’s session panel to start Codex. If Claude Code is installed, choose it under **Session tool**. Mossband remembers the choice for that session.
 
 After Mossband sees a completed Claude Code response, **Resume conversation** opens a copy of that workspace's conversation. You can also choose **Start new**. Session hooks let the resident work, raise a hand for input, and rest after a response. If the hooks are disabled or their signals cannot be confirmed, activity is shown as unavailable. Claude Code was checked only with version 2.1.358 in an isolated setup, without a real account session.
 
@@ -123,6 +123,14 @@ For Codex, if Mossband can identify the previous conversation for that workspace
 
 <p align="center">
   <img src="docs/assets/readme/en/resume.webp" alt="The session panel offers Resume conversation and Start new after Codex exits" width="560" />
+</p>
+
+### Run several sessions in one workspace
+
+A workspace is a folder. Git is optional. Choose **Add session** in the session panel to open another agent or terminal in the same folder. Switch between session tabs or select a resident in the forest. Each session has its own resident.
+
+<p align="center">
+  <img src="docs/assets/readme/en/multi-session.webp" alt="Three session tabs and their residents in the Orchard map workspace, with signs including Codex 2 and Codex 3" width="960" />
 </p>
 
 ### Find or create a workspace
