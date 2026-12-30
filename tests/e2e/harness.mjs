@@ -749,7 +749,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           if (now.blocks.length) throw now.blocks[0];
           fake.missingRooms = [...fake.missingRooms ?? [], args.worktreeId];
           delete fake.sessions[args.worktreeId];
-          return fake.unclearedConversations;
+          return { trashed: fake.trashed ?? true, uncleared: fake.unclearedConversations };
         }
         if (cmd === "terminal_activity") {
           fake.calls++;

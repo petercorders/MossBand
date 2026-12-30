@@ -17,6 +17,11 @@ interface Removal {
   stamp: string;
 }
 
+interface RemovedWorktree {
+  trashed: boolean;
+  uncleared: Agent[];
+}
+
 function byId<T extends HTMLElement>(id: string) {
   return document.getElementById(id) as T;
 }
@@ -50,7 +55,7 @@ export class RemoveQuestion {
 
   constructor(
     private readonly update: () => Promise<void>,
-    private readonly removed: (room: Room, uncleared: Agent[]) => void,
+    private readonly removed: (room: Room, result: RemovedWorktree) => void,
     private readonly report: (text: Said) => void,
   ) {
     onLanguage(() => this.render());
@@ -155,10 +160,10 @@ export class RemoveQuestion {
     // The disabled buttons drop the focus, and Escape would not reach the listener above.
     this.dialog.focus();
     try {
-      const uncleared = await invoke<Agent[]>("worktree_remove", { worktreeId: room.id, expected: shown.stamp });
+      const result = await invoke<RemovedWorktree>("worktree_remove", { worktreeId: room.id, expected: shown.stamp });
       this.sending = false;
       this.dialog.close();
-      this.removed(room, uncleared);
+      this.removed(room, result);
     } catch (error) {
       this.sending = false;
       this.failure = () => errorText(error);

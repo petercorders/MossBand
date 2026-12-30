@@ -1,12 +1,16 @@
 use super::*;
 use crate::workspace::push::pull::move_exclusive;
-use std::io;
+use std::{io, os::unix::fs::PermissionsExt};
+
+mod trash;
+#[cfg(test)]
+pub(super) use trash::TEST_TRASH;
 
 const JOURNAL: &str = "worktree-removals";
 const LOCKS: [&str; 2] = ["locked", "HEAD.lock"];
 
 /// Until the record is parked, the move can be undone. After parking, the checkout's files
-/// stay where the move put them, including inodes that another process can still write to.
+/// can go to the Trash, including inodes that another process can still write to.
 #[derive(Serialize, Deserialize)]
 struct Move {
     original: PathBuf,
@@ -18,6 +22,18 @@ struct Move {
     marker: Identity,
     owner: PathBuf,
     lock: Identity,
+    #[serde(default)]
+    parent: Option<Identity>,
+    #[serde(default)]
+    vault: Option<Identity>,
+    #[serde(default)]
+    stage: Option<TrashStage>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TrashStage {
+    path: PathBuf,
+    identity: Identity,
 }
 
 impl Move {
@@ -42,6 +58,11 @@ impl Move {
             .map_err(storage_error)?;
         let id = owner.path().file_name().ok_or(Code::WorktreeMoveFailed)?;
         let record_path = journal.join(id).with_extension("json");
+        let stage = tempfile::Builder::new()
+            .prefix(".mossband-trash-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(parent)
+            .ok();
         let movement = Self {
             original: tree.path.clone(),
             // A sibling uses the checkout's volume and keeps relative Git pointers valid.
@@ -55,6 +76,12 @@ impl Move {
             ),
             owner: owner.path().to_owned(),
             lock: Identity::of(&owner.as_file().metadata().map_err(storage_error)?),
+            parent: Some(directory(parent)?.1),
+            vault: Some(directory(&vault)?.1),
+            stage: stage.as_ref().and_then(|folder| {
+                let (path, identity) = directory(folder.path()).ok()?;
+                Some(TrashStage { path, identity })
+            }),
         };
         // Publish the paths and identities together, before acquiring any lock or moving anything.
         let mut pending = tempfile::NamedTempFile::new_in(&journal).map_err(storage_error)?;
@@ -67,6 +94,9 @@ impl Move {
             .and_then(|file| file.sync_all())
             .map_err(storage_error)?;
         owner.keep().map_err(storage_error)?;
+        if let Some(stage) = stage.filter(|_| movement.stage.is_some()) {
+            let _ = stage.keep();
+        }
         Ok((movement, record_path))
     }
 
@@ -119,12 +149,122 @@ impl Move {
         unlink_owned(&self.owner, &self.lock)
     }
 
-    fn kept_notice(&self) -> Fault {
-        Fault::with(Code::WorktreeFilesKept, self.kept.display())
+    fn kept_notice(path: &Path) -> Fault {
+        Fault::with(Code::WorktreeFilesKept, path.display())
     }
 
     fn recovery_notice(&self) -> Fault {
         Fault::with(Code::WorktreeRemovalRecovery, self.kept.display())
+    }
+
+    fn trash_source(&self, stage: &TrashStage) -> PathBuf {
+        stage
+            .path
+            .join(self.original.file_name().unwrap_or_default())
+    }
+
+    fn kept_path(&self) -> Result<Option<PathBuf>, Fault> {
+        let unclear = || self.recovery_notice();
+        let parent = self.kept.parent().ok_or_else(unclear)?;
+        let (path, identity) = directory(parent).map_err(|_| unclear())?;
+        // Older entries only stored the device of the checkout itself.
+        if path != parent
+            || self
+                .parent
+                .as_ref()
+                .map_or(identity.device != self.root.device, |id| *id != identity)
+        {
+            return Err(unclear());
+        }
+        if same_directory(&self.kept, &self.root).map_err(|_| unclear())? {
+            return Ok(Some(self.kept.clone()));
+        }
+        if let Some(stage) = &self.stage {
+            match fs::symlink_metadata(&stage.path) {
+                Ok(_) if matches_dir(&stage.path, &stage.identity) => {
+                    let source = self.trash_source(stage);
+                    if same_directory(&source, &self.root).map_err(|_| unclear())? {
+                        return Ok(Some(source));
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                _ => return Err(unclear()),
+            }
+        }
+        Ok(None)
+    }
+
+    fn clear_stage(&self) {
+        if let Some(stage) = &self.stage {
+            if matches_dir(&stage.path, &stage.identity) {
+                let _ = fs::remove_dir(&stage.path);
+            }
+        }
+    }
+
+    fn clear_parked(&self, journal: &Path) -> io::Result<()> {
+        let vault = self.parked.parent().ok_or(io::ErrorKind::NotFound)?;
+        let available = directory(vault).is_ok_and(|(path, id)| {
+            path == vault
+                && self
+                    .vault
+                    .as_ref()
+                    .map_or(id.device == self.record.device, |expected| *expected == id)
+        });
+        if !available {
+            return Ok(()); // A disconnected disk can still hold the parked record.
+        }
+        // This is only Git's parked metadata. No checkout files are removed here.
+        if same_directory(&self.parked, &self.record)? {
+            self.clear_locks(&self.parked)?;
+            fs::remove_dir_all(&self.parked)?;
+        }
+        unlink_owned(&self.owner, &self.lock)?;
+        self.clear_stage();
+        checkpoint("trash metadata cleared");
+        fs::remove_file(journal)
+    }
+
+    fn settle_parked(&self, journal: &Path) -> Result<Option<Fault>, Fault> {
+        let Some(path) = self.kept_path()? else {
+            // Keep the journal until cleanup can succeed. The files have already left our care.
+            let _ = self.clear_parked(journal);
+            return Ok(None);
+        };
+        self.clear_locks(&self.parked)
+            .map_err(|_| self.recovery_notice())?;
+        // On refusal or restart, bring a staged folder back out of its staging directory.
+        if path != self.kept && move_exclusive(&path, &self.kept).is_ok() {
+            self.clear_stage();
+            return Ok(Some(Self::kept_notice(&self.kept)));
+        }
+        if path == self.kept {
+            self.clear_stage();
+        }
+        Ok(Some(Self::kept_notice(&path)))
+    }
+
+    fn send_to_trash(&self, journal: &Path) -> Result<bool, Fault> {
+        if let Some(stage) = &self.stage {
+            if matches_dir(&stage.path, &stage.identity)
+                && self.kept_path()?.as_deref() == Some(self.kept.as_path())
+            {
+                let source = self.trash_source(stage);
+                checkpoint("before trash name");
+                if move_exclusive(&self.kept, &source).is_ok() {
+                    checkpoint("trash name ready");
+                    let attempted = matches_dir(&source, &self.root);
+                    if attempted {
+                        trash::send(&source);
+                    }
+                    checkpoint("trash returned");
+                    let left = self.settle_parked(journal)?;
+                    return Ok(attempted && left.is_none());
+                }
+            }
+        }
+        self.settle_parked(journal)?;
+        Ok(false)
     }
 
     /// The same recovery runs after an ordinary refusal and after a restart.
@@ -132,18 +272,16 @@ impl Move {
     fn settle(&self, journal: &Path) -> Result<Option<Fault>, Fault> {
         let unclear = || self.recovery_notice();
         if matches_dir(&self.parked, &self.record) {
-            self.clear_locks(&self.parked).map_err(|_| unclear())?;
-            return match fs::symlink_metadata(&self.kept) {
-                Ok(_) if matches_dir(&self.kept, &self.root) => Ok(Some(self.kept_notice())),
-                // The user can move or delete the retained folder after finishing with it.
-                Err(error)
-                    if error.kind() == io::ErrorKind::NotFound
-                        && self.kept.parent().is_some_and(Path::is_dir) =>
-                {
-                    Ok(None)
-                }
-                _ => Err(unclear()),
-            };
+            return self.settle_parked(journal);
+        }
+        // The previous process can exit after removing the parked record and before
+        // unlinking the journal. Check the checkout's location again before finishing.
+        if !matches_dir(&self.admin, &self.record)
+            && !matches_dir(&self.original, &self.root)
+            && self.kept_path()?.is_none()
+        {
+            let _ = self.clear_parked(journal);
+            return Ok(None);
         }
         if matches_dir(&self.kept, &self.root) {
             if !matches_dir(&self.admin, &self.record) {
@@ -162,8 +300,7 @@ impl Move {
                 if there(&self.original).unwrap_or(false) {
                     self.detach_marker().map_err(|_| unclear())?;
                     self.park_record().map_err(|_| unclear())?;
-                    self.clear_locks(&self.parked).map_err(|_| unclear())?;
-                    return Ok(Some(self.kept_notice()));
+                    return self.settle_parked(journal);
                 }
                 return Err(unclear());
             }
@@ -173,12 +310,17 @@ impl Move {
             return Err(unclear());
         }
         self.clear_locks(&self.admin).map_err(|_| unclear())?;
+        self.clear_stage();
         fs::remove_file(journal).map_err(|_| unclear())?;
         Ok(None)
     }
 }
 
-pub(super) fn remove(workspace: &Workspace, tree: &Worktree, shown: &Removal) -> Result<(), Fault> {
+pub(super) fn remove(
+    workspace: &Workspace,
+    tree: &Worktree,
+    shown: &Removal,
+) -> Result<bool, Fault> {
     let (movement, journal) = Move::prepare(workspace, tree)?;
     checkpoint("journal");
     let result = (|| {
@@ -202,9 +344,9 @@ pub(super) fn remove(workspace: &Workspace, tree: &Worktree, shown: &Removal) ->
         checkpoint("parked");
         Ok(())
     })();
-    match (result, movement.settle(&journal)) {
-        (_, Err(fault)) | (Err(_), Ok(Some(fault))) => Err(fault),
-        (result, _) => result,
+    match result {
+        Ok(()) => movement.send_to_trash(&journal),
+        Err(fault) => Err(movement.settle(&journal)?.unwrap_or(fault)),
     }
 }
 
@@ -289,6 +431,14 @@ pub(in crate::workspace) fn recover(workspace: &Workspace) -> Vec<Fault> {
 
 fn matches_dir(path: &Path, id: &Identity) -> bool {
     directory(path).is_ok_and(|(canonical, actual)| canonical == path && actual == *id)
+}
+
+fn same_directory(path: &Path, id: &Identity) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir() && Identity::of(&metadata) == *id),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn matches_file(path: &Path, id: &Identity) -> bool {

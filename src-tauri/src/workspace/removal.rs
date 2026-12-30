@@ -137,7 +137,7 @@ impl Workspace {
     }
 
     /// `expected` is the stamp the user was shown and agreed to.
-    pub fn remove(&self, tree: &Worktree, expected: &str) -> Result<(), Fault> {
+    pub fn remove(&self, tree: &Worktree, expected: &str) -> Result<bool, Fault> {
         let _lock = self.lock("worktrees.lock")?;
         let now = self.removal(tree)?;
         if now.stamp != expected {

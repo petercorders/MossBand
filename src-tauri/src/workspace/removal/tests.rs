@@ -606,6 +606,284 @@ fn kept_folder(lab: &Lab) -> PathBuf {
     PathBuf::from(notices[0].value.as_ref().unwrap())
 }
 
+fn assert_removal_cleaned(lab: &Lab) {
+    let vault = lab.fixture.repo.join(".git/mossband-removed");
+    let journal = lab.workspace.data().join("worktree-removals");
+    assert_eq!(fs::read_dir(vault).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(journal).unwrap().count(), 0);
+    assert!(lab
+        .workspace
+        .snapshot(true)
+        .unwrap()
+        .kept_removals
+        .is_empty());
+}
+
+#[test]
+fn trash_uses_the_original_name_and_keeps_open_inodes() {
+    use rustix::fs::{openat, Mode, OFlags};
+    use std::io::Write;
+
+    let lab = Lab::new();
+    lab.write(".env", "keep");
+    let mut open = OpenOptions::new()
+        .append(true)
+        .open(lab.tree.path.join(".env"))
+        .unwrap();
+    let directory = File::open(&lab.tree.path).unwrap();
+    let trash = tempfile::tempdir().unwrap();
+    let destination = trash.path().join(lab.tree.path.file_name().unwrap());
+    let target = destination.clone();
+    kept::TEST_TRASH.set(Some(Box::new(move |source| {
+        assert_eq!(source.file_name(), target.file_name());
+        fs::rename(source, target).unwrap();
+    })));
+    assert!(lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
+    open.write_all(b" writing").unwrap();
+    let new = openat(
+        &directory,
+        "late",
+        OFlags::CREATE | OFlags::WRONLY,
+        Mode::RUSR,
+    )
+    .unwrap();
+    File::from(new).write_all(b"new file").unwrap();
+    assert_eq!(fs::read(destination.join(".env")).unwrap(), b"keep writing");
+    assert_eq!(fs::read(destination.join("late")).unwrap(), b"new file");
+    assert!(!destination.join(".git").exists());
+    lab.is_gone();
+    assert_removal_cleaned(&lab);
+}
+
+#[test]
+fn a_taken_trash_name_and_trash_refusal_leave_the_kept_folder() {
+    let lab = Lab::new();
+    lab.write(".env", "keep");
+    let trash = tempfile::tempdir().unwrap();
+    let taken = trash.path().join(lab.tree.path.file_name().unwrap());
+    fs::create_dir(&taken).unwrap();
+    let destination = taken.clone();
+    kept::TEST_TRASH.set(Some(Box::new(move |source| {
+        use crate::workspace::push::pull::move_exclusive;
+        assert_eq!(source.file_name(), destination.file_name());
+        assert!(move_exclusive(source, &destination).is_err());
+    })));
+    assert!(!lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
+    assert!(kept::TEST_TRASH.take().is_none());
+    assert_eq!(fs::read_dir(taken).unwrap().count(), 0);
+    let kept = kept_folder(&lab);
+    assert_eq!(kept.parent(), lab.tree.path.parent());
+    assert_eq!(fs::read(kept.join(".env")).unwrap(), b"keep");
+    lab.is_gone();
+}
+
+#[test]
+fn a_taken_staging_name_is_never_replaced() {
+    let lab = Lab::new();
+    let parent = lab.tree.path.parent().unwrap().to_owned();
+    let name = lab.tree.path.file_name().unwrap().to_owned();
+    let staging = parent.clone();
+    kept::CHECKPOINT.set(Some(Box::new(move |phase| {
+        if phase == "before trash name" {
+            let stage = fs::read_dir(&staging)
+                .unwrap()
+                .map(Result::unwrap)
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".mossband-trash-")
+                })
+                .unwrap();
+            fs::create_dir(stage.path().join(&name)).unwrap();
+        }
+    })));
+    kept::TEST_TRASH.set(Some(Box::new(|_| panic!("the taken name reached Trash"))));
+    assert!(!lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
+    kept::CHECKPOINT.set(None);
+    assert!(kept::TEST_TRASH.take().is_some());
+    assert_eq!(kept_folder(&lab).parent(), Some(parent.as_path()));
+    assert!(fs::read_dir(parent)
+        .unwrap()
+        .map(Result::unwrap)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".mossband-trash-")
+                && entry
+                    .path()
+                    .join(lab.tree.path.file_name().unwrap())
+                    .is_dir()
+        }));
+}
+
+#[test]
+fn trash_never_receives_a_replacement_folder() {
+    let lab = Lab::new();
+    lab.write(".env", "keep");
+    let parent = lab.tree.path.parent().unwrap().to_owned();
+    let name = lab.tree.path.file_name().unwrap().to_owned();
+    let elsewhere = lab.fixture.repo.with_file_name("saved");
+    let destination = elsewhere.clone();
+    kept::CHECKPOINT.set(Some(Box::new(move |phase| {
+        if phase == "trash name ready" {
+            let stage = fs::read_dir(&parent)
+                .unwrap()
+                .map(Result::unwrap)
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".mossband-trash-")
+                })
+                .unwrap()
+                .path();
+            let source = stage.join(&name);
+            fs::rename(&source, &destination).unwrap();
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("replacement"), "leave me").unwrap();
+        }
+    })));
+    kept::TEST_TRASH.set(Some(Box::new(|_| {
+        panic!("a different directory reached Trash")
+    })));
+    assert!(!lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
+    kept::CHECKPOINT.set(None);
+    assert!(kept::TEST_TRASH.take().is_some());
+    assert_eq!(fs::read(elsewhere.join(".env")).unwrap(), b"keep");
+    assert_removal_cleaned(&lab);
+}
+
+#[test]
+fn a_kept_folder_moved_or_deleted_by_the_user_is_forgotten() {
+    for moved in [false, true] {
+        let lab = Lab::new();
+        lab.write(".env", "keep");
+        assert!(!lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
+        let kept = kept_folder(&lab);
+        let elsewhere = lab.fixture.repo.with_file_name("saved-files");
+        if moved {
+            fs::rename(&kept, &elsewhere).unwrap();
+        } else {
+            fs::remove_dir_all(&kept).unwrap();
+        }
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("replacement"), "keep this too").unwrap();
+        assert!(lab
+            .workspace
+            .snapshot(true)
+            .unwrap()
+            .kept_removals
+            .is_empty());
+        assert_removal_cleaned(&lab);
+        assert_eq!(
+            fs::read(kept.join("replacement")).unwrap(),
+            b"keep this too"
+        );
+        if moved {
+            assert_eq!(fs::read(elsewhere.join(".env")).unwrap(), b"keep");
+        }
+    }
+}
+
+#[test]
+fn cleanup_waits_for_the_checkout_volume_to_return() {
+    let lab = Lab::new();
+    lab.write(".env", "keep");
+    assert!(!lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
+    let kept = kept_folder(&lab);
+    let original_parent = kept.parent().unwrap();
+    let away = original_parent.with_extension("away");
+    fs::rename(original_parent, &away).unwrap();
+    // An unmounted disk can leave a directory of the same name behind.
+    fs::create_dir(original_parent).unwrap();
+    assert_eq!(
+        lab.workspace.snapshot(true).unwrap().kept_removals[0].code,
+        Code::WorktreeRemovalRecovery
+    );
+    assert_eq!(
+        fs::read_dir(lab.fixture.repo.join(".git/mossband-removed"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_dir(lab.workspace.data().join("worktree-removals"))
+            .unwrap()
+            .count(),
+        1
+    );
+    fs::remove_dir(original_parent).unwrap();
+    fs::rename(away, original_parent).unwrap();
+    assert_eq!(kept_folder(&lab), kept);
+    fs::remove_dir_all(kept).unwrap();
+    assert!(lab
+        .workspace
+        .snapshot(true)
+        .unwrap()
+        .kept_removals
+        .is_empty());
+    assert_removal_cleaned(&lab);
+}
+
+#[test]
+fn cleanup_waits_for_the_repository_volume_to_return() {
+    let lab = Lab::new();
+    assert!(!lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
+    let kept = kept_folder(&lab);
+    let vault = lab.fixture.repo.join(".git/mossband-removed");
+    let away = vault.with_extension("away");
+    fs::rename(&vault, &away).unwrap();
+    fs::create_dir(&vault).unwrap();
+    fs::remove_dir_all(kept).unwrap();
+    lab.workspace.snapshot(true).unwrap();
+    assert_eq!(
+        fs::read_dir(lab.workspace.data().join("worktree-removals"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_dir(&away).unwrap().count(), 1);
+    fs::remove_dir(&vault).unwrap();
+    fs::rename(away, vault).unwrap();
+    assert!(lab
+        .workspace
+        .snapshot(true)
+        .unwrap()
+        .kept_removals
+        .is_empty());
+    assert_removal_cleaned(&lab);
+}
+
+#[test]
+fn cleanup_reads_journals_from_before_the_trash_handoff() {
+    let lab = Lab::new();
+    assert!(!lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap());
+    let kept = kept_folder(&lab);
+    let journal = fs::read_dir(lab.workspace.data().join("worktree-removals"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    for field in ["parent", "vault", "stage"] {
+        entry.as_object_mut().unwrap().remove(field).unwrap();
+    }
+    fs::write(journal, serde_json::to_vec(&entry).unwrap()).unwrap();
+    assert_eq!(kept_folder(&lab), kept);
+    fs::remove_dir_all(kept).unwrap();
+    assert!(lab
+        .workspace
+        .snapshot(true)
+        .unwrap()
+        .kept_removals
+        .is_empty());
+    assert_removal_cleaned(&lab);
+}
+
 #[test]
 fn a_taken_original_path_is_never_replaced() {
     let lab = Lab::new();
@@ -755,26 +1033,52 @@ fn removal_recovers_after_exit_at_each_boundary() {
         "checked",
         "marker saved",
         "parked",
+        "before trash name",
+        "trash name ready",
+        "trash inside before move",
+        "trash inside after move",
+        "trash returned",
+        "trash metadata cleared",
         "restored",
         "taken",
     ] {
         let lab = Lab::new();
         lab.write(".env", "keep");
+        let trash = tempfile::tempdir().unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "workspace::removal::tests::exit_during_removal"])
             .env("MOSSBAND_REMOVAL_STAGE", stage)
             .env("MOSSBAND_REMOVAL_TEST_DATA", lab.workspace.data())
             .env("MOSSBAND_REMOVAL_TEST_TREE", &lab.tree.id)
+            .env("MOSSBAND_REMOVAL_TEST_TRASH", trash.path())
             .status()
             .unwrap();
         assert_eq!(child.code(), Some(42), "{stage}");
 
         let restarted = Workspace::new(lab.workspace.data().to_owned(), Known::default());
         let snapshot = restarted.snapshot(true).unwrap();
-        if matches!(stage, "parked" | "taken") {
+        if matches!(
+            stage,
+            "trash inside after move" | "trash returned" | "trash metadata cleared"
+        ) {
+            assert!(snapshot.kept_removals.is_empty(), "{stage}");
+            let destination = trash.path().join(lab.tree.path.file_name().unwrap());
+            assert_eq!(fs::read(destination.join(".env")).unwrap(), b"keep");
+            assert_removal_cleaned(&lab);
+            lab.is_gone();
+        } else if matches!(
+            stage,
+            "parked"
+                | "taken"
+                | "before trash name"
+                | "trash name ready"
+                | "trash inside before move"
+        ) {
             let kept = kept_folder(&lab);
             assert_eq!(fs::read(kept.join(".env")).unwrap(), b"keep");
-            assert_eq!(fs::read(kept.join("late")).unwrap(), b"late");
+            if matches!(stage, "parked" | "taken") {
+                assert_eq!(fs::read(kept.join("late")).unwrap(), b"late");
+            }
             assert!(!lab.tree.admin.exists());
             assert!(snapshot.rooms.iter().all(|room| room.id != lab.tree.id));
             if stage == "taken" {
@@ -810,6 +1114,17 @@ fn exit_during_removal() {
     let workspace = Workspace::new(data.into(), Known::default());
     let tree = workspace.resolve(&id).unwrap();
     let shown = workspace.removal(&tree).unwrap();
+    let destination = PathBuf::from(std::env::var_os("MOSSBAND_REMOVAL_TEST_TRASH").unwrap());
+    let trash_stage = stage.clone();
+    kept::TEST_TRASH.set(Some(Box::new(move |source| {
+        if trash_stage == "trash inside before move" {
+            std::process::exit(42);
+        }
+        fs::rename(source, destination.join(source.file_name().unwrap())).unwrap();
+        if trash_stage == "trash inside after move" {
+            std::process::exit(42);
+        }
+    })));
     let path = tree.path.clone();
     let mut open = File::open(&path).unwrap();
     kept::CHECKPOINT.set(Some(Box::new(move |phase| {

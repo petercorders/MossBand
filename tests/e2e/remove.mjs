@@ -79,7 +79,7 @@ export async function removeWithKeyboard() {
   await p.ok("the next one", () => page.evaluate(() => document.activeElement.dataset.desk), "w4");
   assert.equal(await page.locator("#room-select").inputValue(), "w4");
   assert.equal(await page.locator("#room-select option[value=w3]").count(), 0);
-  assert.equal(await p.text("#notice-text"), ko.removed("고사리"));
+  assert.equal(await p.text("#notice-text"), ko.removedToTrash("고사리"));
   await p.ok("Git was asked", () => page.evaluate(() => fake.fresh.includes(true)));
   await p.shot("remove-done");
 }
@@ -229,7 +229,7 @@ export async function removeReportsConversationLinks() {
       await p.ok("closed after removal", () => p.visible("#remove-dialog"), false);
       await p.ok("worktree off the list", () => page.locator(`#room-select option[value=w${room}]`).count(), 0);
       const notice = await p.text("#notice-text");
-      const success = t.removed(worktree);
+      const success = t.removedToTrash(worktree);
       assert(notice.startsWith(success), notice);
       assert.deepEqual(notice.match(/(?:claude-)?conversations\.json/g) ?? [], records);
       if (records.length) {
@@ -393,4 +393,20 @@ export async function removeShowsKeptFilesOnStart() {
     await p.ok("kept folder shown on start", () => p.text("#notice-text"), sentences[language].faults.worktreeFilesKept(target));
     await p.shot(`remove-kept-start-${language}`);
   }
+}
+
+export async function removeReportsTrashRefusal() {
+  const p = await start();
+  const { page } = p;
+  await p.ask(2);
+  const name = (await p.text("#remove-target")).split("\n")[0];
+  const target = "/work/.mossband-kept-after-refusal";
+  await page.evaluate((value) => {
+    fake.trashed = false;
+    fake.keptRemovals = [{ code: "worktreeFilesKept", value }];
+  }, target);
+  await page.click("#remove-agree");
+  await p.ok("closed", () => p.visible("#remove-dialog"), false);
+  await p.ok("says where the folder is", () => p.text("#notice-text"),
+    `${ko.removed(name)}\n${ko.faults.worktreeFilesKept(target)}`);
 }
