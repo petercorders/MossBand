@@ -203,8 +203,13 @@ async function matrix(locale) {
     await selectResident(p);
     await openSession(p);
     await p.ok("bubble after panel opened", () => page.locator("#robot-open").isVisible());
+    const pickerLabel = ".room-picker > span";
+    const compactPicker = await page.locator(".office").evaluate((office) => office.clientWidth <= 760);
+    assert.equal(await page.locator(pickerLabel).isVisible(), !compactPicker);
+    assert.equal(await page.locator("#room-select").getAttribute("aria-label"), sentences[locale].goToWorktree);
+    const forestLabels = compactPicker ? forest.labels.filter((label) => label !== pickerLabel) : forest.labels;
     await inspect(page, `${name} with session`, {
-      controls: [...forest.controls, ...terminal.controls], labels: [...forest.labels, ...terminal.labels],
+      controls: [...forest.controls, ...terminal.controls], labels: [...forestLabels, ...terminal.labels],
     });
     const details = page.locator("#robot-details[tabindex='0']");
     if (await details.count()) {
