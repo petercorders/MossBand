@@ -359,7 +359,7 @@ export class OfficeScene {
     this.wake();
     const previous = this.layoutParcels;
     const focused = document.activeElement;
-    const names = sections.map(({ room }) => room.name);
+    const names = sections.flatMap(({ room, signName }) => signName ? [] : [room.name]);
     const key = JSON.stringify(names);
     if (key !== this.namesKey) {
       this.namesKey = key;
@@ -398,7 +398,7 @@ export class OfficeScene {
       const { label } = parcel;
       if (section.desk.waiting && !section.desk.lowered) label.dataset.waiting = describeWait(section.desk.waiting).mark;
       else delete label.dataset.waiting;
-      const short = this.shortNames.get(section.room.name);
+      const short = section.signName ? undefined : this.shortNames.get(section.room.name);
       for (const nameplate of [label, parcel.residentLabel]) {
         if (short) nameplate.dataset.compact = short;
         else delete nameplate.dataset.compact;
@@ -1902,7 +1902,7 @@ export function deskButton(id: string, select: (id: string, event: MouseEvent) =
 }
 
 export function updateDeskButton(
-  button: HTMLButtonElement, { desk, room, slot }: Section, showRoomName = false, resident = false,
+  button: HTMLButtonElement, { desk, room, slot, signName }: Section, showRoomName = false, resident = false,
 ) {
   const state = states[desk.state];
   // The process and its last answer are separate facts, so a rest never reads as an ended process.
@@ -1915,5 +1915,5 @@ export function updateDeskButton(
   const select = resident ? t.selectResident : slot ? t.selectSpot : t.selectWorktree;
   button.setAttribute("aria-label", select(description.join(", ")));
   button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = state.color;
-  button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? room.name : facts.join(" · ");
+  button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? signName ?? room.name : facts.join(" · ");
 }

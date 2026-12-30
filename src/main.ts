@@ -1105,11 +1105,11 @@ function renderSnapshot(data: Snapshot) {
   const count = data.rooms.reduce((total, room) => total + (room.liveSessions
     ?? Number(room.state === "running" || room.state === "unknown")), 0);
   element("counts").textContent = t.counts(data.projectCount, data.rooms.length, count);
-  // A forest without a project shows what is needed to get one instead.
-  setup.show(data.projectCount === 0, () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
   empty.hidden = data.rooms.length > 0 || data.projectCount === 0;
   empty.textContent = t.noWorktrees;
   renderResidents(data);
+  // Move focus off the setup card after the updated forest controls are ready.
+  setup.show(data.projectCount === 0, () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
 }
 
 function renderResidents(data: Snapshot) {
@@ -1130,9 +1130,10 @@ function renderResidents(data: Snapshot) {
     const extraKeys = residents.flatMap(({ key }) => key === id ? [] : [key]);
     if (open && (extraKeys.length || withSessionSeats.has(id))) reservations = reserveSessionSeats(reservations, id, extraKeys);
     for (const { key, number, checkout, agent, state, sessionId } of residents) {
-      const name = key === id ? place.name : t.residentSession(place.name, number);
+      const signName = key === id ? undefined : `${agentName(agent) ?? t.sessionTabs} ${number}`;
+      const name = signName ? `${place.name} · ${signName}` : place.name;
       const room = { ...place, id: key, name, state, agent, sessionId, checkoutKey: checkout || place.checkoutKey };
-      displayed.set(key, { room, place, sessionKey: key, activityKey: "@" + key });
+      displayed.set(key, { room, place, sessionKey: key, activityKey: "@" + key, signName });
     }
     const primaryReported = place.sessionId !== null && !residents.some(({ sessionId }) => sessionId === place.sessionId);
     if (!displayed.has(id) && !open?.firstClosed && (primaryReported || !residents.length)) {
@@ -1411,8 +1412,9 @@ async function registerProject(button: HTMLButtonElement) {
       terminal.open(place.room, place.desk);
     }
     // Disabling dropped the focus. Give it back, or move on when the card is gone.
-    if (document.activeElement === document.body) {
-      (button.offsetParent ? button : picker.disabled ? register : picker).focus({ preventScroll: true });
+    if (document.activeElement === document.body ||
+        (added && first && document.activeElement === register && !picker.disabled)) {
+      (added && first && !picker.disabled ? picker : button.offsetParent ? button : register).focus({ preventScroll: true });
     }
   }
 }

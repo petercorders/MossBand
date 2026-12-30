@@ -61,6 +61,7 @@ export interface Section {
   place?: Room;
   sessionKey?: string;
   activityKey?: string;
+  signName?: string;
 }
 
 // An open session has a seat. An inactive workspace waits at the edge of the forest.

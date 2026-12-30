@@ -70,11 +70,11 @@ async function differentStates(locale) {
   await page.keyboard.press("Escape");
 
   await page.click("#search-worktrees");
-  await page.fill("#search-query", ko ? "세션 2" : "session 2");
+  await page.fill("#search-query", "Claude Code 2");
   await p.ok("localized search finds the second session", () => page.locator("#search-results [role=option]").count(), 1);
   await page.locator("#search-query").press("Enter");
   await p.ok("search brings the correct resident into view", () => page.locator("#robot-title").textContent(),
-    ko ? `${roomName} · 세션 2` : `${roomName} · Session 2`);
+    `${roomName} · Claude Code 2`);
   await page.click("#robot-open");
   await p.has("SESSION w0.1");
 }
@@ -83,11 +83,17 @@ export const sessionResidentsEnglish = () => differentStates("en-US");
 export const sessionResidentsKorean = () => differentStates("ko-KR");
 
 async function grow(locale) {
-  const p = await open({ ...sessionForest(4, locale), reducedMotion: "reduce" });
+  const fixture = sessionForest(4, locale);
+  fixture.residentSessions[2].agent = "shell";
+  const p = await open({ ...fixture, reducedMotion: "reduce" });
   const { page } = p;
   await ready(p, 4);
   const ids = Array.from({ length: 4 }, (_, i) => key(i));
   const four = await occupied(page, ids);
+  for (const [i, name] of [roomName, "Codex 2", locale === "ko-KR" ? "터미널 3" : "Terminal 3", "Codex 4"].entries()) {
+    assert.equal(await sign(page, i).locator(".desk-label > :last-child").textContent(), name);
+    assert.equal(await sign(page, i).locator(".desk-label").getAttribute("data-compact"), null);
+  }
   const site = four[0].seat.site;
   assert.equal(new Set(four.map(({ seat }) => seat.site)).size, 1);
   assert.equal(new Set(four.map(({ seat }) => seat.seat)).size, 4);
