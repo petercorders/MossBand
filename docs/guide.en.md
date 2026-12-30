@@ -30,11 +30,15 @@ On macOS, automatic checks read the public GitHub release listing shortly after 
 ## Start a session
 
 1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). On macOS 14 or later, pick the `macos-arm64.zip` for Apple Silicon or the `macos-x86_64.zip` for Intel. Open the ZIP and move **Mossband.app** to **Applications**. On Ubuntu 24.04 x86-64, make the `linux-x86_64.AppImage` executable and run it, or install the `linux-x86_64.deb` using `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`.
-2. Check `/usr/bin/git --version` in Terminal. Install Apple’s Command Line Tools with `xcode-select --install` on macOS or Git from your package manager on Ubuntu. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the tool you plan to use. Check it with `codex --version` or `claude --version`.
-3. Open Mossband. With no projects, **Before you start** checks Git and the session tools. **Check again** repeats the check. Returning from Terminal also refreshes the card. A ready tool has answered a version check. You may still need to sign in or approve a folder.
-4. Choose **Add a Git project** on the card or **Add project** at the top. Select the top folder of a Git checkout you trust. The forest lists its worktrees. You can register a project and edit files before starting a CLI.
-5. Choose a worktree under **Not started**, then **Open session** in its speech bubble. You can also use Tab and Return. If the 3D view is unavailable, use the resident list. The panel appears beside the forest or below it in a narrow window.
-6. Existing worktrees default to Codex until you choose a tool. Select Claude Code under **Session tool** if you want to use it, including when only Claude Code is installed. Mossband remembers the choice for that checkout. Leave **Task** empty and choose **Start Codex** or **Start Claude Code** to type in the terminal yourself.
+2. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup) to run a session. Sign in through your chosen tool. **Check again** on the first screen checks the installed tools. Coming back from Terminal also refreshes the card.
+3. Choose **Choose folder…** on the first screen or **Add folder** at the top. Pick a folder you own. You can browse and edit its files before starting a session.
+4. In the session panel, write a task if you have one, choose the tool and start. Mossband remembers your tool for that place. To open the panel from the forest, choose a place under **Not started**, then **Open session** in its speech bubble. You can use Tab and Return.
+
+Git is optional. To add worktrees and review changes for a folder, install Git and run `git init` in that folder in Terminal. Mossband picks up an ordinary repository on refresh. The same place keeps its sessions, drafts and conversation links. If the repository is removed, the place still opens as a folder. To add an existing Git repository with linked worktrees or separate metadata, choose the top of a checkout.
+
+Use a specific working folder. Mossband refuses your home, disk roots and protected folders. A symbolic link chooses the folder it points to. Folders on other volumes work when the filesystem provides their creation time. A missing folder stays on the list and reappears when the original folder returns. To work in a replacement, add it again. A plain folder can't overlap a registered place. Choose a Git checkout's top folder to work in one of its ordinary subfolders.
+
+File and content search in a plain folder skip symbolic links, protected files, nested repositories, and common build directories. The search has time, depth, and size limits.
 
 If the app cannot find a tool, check where the executable is installed. A desktop launcher may give the app a different PATH from your shell. Mossband searches absolute PATH entries and common locations including `~/.local/bin`, `~/.volta/bin`, and `/usr/local/bin`. It also checks `/opt/homebrew/bin` on macOS. It also checks `~/.codex/bin` for Codex. When Codex is ready, the setup card hides a missing Claude Code installation.
 
@@ -42,11 +46,11 @@ On Linux, use Ctrl in place of ⌘ in the app. Press Ctrl+Shift+F to find termin
 
 ### Switch between sessions
 
-Each worktree can run one Mossband session at a time. To run two sessions in parallel, use separate worktrees. To end one session, enter `/quit` in Codex or `/exit` in Claude Code. Switch tools after the process exits and the terminal finishes reading its output.
+Each place can run one Mossband session at a time. To run two sessions in parallel, use separate places. To end one session, enter `/quit` in Codex or `/exit` in Claude Code. Switch tools after the process exits and the terminal finishes reading its output.
 
 | To do this | In the forest or session panel |
 | --- | --- |
-| Find a worktree, including one where no session has started | Use the magnifying glass or ⌘F in the forest. Type part of a name, branch or project. Use ↑, ↓ and Return. |
+| Find a place, including one where no session has started | Use the magnifying glass or ⌘F in the forest. Type part of a name, branch or project. Use ↑, ↓ and Return. |
 | Go from the terminal to the forest | Press ⌘1. The panel stays open. |
 | Open the focused spot’s session | Press ⌘2 or choose **Open session** in its bubble. |
 | Find terminal output | Press ⌘F in the session panel. Use Enter or Shift+Enter to move between matches, and Escape to return to your previous scroll position. You can also search a finished session. |

@@ -284,7 +284,7 @@ export async function sessionLateAttach() {
   await p.show(0);
   await page.evaluate(() => gate("attach w1"));
   await p.show(1);
-  await p.ok("checking", async () => (await page.locator("#terminal-status").textContent()), "로컬 워크트리 확인 중…");
+  await p.ok("checking", async () => (await page.locator("#terminal-status").textContent()), "폴더 확인 중…");
   await p.show(0);
   await p.has("ECHO primary");
   await page.evaluate(() => fake.release["attach w1"]());

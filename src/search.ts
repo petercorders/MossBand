@@ -132,10 +132,10 @@ export class WorktreeSearch {
   private render(newQuery = false) {
     const words = searchable(this.query.value).trim().split(/\s+/).filter(Boolean);
     const matches = this.rooms.flatMap((room) => {
-      const fields = [room.name, branchName(room), room.project];
+      const fields = room.git === false ? [room.name] : [room.name, branchName(room), room.project];
       const index = searchable(fields.join(" "));
       return words.every((word) => index.includes(word))
-        ? [{ id: room.id, name: room.name, detail: `${room.project} · ${branchName(room)} · ${t.states[room.state]}` }]
+        ? [{ id: room.id, name: room.name, detail: room.git === false ? t.states[room.state] : `${room.project} · ${branchName(room)} · ${t.states[room.state]}` }]
         : [];
     });
     const shown = JSON.stringify(matches);

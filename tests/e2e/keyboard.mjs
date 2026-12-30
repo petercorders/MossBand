@@ -268,7 +268,7 @@ export async function keyboardShortcutEmpty() {
     };
   });
   await page.click("#refresh");
-  await p.ok("empty", () => page.locator("#room-select option").first().textContent(), "워크트리 선택");
+  await p.ok("empty", () => page.locator("#room-select option").first().textContent(), "자리 선택");
   await page.keyboard.press("Meta+2");
   assert.equal(await page.locator("#terminal-panel").isVisible(), false);
   await page.keyboard.press("Meta+1");

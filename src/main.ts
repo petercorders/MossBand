@@ -406,12 +406,16 @@ async function visitForestNews(target: NewsTarget, current: () => boolean) {
   if (!current() || workspaceState === "failed") return "cannotVisit";
   if (!resolve()) return "gone";
   if (target.wait !== undefined) await activity.refresh();
-  let hasChanges = target.kind === "committed" || target.kind === "pushed";
-  try {
-    const view = await invoke<{ files: unknown[] }>("worktree_changes", { worktreeId: target.id, scope: "pending", selected: null });
-    hasChanges ||= !!view?.files.length;
-  } catch (error) {
-    if (isFault(error) && ["worktreeChanged", "worktreeMissing"].includes(error.code)) return "gone";
+  let hasChanges = false;
+  const room = resolve()?.room;
+  if (room && room.git !== false) {
+    hasChanges = target.kind === "committed" || target.kind === "pushed";
+    try {
+      const view = await invoke<{ files: unknown[] }>("worktree_changes", { worktreeId: target.id, scope: "pending", selected: null });
+      hasChanges ||= !!view?.files.length;
+    } catch (error) {
+      if (isFault(error) && ["worktreeChanged", "worktreeMissing"].includes(error.code)) return "gone";
+    }
   }
   const section = resolve();
   if (!section) return "gone";
@@ -419,7 +423,10 @@ async function visitForestNews(target: NewsTarget, current: () => boolean) {
   return () => {
     findResident(section.room.id, false);
     terminal.open(section.room, section.desk);
-    if (hasChanges) changes.open(section.room, () => !!resolve() && terminal.roomId === section.room.id);
+    if (hasChanges && section.room.git !== false) changes.open(section.room, () => {
+      const current = resolve();
+      return !!current && current.room.git !== false && terminal.roomId === section.room.id;
+    });
   };
 }
 
@@ -545,7 +552,7 @@ function placeBubble(): SignBox | undefined {
   if (robotTitle.textContent !== section.room.name) {
     robotTitle.textContent = robotTitle.title = section.room.name;
   }
-  setText(robotPlace, `${section.room.project} · ${branchName(section.room)}`);
+  setText(robotPlace, section.room.git === false ? section.room.name : `${section.room.project} · ${branchName(section.room)}`);
   robotPlace.title = section.room.path;
   const status = t.states[section.desk.state];
   setText(robotStatus, section.desk.agent ? `${section.desk.agent} · ${status}` : status);
@@ -880,7 +887,8 @@ function renderNavigation() {
     button?.setAttribute("aria-current", "location");
     locationButton = button;
   }
-  addDesk.disabled = index < 0;
+  addDesk.hidden = index < 0 || sections[index].room.git === false;
+  addDesk.disabled = addDesk.hidden;
 }
 
 function renderMap() {
@@ -1095,7 +1103,8 @@ function renderSnapshot(data: Snapshot) {
   const located = locationId;
   if (!findSection(locationId)) locationId = sections[0]?.room.id;
   const options = sections.map((section) =>
-    [section.room.id, [section.room.project, sectionName(section), branchName(section.room)].join(" / ")],
+    [section.room.id, section.room.git === false ? sectionName(section)
+      : [section.room.project, sectionName(section), branchName(section.room)].join(" / ")],
   );
   renderPicker(options.length ? options : [["", t.chooseWorktree]]);
   picker.disabled = sections.length === 0;
@@ -1178,7 +1187,7 @@ async function refreshWorkspace() {
 }
 
 function openCreate(room: Room) {
-  if (createDialog.open) return;
+  if (createDialog.open || room.git === false) return;
   const base = createBase = { room };
   createName.value = "";
   createInstruction.value = "";
@@ -1319,14 +1328,23 @@ async function registerProject(button: HTMLButtonElement) {
   register.disabled = button.disabled = true;
   button.ariaBusy = "true";
   eventMessage = undefined;
+  let added = false;
+  const first = button.id === "setup-register" || snapshot?.projectCount === 0;
   try {
-    if (await invoke<boolean>("project_register")) eventMessage = () => t.registered;
+    added = await invoke<boolean>("project_register");
+    if (added) eventMessage = () => t.registered;
   } catch (error) {
     eventMessage = () => errorText(error);
   } finally {
     register.disabled = button.disabled = false;
     button.ariaBusy = null;
     await update();
+    const place = sections.length === 1 ? sections[0] : undefined;
+    const active = document.activeElement;
+    if (added && first && place?.room.git === false
+      && (active === document.body || active === picker || active === register)) {
+      terminal.open(place.room, place.desk);
+    }
     // Disabling dropped the focus. Give it back, or move on when the card is gone.
     if (document.activeElement === document.body) {
       (button.offsetParent ? button : picker.disabled ? register : picker).focus({ preventScroll: true });

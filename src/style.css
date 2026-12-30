@@ -578,6 +578,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .setup li { display: grid; gap: 3px; padding: 9px 11px; border: 1px solid #cbd0c2; border-radius: 8px; }
 .setup li[hidden] { display: none; }
 .setup li[data-state]:not([data-state=ready]) { border-color: #a4662a; background: #fbf0dc; }
+#setup-register { justify-self: start; }
 .setup-label { margin-left: 4px; font-weight: 650; }
 .setup code { padding: 4px 7px; border-radius: 5px; background: #e7ebde; user-select: all; }
 .setup-note { color: #4d5f52; }
@@ -952,3 +953,5 @@ kbd {
 @media (max-height: 640px) {
   #waiting-list { padding-block: 4px; scrollbar-width: none; }
 }
+
+#terminal-git-help { margin: 0; padding: 8px 16px; color: #ced8ca; font-size: .8125rem; }

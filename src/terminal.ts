@@ -97,6 +97,7 @@ export class WorktreeTerminal {
   private readonly pathButton = byId<HTMLButtonElement>("terminal-path-open");
   private readonly closeButton = byId<HTMLButtonElement>("terminal-close");
   private readonly filesButton = byId<HTMLButtonElement>("terminal-files");
+  private readonly gitHelp = byId("terminal-git-help");
   private readonly changesButton = byId<HTMLButtonElement>("terminal-changes");
   private readonly createButton = byId<HTMLButtonElement>("terminal-create");
   private readonly removeButton = byId<HTMLButtonElement>("terminal-remove");
@@ -206,9 +207,9 @@ export class WorktreeTerminal {
     });
     this.changesButton.addEventListener("click", () => {
       const selection = this.selection;
-      if (!selection?.verified) return;
+      if (!selection?.verified || selection.room.git === false) return;
       this.changesButton.focus();
-      openChanges(selection.room, () => this.selection === selection && selection.verified);
+      openChanges(selection.room, () => this.selection === selection && selection.verified && selection.room.git !== false);
     });
     this.removeButton.addEventListener("click", () => {
       if (!this.selection?.verified) return;
@@ -360,6 +361,16 @@ export class WorktreeTerminal {
       else if (previous.has(session.roomId)) this.suspend(session);
     }
     const selection = this.selection;
+    const current = selection && rooms.find(({ id }) => id === selection.room.id);
+    if (selection && current && current.git !== selection.room.git) {
+      selection.room.git = current.git;
+      selection.room.main = current.main;
+      const focus = document.activeElement;
+      this.render();
+      if (focus === this.createButton || focus === this.changesButton || focus === this.removeButton) {
+        if (current.git === false) this.filesButton.focus({ preventScroll: true });
+      }
+    }
     if (selection && previous.has(selection.room.id) && !this.worktrees.has(selection.room.id)) {
       selection.checking = false;
       selection.verified = false;
@@ -441,8 +452,11 @@ export class WorktreeTerminal {
     const toolsAvailable = !!session && this.terminalCurrent(session);
     if (!toolsAvailable && !this.findButton.hidden) this.resetTools();
     this.findButton.hidden = this.pathButton.hidden = !toolsAvailable;
-    this.filesButton.hidden = this.createButton.hidden = this.changesButton.hidden = !selection.verified;
-    this.removeButton.hidden = !selection.verified || !!selection.room.main;
+    const plain = selection.room.git === false;
+    this.filesButton.hidden = !selection.verified;
+    this.gitHelp.hidden = !selection.verified || !plain;
+    this.createButton.hidden = this.changesButton.hidden = !selection.verified || plain;
+    this.removeButton.hidden = !selection.verified || plain || !!selection.room.main;
     this.filesButton.ariaBusy = String(selection.openingFiles);
     const needsAgentCheck = !selection.choice && !!selection.error;
     this.checkButton.hidden = busy || (selection.verified && !needsAgentCheck && !session?.error && session?.state !== "unknown");
@@ -834,6 +848,8 @@ export class WorktreeTerminal {
     const session = this.visibleSession();
     if (session?.state === "running" && !session.unavailable && session.host.parentElement === this.output) {
       session.terminal.focus();
+    } else if (this.selection?.room.git === false && !this.taskBox.hidden && !this.taskInput.readOnly) {
+      this.taskInput.focus({ preventScroll: true });
     } else if (!this.startButton.hidden && !this.startButton.disabled) {
       this.startButton.focus({ preventScroll: true });
     } else if (!this.choiceLabel.hidden && !this.choiceInput.disabled) {

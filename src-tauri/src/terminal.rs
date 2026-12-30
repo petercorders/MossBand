@@ -1613,6 +1613,40 @@ test "$CODEX_HOME" = fixture
     }
 
     #[test]
+    fn both_agents_open_a_pty_in_a_plain_place_without_git() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let folder = base.join("field notes");
+        std::fs::create_dir(&folder).unwrap();
+        crate::git_binary::TEST_PATH.with_borrow_mut(|path| *path = Some(base.join("missing")));
+        let workspace = Workspace::new(base.join("app data"), Default::default());
+        workspace.register(&folder).unwrap();
+        let room = workspace.snapshot(false).unwrap().rooms.remove(0);
+        assert!(!room.git);
+
+        for agent in [Agent::Codex, Agent::ClaudeCode] {
+            let mut terminals = Terminals::default();
+            let tree = workspace.resolve(&room.id).unwrap();
+            let StartCheck::New(start) = terminals
+                .begin_start(tree, None, false, 80, 24, agent)
+                .unwrap()
+            else {
+                panic!("a new terminal was expected");
+            };
+            let mut prepared = start.prepare_with(None, None, |cwd, _| {
+                assert_eq!(cwd, folder);
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args(["-c", "test -t 0 && test -t 1 && pwd -P"]);
+                Ok(command)
+            });
+            let opened = terminals.finish_start(&start, &mut prepared).unwrap();
+            assert_eq!(opened.agent, agent);
+            let session = terminals.sessions.get(&room.id).unwrap();
+            assert!(read_until(&session.pty, folder.to_str().unwrap()).contains("field notes"));
+        }
+    }
+
+    #[test]
     fn shell_is_interactive_respects_cwd_and_is_reaped_on_close() {
         #[cfg(target_os = "macos")]
         let mut shell = CommandBuilder::new("/bin/zsh");

@@ -32,7 +32,7 @@ export const copy = {
   viewPhoto: ["View screenshot", "스크린샷 크게 보기"],
   close: ["Close", "닫기"],
   residentsTitle: ["Meet the residents", "숲의 주민들을 만나보세요"],
-  residentsLead: ["When a session starts in a worktree, a resident takes a place in the forest. Select a state to see what it looks like.", "워크트리에서 세션이 시작되면 주민이 숲에 자리를 잡습니다. 상태를 골라 주민의 모습을 살펴보세요."],
+  residentsLead: ["When a session starts, a resident takes a place in the forest. Select a state to see what it looks like.", "세션이 시작되면 주민이 숲에 자리를 잡습니다. 상태를 골라 주민의 모습을 살펴보세요."],
   tour: ["From first task to finished change", "첫 요청부터 변경 검토까지"],
   agents: ["Bring your own coding tool", "쓰던 코딩 도구 그대로"],
   agentsLead: ["Mossband currently supports Codex CLI and Claude Code. Install and sign in to each tool separately.", "현재 Mossband는 Codex CLI와 Claude Code를 지원합니다. 도구별로 설치하고 로그인하세요."],
@@ -53,7 +53,7 @@ export const copy = {
   source: ["Source code", "소스 코드"],
   desktop: ["Desktop", "데스크톱"],
   desktopLead: ["Each available download includes its version, file size and SHA-256 checksum.", "다운로드가 가능한 파일에는 버전, 파일 크기, SHA-256 체크섬을 표시합니다."],
-  macRequirements: ["Install Apple’s Command Line Tools for Git. To start sessions, install Codex CLI or Claude Code and sign in through that tool. Use /usr/bin/git 2.46 or later for remote checks, pulls and pushes.", "Git을 쓰려면 Apple 명령어 라인 도구를 설치하세요. 세션을 시작하려면 Codex CLI나 Claude Code를 설치하고 해당 도구에서 로그인하세요. 원격 확인, 받아오기, 푸시에는 /usr/bin/git 2.46 이상이 필요합니다."],
+  macRequirements: ["Start in a folder you own. Install Codex CLI or Claude Code and sign in through that tool to start a session. Git is optional. Use Git 2.46 or later for remote checks, pulls and pushes.", "작업할 폴더를 고르세요. 세션을 시작하려면 Codex CLI나 Claude Code를 설치하고 해당 도구에서 로그인하세요. Git은 선택 사항입니다. 원격 확인, 받아오기, 푸시에는 Git 2.46 이상이 필요합니다."],
   macSetup: ["Setup and notes for users of an earlier app", "설치 준비와 이전 앱 사용자를 위한 안내"],
   appImageInstall: ["For Ubuntu 24.04 x86-64, make the AppImage executable and run it.", "Ubuntu 24.04 x86-64에서 AppImage에 실행 권한을 준 다음 실행하세요."],
   debInstall: ["On Ubuntu 24.04 x86-64, install the downloaded .deb with Apt.", "Ubuntu 24.04 x86-64에서 내려받은 .deb 파일을 Apt로 설치하세요."],
@@ -148,7 +148,7 @@ export const comparison = [
 ];
 
 export const faq = [
-  [["What is Mossband?", "Mossband는 어떤 앱인가요?"], ["Mossband is a macOS app for following coding sessions across Git worktrees. Each started session has a resident in the forest.", "Mossband는 여러 Git 워크트리의 코딩 세션을 살피는 macOS 앱입니다. 시작한 세션마다 숲에 주민이 생깁니다."], "docs"],
+  [["What is Mossband?", "Mossband는 어떤 앱인가요?"], ["Mossband is a macOS app for following coding sessions in folders. Each started session has a resident in the forest.", "Mossband는 여러 폴더의 코딩 세션을 살피는 macOS 앱입니다. 시작한 세션마다 숲에 주민이 생깁니다."], "docs"],
   [["How do worktrees help?", "워크트리를 사용하면 무엇이 좋은가요?"], ["A worktree gives each task a working directory and branch so you can switch between tasks without changing the checkout in another directory.", "작업마다 폴더와 브랜치를 따로 둘 수 있어, 다른 폴더에서 체크아웃한 브랜치를 건드리지 않고 작업을 오갈 수 있습니다."], "docs"],
   [["What appears in the session panel?", "세션 패널에는 무엇이 보이나요?"], ["The panel shows the actual command-line session. Read output, answer a prompt, or open related files and Git changes from the panel.", "실제 명령줄 세션이 보입니다. 출력을 읽고 입력 요청에 답하거나 관련 파일과 Git 변경 내용을 열 수 있습니다."], "docs"],
   [["Can I connect to an agent on a remote machine?", "원격 컴퓨터의 에이전트에 연결할 수 있나요?"], ["Mossband starts supported tools on your Mac. Git can still contact the remote that you have configured for the repository.", "Mossband는 내 Mac에서 지원 도구를 실행합니다. Git은 저장소에 설정된 원격 저장소에 연결할 수 있습니다."], "docs"],

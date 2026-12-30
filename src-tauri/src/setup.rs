@@ -33,24 +33,10 @@ pub struct Readiness {
 }
 
 pub fn git() -> Tool {
-    #[cfg(target_os = "macos")]
-    {
-        // Without the developer tools /usr/bin/git opens an installer of its own. Asking first keeps
-        // that window from appearing before the card has said what it is.
-        let tools = Command::new("/usr/bin/xcode-select")
-            .arg("-p")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if tools.is_ok_and(|status| !status.success()) {
-            return Tool::Missing;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    if !Path::new("/usr/bin/git").is_file() {
+    let Some(path) = crate::git_binary::path() else {
         return Tool::Missing;
-    }
-    let mut command = Command::new("/usr/bin/git");
+    };
+    let mut command = Command::new(path);
     command.arg("--version").env("LC_ALL", "C");
     version(command, TIMEOUT)
 }

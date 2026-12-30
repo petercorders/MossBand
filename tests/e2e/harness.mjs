@@ -493,8 +493,8 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
           return { text, version: version(id, path), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
         };
-        const room = (name, i) => ({ id: "w" + i, checkoutKey: fake.checkoutKeys?.[i], projectId: "p0", name, project, branch: "b" + i,
-          path: fake.roomPaths?.[`w${i}`] ?? `/x/${i}`, main: i === 0, state: fake.states[i] });
+        const room = (name, i) => ({ id: "w" + i, checkoutKey: fake.checkoutKeys?.[i], projectId: "p0", name, project,
+          git: !fake.plainPlace, branch: fake.plainPlace ? null : "b" + i, path: fake.roomPaths?.[`w${i}`] ?? `/x/${i}`, main: i === 0, state: fake.states[i] });
         const offer = ({ id, revision, original, expired, written }) => ({ id, revision, original, expired, written });
         const activeTabs = () => Object.values(fake.draftActive);
         const owned = (record) => activeTabs().some((active) => active.id === record.id && active.claimed === record.revision);

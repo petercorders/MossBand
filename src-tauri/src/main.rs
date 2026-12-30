@@ -12,6 +12,7 @@ mod display;
 mod editor;
 mod fault;
 mod forest_news;
+mod git_binary;
 mod menu;
 #[cfg(target_os = "macos")]
 mod migration;
@@ -537,8 +538,8 @@ async fn office_snapshot(
 ) -> Result<workspace::Snapshot, Fault> {
     let snapshot = blocking(move || {
         let workspace = workspace(&app)?;
-        let mut snapshot = workspace.snapshot(fresh)?;
         let office = app.state::<Office>();
+        let mut snapshot = workspace.snapshot_with(fresh, |tree| office.find.refresh(tree))?;
         snapshot.draft_notice = office.drafts.waiting(workspace.data());
         match app
             .path()
@@ -734,6 +735,7 @@ async fn worktree_commit(
         if matches!(action, Action::Cancel { .. } | Action::Progress { .. }) {
             return commit::dispatch(&tree, workspace.data(), action);
         }
+        tree.verify_git()?;
         let _pull = workspace::push::pull::share(&tree, workspace.data())?;
         let unsaved = app.state::<Office>().has_project_edits(tree.project_id())?;
         if unsaved && !matches!(action, Action::Status) {

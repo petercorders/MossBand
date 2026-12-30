@@ -71,7 +71,7 @@ struct Files {
 
 impl Workspace {
     pub fn removal(&self, tree: &Worktree) -> Result<Removal, Fault> {
-        tree.verify()?;
+        tree.verify_git()?;
         let listed = tree.project.worktrees()?;
         let entry = listed
             .iter()
@@ -146,7 +146,7 @@ impl Workspace {
         if let Some(reason) = now.blocks.first() {
             return Err(reason.clone());
         }
-        tree.verify()?;
+        tree.verify_git()?;
         kept::remove(self, tree, &now)
     }
 

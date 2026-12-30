@@ -70,11 +70,11 @@ export async function accessMissingTerminalMessage() {
   await page.evaluate(() => { fake.problem = { code: "repositoryMissing" }; });
   await page.click("#refresh");
   const status = () => page.locator("#terminal-status").textContent();
-  await p.ok("the panel explains how to bring the worktree back", status,
-    "워크트리 경로 또는 Git 정보가 변경되었습니다. 워크트리를 복구한 뒤 다시 확인해 주세요.");
+  await p.ok("the panel explains how to bring the original folder back", status,
+    "폴더를 열 수 없습니다. 원래 폴더가 제자리에 있는지 다시 확인해 주세요.");
   await page.evaluate(() => chooseLanguage("en"));
   await p.ok("the English message gives the same steps", status,
-    "The worktree’s path or Git data has changed. Restore the worktree and check it again.");
+    "The folder is unavailable. Check that the original folder is back in place.");
 }
 
 async function start(options = {}) {
