@@ -1135,7 +1135,9 @@ function renderResidents(data: Snapshot) {
       displayed.set(key, { room, place, sessionKey: key, activityKey: "@" + key });
     }
     const primaryReported = place.sessionId !== null && !residents.some(({ sessionId }) => sessionId === place.sessionId);
-    if (!displayed.has(id) && !open?.firstClosed && (primaryReported || !residents.length)) displayed.set(id, { room: place });
+    if (!displayed.has(id) && !open?.firstClosed && (primaryReported || !residents.length)) {
+      displayed.set(id, { room: place, sessionKey: place.state === "exited" && !residents.length ? id : undefined });
+    }
     if (!displayed.has(id) && !residents.length) displayed.set(id, { room: { ...place, state: "idle", sessionId: null } });
   }
   writeSeats();

@@ -143,6 +143,8 @@ export class WorktreeTerminal {
   private readonly addTask = byId<HTMLTextAreaElement>("session-add-task");
   private readonly shared = byId("session-shared");
   private readonly tabs = new Map<string, SessionTab[]>();
+  // An ended original tab keeps its resident. Read its output when the user opens it.
+  private readonly endedFirst = new Map<string, Opened>();
   private readonly firstAgents = new Map<string, Agent | null>();
   private readonly closed = new Set<string>();
   private readonly tabReads = new Map<string, object>();
@@ -369,7 +371,8 @@ export class WorktreeTerminal {
   residentTabs(place: string) {
     const tabs = this.tabs.get(place);
     if (!tabs) return undefined;
-    const first = this.sessions.get(place);
+    const attached = this.sessions.get(place);
+    const first = attached ?? this.endedFirst.get(place);
     const extras = tabs.filter(({ key }) => key !== place);
     const residents = extras.flatMap<ResidentTab>((tab, index) => {
       if (this.closed.has(tab.key)) return [];
@@ -377,7 +380,7 @@ export class WorktreeTerminal {
       return [{ key: tab.key, number: index + 2, checkout: tab.checkout,
         agent: session?.agent ?? tab.agent, state: session?.state ?? "idle", sessionId: session?.id ?? null }];
     });
-    if (first && (first.condition || first.state === "exited" || extras.length) && !this.closed.has(place)) {
+    if (first && (attached?.condition || first.state === "exited" || extras.length) && !this.closed.has(place)) {
       residents.unshift({ key: place, number: 1, checkout: "",
         agent: first.agent, state: first.state, sessionId: first.id });
     }
@@ -462,12 +465,16 @@ export class WorktreeTerminal {
         const prior = known.find(({ key }) => key === tab.key);
         tab.title = prior?.title;
         if (tab.closed) this.closed.add(tab.key);
-        if (tab.opened && !tab.closed && !this.sessions.has(tab.key) && !this.starts.has(tab.key)) {
+        if (tab.opened && (!background || tab.opened.state !== "exited")
+            && !tab.closed && !this.sessions.has(tab.key) && !this.starts.has(tab.key)) {
           this.accept(room, tab.opened, tab.key);
         }
       }
       this.tabs.set(room.id, tabs);
       if (tabs.length || known.length || this.sessions.get(room.id)?.condition) this.tabsChanged();
+      if (background && room.state === "exited" && tabs.some(({ key, closed }) => key !== room.id && !closed)) {
+        void this.follow(version);
+      }
       if (this.selection?.room.id === room.id) {
         if (this.closed.has(this.selection.key)) {
           this.selection.offer = "none";
@@ -669,6 +676,7 @@ export class WorktreeTerminal {
           || !await invoke<boolean>("terminal_end", { ...params, confirmed: true }))) return;
       if (this.sessions.get(key) !== session) return;
       if (session) this.release(session);
+      if (key === room.id) this.endedFirst.delete(key);
       this.tabReads.delete(room.id);
       this.closed.add(key);
       if (session?.agent === "shell") {
@@ -704,7 +712,8 @@ export class WorktreeTerminal {
       // The panel may have attached while this background request was waiting.
       if (opened && this.worktrees.get(worktreeId) === room && this.sessions.get(worktreeId) === previous
           && (!previous || previous.unavailable) && !this.starts.has(worktreeId)) {
-        this.accept(room, opened);
+        if (opened.state === "exited" && !previous) this.endedFirst.set(worktreeId, opened);
+        else this.accept(room, opened);
         if (opened.state === "exited" || this.tabs.get(worktreeId)?.length) this.tabsChanged();
       }
     } catch (error) {
@@ -752,8 +761,7 @@ export class WorktreeTerminal {
       if (selection?.room.id === room.id) {
         if (document.activeElement === this.checkButton) this.closeButton.focus({ preventScroll: true });
         void this.attach(selection);
-      } else if (this.sessions.has(room.id) || this.starts.has(room.id) || room.state === "running" || room.state === "unknown"
-        || (room.state === "exited" && room.liveSessions === 0)) {
+      } else if (this.sessions.has(room.id) || this.starts.has(room.id) || room.state === "running" || room.state === "unknown") {
         void this.follow(version ?? room);
       }
     }
@@ -762,7 +770,10 @@ export class WorktreeTerminal {
   forgetProject(id: string) {
     if (this.selection?.room.projectId === id) this.close();
     for (const [worktreeId, room] of this.worktrees) {
-      if (room.projectId === id) this.worktrees.delete(worktreeId);
+      if (room.projectId === id) {
+        this.worktrees.delete(worktreeId);
+        this.endedFirst.delete(worktreeId);
+      }
     }
     for (const session of this.sessions.values()) {
       if (session.projectId === id) this.release(session);
@@ -773,6 +784,7 @@ export class WorktreeTerminal {
     if (this.selection?.room.id === id) this.close();
     this.worktrees.delete(id);
     this.tabs.delete(id);
+    this.endedFirst.delete(id);
     this.firstAgents.delete(id);
     for (const session of this.sessions.values()) if (session.roomId === id) this.release(session);
   }
@@ -1134,6 +1146,7 @@ export class WorktreeTerminal {
   }
 
   private accept(room: Room, opened: Opened, key = room.id) {
+    if (key === room.id) this.endedFirst.delete(key);
     const previous = this.sessions.get(key);
     const session = previous?.id === opened.id ? previous : this.newSession(room, opened, key);
     if (!session.drained) {
