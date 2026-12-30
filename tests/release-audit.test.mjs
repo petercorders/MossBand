@@ -22,6 +22,7 @@ function audit(t, content, { changeOriginal = false, kind = "cargo", encoding = 
   fs.writeFileSync(path.join(notices, "email-notices.json"),
     JSON.stringify({ [id]: changeOriginal ? original + " extra@example.com" : original }));
   const artifact = path.join(folder, name);
+  fs.mkdirSync(path.dirname(artifact), { recursive: true });
   if (symlink) fs.symlinkSync(symlink, artifact);
   else fs.writeFileSync(artifact, content, encoding);
   const flags = linux ? ["--linux"] : [];
@@ -70,4 +71,17 @@ test("Linux package symlinks are allowed and their targets are audited", (t) => 
   const result = audit(t, "", { symlink: "/home/" + "example/private", linux: true });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Potential user home path in an artifact entry/);
+});
+
+test("only Ubuntu's libraries and copyright files in an AppImage skip the audit", (t) => {
+  const personal = "other@example.com /home/" + "example/private";
+  for (const name of ["usr/lib/libexample.so.1.2", "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstexample.so", "usr/share/doc/example/copyright"]) {
+    assert.equal(audit(t, personal, { name: "squashfs-root/" + name, linux: true }).status, 0, name);
+    assert.equal(audit(t, personal, { name: "squashfs-root/" + name }).status, 1, name);
+    assert.equal(audit(t, personal, { name: "deb/" + name, linux: true }).status, 1, name);
+  }
+  for (const name of ["usr/bin/agent-office", "usr/lib/Mossband/libexample.so", "usr/lib/Mossband/LICENSE", "usr/lib/notes.txt",
+    "usr/share/doc/example/readme", "usr/share/applications/Mossband.desktop", "AppRun"]) {
+    assert.equal(audit(t, personal, { name: "squashfs-root/" + name, linux: true }).status, 1, name);
+  }
 });
