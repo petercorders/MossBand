@@ -18,6 +18,15 @@
 
 Mossband is an open-source desktop app available in English and Korean. The screenshots use sample projects.
 
+## New in 0.2.0
+
+- **A small flower garden.** Plant, water and pick flowers beside the forest path.
+- **Updates inside the app on macOS.** Mossband tells you about a new version and installs it when you choose.
+- **From a push to a pull request.** Open the new pull request page on GitHub or the merge request page on GitLab with your branch chosen.
+- **Intel Macs and Ubuntu 24.04.** Both have their own files below.
+
+**Coming from 0.1.0 on a Mac?** Download and install 0.2.0 by hand once. Your projects and records stay in place. See the [release notes](https://github.com/petercorders/MossBand/releases) for every version.
+
 ## Before you start
 
 Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases). Pick the file for your system, or [build from source](#build-from-source).
@@ -33,13 +42,13 @@ Each of these files has a corresponding `.sha256` checksum. If Ubuntu cannot mou
 
 Mossband targets macOS 14 or newer on Apple Silicon and Intel, and Ubuntu 24.04 x64. The PR checks include separate Intel and Ubuntu packaging jobs. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
 
-On Ubuntu, install Git and the CLI you want to use. Mossband uses system Git (`/usr/bin/git`) and requires the URL reset behavior from Git 2.46 for remote checks, pulls and pushes. The forest uses Ctrl+F for search and Ctrl+1 through Ctrl+4 for navigation. The PTY keeps Ctrl keys while terminal input has focus. Linux keeps local records in `${XDG_DATA_HOME:-~/.local/share}/io.github.petercorders.mossband` and shows waits in the forest. Repository registration requires filesystem birth times. Editor replacement requires an atomic exchange on a local ext4 or XFS volume and refuses files with extended attributes or special inode policies. Mossband keeps old pull archives when it cannot verify that every file is closed.
+On Ubuntu, install Git and the CLI you want to use. Mossband uses system Git (`/usr/bin/git`) and requires the URL reset behavior from Git 2.46 for remote checks, pulls and pushes. Ubuntu 24.04 comes with an older Git, so those three need a newer one there. The forest uses Ctrl+F for search and Ctrl+1 through Ctrl+4 for navigation. The PTY keeps Ctrl keys while terminal input has focus. Linux keeps local records in `${XDG_DATA_HOME:-~/.local/share}/io.github.petercorders.mossband` and shows waits in the forest. Repository registration requires filesystem birth times. Editor replacement requires an atomic exchange on a local ext4 or XFS volume and refuses files with extended attributes or special inode policies. Mossband keeps old pull archives when it cannot verify that every file is closed.
 
 If you used the earlier app with the identifier `local.agentoffice.desktop`, copy any outstanding task text and quit it first. On first launch, the release build imports supported records if the new data folder has no records and copies WebKit storage if its destination is absent. This skips saved tasks and Claude Code conversation IDs. Old worktrees stay in their original folder. Keep it while those worktrees are in use. macOS manages notification permission separately for the new app.
 
 To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove settings and local records, check `~/Library/Application Support/io.github.petercorders.mossband` and `~/Library/WebKit/io.github.petercorders.mossband`. Move or finish any Git worktrees and save drafts before removing the data folder. Earlier copies may live under `local.agentoffice.desktop`. Each CLI manages its own conversation history.
 
-On macOS, download and install the first release with in-app updates manually if you have Mossband 0.1.0. After that, choose **Check for updates** from the Mossband menu or **About**. Mossband selects the signed update for your Mac’s architecture, asks before downloading, and uses its normal quit questions before installing and restarting. On Ubuntu, open **About → See releases** to download the new AppImage or deb and update manually.
+On macOS, Mossband updates itself from 0.2.0 on. Version 0.1.0 cannot, so install 0.2.0 or later by hand once. After that, choose **Check for updates** from the Mossband menu or **About**. Mossband selects the signed update for your Mac’s architecture, asks before downloading, and uses its normal quit questions before installing and restarting. On Ubuntu, open **About → See releases** to download the new AppImage or deb and update manually.
 
 ## Life in the forest
 
@@ -95,6 +104,10 @@ When Mossband is in the background, its Dock badge counts waits with raised hand
 Look for the resident with the label **You**. Click the ground or use the arrow keys to walk, and the view follows. Next to a resident, press <kbd>↵</kbd> to open their speech bubble. A nearby resident can nod and return to work. At a log bench, on the bank of the creek, or by the flowers along the path, <kbd>↵</kbd> or a click lets you sit down, fish, or water them. You never take a place at a worksite, and you step aside for anyone on their way to work.
 
 Open **Forest settings → Dress your resident** to try different clothes, hair and accessories. Choose **Wear** to save your choices. Open the **Forest notebook** below the forest or press **⌘4** to revisit fish you caught and wildlife you met. Your first fish unlocks a cloak pattern.
+
+### Tend a small garden
+
+Three stone-edged beds lie beside the path. Click one, or press <kbd>↵</kbd> next to it, to plant a seed, water dry soil or pick a flower. Flowers open over about two days, also while Mossband is closed. Nothing dies if you stay away: a dry plant waits, and rain waters the beds. The notebook dates the first bloom of each flower, and the very first one unlocks a petal pin for your resident.
 
 ## Work alongside the forest
 
