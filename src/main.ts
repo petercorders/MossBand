@@ -378,7 +378,11 @@ if (isTauri()) {
 }
 
 const activity = new ActivityWatch(
-  () => invoke<Record<string, Condition>>("terminal_activity"),
+  async () => {
+    const conditions = await invoke<Record<string, Condition>>("terminal_activity");
+    terminal.observeSessions(conditions);
+    return conditions;
+  },
   renderActivity,
   () => document.hidden,
 );
@@ -399,10 +403,16 @@ function newsResident({ id, checkoutKey, name, project }: Room): NewsResident | 
 async function visitForestNews(target: NewsTarget, current: () => boolean) {
   fresh = true;
   await update();
+  const [place, slot] = target.id.split(".");
   const resolve = () => {
-    const section = findSection(target.id);
-    return section?.room.checkoutKey === target.checkout ? section : undefined;
+    const section = findSection(place);
+    return section && (slot || section.room.checkoutKey === target.checkout) ? section : undefined;
   };
+  if (slot) {
+    const tabs = await invoke<{ key: string; checkout: string }[]>("terminal_tabs", { worktreeId: place })
+      .catch(() => []);
+    if (!tabs.some(({ key, checkout }) => key === target.id && checkout === target.checkout)) return "gone";
+  }
   if (!current() || workspaceState === "failed") return "cannotVisit";
   if (!resolve()) return "gone";
   if (target.wait !== undefined) await activity.refresh();
@@ -411,7 +421,7 @@ async function visitForestNews(target: NewsTarget, current: () => boolean) {
   if (room && room.git !== false) {
     hasChanges = target.kind === "committed" || target.kind === "pushed";
     try {
-      const view = await invoke<{ files: unknown[] }>("worktree_changes", { worktreeId: target.id, scope: "pending", selected: null });
+      const view = await invoke<{ files: unknown[] }>("worktree_changes", { worktreeId: place, scope: "pending", selected: null });
       hasChanges ||= !!view?.files.length;
     } catch (error) {
       if (isFault(error) && ["worktreeChanged", "worktreeMissing"].includes(error.code)) return "gone";
@@ -419,10 +429,13 @@ async function visitForestNews(target: NewsTarget, current: () => boolean) {
   }
   const section = resolve();
   if (!section) return "gone";
-  if (target.wait !== undefined && activity.waiting(target.id)?.number !== target.wait) return "noLongerWaiting";
+  if (target.wait !== undefined) {
+    const waiting = slot ? await sessionWaiting(target.id) : activity.waiting(place);
+    if (waiting?.number !== target.wait) return "noLongerWaiting";
+  }
   return () => {
     findResident(section.room.id, false);
-    terminal.open(section.room, section.desk);
+    terminal.open(section.room, section.desk, slot ? target.id : undefined);
     if (hasChanges && section.room.git !== false) changes.open(section.room, () => {
       const current = resolve();
       return !!current && current.room.git !== false && terminal.roomId === section.room.id;
@@ -698,7 +711,7 @@ bubble.addEventListener("click", (event) => {
   const waiting = id && activity.waiting(id);
   if (!id || !waiting || waiting.number !== lowerNumber || lowered.has(id, waiting)) return;
   lowered.lower(id, waiting);
-  lowerOutside(id, waiting.number);
+  lowerOutside(activity.sessionKey(id), waiting.number);
   renderActivity();
 });
 document.addEventListener("keydown", (event) => {
@@ -960,13 +973,14 @@ function renderActivity() {
   renderSelection();
 }
 
-function condition({ id, state, agent }: Room) {
+function condition({ id, state, agent, sessionId }: Room) {
   const waiting = activity.waiting(id);
   const report = activity.activity(id);
   const claude = state === "running" && agent === "claude-code";
   const known = report === "working" || report === "done" || report === "interrupted" || report === "error";
   const activityUnknown = claude && !waiting && !known;
   return {
+    sessionId,
     activityUnknown,
     taskObservation: activity.taskObservation(id),
     activityMessage: claude
@@ -1109,7 +1123,8 @@ function renderSnapshot(data: Snapshot) {
   renderPicker(options.length ? options : [["", t.chooseWorktree]]);
   picker.disabled = sections.length === 0;
   search.show(data.rooms);
-  const count = data.rooms.reduce((total, room) => total + Number(room.state === "running" || room.state === "unknown"), 0);
+  const count = data.rooms.reduce((total, room) => total + (room.liveSessions
+    ?? Number(room.state === "running" || room.state === "unknown")), 0);
   element("counts").textContent = t.counts(data.projectCount, data.rooms.length, count);
   // A forest without a project shows what is needed to get one instead.
   setup.show(data.projectCount === 0, () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
@@ -1370,6 +1385,7 @@ for (const button of [projectsButton, noticeProjects]) {
 const conversationRecords: Record<Agent, string> = {
   codex: "conversations.json, conversations-in-progress",
   "claude-code": "claude-conversations.json",
+  shell: "",
 };
 const removal = new RemoveQuestion(update, (room, { trashed, uncleared }) => {
   if (snapshot) {
@@ -1464,11 +1480,20 @@ function relabel() {
 }
 
 onLanguage(relabel);
+async function sessionWaiting(key: string) {
+  const conditions = await invoke<Record<string, Condition>>("terminal_activity", { all: true }).catch(() => undefined);
+  return conditions?.[key]?.waiting;
+}
+
 watchNudges(async (target) => {
   await update();
   await activity.refresh();
   if (!canOpenNudge()) return false;
-  if (target && workspaceState !== "failed" && activity.waiting(target.id)?.number === target.number && findSection(target.id)) {
+  const section = target && workspaceState !== "failed" ? findSection(target.id) : undefined;
+  if (section && target?.session && (await sessionWaiting(target.session))?.number === target.number) {
+    findResident(section.room.id, false);
+    terminal.open(section.room, section.desk, target.session);
+  } else if (section && target && activity.waiting(target.id)?.number === target.number) {
     findResident(target.id, false);
   } else {
     terminal.close();

@@ -212,7 +212,7 @@ fn confirmed(app: &AppHandle) -> Snapshot {
     let Ok(mut terminals) = office.terminal() else {
         return result;
     };
-    let activity = terminals.activity();
+    let activity = terminals.activity_by_session();
     result.retry = terminals
         .ending()
         .iter()
@@ -233,13 +233,17 @@ fn confirmed(app: &AppHandle) -> Snapshot {
         .collect();
     result.retry |= !waiting.is_empty();
     if !waiting.is_empty() {
-        let wanted: HashSet<_> = waiting.iter().map(|wait| wait.room.as_str()).collect();
+        let wanted: HashSet<_> = waiting.iter().map(|wait| place(&wait.room)).collect();
         if let Ok(rooms) = workspace(app).and_then(|workspace| workspace.confirmed_rooms(&wanted)) {
-            waiting.retain(|wait| rooms.contains(&wait.room));
+            waiting.retain(|wait| rooms.contains(place(&wait.room)));
             result.waits = waiting;
         }
     }
     result
+}
+
+fn place(session: &str) -> &str {
+    session.split_once('.').map_or(session, |(place, _)| place)
 }
 
 fn apply(app: &AppHandle, snapshot: Snapshot, can_alert: bool) -> Option<bool> {
@@ -431,6 +435,8 @@ pub struct Open {
 #[derive(Serialize)]
 pub struct OpenTarget {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
     number: u64,
 }
 
@@ -443,7 +449,8 @@ pub async fn nudge_take_open(app: AppHandle) -> Result<Option<Open>, Fault> {
             target: number.and_then(|number| {
                 let snapshot = confirmed(&app);
                 target(&snapshot.waits, number).map(|wait| OpenTarget {
-                    id: wait.room.clone(),
+                    id: place(&wait.room).to_owned(),
+                    session: wait.room.contains('.').then(|| wait.room.clone()),
                     number,
                 })
             }),

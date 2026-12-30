@@ -22,6 +22,7 @@ mod output;
 #[cfg(target_os = "macos")]
 mod quit;
 mod record_file;
+mod session_slots;
 mod setup;
 mod single;
 mod stuck;
@@ -313,13 +314,14 @@ impl Office {
         expected_agent: Option<Agent>,
     ) -> Result<Opened, Fault> {
         #[cfg(target_os = "macos")]
-        let verified = tree.clone();
+        let verified = tree.for_place();
         let _pull = workspace::push::pull::share(&tree, workspace.data())?;
+        let data = session_slots::data(workspace.data(), tree.is_secondary_session());
         let start = {
             let mut terminals = self.terminal()?;
             // Unregister checks these same reservations before changing the project list.
             workspace.check_registered(&tree)?;
-            let chosen = agent::selected(workspace, &tree)?.ok_or(Code::AgentSelection)?;
+            let chosen = session_slots::selected(workspace, &tree)?;
             if expected_agent.is_some_and(|expected| expected != chosen) {
                 return Err(Code::AgentSelection.into());
             }
@@ -342,8 +344,8 @@ impl Office {
                 }
             }
         };
-        let mut prepared = start.prepare(workspace.data(), instruction, |draft| {
-            self.claude_receipt(workspace.data(), draft)
+        let mut prepared = start.prepare(&data, instruction, |draft| {
+            self.claude_receipt(&data, draft)
         });
         let mut terminals = self.terminal()?;
         let opened = terminals.finish_start(&start, &mut prepared)?;
@@ -859,13 +861,84 @@ async fn worktree_remove(
     diagnostics.measure(Action::WorktreeRemove, removed).await
 }
 
+#[derive(serde::Serialize)]
+struct SessionTab {
+    key: String,
+    checkout: String,
+    agent: Agent,
+    opened: Option<Opened>,
+}
+
+#[tauri::command]
+async fn terminal_tabs(
+    app: tauri::AppHandle,
+    worktree_id: String,
+) -> Result<Vec<SessionTab>, Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
+        let slots = session_slots::list(&workspace, &tree)?;
+        let office = app.state::<Office>();
+        let mut opened: HashMap<_, _> = office.terminal()?.attached_in(&tree).into_iter().collect();
+        slots
+            .into_iter()
+            .map(|slot| {
+                let scoped = tree.clone().for_session(&slot.id)?;
+                Ok(SessionTab {
+                    checkout: scoped.checkout()?,
+                    opened: opened.remove(&scoped.id),
+                    key: scoped.id,
+                    agent: slot.agent,
+                })
+            })
+            .collect()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn terminal_add(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    agent: Agent,
+) -> Result<SessionTab, Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
+        let office = app.state::<Office>();
+        let mut terminals = office.terminal()?;
+        workspace.check_registered(&tree)?;
+        terminals.check_start_allowed(&tree)?;
+        tree.verify()?;
+        let slot = session_slots::create(&workspace, &tree, agent)?;
+        let scoped = tree.for_session(&slot.id)?;
+        Ok(SessionTab {
+            checkout: scoped.checkout()?,
+            key: scoped.id,
+            agent,
+            opened: None,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn terminal_end(
+    office: State<Office>,
+    worktree_id: String,
+    id: u32,
+    confirmed: bool,
+) -> Result<bool, Fault> {
+    office.terminal()?.close(&worktree_id, id, confirmed)
+}
+
 #[tauri::command]
 async fn terminal_attach(
     app: tauri::AppHandle,
     worktree_id: String,
 ) -> Result<Option<Opened>, Fault> {
     blocking(move || {
-        let tree = workspace(&app)?.resolve(&worktree_id)?;
+        let (tree, _) = session_slots::resolve(&workspace(&app)?, &worktree_id)?;
         app.state::<Office>().terminal()?.attach(&tree)
     })
     .await
@@ -879,8 +952,17 @@ async fn session_agent(
 ) -> Result<agent::Choice, Fault> {
     blocking(move || {
         let workspace = workspace(&app)?;
-        let tree = workspace.resolve(&worktree_id)?;
+        let (tree, agent) = session_slots::resolve(&workspace, &worktree_id)?;
+        if let Some(agent) = agent {
+            if selected.is_some_and(|selected| selected != agent) {
+                return Err(Code::AgentSelection.into());
+            }
+            return Ok(agent::Choice::fixed(agent));
+        }
         if let Some(selected) = selected {
+            if selected == Agent::Shell {
+                return Err(Code::AgentSelection.into());
+            }
             let office = app.state::<Office>();
             let mut terminals = office.terminal()?;
             workspace.check_registered(&tree)?;
@@ -910,7 +992,7 @@ async fn terminal_start(
     let worker = app.clone();
     let started = blocking(move || {
         let workspace = workspace(&worker)?;
-        let tree = workspace.resolve(&worktree_id)?;
+        let (tree, _) = session_slots::resolve(&workspace, &worktree_id)?;
         let office = worker.state::<Office>();
         match assignment {
             Some(assignment) => office.start_assignment(
@@ -949,20 +1031,27 @@ async fn conversation_offer(
     let began = Instant::now();
     let offer = blocking(move || {
         let workspace = workspace(&app)?;
-        let tree = workspace.resolve(&worktree_id)?;
+        let (tree, agent) = session_slots::resolve(&workspace, &worktree_id)?;
         let office = app.state::<Office>();
         let mut terminals = office.terminal()?;
-        let chosen = agent::selected(&workspace, &tree)?.ok_or(Code::AgentSelection)?;
+        let chosen = match agent {
+            Some(agent) => agent,
+            None => agent::selected(&workspace, &tree)?.ok_or(Code::AgentSelection)?,
+        };
         if expected_agent.is_some_and(|expected| expected != chosen) {
             return Err(Code::AgentSelection.into());
         }
+        if chosen == Agent::Shell {
+            return Ok(conversation::Offer::None);
+        }
+        let data = session_slots::data(workspace.data(), tree.is_secondary_session());
         let check = terminals.conversation_check(&tree);
-        let claude = terminals.claude_records();
+        let claude = terminals.claude_records(&tree);
         drop(terminals);
         Ok(match check {
-            Ok(_) if chosen == Agent::ClaudeCode => claude.record(workspace.data(), &tree)?.offer(),
+            Ok(_) if chosen == Agent::ClaudeCode => claude.record(&data, &tree)?.offer(),
             Ok(conversations) => conversations.offer(
-                workspace.data(),
+                &data,
                 &tree.checkout()?,
                 codex::home().as_deref().map(|home| conversation::Recovery {
                     home,
@@ -1008,23 +1097,30 @@ fn terminal_read(
 fn terminal_activity(
     app: tauri::AppHandle,
     office: State<Office>,
+    all: Option<bool>,
 ) -> Result<HashMap<String, Condition>, Fault> {
     let (conditions, accepted) = {
         let mut terminals = office.terminal()?;
-        (terminals.activity(), terminals.take_accepted_tasks())
+        let conditions = if all.unwrap_or(false) {
+            terminals.activity_by_session()
+        } else {
+            terminals.activity()
+        };
+        (conditions, terminals.take_accepted_tasks())
     };
     save_task_receipts(app, accepted);
     Ok(conditions)
 }
 
-fn save_task_receipts(app: tauri::AppHandle, accepted: Vec<String>) {
+fn save_task_receipts(app: tauri::AppHandle, accepted: Vec<(bool, String)>) {
     if !accepted.is_empty() {
         tauri::async_runtime::spawn_blocking(move || -> Result<(), Fault> {
             let workspace = workspace(&app)?;
             let office = app.state::<Office>();
             let mut assignments = office.assignments()?;
-            for id in accepted {
-                let _ = assignments.accepted(workspace.data(), &id);
+            for (secondary, id) in accepted {
+                let _ =
+                    assignments.accepted(&session_slots::data(workspace.data(), secondary), &id);
             }
             Ok(())
         });
@@ -1685,6 +1781,9 @@ fn main() {
             editor_recovery_preview,
             editor_recovery_open,
             terminal_attach,
+            terminal_tabs,
+            terminal_add,
+            terminal_end,
             session_agent,
             terminal_start,
             conversation_offer,

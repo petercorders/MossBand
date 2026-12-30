@@ -9,11 +9,12 @@ export const states = {
 };
 
 export type SessionState = keyof typeof states;
-export type Agent = "codex" | "claude-code";
+export type Agent = "codex" | "claude-code" | "shell";
 
 export function agentName(agent?: Agent) {
   if (agent === "codex") return t.codexName;
   if (agent === "claude-code") return t.claudeName;
+  if (agent === "shell") return t.shellName;
 }
 
 // A session stopped for input or confirmation.
@@ -25,6 +26,7 @@ export interface Desk {
   agent?: string;
   activityUnknown?: boolean;
   activityMessage?: string;
+  sessionId?: number | null;
   taskObservation?: { sessionId: number; unconfirmed: boolean };
   state: SessionState;
   // The process ended, or it runs on after its answer was finished.
@@ -48,6 +50,7 @@ export interface Room {
   git: boolean;
   state: SessionState;
   sessionId: number | null;
+  liveSessions?: number;
   agent?: Agent;
 }
 

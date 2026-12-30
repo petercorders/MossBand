@@ -131,6 +131,7 @@ pub enum Code {
     SessionOutOfReach,
     SessionElsewhere,
     SessionGone,
+    SessionLimit,
     Quitting,
     CodexMissing,
     ClaudeMissing,

@@ -91,7 +91,7 @@ struct Files {
 impl Files {
     fn new(tree: &Worktree, data: &Path) -> Result<Self, Fault> {
         let folder = data.join("pull-attempts");
-        let key = tree.checkout()?;
+        let key = tree.place_checkout()?;
         Ok(Self {
             lock: folder.join(format!("{key}.lock")),
             receipt: folder.join(format!("{key}.json")),

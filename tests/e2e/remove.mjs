@@ -99,7 +99,7 @@ export async function removeIsKept() {
   await p.ask(2);
   await p.ok("said", () => p.text("#remove-status"), ko.removeBlocked);
   assert.deepEqual(await p.reasons(), [
-    ko.faults.worktreeSession,
+    ko.faults.worktreeSession("1"),
     `${ko.faults.worktreeDrafts("1")} ${ko.details}: memo.md`,
     ko.faults.worktreeUnpushed("3"),
     `${ko.faults.worktreeUntracked("2")} ${ko.details}: ${names}`,

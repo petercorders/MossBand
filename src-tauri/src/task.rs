@@ -106,12 +106,13 @@ impl Office {
         expected: Option<Agent>,
     ) -> Result<Opened, Fault> {
         let agent = expected.unwrap_or_default();
-        if crate::agent::selected(workspace, &tree)? != Some(agent) {
+        if crate::session_slots::selected(workspace, &tree)? != agent {
             return Err(Code::AgentSelection.into());
         }
+        let data = crate::session_slots::data(workspace.data(), tree.is_secondary_session());
         let draft = self
             .assignments()?
-            .start_for(workspace.data(), assignment, &tree, agent)?;
+            .start_for(&data, assignment, &tree, agent)?;
         let result = self.start_terminal(
             workspace,
             tree,
@@ -127,7 +128,7 @@ impl Office {
             Err(_) => Stage::Failed,
         };
         self.assignments()?
-            .finish(workspace.data(), draft, stage)
+            .finish(&data, draft, stage)
             .map_err(|_| {
                 if stage == Stage::Uncertain {
                     Code::TaskUncertain
@@ -219,11 +220,17 @@ impl Office {
 }
 
 #[tauri::command]
-pub(super) async fn task_drafts(app: tauri::AppHandle) -> Result<Vec<Draft>, Fault> {
+pub(super) async fn task_drafts(
+    app: tauri::AppHandle,
+    secondary: Option<bool>,
+) -> Result<Vec<Draft>, Fault> {
     blocking(move || {
         app.state::<Office>()
             .assignments()?
-            .list(crate::workspace(&app)?.data())
+            .list(&crate::session_slots::data(
+                crate::workspace(&app)?.data(),
+                secondary.unwrap_or(false),
+            ))
     })
     .await
 }
