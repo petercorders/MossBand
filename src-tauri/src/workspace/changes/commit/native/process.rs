@@ -283,7 +283,7 @@ fn run(
 ) -> Result<Report, Fault> {
     let (trace_input, trace_output) = UnixStream::pair()?;
     let trace_fd = trace_output.as_raw_fd();
-    let mut command = Command::new(GIT);
+    let mut command = crate::git_binary::command();
     command
         .current_dir(&request.cwd)
         .args([

@@ -77,7 +77,7 @@ struct Files {
 
 impl Workspace {
     pub fn removal(&self, tree: &Worktree) -> Result<Removal, Fault> {
-        tree.verify()?;
+        tree.verify_git()?;
         let listed = tree.project.worktrees()?;
         let entry = listed
             .iter()
@@ -155,7 +155,7 @@ impl Workspace {
         if let Some(reason) = now.blocks.into_iter().next() {
             return Err(reason);
         }
-        tree.verify()?;
+        tree.verify_git()?;
         // Git takes this lock when it moves HEAD, including with a commit or a checkout.
         // Hold it until Git has removed the log, so there is no new HEAD log entry after the check.
         let _head = HeadLock::take(tree)?;

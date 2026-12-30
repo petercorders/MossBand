@@ -48,6 +48,14 @@ impl Searches {
         }
     }
 
+    pub fn refresh(&self, tree: &Worktree) {
+        if let Ok(mut checkouts) = self.checkouts.lock() {
+            if let Some(known) = checkouts.iter_mut().find(|known| known.id == tree.id) {
+                *known = tree.clone();
+            }
+        }
+    }
+
     pub fn checkout(&self, id: &str) -> Result<Worktree, Fault> {
         self.checkouts
             .lock()
@@ -175,8 +183,13 @@ fn search(
     let base = directory(root, "")?;
     let before = base.metadata()?;
     let git_deadline = (Instant::now() + INVENTORY_TIME).min(limits.deadline);
-    let (names, limited) =
-        inventory::paths(root.path, limits.inventory_bytes, git_deadline, current)?;
+    let (names, limited) = if root.worktree.is_some_and(|tree| tree.verify_git().is_err())
+        || (root.worktree.is_none() && !root.path.join(".git").exists())
+    {
+        inventory::folder_paths(&base, limits.inventory_bytes, git_deadline, current)?
+    } else {
+        inventory::paths(root.path, limits.inventory_bytes, git_deadline, current)?
+    };
     let mut results = Results {
         limited,
         ..Results::default()

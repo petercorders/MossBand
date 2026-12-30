@@ -249,7 +249,7 @@ impl Store {
             Ok(store)
         };
         let mut failure = Fault::from(Code::RecoveryUnavailable);
-        if let Some(tree) = root.worktree {
+        if let Some(tree) = root.worktree.filter(|tree| tree.has_git()) {
             // Git can prune the admin directory of an individual linked worktree.
             let path = tree.recovery_admin_path();
             let result = (|| {

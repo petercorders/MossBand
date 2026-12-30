@@ -30,7 +30,7 @@ export async function resumeChoice() {
   // A worktree without a conversation says nothing of one.
   await p.show(1);
   await p.ok("one", p.choices, ["Codex 시작"]);
-  assert.equal(await p.status(), "이 워크트리에서 Codex를 시작할 수 있습니다.");
+  assert.equal(await p.status(), "이 폴더에서 Codex를 시작할 수 있습니다.");
   await p.show(0);
   await p.ok("both again", p.choices, [again, "새로 시작"]);
   await page.click("#terminal-resume");

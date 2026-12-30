@@ -694,7 +694,7 @@ fn prepare(git: &ReadGit<'_>, files: Vec<Selection>) -> Result<Answer, Fault> {
             version: candidate.version,
         });
     }
-    git.tree.verify()?;
+    git.tree.verify_git()?;
     Ok(Answer::Prepared {
         review: Review {
             branch_label: display(reference.trim_start_matches("refs/heads/").as_bytes()),
@@ -736,6 +736,9 @@ fn recheck(git: &ReadGit<'_>, review: &Review, locked: bool) -> Result<Vec<Candi
 }
 
 pub fn dispatch(tree: &Worktree, data: &Path, action: Action) -> Result<Answer, Fault> {
+    if !tree.has_git() {
+        return Err(Code::FolderGitOptional.into());
+    }
     match &action {
         Action::Cancel { attempt } | Action::Progress { attempt } => {
             if !valid_attempt(attempt) {

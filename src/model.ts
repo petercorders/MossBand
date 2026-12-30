@@ -45,6 +45,7 @@ export interface Room {
   path: string;
   // It holds the repository, so it cannot be removed.
   main?: boolean;
+  git: boolean;
   state: SessionState;
   sessionId: number | null;
   agent?: Agent;
@@ -133,8 +134,8 @@ export function sectionName({ room }: Section) {
   return room.name;
 }
 
-export function branchName({ branch }: Room) {
-  return branch ?? t.detached;
+export function branchName({ branch, git, name }: Room) {
+  return git === false ? name : branch ?? t.detached;
 }
 
 export function isFault(error: unknown): error is Fault {

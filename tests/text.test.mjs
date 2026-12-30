@@ -49,8 +49,8 @@ test("English holds no Korean but the name of that language", () => {
 
 test("English counts one thing as one", () => {
   const { en } = sentences;
-  assert.equal(en.counts(1, 1, 1), "1 project · 1 worktree · 1 session");
-  assert.equal(en.counts(2, 0, 3), "2 projects · 0 worktrees · 3 sessions");
+  assert.equal(en.counts(1, 1, 1), "1 project · 1 place · 1 session");
+  assert.equal(en.counts(2, 0, 3), "2 projects · 0 places · 3 sessions");
   assert.equal(en.quitRunning(1), "1 resident has a session running.");
   assert.equal(en.quitEnds(1), "Quitting ends this session.");
   assert.equal(en.quitEnds(2), "Quitting ends all 2 sessions.");
@@ -71,7 +71,7 @@ test("no sentence is written outside src/text.ts", () => {
   // Neither is an English one: text in the markup is a name, a key or a sign.
   const words = [read("index.html").match(/<body>[\s\S]*<\/body>/)[0], read("src/editor.ts").match(/const editorMarkup = `[\s\S]*?`/)[0]].join("\n")
     .replace(/<!--[\s\S]*?-->/g, "").replace(/<kbd>.*?<\/kbd>/g, "").match(/>[^<>`]*[A-Za-z][^<>`]*</g) ?? [];
-  assert.deepEqual(words.map((word) => word.slice(1, -1).trim()).sort(), ["Codex", "Git", "Mossband"]);
+  assert.deepEqual(words.map((word) => word.slice(1, -1).trim()).sort(), ["Codex", "Mossband"]);
   assert.deepEqual(markup.match(/[^-](aria-label|aria-description|title|placeholder|alt)=["'][^"'$]*["']/g) ?? [], []);
   assert.match(read("index.html"), /<title>Mossband<\/title>/);
   // Nor one that the code puts there itself: letters in a string that goes to the page or into a name.

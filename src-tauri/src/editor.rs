@@ -204,20 +204,24 @@ impl<'a> Root<'a> {
     }
 }
 
-fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
-    let worktree = root.worktree;
-    let root = root.path;
-    if root.parent().is_none()
-        || std::env::var_os("HOME").is_some_and(|home| root == Path::new(&home))
-        || root.iter().any(|part| {
+pub(crate) fn allowed_root(root: &Path) -> bool {
+    root.parent().is_some()
+        && !std::env::var_os("HOME")
+            .and_then(|home| std::fs::canonicalize(home).ok())
+            .is_some_and(|home| root == home)
+        && !root.iter().any(|part| {
             part.to_str().is_some_and(|part| {
                 let name = policy_name(part);
                 sensitive_name(&name)
                     || matches!(name.as_str(), ".ssh" | ".gnupg" | ".aws" | ".git")
             })
         })
-        || relative.len() > 4096
-    {
+}
+
+fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
+    let worktree = root.worktree;
+    let root = root.path;
+    if !allowed_root(root) || relative.len() > 4096 {
         return Err(Code::FileBlocked.into());
     }
     let current = open_directory(root)?;

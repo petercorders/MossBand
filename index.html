@@ -34,7 +34,7 @@
           </label>
           <button id="search-worktrees" class="icon-button" type="button" aria-haspopup="dialog"
             data-t-label="searchWorktrees" data-t-title="searchShortcut" disabled><span aria-hidden="true"></span><span id="hidden-sign-count" aria-hidden="true" hidden></span></button>
-          <button id="add-desk" type="button" data-t="addSpot" disabled></button>
+          <button id="add-desk" type="button" data-t="addSpot" disabled hidden></button>
         </div>
       </div>
       <div id="notice" class="notice" hidden>
@@ -67,13 +67,10 @@
         <div id="empty" class="empty" role="status" hidden></div>
         <section id="setup" class="setup" aria-labelledby="setup-title" hidden>
           <h3 id="setup-title" data-t="setupTitle"></h3>
+          <button id="setup-register" type="button" data-t="setupRegister"></button>
           <p id="setup-summary" role="status"></p>
+          <p id="setup-git" class="setup-note" data-t="setupGitOptional"></p>
           <ul data-t-label="setupTools">
-            <li id="setup-git">
-              <p><strong>Git</strong> <span class="setup-label"></span></p>
-              <p class="setup-text"></p>
-              <code hidden></code>
-            </li>
             <li id="setup-codex">
               <p><strong>Codex</strong> <span class="setup-label"></span></p>
               <p class="setup-text"></p>
@@ -88,7 +85,6 @@
           <p class="setup-note" data-t="setupSignIn"></p>
           <div class="setup-actions">
             <button id="setup-check" type="button" data-t="setupCheck"></button>
-            <button id="setup-register" type="button" data-t="setupRegister"></button>
           </div>
         </section>
         <div id="robot-bubble" class="robot-bubble" tabindex="-1" role="group" aria-labelledby="robot-title" hidden>
@@ -147,6 +143,7 @@
         </div>
         <button id="terminal-close" class="icon-button" type="button" data-t-label="closePanel">×</button>
       </header>
+      <p id="terminal-git-help" data-t="folderGitOptional" hidden></p>
       <div id="terminal-task" hidden>
         <label for="terminal-instruction" data-t="taskOptional"></label>
         <textarea id="terminal-instruction" class="task-input" rows="2" spellcheck="false" autocomplete="off"

@@ -210,7 +210,7 @@ fn perform_once(
         stage: staging::Stage::default(),
         before_git: true,
     };
-    tree.verify()?;
+    tree.verify_git()?;
     transaction::store(record, &attempt)?;
     let report_path = record.with_extension("report.json");
     let stage = if !new_paths.is_empty() && !stop.load(Ordering::Relaxed) {

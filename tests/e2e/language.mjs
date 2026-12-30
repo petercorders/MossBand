@@ -30,18 +30,18 @@ async function start(options) {
 export async function languageEnglishFirstRun() {
   const p = await start({ first: true, ...english });
   const { page } = p;
-  await p.ok("ready", () => p.text("#setup-summary"), "All set. Add a Git project and its worktrees appear in the forest.");
+  await p.ok("ready", () => p.text("#setup-summary"), "Choose a folder, then start a session.");
   assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
   assert.deepEqual(await p.hangul(), []);
-  await page.evaluate(() => { fake.readiness = { git: { state: "missing" }, codex: { state: "broken", detail: { code: "toolTimeout" } } }; });
+  await page.evaluate(() => { Object.assign(fake.readiness, { git: { state: "missing" }, codex: { state: "broken", detail: { code: "toolTimeout" } } }); });
   await page.click("#setup-check");
-  await p.ok("needs Git", () => p.text("#setup-summary"), "Set up Git first. Then you can add a project.");
+  await p.ok("the folder is still available", () => p.text("#setup-summary"), "You can add a folder now. Set up Codex or Claude Code to start a session.");
   assert((await p.text("#setup-codex .setup-text")).endsWith("(It did not answer in time.)"));
   assert.deepEqual(await p.hangul(), []);
   await p.shot("english-setup");
   await page.click("#setup-register");
-  await p.ok("the forest", () => p.text("#counts"), "1 project · 12 worktrees · 12 sessions");
-  await p.ok("told", () => p.text("#notice-text"), "Git project added.");
+  await p.ok("the forest", () => p.text("#counts"), "1 project · 12 places · 12 sessions");
+  await p.ok("told", () => p.text("#notice-text"), "Folder added.");
   assert.deepEqual(await p.hangul(), []);
 }
 
@@ -189,13 +189,13 @@ export async function languageChangesAll() {
   });
   const before = await lines();
   await p.choose("ko");
-  await p.ok("Korean", () => p.text("#counts"), "프로젝트 2개 · 워크트리 12개 · 연결 세션 11개");
+  await p.ok("Korean", () => p.text("#counts"), "프로젝트 2개 · 자리 12개 · 연결 세션 11개");
   assert.equal(await p.count(), "확인 필요 1");
   assert.equal(await p.text("#waiting-title"), "시작 전 1");
   assert.equal(await p.text("#robot-task-text"), "파일 수정 중");
   assert((await p.text("#notice-text")).startsWith("garden / old · 워크트리 폴더가 없습니다."));
   await p.choose("en");
-  await p.ok("English again", () => p.text("#counts"), "2 projects · 12 worktrees · 11 sessions");
+  await p.ok("English again", () => p.text("#counts"), "2 projects · 12 places · 11 sessions");
   assert.deepEqual(await p.hangul(), []);
   assert.deepEqual(await lines(), before);
   await page.waitForTimeout(300);

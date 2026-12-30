@@ -341,3 +341,80 @@ fn cancelling_a_job_stops_its_scan_and_discards_its_completion() {
         .unwrap()
         .is_some());
 }
+
+#[test]
+fn plain_folder_search_uses_editor_rules_without_git() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("folder");
+    fs::create_dir(&root).unwrap();
+    for dir in [
+        "src",
+        "node_modules",
+        "dist",
+        "build",
+        "nested/.git",
+        ".hidden",
+    ] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for path in [
+        "src/item.txt",
+        "node_modules/item.txt",
+        "dist/item.txt",
+        "build/item.txt",
+        "nested/item.txt",
+        ".hidden/item.txt",
+        ".env-item.txt",
+    ] {
+        fs::write(root.join(path), "search for this").unwrap();
+    }
+    fs::write(base.join("outside.txt"), "search for this").unwrap();
+    symlink(&base, root.join("outside")).unwrap();
+    fs::hard_link(base.join("outside.txt"), root.join("hard-item.txt")).unwrap();
+
+    crate::git_binary::TEST_PATH.with_borrow_mut(|path| *path = Some(base.join("missing-git")));
+    let workspace = crate::workspace::Workspace::new(base.join("data"), Default::default());
+    workspace.register(&root).unwrap();
+    let room = workspace.snapshot(false).unwrap().rooms.remove(0);
+    let place = workspace.resolve(&room.id).unwrap();
+    let root = Root::worktree(&place);
+    for query in [files("item"), contents("search for this", true)] {
+        let found = scan(root, query, Instant::now(), &|| true).unwrap();
+        assert_eq!(paths(&found), ["src/item.txt"]);
+        assert!(!found.limited);
+    }
+    let found = search(
+        root,
+        files("item"),
+        Limits {
+            deadline: Instant::now() + SEARCH_TIME,
+            inventory_bytes: 5,
+            results: MAX_RESULTS,
+            read_bytes: SCAN_BYTES,
+        },
+        &|| true,
+    )
+    .unwrap();
+    assert!(found.limited);
+    assert!(found.files.is_empty());
+
+    let searches = Searches::default();
+    searches.remember(root);
+    crate::git_binary::TEST_PATH.with_borrow_mut(|path| *path = None);
+    git(&place.path, &["init", "-q", "--template="]);
+    fs::write(place.path.join(".gitignore"), "src/item.txt\n").unwrap();
+    workspace
+        .snapshot_with(false, |tree| searches.refresh(tree))
+        .unwrap();
+    let connected = searches.checkout(&room.id).unwrap();
+    let find = |tree| {
+        scan(Root::worktree(tree), files("item"), Instant::now(), &|| {
+            true
+        })
+        .unwrap()
+    };
+    assert!(!paths(&find(&connected)).contains(&"src/item.txt"));
+    fs::rename(place.path.join(".git"), base.join("git-away")).unwrap();
+    assert_eq!(paths(&find(&connected)), ["src/item.txt"]);
+}

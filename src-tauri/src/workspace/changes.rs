@@ -149,7 +149,7 @@ struct ReadGit<'a> {
 
 impl<'a> ReadGit<'a> {
     fn open(tree: &'a Worktree) -> Result<Self, Fault> {
-        tree.verify()?;
+        tree.verify_git()?;
         let shadow = tempfile::Builder::new()
             .prefix("mossband-view-")
             .tempdir()?;
@@ -782,7 +782,7 @@ fn look(tree: &Worktree, scope: Scope, selected: Option<&str>) -> Result<View, F
         files.push(row);
     }
     let request_page = super::push::request_page::upstream(&tree.path);
-    tree.verify()?;
+    tree.verify_git()?;
     Ok(View {
         base,
         files,

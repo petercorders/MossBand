@@ -1,7 +1,12 @@
+use super::super::{allowed_name, preview, DIRECTORY};
 use crate::fault::{Code, Fault};
+use rustix::fs::{self, AtFlags, Dir, FileType, Mode};
+
 use std::{
+    fs::File,
     io::{self, Read},
     os::fd::{AsFd, AsRawFd},
+    os::unix::fs::MetadataExt,
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -36,8 +41,103 @@ pub(super) fn paths(
     Ok((tracked, limited))
 }
 
+/// Without Git ignore rules, take only ordinary files from readable, same-volume directories.
+pub(super) fn folder_paths(
+    root: &File,
+    limit: usize,
+    deadline: Instant,
+    current: &dyn Fn() -> bool,
+) -> Result<(Vec<u8>, bool), Fault> {
+    let mut scan = FolderScan {
+        device: root.metadata()?.dev(),
+        remaining: 25_000,
+        bytes: Vec::new(),
+        limit,
+        limited: false,
+        running: &|| current() && Instant::now() < deadline,
+    };
+    scan.visit(root, "", 0)?;
+    Ok((scan.bytes, scan.limited))
+}
+
+struct FolderScan<'a> {
+    device: u64,
+    remaining: usize,
+    bytes: Vec<u8>,
+    limit: usize,
+    limited: bool,
+    running: &'a dyn Fn() -> bool,
+}
+
+impl FolderScan<'_> {
+    fn visit(&mut self, folder: &File, prefix: &str, depth: usize) -> Result<(), Fault> {
+        if depth == 32 {
+            self.limited = true;
+            return Ok(());
+        }
+        for entry in Dir::read_from(folder)? {
+            if self.remaining == 0 || !(self.running)() {
+                self.limited = true;
+                break;
+            }
+            self.remaining -= 1;
+            let entry = entry?;
+            let name = entry.file_name();
+            let Ok(text) = name.to_str() else { continue };
+            if !allowed_name(text) {
+                continue;
+            }
+            let Ok(stat) = fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            if stat.st_dev as u64 != self.device {
+                continue;
+            }
+            let path = format!("{prefix}{text}");
+            if path.len() > 4096 {
+                self.limited = true;
+                continue;
+            }
+            match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory
+                    if !text.eq_ignore_ascii_case("dist")
+                        && !text.eq_ignore_ascii_case("build") =>
+                {
+                    if let Ok(child) = fs::openat(folder, name, DIRECTORY, Mode::empty()) {
+                        let child = File::from(child);
+                        if child.metadata().is_ok_and(|meta| meta.dev() == self.device)
+                            && matches!(
+                                fs::statat(&child, ".git", AtFlags::SYMLINK_NOFOLLOW),
+                                Err(rustix::io::Errno::NOENT)
+                            )
+                        {
+                            if self.visit(&child, &format!("{path}/"), depth + 1).is_err() {
+                                self.limited = true;
+                            }
+                        }
+                    }
+                }
+                FileType::RegularFile
+                    if stat.st_nlink == 1
+                        && stat.st_size <= preview::listing_limit(text) as i64 =>
+                {
+                    if self.bytes.len() + path.len() + 1 > self.limit {
+                        self.remaining = 0;
+                        self.limited = true;
+                        break;
+                    }
+                    self.bytes.extend_from_slice(path.as_bytes());
+                    self.bytes.push(0);
+                }
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+}
+
 fn git_command(root: &Path, mode: &[&str]) -> Command {
-    let mut command = Command::new("/usr/bin/git");
+    let mut command = crate::git_binary::command();
     for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
     {
         command.env_remove(key);

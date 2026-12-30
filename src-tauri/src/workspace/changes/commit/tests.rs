@@ -517,7 +517,7 @@ fn native_partial_commit_matches_terminal_hooks_and_reports_tree_and_message_cha
         let terminal = parity_repo(linked);
         let app = parity_repo(linked);
         terminal.perform(&["add", "--", "new.txt"]);
-        let committed = Command::new(GIT)
+        let committed = crate::git_binary::command()
             .current_dir(&terminal.tree.path)
             .env_clear()
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
