@@ -58,9 +58,13 @@ export interface Section {
   room: Room;
   slot?: WorkSlot;
   desk: Desk;
+  place?: Room;
+  sessionKey?: string;
+  activityKey?: string;
+  signName?: string;
 }
 
-// A worktree gets a place in the forest once its PTY has started.
+// An open session has a seat. An inactive workspace waits at the edge of the forest.
 export type SeatedSection = Section & { slot: WorkSlot };
 
 export function isSeated(section: Section): section is SeatedSection {

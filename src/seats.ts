@@ -97,12 +97,14 @@ function chooseKind(reservations: Reservation[], project: string): WorkKind {
 function chooseSeat(reservations: Reservation[], kind: WorkKind): Seat {
   const occupied = new Map<number, Set<number>>();
   const sameKind = new Set<number>();
+  const extensions = new Set(reservations.filter(({ id }) => id.includes(".")).map(({ site }) => site));
   for (const entry of reservations) {
     occupied.set(entry.site, (occupied.get(entry.site) ?? new Set<number>()).add(entry.seat));
     if (entry.kind === kind) sameKind.add(entry.site);
   }
   const sites = [...sameKind].sort((a, b) => a - b);
   for (const site of sites) {
+    if (extensions.has(site)) continue;
     for (let seat = 0; seat < seatsPerSite; seat++) {
       if (!occupied.get(site)!.has(seat)) return { kind, site, seat };
     }
@@ -130,11 +132,46 @@ export function reserveSeats(
   saved: Reservation[], worktrees: { id: string; project: string; state: SessionState }[], complete: boolean,
 ) {
   const ids = new Set(worktrees.map(({ id }) => id));
-  const reservations = complete ? saved.filter(({ id }) => ids.has(id)) : [...saved];
+  const reservations = complete ? saved.filter(({ id }) => ids.has(id.split(".", 1)[0])) : [...saved];
   const reserved = new Set(reservations.map(({ id }) => id));
   for (const { id, project, state } of worktrees) {
     if (state === "idle" || reserved.has(id)) continue;
     reservations.push({ id, project, ...chooseSeat(reservations, chooseKind(reservations, project)) });
   }
   return reservations.sort((a, b) => a.site - b.site || a.seat - b.seat);
+}
+
+// The reservation belongs to the tab key, not its position in the tab strip.
+export function reserveSessionSeats(saved: Reservation[], place: string, keys: string[]) {
+  const root = saved.find(({ id }) => id === place);
+  if (!root) return saved;
+  const open = new Set(keys);
+  const belongs = (id: string) => id.startsWith(place + ".");
+  const seats = saved.filter(({ id }) => !belongs(id) || open.has(id));
+  const bySite = new Map<number, Set<number>>();
+  const own = new Set([root.site]);
+  const reserved = new Set<string>();
+  for (const { id, site, seat } of seats) {
+    let taken = bySite.get(site);
+    if (!taken) bySite.set(site, taken = new Set());
+    taken.add(seat);
+    reserved.add(id);
+    if (belongs(id)) own.add(site);
+  }
+  for (const id of keys) {
+    if (reserved.has(id)) continue;
+    const sites = [...own].sort((a, b) => Math.abs(a - root.site) - Math.abs(b - root.site) || b - a);
+    let site = sites.find((site) => bySite.get(site)!.size < seatsPerSite);
+    for (let distance = 1; site === undefined; distance++) {
+      site = sites.flatMap((site) => [site + distance, site - distance])
+        .find((site) => site >= (root.kind === "fish" ? 1 : 0) && !bySite.has(site));
+    }
+    const taken = bySite.get(site) ?? new Set<number>();
+    const seat = Array.from({ length: seatsPerSite }, (_, i) => i).find((i) => !taken.has(i))!;
+    taken.add(seat);
+    bySite.set(site, taken);
+    own.add(site);
+    seats.push({ id, project: root.project, kind: root.kind, site, seat });
+  }
+  return seats.sort((a, b) => a.site - b.site || a.seat - b.seat);
 }

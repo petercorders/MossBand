@@ -150,6 +150,9 @@ export class OfficeScene {
   private lastCreekRain = 0;
   private readonly squares = new Map<number, Square>();
   private readonly parcels = new Map<string, Parcel>();
+  private readonly parcelsBySite = new Map<number, Parcel[]>();
+  private readonly fishingSites = new Set<number>();
+  private readonly departures = new Map<Parcel, { start: number; at: ResidentPosition }>();
   private readonly grove = new Grove(Math.random, ({ x, z }) => Math.hypot(this.self.x - x, this.self.z - z) < room);
   private readonly residents = new T.Group();
   private readonly cast = buildCast();
@@ -232,7 +235,7 @@ export class OfficeScene {
     private readonly track: HTMLElement,
     private readonly canvas: HTMLCanvasElement,
     private readonly overlay: HTMLElement,
-    private readonly select: (id: string, anchor?: HTMLButtonElement) => void,
+    private readonly select: (id: string, anchor?: HTMLButtonElement, open?: boolean) => void,
     private readonly fallback: (enabled: boolean) => void,
     private readonly moved: (site?: number) => void,
     private readonly attentionHeight: () => number,
@@ -356,7 +359,7 @@ export class OfficeScene {
     this.wake();
     const previous = this.layoutParcels;
     const focused = document.activeElement;
-    const names = sections.map(({ room }) => room.name);
+    const names = sections.flatMap(({ room, signName }) => signName ? [] : [room.name]);
     const key = JSON.stringify(names);
     if (key !== this.namesKey) {
       this.namesKey = key;
@@ -366,9 +369,9 @@ export class OfficeScene {
       const { id } = section.room;
       let parcel = this.parcels.get(id);
       if (!parcel) {
-        const button = deskButton(id, this.select);
+        const button = deskButton(id, (_id, event) => this.select(id, undefined, event.detail === 0));
         button.classList.add("worksite");
-        const residentButton = deskButton(id, () => this.select(id, residentButton));
+        const residentButton = deskButton(id, () => this.select(id, residentButton, true));
         residentButton.classList.add("resident");
         residentButton.tabIndex = -1;
         button.hidden = residentButton.hidden = true;
@@ -395,7 +398,7 @@ export class OfficeScene {
       const { label } = parcel;
       if (section.desk.waiting && !section.desk.lowered) label.dataset.waiting = describeWait(section.desk.waiting).mark;
       else delete label.dataset.waiting;
-      const short = this.shortNames.get(section.room.name);
+      const short = section.signName ? undefined : this.shortNames.get(section.room.name);
       for (const nameplate of [label, parcel.residentLabel]) {
         if (short) nameplate.dataset.compact = short;
         else delete nameplate.dataset.compact;
@@ -410,7 +413,9 @@ export class OfficeScene {
       this.nearby.delete(parcel);
       this.motionParcels = this.motionParcels.filter((one) => one !== parcel);
       if (this.hovered === parcel.residentButton || this.hovered === parcel.button) this.hovered = undefined;
-      this.removeModel(parcel);
+      if (parcel.section.sessionKey && parcel.model && parcel.residentInView && !this.reduced && !document.hidden) {
+        this.departures.set(parcel, { start: performance.now(), at: this.grove.position(id, this.time) });
+      } else this.removeModel(parcel);
       this.parcels.delete(id);
     }
     this.grove.update(sections.map(({ room: { id }, slot, desk: { state, resting, waiting, activityUnknown } }) => ({
@@ -421,6 +426,15 @@ export class OfficeScene {
     const relocated = this.self.settle(new Ground(sections.map(({ slot }) => slot), this.winter, this.grove.fire), this.crowd());
     if (this.reduced) this.self.dodge(this.crowd());
     this.layoutParcels = sections.map(({ room }) => this.parcels.get(room.id)!);
+    this.parcelsBySite.clear();
+    this.fishingSites.clear();
+    for (const parcel of this.layoutParcels) {
+      const { site, kind } = parcel.section.slot;
+      const at = this.parcelsBySite.get(site);
+      if (at) at.push(parcel);
+      else this.parcelsBySite.set(site, [parcel]);
+      if (kind === "fish") this.fishingSites.add(site);
+    }
     if (previous.some((parcel, index) => this.layoutParcels[index] !== parcel)) {
       for (const parcel of this.layoutParcels) this.overlay.append(parcel.button, parcel.residentButton);
       if (focused instanceof HTMLButtonElement && this.overlay.contains(focused)) focused.focus({ preventScroll: true });
@@ -946,14 +960,19 @@ export class OfficeScene {
   }
 
   private closestSite() {
-    let closest: number | undefined;
-    for (const { section: { slot } } of this.layoutParcels) {
-      if (closest === undefined ||
-          Math.abs(slot.origin - this.offset) < Math.abs(closest * siteLength - this.offset)) {
-        closest = slot.site;
-      }
+    const parcels = this.layoutParcels;
+    let first = 0;
+    let last = parcels.length;
+    while (first < last) {
+      const middle = Math.floor((first + last) / 2);
+      if (parcels[middle].section.slot.origin < this.offset) first = middle + 1;
+      else last = middle;
     }
-    return closest;
+    const before = parcels[first - 1]?.section.slot;
+    const after = parcels[first]?.section.slot;
+    if (!before) return after?.site;
+    if (!after || this.offset - before.origin <= after.origin - this.offset) return before.site;
+    return after.site;
   }
 
   private invalidate() {
@@ -1217,7 +1236,7 @@ export class OfficeScene {
     // A new caller takes a strip at the top without zooming or moving the seats sideways.
     const framingHeight = height + this.attentionHeight();
     const aspect = width / framingHeight;
-    const hasFishing = this.layoutParcels.some(({ section: { slot } }) => slot.kind === "fish");
+    const hasFishing = this.fishingSites.size > 0;
     const minHalfHeight = T.MathUtils.lerp(hasFishing ? 5 : 3.3, 6.75, T.MathUtils.smoothstep(framingHeight, 135, 285));
     const halfHeight = Math.max(minHalfHeight, 10.4 / aspect);
     const halfWidth = halfHeight * aspect;
@@ -1251,8 +1270,7 @@ export class OfficeScene {
     const firstVisible = Math.ceil((this.offset - halfWidth - halfSiteBounds) / siteLength);
     const lastVisible = Math.floor((this.offset + halfWidth + halfSiteBounds) / siteLength);
     this.gardenPlants.group.visible = this.offset - halfWidth < gardenBeds.at(-1)!.x + 1;
-    const placed = new Set(this.layoutParcels.filter(({ section: { slot } }) =>
-      slot.site >= firstVisible && slot.site <= lastVisible));
+    const placed = new Set(this.localParcels(firstVisible, lastVisible));
     this.signsDirty = true;
     for (const parcel of this.placed) {
       if (placed.has(parcel)) continue;
@@ -1267,8 +1285,9 @@ export class OfficeScene {
     }
 
     const size = { width, height, halfWidth, halfHeight: croppedHeight, minTarget };
-    const candidates = this.layoutParcels.filter(({ section: { slot: { origin } } }) =>
-      Math.abs(origin - this.offset) <= halfWidth + 3 + residentReach);
+    const reachForMotion = halfWidth + 3 + residentReach;
+    const candidates = this.localParcels(Math.ceil((this.offset - reachForMotion) / siteLength),
+      Math.floor((this.offset + reachForMotion) / siteLength));
     const stillNear = new Set(candidates);
     for (const parcel of this.motionParcels) {
       if (stillNear.has(parcel)) continue;
@@ -1276,9 +1295,9 @@ export class OfficeScene {
       this.hideResident(parcel);
     }
     this.motionParcels = candidates;
-    const fishingSites = new Set(this.layoutParcels.flatMap(({ section: { slot } }) => slot.kind === "fish" ? [slot.site] : []));
+    const { fishingSites } = this;
     for (let index = firstVisible; index <= lastVisible; index++) {
-      const parcels = this.layoutParcels.filter(({ section }) => section.slot.site === index);
+      const parcels = this.parcelsBySite.get(index) ?? [];
       // Foreground canopies reach across the seams, including the one beside the bridge.
       const key = JSON.stringify([
         this.season.from, this.season.to, this.season.mix, index === 0 && this.grove.fire,
@@ -1302,6 +1321,15 @@ export class OfficeScene {
     this.positionSelf(size);
     this.positionResidents(size);
     return size;
+  }
+
+  private localParcels(first: number, last: number) {
+    const parcels: Parcel[] = [];
+    for (let site = first; site <= last; site++) {
+      const at = this.parcelsBySite.get(site);
+      if (at) parcels.push(...at);
+    }
+    return parcels;
   }
 
   private buildSquare(index: number, key: string, parcels: Parcel[], fishingSites: ReadonlySet<number>): Square {
@@ -1536,17 +1564,17 @@ export class OfficeScene {
   }
 
   // Only residents near the view have a model. Walkers come and go without a new layout.
-  private positionResidents({ width, height, halfWidth, minTarget }: ViewSize) {
+  private positionResidents({ width, height, halfWidth, minTarget }: ViewSize, time = this.time) {
     const steady = this.reduced;
     const rain = this.winter ? 0 : this.weather.colors.rain;
     const dressTime = rain || this.dressing || this.dressedRain ? performance.now() : 0;
     const dressSteady = steady || this.lightAway || (dressTime > 0 && !document.hasFocus());
     this.dressing = false;
     this.dressedRain = rain;
-    this.posed = this.time;
+    this.posed = time;
     for (const parcel of this.motionParcels) {
       const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting, activityUnknown }, slot } } = parcel;
-      const position = this.grove.position(id, this.time, steady);
+      const position = this.grove.position(id, time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
         this.removeModel(parcel);
         this.hideResident(parcel);
@@ -1559,7 +1587,7 @@ export class OfficeScene {
       const { model } = parcel;
       const calls = callsOut(parcel);
       this.lookAtSelf(parcel, position);
-      const sway = model.pose(position, this.time, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls, parcel.glance);
+      const sway = model.pose(position, time, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls, parcel.glance);
       if (model.dress(position, rain, this.winter, resting, !!waiting, dressTime, dressSteady)) this.dressing = true;
       this.squares.get(slot.site)?.sway(slot.index, sway);
       const outing = position.action !== "work" && position.action !== "wave" && !position.greeting;
@@ -1636,6 +1664,25 @@ export class OfficeScene {
     this.signsDirty = true;
   }
 
+  private moveDepartures(now: number) {
+    for (const [parcel, { start, at }] of this.departures) {
+      const model = parcel.model!;
+      const age = (now - start) / 1000;
+      if (this.reduced || age >= 1.15 || Math.abs(at.x - this.offset) > this.size!.halfWidth + 2) {
+        this.removeModel(parcel);
+        this.departures.delete(parcel);
+        continue;
+      }
+      const direction = at.z > walkZ(at.x) ? -1 : 1;
+      model.pose({
+        x: at.x, z: at.z + direction * age, y: at.y * Math.max(0, 1 - age * 4),
+        face: direction > 0 ? 0 : Math.PI, action: "walk", stride: age,
+        sit: (at.sit ?? 0) * Math.max(0, 1 - age * 4),
+      }, this.time, this.time, false, false);
+      model.group.scale.setScalar(1 - T.MathUtils.smoothstep(age, 0.65, 1.15));
+    }
+  }
+
   private isNear({ section: { room: { id }, slot } }: Parcel, reach: number) {
     return Math.abs(slot.origin - this.offset) < reach ||
       Math.abs(this.grove.position(id, this.time).x - this.offset) < reach;
@@ -1669,7 +1716,8 @@ export class OfficeScene {
     const ids = new Set(near.map(({ section }) => section.room.id));
     const strolls = () => focused && !this.reduced && (this.self.moving || (this.following && this.panning));
     const enjoys = () => focused && !this.reduced && this.selfModel.group.visible && this.self.idle !== undefined;
-    const animate = animateResidents || strolls() || enjoys() || this.wildlife.active || this.wildlifeDue;
+    const departing = this.departures.size > 0;
+    const animate = animateResidents || strolls() || enjoys() || this.wildlife.active || this.wildlifeDue || departing;
     if (this.dirty || animate || this.lightPending || this.dressing) {
       const previousWeather = this.weather.colors;
       const lightChanged = this.updateLight(now);
@@ -1684,7 +1732,8 @@ export class OfficeScene {
       this.busy = near.some(moves);
       const due = this.dirty || this.busy || wasBusy || near.some((parcel) => this.nextPicture(parcel) <= this.time);
       if (animateResidents && due) this.followResident(this.size);
-      else if (weatherChanged || wasDressing) this.positionResidents(this.size);
+      // A weather repaint behind another app keeps the last drawn pose.
+      else if (weatherChanged || wasDressing) this.positionResidents(this.size, focused ? this.time : this.posed);
       if (weatherChanged && (previousWeather.rain >= 0.2) !== (this.weather.colors.rain >= 0.2)) this.positionSelf(this.size);
       // Also while nobody asks for anything: whoever comes by needs room.
       if ((animateResidents || strolls() || enjoys()) && this.stroll(Math.min(elapsed, 100 + this.nap) / 1000, due)) this.busy = true;
@@ -1698,7 +1747,8 @@ export class OfficeScene {
         else this.findCue.position(this.selfAnchor.x, this.selfAnchor.bottom, this.size.width, this.reduced);
       }
       this.lastDraw = now;
-      if (due || this.busy || lightChanged || wildlifeChanged || wasDressing || encounter.changed) {
+      if (departing) this.moveDepartures(now);
+      if (due || this.busy || lightChanged || wildlifeChanged || wasDressing || encounter.changed || departing) {
         if (import.meta.env.VITE_MOSSBAND_PERF) recordInterval(elapsed);
         this.draw(this.size);
         if (encounter.kind) this.recordFind(encounter.kind);
@@ -1713,7 +1763,7 @@ export class OfficeScene {
     }
     this.stopNap();
     // Every display has more pictures than these. Whoever asks for each of them is woken for nothing.
-    if (strolls() || this.wildlife.active || this.wildlifeDue || (animateResidents && travels())) {
+    if (strolls() || this.wildlife.active || this.wildlifeDue || this.departures.size || (animateResidents && travels())) {
       this.takeNap(frameInterval / 2 + early - (performance.now() - began));
     } else if (animateResidents || enjoys() || this.dressing) {
       const next = animateResidents ? Math.min(...near.map((parcel) => this.nextPicture(parcel)),
@@ -1834,7 +1884,7 @@ function callsOut({ section: { desk: { waiting, lowered } } }: Parcel) {
   return !!waiting && !lowered;
 }
 
-export function deskButton(id: string, select: (id: string) => void) {
+export function deskButton(id: string, select: (id: string, event: MouseEvent) => void) {
   const button = document.createElement("button");
   const label = document.createElement("span");
   const dot = document.createElement("span");
@@ -1848,12 +1898,12 @@ export function deskButton(id: string, select: (id: string) => void) {
   button.setAttribute("aria-controls", "robot-bubble");
   button.setAttribute("aria-expanded", "false");
   button.append(label);
-  button.addEventListener("click", () => select(id));
+  button.addEventListener("click", (event) => select(id, event));
   return button;
 }
 
 export function updateDeskButton(
-  button: HTMLButtonElement, { desk, room, slot }: Section, showRoomName = false, resident = false,
+  button: HTMLButtonElement, { desk, room, slot, signName }: Section, showRoomName = false, resident = false,
 ) {
   const state = states[desk.state];
   // The process and its last answer are separate facts, so a rest never reads as an ended process.
@@ -1866,5 +1916,5 @@ export function updateDeskButton(
   const select = resident ? t.selectResident : slot ? t.selectSpot : t.selectWorktree;
   button.setAttribute("aria-label", select(description.join(", ")));
   button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = state.color;
-  button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? room.name : facts.join(" · ");
+  button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? signName ?? room.name : facts.join(" · ");
 }

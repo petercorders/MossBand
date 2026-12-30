@@ -78,6 +78,12 @@ interface SessionTab {
   title?: string;
 }
 
+interface ResidentTab extends Pick<Room, "agent" | "state" | "sessionId"> {
+  key: string;
+  number: number;
+  checkout: string;
+}
+
 interface Selection {
   key: string;
   room: Room;
@@ -137,6 +143,8 @@ export class WorktreeTerminal {
   private readonly addTask = byId<HTMLTextAreaElement>("session-add-task");
   private readonly shared = byId("session-shared");
   private readonly tabs = new Map<string, SessionTab[]>();
+  // An ended original tab keeps its resident. Read its output when the user opens it.
+  private readonly endedFirst = new Map<string, Opened>();
   private readonly firstAgents = new Map<string, Agent | null>();
   private readonly closed = new Set<string>();
   private readonly tabReads = new Map<string, object>();
@@ -158,13 +166,14 @@ export class WorktreeTerminal {
   private asked = 0;
 
   constructor(
-    private readonly restoreFocus: (desk: Desk) => void,
+    private readonly restoreFocus: (desk: Desk, sessionKey: string) => void,
     openFiles: (room: Room, isCurrent: () => boolean) => Promise<void>,
     openCreate: (room: Room) => void,
     openRemove: (room: Room) => void,
     private readonly changed: (fresh?: boolean) => void,
     openChanges: (room: Room, isCurrent: () => boolean) => void,
     openFile: (room: Room, file: TerminalFile, isCurrent: () => boolean) => Promise<void>,
+    private readonly tabsChanged: () => void,
   ) {
     this.links = new TerminalLinks(openFile);
     this.findButton.setAttribute("aria-keyshortcuts", mac ? "Meta+F" : "Control+Shift+F");
@@ -355,6 +364,29 @@ export class WorktreeTerminal {
     return this.selection?.room.id;
   }
 
+  get sessionKey() {
+    return this.selection?.key;
+  }
+
+  residentTabs(place: string) {
+    const tabs = this.tabs.get(place);
+    if (!tabs) return undefined;
+    const attached = this.sessions.get(place);
+    const first = attached ?? this.endedFirst.get(place);
+    const extras = tabs.filter(({ key }) => key !== place);
+    const residents = extras.flatMap<ResidentTab>((tab, index) => {
+      if (this.closed.has(tab.key)) return [];
+      const session = this.sessions.get(tab.key) ?? tab.opened;
+      return [{ key: tab.key, number: index + 2, checkout: tab.checkout,
+        agent: session?.agent ?? tab.agent, state: session?.state ?? "idle", sessionId: session?.id ?? null }];
+    });
+    if (first && (attached?.condition || first.state === "exited" || extras.length) && !this.closed.has(place)) {
+      residents.unshift({ key: place, number: 1, checkout: "",
+        agent: first.agent, state: first.state, sessionId: first.id });
+    }
+    return { firstClosed: this.closed.has(place), residents };
+  }
+
   // Whether the panel says that this session ended. It may have stopped reading it before.
   showsEnd(roomId: string) {
     const session = this.visibleSession();
@@ -373,6 +405,7 @@ export class WorktreeTerminal {
 
   open(room: Room, desk: Desk, requested?: string) {
     if (requested) {
+      if (this.selection?.key === requested) return this.focus();
       this.select(room, desk, requested);
       void this.loadTabs(room);
       return;
@@ -410,10 +443,10 @@ export class WorktreeTerminal {
     return selection;
   }
 
-  private async loadTabs(room: Room) {
+  private async loadTabs(room: Room, background = false) {
     const version = this.worktrees.get(room.id);
     if (!version) return;
-    if (!this.firstAgents.has(room.id)) {
+    if (!background && !this.firstAgents.has(room.id)) {
       void invoke<AgentChoice>("session_agent", { worktreeId: room.id }).then(({ agent }) => {
         if (this.worktrees.get(room.id) !== version || this.firstAgents.has(room.id)) return;
         this.firstAgents.set(room.id, agent);
@@ -432,11 +465,16 @@ export class WorktreeTerminal {
         const prior = known.find(({ key }) => key === tab.key);
         tab.title = prior?.title;
         if (tab.closed) this.closed.add(tab.key);
-        if (tab.opened && !tab.closed && !this.sessions.has(tab.key) && !this.starts.has(tab.key)) {
+        if (tab.opened && (!background || tab.opened.state !== "exited")
+            && !tab.closed && !this.sessions.has(tab.key) && !this.starts.has(tab.key)) {
           this.accept(room, tab.opened, tab.key);
         }
       }
       this.tabs.set(room.id, tabs);
+      if (tabs.length || known.length || this.sessions.get(room.id)?.condition) this.tabsChanged();
+      if (background && room.state === "exited" && tabs.some(({ key, closed }) => key !== room.id && !closed)) {
+        void this.follow(version);
+      }
       if (this.selection?.room.id === room.id) {
         if (this.closed.has(this.selection.key)) {
           this.selection.offer = "none";
@@ -493,6 +531,7 @@ export class WorktreeTerminal {
         this.closed.delete(choice);
         const tab = this.tabs.get(room.id)?.find(({ key }) => key === choice);
         if (tab) tab.closed = false;
+        this.tabsChanged();
         if (this.selection === selection) this.select(room, desk, choice, true);
       } catch (error) {
         if (this.selection === selection) selection.error = () => errorText(error);
@@ -530,6 +569,7 @@ export class WorktreeTerminal {
       const tabs = this.tabs.get(room.id) ?? [];
       if (!tabs.some(({ key }) => key === tab.key)) tabs.push(tab);
       this.tabs.set(room.id, tabs);
+      this.tabsChanged();
       this.drafts.set(tab.key, text);
       const selected = this.selection === selection
         ? this.select(room, desk, tab.key, false, false)
@@ -636,11 +676,13 @@ export class WorktreeTerminal {
           || !await invoke<boolean>("terminal_end", { ...params, confirmed: true }))) return;
       if (this.sessions.get(key) !== session) return;
       if (session) this.release(session);
+      if (key === room.id) this.endedFirst.delete(key);
       this.tabReads.delete(room.id);
       this.closed.add(key);
       if (session?.agent === "shell") {
         this.tabs.set(room.id, (this.tabs.get(room.id) ?? []).filter((tab) => tab.key !== key));
       }
+      this.tabsChanged();
       void this.loadTabs(room);
       this.drafts.delete(key);
       this.launchErrors.delete(key);
@@ -669,7 +711,11 @@ export class WorktreeTerminal {
       const opened = await invoke<Opened | null>("terminal_attach", { worktreeId });
       // The panel may have attached while this background request was waiting.
       if (opened && this.worktrees.get(worktreeId) === room && this.sessions.get(worktreeId) === previous
-          && (!previous || previous.unavailable) && !this.starts.has(worktreeId)) this.accept(room, opened);
+          && (!previous || previous.unavailable) && !this.starts.has(worktreeId)) {
+        if (opened.state === "exited" && !previous) this.endedFirst.set(worktreeId, opened);
+        else this.accept(room, opened);
+        if (opened.state === "exited" || this.tabs.get(worktreeId)?.length) this.tabsChanged();
+      }
     } catch (error) {
       this.retryAfterSnapshot(room, error);
     }
@@ -711,6 +757,7 @@ export class WorktreeTerminal {
     for (const room of rooms) {
       const version = previous.get(room.id);
       if (version && !this.retry.delete(version)) continue;
+      if (!version) void this.loadTabs(room, true);
       if (selection?.room.id === room.id) {
         if (document.activeElement === this.checkButton) this.closeButton.focus({ preventScroll: true });
         void this.attach(selection);
@@ -723,7 +770,10 @@ export class WorktreeTerminal {
   forgetProject(id: string) {
     if (this.selection?.room.projectId === id) this.close();
     for (const [worktreeId, room] of this.worktrees) {
-      if (room.projectId === id) this.worktrees.delete(worktreeId);
+      if (room.projectId === id) {
+        this.worktrees.delete(worktreeId);
+        this.endedFirst.delete(worktreeId);
+      }
     }
     for (const session of this.sessions.values()) {
       if (session.projectId === id) this.release(session);
@@ -734,6 +784,7 @@ export class WorktreeTerminal {
     if (this.selection?.room.id === id) this.close();
     this.worktrees.delete(id);
     this.tabs.delete(id);
+    this.endedFirst.delete(id);
     this.firstAgents.delete(id);
     for (const session of this.sessions.values()) if (session.roomId === id) this.release(session);
   }
@@ -748,7 +799,7 @@ export class WorktreeTerminal {
     this.taskInput.value = "";
     this.output.replaceChildren();
     this.panel.hidden = true;
-    this.restoreFocus(selection.desk);
+    this.restoreFocus(selection.desk, selection.key);
   }
 
   private visibleSession() {
@@ -768,10 +819,12 @@ export class WorktreeTerminal {
 
   observeSessions(conditions: Record<string, Condition>) {
     let changed = false;
+    let discovered = false;
     for (const session of this.sessions.values()) {
       const condition = conditions[`@${session.key}`];
       if (condition?.sessionId !== session.id) continue;
       const prior = session.condition;
+      discovered ||= !prior && session.key === session.roomId;
       if (session.roomId === this.selection?.room.id) {
         changed ||= prior?.report !== condition.report || prior?.waiting?.number !== condition.waiting?.number
           || prior?.taskUnconfirmed !== condition.taskUnconfirmed;
@@ -780,12 +833,13 @@ export class WorktreeTerminal {
       if (!session.drained) session.taskUnconfirmed = condition.taskUnconfirmed;
     }
     if (changed) this.render();
+    if (discovered) this.tabsChanged();
   }
 
   refreshActivity(desk?: Desk) {
     const selection = this.selection;
     const session = this.visibleSession();
-    if (!selection || !desk || desk.id !== selection.room.id || session?.agent !== "claude-code") return;
+    if (!selection || !desk || ![selection.room.id, selection.key].includes(desk.id) || session?.agent !== "claude-code") return;
     if (!session.drained && desk.taskObservation?.sessionId === session.id) {
       session.taskUnconfirmed = desk.taskObservation.unconfirmed;
     }
@@ -1092,6 +1146,7 @@ export class WorktreeTerminal {
   }
 
   private accept(room: Room, opened: Opened, key = room.id) {
+    if (key === room.id) this.endedFirst.delete(key);
     const previous = this.sessions.get(key);
     const session = previous?.id === opened.id ? previous : this.newSession(room, opened, key);
     if (!session.drained) {

@@ -9,8 +9,10 @@ import os from "node:os";
 
 assert(process.env.MOSSBAND_DIST, "MOSSBAND_DIST must name a build made with VITE_MOSSBAND_PERF=1");
 const [residents, seconds] = process.argv.slice(2).map(Number);
-assert(residents >= 12 && seconds > 0, "usage: perf_forest.mjs <residents, 12 or more> <seconds>");
+const onePlace = process.argv.includes("--one-place");
+assert(residents >= 12 && seconds > 0, "usage: perf_forest.mjs <residents, 12 or more> <seconds> [--one-place]");
 const { launch, open, close } = await import("../../tests/e2e/harness.mjs");
+const { sessionForest } = await import("../../tests/e2e/session-residents.mjs");
 
 try {
   await launch();
@@ -20,7 +22,16 @@ try {
 }
 
 async function measure() {
-  const p = await open({ forestTime: new Date("2026-12-26T00:00:00Z"), timezoneId: "UTC", forestSeed: 41 });
+  const [waits, rests] = residents === 12 ? [3, 3] : [Math.round(residents / 10), Math.round(residents * 0.3)];
+  const fixture = onePlace ? sessionForest(residents) : {};
+  if (fixture.residentSessions) {
+    for (const [i, session] of fixture.residentSessions.entries()) {
+      if (i < waits) session.waiting = { number: 1, kind: "permission", seconds: 15 };
+      else if (i < waits + rests) session.report = "done";
+    }
+  }
+  const p = await open({ ...fixture, viewport: { width: 1280, height: 840 },
+    forestTime: new Date("2026-12-26T00:00:00Z"), timezoneId: "UTC", forestSeed: 41 });
   const { page } = p;
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Performance.enable");
@@ -29,8 +40,7 @@ async function measure() {
   ));
   const heapMiB = (bytes) => Math.round(bytes / 2 ** 20 * 10) / 10;
   // One in ten waits and three in ten rest; the others work. Twelve residents are L12: 6, 3 and 3.
-  const [waits, rests] = residents === 12 ? [3, 3] : [Math.round(residents / 10), Math.round(residents * 0.3)];
-  await page.evaluate(([residents, waits, rests]) => {
+  if (!onePlace) await page.evaluate(([residents, waits, rests]) => {
     const role = (i) => i < waits ? "wait" : i < waits + rests ? "rest" : "work";
     // Spread the three roles evenly over the sites.
     const order = [...Array(residents).keys()].map((i) => (i * (residents % 7 ? 7 : residents - 1)) % residents);
@@ -41,12 +51,18 @@ async function measure() {
     const real = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => cmd !== "terminal_activity" ? real(cmd, args)
       : Object.fromEntries(Object.entries(roles).map(([id, role]) => [id, {
+        sessionId: Number(id.slice(1)) + 1,
         report: role === "rest" ? "done" : "test",
         waiting: role === "wait" ? { number: 1, kind: "permission", seconds: Math.floor(performance.now() / 1000) } : null,
       }]));
   }, [residents, waits, rests]);
   await page.click("#refresh");
   await page.waitForFunction((n) => document.querySelectorAll("#room-select option").length === n, residents);
+  if (onePlace) {
+    const center = Math.floor(residents / 8) * 4;
+    await page.selectOption("#room-select", `w0.${center}`);
+    await page.waitForFunction((key) => document.querySelector(`.worksite[data-desk="${key}"]:not([hidden])`), `w0.${center}`);
+  }
 
   const summary = () => page.evaluate(() => mossbandPerf());
   await page.waitForFunction(() => mossbandPerf().measuredMs > 0, undefined, { timeout: 90_000 });
@@ -89,7 +105,7 @@ async function measure() {
     machine: `${run("sysctl", "-n", "hw.model")}, ${os.cpus()[0].model}, ${os.totalmem() / 2 ** 30}GB`,
     macos: run("sw_vers", "-productVersion"), power: run("pmset", "-g", "batt").split("\n")[0],
     browser: await page.evaluate(() => navigator.userAgent), viewport: "1280x840 at 1x",
-    load: { residents, waits, rests, works: residents - waits - rests },
+    load: { places: onePlace ? 1 : residents, residents, waits, rests, works: residents - waits - rests },
     front,
     scriptMsPerFrame: Math.round((last.ScriptDuration - first.ScriptDuration) * 100_000 / (front.draws - firstDraw)) / 100,
     jsHeapMiB: { max: heapMiB(heapMax), end: heapMiB(last.JSHeapUsedSize), live: heapMiB(retained.JSHeapUsedSize) },

@@ -60,7 +60,7 @@ export async function keyboardSeated() {
   await p.ok("keyboard focus shows the outline", outline, "solid");
   await page.keyboard.press("Enter");
   await p.ok("ended", async () => (await p.status()).includes("프로세스 종료"));
-  await page.keyboard.press("Enter");
+  await p.ok("resident opens its own session", () => page.locator("#terminal-panel").isVisible());
   await p.ok("kept output", async () => (await p.output()).includes("PTY w0"));
   await p.ok("offered", () => page.locator("#terminal-start").textContent(), "Codex 다시 시작");
   await page.click("#terminal-start");
