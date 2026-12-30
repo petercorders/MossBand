@@ -22,6 +22,23 @@ const targets = process.argv.slice(2);
 const linux = targets[0] === "--linux";
 if (linux) targets.shift();
 let failed = false;
+let bundled = 0;
+
+// An AppImage carries Ubuntu's own libraries and their copyright files, which name their authors and build
+// machines. Tauri puts Mossband's resources in usr/lib/Mossband, so that folder is always inspected.
+function fromUbuntu(candidate) {
+  const inside = candidate.split(path.sep).join("/").match(/\/squashfs-root\/(.+)$/)?.[1];
+  return linux && inside !== undefined && (/^usr\/share\/doc\/[^/]+\/copyright$/.test(inside) ||
+    (/^usr\/lib\/.+\.so(?:\.\d+)*$/.test(inside) && !/^usr\/lib\/mossband\//i.test(inside)));
+}
+
+// Prebuilt by the Tauri project and copied unchanged into the deb by @tauri-apps/cli 2.13.1. It names their
+// build machine. A new Tauri version may bring another file: inspect it before changing this digest.
+const tauriPlugin = "7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8";
+function fromTauri(candidate, bytes) {
+  return linux && path.basename(candidate) === "libgsttauriasset.so" &&
+    createHash("sha256").update(bytes).digest("hex") === tauriPlugin;
+}
 
 function hasUserPath(content) {
   return userPath.test(content) || Boolean(ownHome && ownHome !== "/" && content.includes(ownHome + "/"));
@@ -71,7 +88,11 @@ function scan(candidate) {
   if (stat.isDirectory()) {
     for (const name of fs.readdirSync(candidate)) scan(path.join(candidate, name));
   } else if (stat.isFile()) {
-    auditFile(candidate, fs.readFileSync(candidate));
+    if (fromUbuntu(candidate)) bundled++;
+    else {
+      const bytes = fs.readFileSync(candidate);
+      if (!fromTauri(candidate, bytes)) auditFile(candidate, bytes);
+    }
   } else if (linux && stat.isSymbolicLink()) {
     const destination = fs.readlinkSync(candidate);
     inspect(candidate, emailAddresses(destination).some((address) => !allowed.has(address)), hasUserPath(destination), true);
@@ -83,4 +104,5 @@ function scan(candidate) {
 
 if (!targets.length) throw new Error("Supply the artifact files or directories to inspect.");
 for (const target of targets) scan(target);
+if (bundled) console.log(`Skipped ${bundled} library and copyright files bundled from Ubuntu`);
 if (failed) process.exitCode = 1;
