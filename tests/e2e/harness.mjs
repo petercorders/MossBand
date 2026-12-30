@@ -120,7 +120,7 @@ export function alone(scenario) {
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
 // `damage` is what `projects_damage` says about a list that was damaged before the start.
 export async function open({ desktopPlatform, first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false, previewPolicy,
-  forestTime, forestSeed, initPage, controlledTime = false, updates, ...options } = {}) {
+  forestTime, forestSeed, initPage, controlledTime = false, updates, keptRemovals, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
@@ -185,7 +185,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
     }, forestSeed);
   }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates]) => {
+  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals]) => {
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const fake = window.fake = {
       reduceTransparency,
@@ -207,7 +207,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       assignments: [], assignedWork: {}, createAgentFault: null, taskLaunchError: null, taskResponseLost: false, taskDrafts: [],
       // What removal.rs finds per worktree, and what the removal ends with.
-      removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], unclearedConversations: [],
+      keptRemovals, removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], unclearedConversations: [],
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: {}, editorMissing: false, editorVersions: [], editorWebLinks: [],
       // What the page told the menu bar.
       menus: [],
@@ -674,6 +674,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           const listed = [...(fake.projects ? [{ id: "p0", name: project, path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
           return { projects: structuredClone(listed), projectCount: listed.length,
             retainedMissingSessions: fake.retainedMissingSessions,
+            keptRemovals: structuredClone(fake.keptRemovals ?? []),
             recoveries: structuredClone(fake.recoveries),
             recoveryFault: fake.recoveryFault,
             draftNotice: !!fake.draftCorrupt || Object.values(fake.drafts).some((record) => !owned(record)),
@@ -748,7 +749,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           if (now.blocks.length) throw now.blocks[0];
           fake.missingRooms = [...fake.missingRooms ?? [], args.worktreeId];
           delete fake.sessions[args.worktreeId];
-          return fake.unclearedConversations;
+          return { trashed: fake.trashed ?? true, uncleared: fake.unclearedConversations };
         }
         if (cmd === "terminal_activity") {
           fake.calls++;
@@ -900,7 +901,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         return null;
       },
     };
-  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates]);
+  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals]);
   if (initPage) await page.addInitScript(initPage);
   // The selectors below define readiness. Navigation need only deliver the document.
   await page.goto(previewPolicy ? url + "?editor-preview-csp" : url, { waitUntil: "commit" });

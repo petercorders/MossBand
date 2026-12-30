@@ -13,6 +13,7 @@ name = "agent-office"
 version = "0.2.0"
 dependencies = [
  "block2",
+ "gio",
  "libc",
  "objc2",
  "objc2-app-kit",

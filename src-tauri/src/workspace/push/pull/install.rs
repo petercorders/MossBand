@@ -533,7 +533,7 @@ fn rename(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(in crate::workspace) fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     rename(from, to, libc::RENAME_EXCL)
 }
 
@@ -543,7 +543,7 @@ pub(super) fn swap(a: &Path, b: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(in crate::workspace) fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags};
     let (from_dir, from) = parent(from)?;
     let (to_dir, to) = parent(to)?;

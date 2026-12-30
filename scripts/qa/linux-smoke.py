@@ -10,7 +10,11 @@ import sys
 import tempfile
 import time
 
+from gi.repository import GLib
 import pyatspi
+
+# A node that is redrawn while it is read raises either of these. A closed app is found by its process.
+GONE = (LookupError, GLib.GError)
 
 
 def walk(root):
@@ -22,7 +26,7 @@ def walk(root):
         yield node
         try:
             stack.extend(reversed(list(node)))
-        except LookupError:
+        except GONE:
             pass  # A window or accessibility object disappeared during navigation.
 
 
@@ -34,7 +38,7 @@ def accessible_text(node):
     try:
         text = node.queryText()
         return text.getText(0, text.characterCount)
-    except (LookupError, NotImplementedError):
+    except (*GONE, NotImplementedError):
         return ""
 
 
@@ -91,7 +95,7 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
                     try:
                         if showing(node) and match(node):
                             return node
-                    except LookupError:
+                    except GONE:
                         pass
                 time.sleep(0.1)
             raise TimeoutError(label)
@@ -151,7 +155,7 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
                     text = accessible_text(node)[:200]
                     if showing(node) and (node.name or text):
                         print(f"{node.getRoleName()} {node.name} {text!r}", file=sys.stderr)
-                except LookupError:
+                except GONE:
                     pass
             raise
         finally:

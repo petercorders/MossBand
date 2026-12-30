@@ -123,6 +123,7 @@ export interface Snapshot {
   projects: Project[];
   projectCount: number;
   warnings: Warning[];
+  keptRemovals?: Fault[];
   recoveries?: Recovery[];
   recoveryFault?: Fault | null;
   draftNotice?: boolean;

@@ -2,6 +2,7 @@
 //! local fast-forward once launched, so closing or force-quitting the window cannot interrupt it.
 mod finish;
 mod install;
+pub(in crate::workspace) use install::move_exclusive;
 mod recover;
 #[cfg(test)]
 pub(super) use recover::tests::crash_at;

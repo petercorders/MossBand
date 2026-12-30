@@ -835,6 +835,9 @@ function renderNotice(news = true) {
     ...(problem ? [problem] : []), ...(damage ? [damage.backup ? () => t.restoreOffered : damageWithoutBackup(damage)] : []),
     ...(eventMessage ? [eventMessage] : []),
     ...(snapshot?.warnings ?? []).map((warning) => () => warningText(warning)),
+    ...(snapshot?.keptRemovals ?? [])
+      .filter((fault) => errorText(fault) !== eventMessage?.())
+      .map((fault) => () => errorText(fault)),
     ...recoveryAlerts
       .map(({ original, path, interrupted, removed }) => () => !original ? t.editorRecoveryUnknown
         : removed ? t.editorRecoveryRemoved(original)
@@ -1350,7 +1353,7 @@ const conversationRecords: Record<Agent, string> = {
   codex: "conversations.json, conversations-in-progress",
   "claude-code": "claude-conversations.json",
 };
-const removal = new RemoveQuestion(update, (room, uncleared) => {
+const removal = new RemoveQuestion(update, (room, { trashed, uncleared }) => {
   if (snapshot) {
     snapshot = { ...snapshot, rooms: snapshot.rooms.filter(({ id }) => id !== room.id) };
     renderSnapshot(snapshot);
@@ -1359,7 +1362,7 @@ const removal = new RemoveQuestion(update, (room, uncleared) => {
   reservations = reservations.filter(({ id }) => id !== room.id);
   writeSeats();
   eventMessage = () => {
-    const removed = t.removed(room.name);
+    const removed = trashed ? t.removedToTrash(room.name) : t.removed(room.name);
     if (!uncleared.length) return removed;
     const records = uncleared.map((agent) => `${agentName(agent)} (${conversationRecords[agent]})`);
     return `${removed} ${t.removedRemembered(new Intl.ListFormat(language).format(records))}`;
