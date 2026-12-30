@@ -130,7 +130,7 @@ For Codex, if Mossband can identify the previous conversation for that workspace
 A workspace is a folder. Git is optional. Choose **Add session** in the session panel to open another agent or terminal in the same folder. Switch between session tabs or select a resident in the forest. Each session has its own resident.
 
 <p align="center">
-  <img src="docs/assets/readme/en/multi-session.webp" alt="Three session tabs and their residents in the Orchard map workspace, with signs including Codex 2 and Codex 3" width="960" />
+  <img src="docs/assets/readme/en/multi-session.webp" alt="The Orchard map workspace shows Codex, Claude Code, and terminal tabs and three residents with signs Orchard map, Claude Code 2, and Terminal 3" width="960" />
 </p>
 
 ### Find or create a workspace

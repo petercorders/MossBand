@@ -140,7 +140,7 @@ Codex에서 Mossband가 그 워크스페이스의 이전 대화를 확인할 수
 워크스페이스는 작업할 폴더이며 Git은 선택 사항입니다. 세션 패널에서 **세션 추가**를 누르면 같은 폴더에서 다른 에이전트나 터미널을 열 수 있습니다. 세션 탭을 전환하거나 숲에서 주민을 고르세요. 세션마다 주민이 한 명씩 있습니다.
 
 <p align="center">
-  <img src="../assets/readme/multi-session.webp" alt="과수원 지도 워크스페이스의 세션 탭 세 개와 Codex 2, Codex 3 등의 간판이 달린 주민들" width="960" />
+  <img src="../assets/readme/multi-session.webp" alt="Codex, Claude Code, 터미널 탭이 열린 과수원 지도 워크스페이스. 주민 세 명의 간판은 과수원 지도, Claude Code 2, 터미널 3입니다." width="960" />
 </p>
 
 ### 워크스페이스 찾기와 만들기

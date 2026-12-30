@@ -26,6 +26,7 @@ export const copy = {
   still: ["Show screenshots", "스크린샷 보기"],
   liveUnavailable: ["The live forest needs WebGL and a wider screen. You can still browse the screenshots.", "실시간 숲에는 WebGL과 넓은 화면이 필요합니다. 스크린샷은 계속 볼 수 있습니다."],
   demoViews: ["Demo views", "데모 화면"],
+  multiSessionAlt: ["The Orchard map workspace shows Codex, Claude Code, and terminal tabs and three residents with signs Orchard map, Claude Code 2, and Terminal 3", "Codex, Claude Code, 터미널 탭이 열린 과수원 지도 워크스페이스. 주민 세 명의 간판은 과수원 지도, Claude Code 2, 터미널 3입니다."],
   tourViews: ["Tour topics", "둘러볼 기능"],
   facts: ["Source code you can read. Work you keep.", "소스는 공개하고, 작업은 내 Mac에"],
   projectFacts: ["How Mossband is built", "Mossband를 만드는 방식"],

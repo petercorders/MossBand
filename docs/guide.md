@@ -16,7 +16,7 @@ macOS에서 Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 읽�
 
 ## 시작하기
 
-Mossband는 macOS 14 이상의 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64에서 워크스페이스에서 에이전트와 터미널을 한곳에 보여 줍니다. 세션을 시작하면 숲에 주민이 나타납니다. 숲의 움직임은 연출입니다. 실제 작업 결과와 승인 요청은 터미널에서 확인하세요.
+Mossband는 워크스페이스의 에이전트와 터미널을 한곳에 보여 줍니다. macOS 14 이상의 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64에서 쓸 수 있습니다. 세션을 시작하면 숲에 주민이 나타납니다. 숲의 움직임은 연출입니다. 실제 작업 결과와 승인 요청은 터미널에서 확인하세요.
 
 [다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하거나 [소스에서 직접 빌드](readme/README.ko.md#소스에서-빌드하기)하세요. macOS 14 이상에서 Apple Silicon Mac은 `macos-arm64.zip`을, Intel Mac은 `macos-x86_64.zip`을 받으세요. 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮긴 다음 실행하세요. Ubuntu 24.04 x86-64에서는 `linux-x86_64.AppImage`에 실행 권한을 주고 실행하거나 `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`로 deb를 설치하세요.
 
