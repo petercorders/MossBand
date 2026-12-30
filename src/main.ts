@@ -35,7 +35,7 @@ import { finishUpdateQuit, installUpdate, showUpdates, stopUpdateDownload, updat
 import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
-import { describeReservations, parseReservations, reserveSeats, type WorkKind } from "./seats";
+import { describeReservations, parseReservations, reserveSeats, reserveSessionSeats, type WorkKind } from "./seats";
 import type { SignBox } from "./signs";
 import { edge, placeCard, widthBeside, type CardPlace, type Side } from "./bubble";
 import { instruction, outcomeUnknown, taskIssue, taskUnknown, writingTask } from "./task";
@@ -117,6 +117,8 @@ const lowered = new Lowered(savedWaits?.lowered);
 const told = new Map<string, number>(Array.isArray(savedWaits?.told) ? savedWaits.told : []);
 let sections: Section[] = [];
 let sectionsById = new Map<string, Section>();
+let roomsById = new Map<string, Room>();
+let residentRefresh = false;
 let snapshot: Snapshot | undefined;
 let recovery: RecoveryHistory = { entries: [] };
 let draftWaiting = false;
@@ -283,7 +285,7 @@ noticeRecovery.addEventListener("click", async () => {
   editor.openRecoveries();
 });
 
-const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) => {
+const terminal = new WorktreeTerminal((desk, key) => restoreDeskFocus(findSection(key)?.desk ?? desk), async (room, isCurrent) => {
   const editor = await getEditor();
   if (isCurrent()) {
     editor.showRecoveries(recovery.entries, recovery.fault);
@@ -298,6 +300,13 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
     editor.showRecoveries(recovery.entries, recovery.fault);
     editor.open(room, path, line ? { line, column } : undefined);
   }
+}, () => {
+  if (residentRefresh) return;
+  residentRefresh = true;
+  queueMicrotask(() => {
+    residentRefresh = false;
+    if (snapshot) renderResidents(snapshot);
+  });
 });
 const changes = new WorktreeChanges(async (room, path, current) => {
   const editor = await getEditor();
@@ -405,8 +414,9 @@ async function visitForestNews(target: NewsTarget, current: () => boolean) {
   await update();
   const [place, slot] = target.id.split(".");
   const resolve = () => {
-    const section = findSection(place);
-    return section && (slot || section.room.checkoutKey === target.checkout) ? section : undefined;
+    const section = findSection(target.id) ?? findSection(place);
+    const room = roomsById.get(place);
+    return section && room && (slot || room.checkoutKey === target.checkout) ? section : undefined;
   };
   if (slot) {
     const tabs = await invoke<{ key: string; checkout: string }[]>("terminal_tabs", { worktreeId: place })
@@ -417,7 +427,7 @@ async function visitForestNews(target: NewsTarget, current: () => boolean) {
   if (!resolve()) return "gone";
   if (target.wait !== undefined) await activity.refresh();
   let hasChanges = false;
-  const room = resolve()?.room;
+  const room = roomsById.get(place);
   if (room && room.git !== false) {
     hasChanges = target.kind === "committed" || target.kind === "pushed";
     try {
@@ -434,11 +444,12 @@ async function visitForestNews(target: NewsTarget, current: () => boolean) {
     if (waiting?.number !== target.wait) return "noLongerWaiting";
   }
   return () => {
+    const room = section.place ?? section.room;
     findResident(section.room.id, false);
-    terminal.open(section.room, section.desk, slot ? target.id : undefined);
-    if (hasChanges && section.room.git !== false) changes.open(section.room, () => {
+    terminal.open(room, section.desk, slot ? target.id : section.sessionKey);
+    if (hasChanges && room.git !== false) changes.open(room, () => {
       const current = resolve();
-      return !!current && current.room.git !== false && terminal.roomId === section.room.id;
+      return !!current && current.room.git !== false && terminal.roomId === room.id;
     });
   };
 }
@@ -478,8 +489,13 @@ function findResident(id: string, fromAttention = true) {
   selectedFromList = fromAttention;
 }
 
-function selectDesk(id: string, anchor?: HTMLButtonElement) {
-  if (!findSection(id)) return;
+function openDesk({ room, place, desk, sessionKey }: Section) {
+  terminal.open(place ?? room, desk, sessionKey);
+}
+
+function selectDesk(id: string, anchor?: HTMLButtonElement, open = false) {
+  const section = findSection(id);
+  if (!section) return;
   if (selectedId !== id) robotDetails.scrollTop = 0;
   if (selectedId) findButton(selectedId)?.setAttribute("aria-expanded", "false");
   selectedResident?.setAttribute("aria-expanded", "false");
@@ -491,7 +507,8 @@ function selectDesk(id: string, anchor?: HTMLButtonElement) {
   renderNavigation();
   renderSelection();
   robotOpen.focus({ preventScroll: true });
-  if (scene?.meet(id)) announcer.say(() => t.nods(findSection(id)?.room.name ?? ""), "stop");
+  if (open && section.sessionKey) openDesk(section);
+  else if (scene?.meet(id)) announcer.say(() => t.nods(findSection(id)?.room.name ?? ""), "stop");
 }
 
 function clearSelection(restoreFocus = false) {
@@ -574,10 +591,11 @@ function placeBubble(): SignBox | undefined {
   const { activityUnknown } = section.desk;
   const work = activityUnknown
     ? { text: t.activityUnknown, hint: "" }
-    : describeActivity(activity.activity(section.room.id), section.desk.state);
-  const assigned = section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
+    : describeActivity(activity.activity(section.activityKey ?? section.room.id), section.desk.state);
+  const activityKey = section.activityKey ?? section.room.id;
+  const assigned = section.desk.state === "running" ? activity.assignedWork(activityKey) : undefined;
   robotTask.hidden = !started;
-  const waiting = activity.waiting(section.room.id);
+  const waiting = activity.waiting(activityKey);
   robotTask.toggleAttribute("data-waiting", !!waiting);
   robotTask.toggleAttribute("data-assigned", !waiting && !!assigned);
   setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds))
@@ -639,7 +657,7 @@ function placeBubble(): SignBox | undefined {
 }
 
 // ⌘1 leaves a session for the resident it belongs to, or the seat after it when they are gone.
-function focusForest(target = terminal.roomId ?? locationId) {
+function focusForest(target = terminal.sessionKey ?? terminal.roomId ?? locationId) {
   let index = sections.findIndex(({ room }) => room.id === target);
   if (index < 0) {
     // The first worktree after theirs that is still here, else the last one.
@@ -666,8 +684,8 @@ function focusForest(target = terminal.roomId ?? locationId) {
 function focusSession() {
   const focused = document.activeElement as HTMLElement | null;
   const section = findSection(focused?.dataset.desk ?? (bubble.contains(focused) ? selectedId : undefined) ??
-    terminal.roomId ?? locationId);
-  if (section) terminal.open(section.room, section.desk);
+    terminal.sessionKey ?? terminal.roomId ?? locationId);
+  if (section) openDesk(section);
   else terminal.focus();
 }
 
@@ -699,7 +717,7 @@ window.addEventListener("keydown", (event) => {
 
 robotOpen.addEventListener("click", () => {
   const section = findSection(selectedId);
-  if (section) terminal.open(section.room, section.desk);
+  if (section) openDesk(section);
 });
 // Held down, it would take down the next question too, or go on into the session of whoever was talked to.
 bubble.addEventListener("keydown", (event) => {
@@ -708,10 +726,13 @@ bubble.addEventListener("keydown", (event) => {
 bubble.addEventListener("click", (event) => {
   if (event.target !== robotLower || bubble.hidden) return;
   const id = selectedId;
-  const waiting = id && activity.waiting(id);
-  if (!id || !waiting || waiting.number !== lowerNumber || lowered.has(id, waiting)) return;
+  const section = findSection(id);
+  if (!id || !section) return;
+  const activityKey = section.activityKey ?? id;
+  const waiting = activity.waiting(activityKey);
+  if (!waiting || waiting.number !== lowerNumber || lowered.has(id, waiting)) return;
   lowered.lower(id, waiting);
-  lowerOutside(activity.sessionKey(id), waiting.number);
+  lowerOutside(section.sessionKey ?? activity.sessionKey(activityKey), waiting.number);
   renderActivity();
 });
 document.addEventListener("keydown", (event) => {
@@ -732,7 +753,7 @@ watchWalkKeys((direction, key) => {
   scene?.steer(direction, key);
 }, () => {
   const met = scene?.greet();
-  if (met) selectDesk(met.id, met.button);
+  if (met) selectDesk(met.id, met.button, true);
   return !!met || !!scene?.settleHere();
 });
 // The sign of the user's resident offers Enter only where Enter is heard.
@@ -916,7 +937,7 @@ function renderMap() {
       if (!entry) {
         const group = document.createElement("section");
         const heading = document.createElement("h3");
-        const button = deskButton(id, selectDesk);
+        const button = deskButton(id, () => selectDesk(id, undefined, true));
         group.append(heading, button);
         entry = { group, button };
         fallbackDesks.set(id, entry);
@@ -945,7 +966,7 @@ function renderWaiting() {
   const focused = waitingList.contains(document.activeElement);
   const buttons = idle.map((section) => {
     const { id } = section.room;
-    const button = waitingDesks.get(id) ?? deskButton(id, selectDesk);
+    const button = waitingDesks.get(id) ?? deskButton(id, () => selectDesk(id));
     waitingDesks.set(id, button);
     updateDeskButton(button, section, true);
     return button;
@@ -967,40 +988,40 @@ function renderWaiting() {
 
 // The bubble and the forest read the same answer, so they never disagree about a session.
 function renderActivity() {
-  for (const { room, desk } of sections) Object.assign(desk, condition(room));
+  for (const { room, desk, activityKey } of sections) Object.assign(desk, condition(room, activityKey));
   renderMap();
   renderAttention();
   renderSelection();
 }
 
-function condition({ id, state, agent, sessionId }: Room) {
-  const waiting = activity.waiting(id);
-  const report = activity.activity(id);
+function condition({ id, state, agent, sessionId }: Room, key = id) {
+  const waiting = activity.waiting(key);
+  const report = activity.activity(key);
   const claude = state === "running" && agent === "claude-code";
   const known = report === "working" || report === "done" || report === "interrupted" || report === "error";
   const activityUnknown = claude && !waiting && !known;
   return {
     sessionId,
     activityUnknown,
-    taskObservation: activity.taskObservation(id),
+    taskObservation: activity.taskObservation(key),
     activityMessage: claude
       ? waiting ? describeWait(waiting.kind).reason : known ? describeActivity(report, state).text : undefined
       : undefined,
-    resting: isResting(state, !activityUnknown && activity.answered(id), !!waiting),
+    resting: isResting(state, !activityUnknown && activity.answered(key), !!waiting),
     waiting: waiting?.kind,
     lowered: !!waiting && lowered.has(id, waiting),
   };
 }
 
 function renderAttention() {
-  terminal.refreshActivity(findSection(terminal.roomId)?.desk);
-  attention.show(longestFirst(sections.flatMap(({ room: { id, name } }) => {
-    const waiting = activity.waiting(id);
+  terminal.refreshActivity(findSection(terminal.sessionKey ?? terminal.roomId)?.desk);
+  attention.show(longestFirst(sections.flatMap(({ room: { id, name }, activityKey = id }) => {
+    const waiting = activity.waiting(activityKey);
     return waiting ? [{ id, name, ...waiting, lowered: lowered.has(id, waiting) }] : [];
   })));
-  forestNews.showWaiting(longestFirst(sections.flatMap(({ room, slot }) => {
+  forestNews.showWaiting(longestFirst(sections.flatMap(({ room, slot, activityKey = room.id }) => {
     const resident = newsResident(room);
-    const wait = activity.waiting(room.id);
+    const wait = activity.waiting(activityKey);
     return resident && wait ? [{ resident, waiting: wait, place: slot?.kind, seconds: wait.seconds }] : [];
   })));
   announceChanges();
@@ -1008,17 +1029,17 @@ function renderAttention() {
 }
 
 function announceChanges() {
-  for (const { room: { id, name, state }, desk } of sections) {
+  for (const { room: { id, name, state }, desk, activityKey = id } of sections) {
     // Without an answer about the session, the next one is compared with the last known. So is that
     // of a worktree that was missing for a while.
-    if (state === "running" && ["checking", "failed"].includes(activity.activity(id) ?? "")) continue;
+    if (state === "running" && ["checking", "failed"].includes(activity.activity(activityKey) ?? "")) continue;
     const before = standings.get(id);
     const now = desk.activityUnknown ? "unknown" : standing(state, desk.resting, desk.waiting);
     // A wait that was not said yet counts as not told, in case the same one comes back.
     if (now !== before && announcer.forget(id)
       && (before === "permission" || before === "question" || before === "confirmation")) told.delete(id);
     const last = told.get(id) ?? 0;
-    const wait = activity.waiting(id)?.number ?? last;
+    const wait = activity.waiting(activityKey)?.number ?? last;
     const news = () => describeChange(before, now, wait > last);
     standings.set(id, now);
     if (wait) told.set(id, wait);
@@ -1081,55 +1102,82 @@ function renderSnapshot(data: Snapshot) {
   projectsButton.hidden = !data.projects.length;
   if (managing && projectsButton.hidden) register.focus({ preventScroll: true });
   projects.show(data.projects);
-  const incoming = new Map(data.rooms.map((room) => [room.id, room]));
-  if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
-  const wasSeated = !!findSection(locationId)?.slot;
-  activity.watch(data.rooms.filter(({ state }) => state === "running"));
-  reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
-  writeSeats();
-  const placed = reservations.flatMap((seat) => {
-    const room = incoming.get(seat.id);
-    return room && room.state !== "idle" ? [{ room, slot: workSlot(seat) }] : [];
-  });
-  const seated = new Set(placed.map(({ room }) => room.id));
-  const ordered: { room: Room; slot?: Section["slot"] }[] = [
-    ...placed,
-    ...data.rooms.filter(({ id }) => !seated.has(id)).map((room) => ({ room })),
-  ];
-  if (selectedId && !incoming.has(selectedId)) {
-    const hadFocus = bubble.contains(document.activeElement) ||
-      (document.activeElement as HTMLElement | null)?.dataset.desk === selectedId;
-    clearSelection();
-    if (hadFocus) (ordered.length ? picker : register).focus({ preventScroll: true });
-  }
-  sections = ordered.map(({ room, slot }) => ({
-    room,
-    slot,
-    desk: {
-      id: room.id, title: branchName(room), agent: room.state === "idle" ? undefined : agentName(room.agent),
-      state: room.state, ...condition(room),
-    },
-  }));
-  sectionsById = new Map(sections.map((section) => [section.room.id, section]));
-  const places: Record<string, WorkKind> = {};
-  for (const { room, slot } of sections) if (slot) places[room.id] = slot.kind;
-  forestNews.showPlaces(places);
-  const located = locationId;
-  if (!findSection(locationId)) locationId = sections[0]?.room.id;
-  const options = sections.map((section) =>
-    [section.room.id, section.room.git === false ? sectionName(section)
-      : [section.room.project, sectionName(section), branchName(section.room)].join(" / ")],
-  );
-  renderPicker(options.length ? options : [["", t.chooseWorktree]]);
-  picker.disabled = sections.length === 0;
-  search.show(data.rooms);
   const count = data.rooms.reduce((total, room) => total + (room.liveSessions
     ?? Number(room.state === "running" || room.state === "unknown")), 0);
   element("counts").textContent = t.counts(data.projectCount, data.rooms.length, count);
   // A forest without a project shows what is needed to get one instead.
   setup.show(data.projectCount === 0, () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
-  empty.hidden = sections.length > 0 || data.projectCount === 0;
+  empty.hidden = data.rooms.length > 0 || data.projectCount === 0;
   empty.textContent = t.noWorktrees;
+  renderResidents(data);
+}
+
+function renderResidents(data: Snapshot) {
+  if (findSection(terminal.sessionKey)) sessionOrder = sections.map(({ room }) => room.id);
+  const located = locationId;
+  const wasSeated = !!findSection(located)?.slot;
+  roomsById = new Map(data.rooms.map((room) => [room.id, room]));
+  const tabs = new Map(data.rooms.map(({ id }) => [id, terminal.residentTabs(id)]));
+  reservations = reserveSeats(reservations, data.rooms.map((room) =>
+    room.state === "idle" && tabs.get(room.id)?.residents.length ? { ...room, state: "exited" } : room
+  ), !data.warnings.length);
+  const displayed = new Map<string, Omit<Section, "slot" | "desk">>();
+  const withSessionSeats = new Set(reservations.flatMap(({ id }) => id.includes(".") ? [id.split(".", 1)[0]] : []));
+  for (const place of data.rooms) {
+    const { id } = place;
+    const open = tabs.get(id);
+    const residents = open?.residents ?? [];
+    const extraKeys = residents.flatMap(({ key }) => key === id ? [] : [key]);
+    if (open && (extraKeys.length || withSessionSeats.has(id))) reservations = reserveSessionSeats(reservations, id, extraKeys);
+    for (const { key, number, checkout, agent, state, sessionId } of residents) {
+      const name = key === id ? place.name : t.residentSession(place.name, number);
+      const room = { ...place, id: key, name, state, agent, sessionId, checkoutKey: checkout || place.checkoutKey };
+      displayed.set(key, { room, place, sessionKey: key, activityKey: "@" + key });
+    }
+    const primaryReported = place.sessionId !== null && !residents.some(({ sessionId }) => sessionId === place.sessionId);
+    if (!displayed.has(id) && !open?.firstClosed && (primaryReported || !residents.length)) displayed.set(id, { room: place });
+    if (!displayed.has(id) && !residents.length) displayed.set(id, { room: { ...place, state: "idle", sessionId: null } });
+  }
+  writeSeats();
+  const ordered: Array<Omit<Section, "desk">> = [];
+  for (const seat of reservations) {
+    const section = displayed.get(seat.id);
+    if (!section || (section.room.state === "idle" && !section.sessionKey)) continue;
+    ordered.push({ ...section, slot: workSlot(seat) });
+    displayed.delete(seat.id);
+  }
+  ordered.push(...displayed.values());
+  activity.watch([
+    ...data.rooms.filter(({ state }) => state === "running"),
+    ...ordered.flatMap(({ room: { state, sessionId }, activityKey }) =>
+      activityKey && state === "running" ? [{ id: activityKey, sessionId }] : []),
+  ]);
+  sections = ordered.map((section) => {
+    const { room, activityKey } = section;
+    return { ...section, desk: {
+      id: room.id, title: branchName(section.place ?? room),
+      agent: room.state === "idle" && !section.sessionKey ? undefined : agentName(room.agent),
+      state: room.state, ...condition(room, activityKey),
+    } };
+  });
+  sectionsById = new Map(sections.map((section) => [section.room.id, section]));
+  const places: Record<string, WorkKind> = {};
+  for (const { room, slot } of sections) if (slot) places[room.id] = slot.kind;
+  forestNews.showPlaces(places);
+  if (!findSection(locationId)) locationId = sections[0]?.room.id;
+  const options = sections.map((section) =>
+    [section.room.id, section.room.git === false ? sectionName(section)
+      : [section.room.project, sectionName(section), branchName(section.place ?? section.room)].join(" / ")],
+  );
+  renderPicker(options.length ? options : [["", t.chooseWorktree]]);
+  picker.disabled = sections.length === 0;
+  if (selectedId && !findSection(selectedId)) {
+    const hadFocus = bubble.contains(document.activeElement) ||
+      (document.activeElement as HTMLElement | null)?.dataset.desk === selectedId;
+    clearSelection();
+    if (hadFocus) (sections.length ? picker : register).focus({ preventScroll: true });
+  }
+  search.show(sections.map(({ room }) => room));
   renderMap();
   renderAttention();
   // Follow the worktree in view from the waiting row to its new seat.
@@ -1239,7 +1287,7 @@ async function readCreateStart(base: CreateBase) {
 
 addDesk.addEventListener("click", () => {
   const section = findSection(locationId);
-  if (section) openCreate(section.room);
+  if (section) openCreate(section.place ?? section.room);
 });
 
 createCancel.addEventListener("click", () => createDialog.close());
@@ -1393,7 +1441,7 @@ const removal = new RemoveQuestion(update, (room, { trashed, uncleared }) => {
     renderSnapshot(snapshot);
   }
   // Warnings about others keep the seats of what is missing, and this one is known to be gone.
-  reservations = reservations.filter(({ id }) => id !== room.id);
+  reservations = reservations.filter(({ id }) => id !== room.id && !id.startsWith(room.id + "."));
   writeSeats();
   eventMessage = () => {
     const removed = trashed ? t.removedToTrash(room.name) : t.removed(room.name);
@@ -1489,11 +1537,12 @@ watchNudges(async (target) => {
   await update();
   await activity.refresh();
   if (!canOpenNudge()) return false;
-  const section = target && workspaceState !== "failed" ? findSection(target.id) : undefined;
+  const section = target && workspaceState !== "failed"
+    ? findSection(target.session) ?? findSection(target.id) : undefined;
   if (section && target?.session && (await sessionWaiting(target.session))?.number === target.number) {
     findResident(section.room.id, false);
-    terminal.open(section.room, section.desk, target.session);
-  } else if (section && target && activity.waiting(target.id)?.number === target.number) {
+    terminal.open(section.place ?? section.room, section.desk, target.session);
+  } else if (section && target && activity.waiting(section.activityKey ?? target.id)?.number === target.number) {
     findResident(target.id, false);
   } else {
     terminal.close();

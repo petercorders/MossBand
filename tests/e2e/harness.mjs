@@ -120,7 +120,7 @@ export function alone(scenario) {
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
 // `damage` is what `projects_damage` says about a list that was damaged before the start.
 export async function open({ desktopPlatform, first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false, previewPolicy,
-  forestTime, forestSeed, initPage, controlledTime = false, updates, keptRemovals, ...options } = {}) {
+  forestTime, forestSeed, initPage, controlledTime = false, updates, keptRemovals, residentSessions, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
@@ -185,8 +185,9 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
     }, forestSeed);
   }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals]) => {
+  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals, residentSessions]) => {
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
+    const residents = residentSessions && (JSON.parse(sessionStorage.getItem("fixture-resident-sessions")) ?? residentSessions);
     const fake = window.fake = {
       slots: {},
       reduceTransparency,
@@ -220,6 +221,15 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
       readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" }, claudeCode: { state: "missing" } },
       agentChoices: {},
     };
+    if (residents) {
+      fake.residentReports = Object.fromEntries(residents.map(({ key, report, waiting }) => [key, { report, waiting }]));
+      fake.slotNumber = residents.length;
+      for (const { key, agent } of residents) {
+        fake.sessions[key] = { id: ++fake.nextId, state: "running", agent, queue: ["SESSION " + key], input: "" };
+        if (key.includes(".")) fake.slots[key] = { key, checkout: key, agent };
+        fake.agentChoices[key] = agent;
+      }
+    }
     if (storageLost) {
       fake.lost = { code: "storage" };
       fake.drafts["w0/readme.txt"] = { id: "w0/readme.txt", original: "/x/0/readme.txt", worktreeId: "w0",
@@ -768,6 +778,13 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
               waiting: wait && { number: wait[3], kind: wait[0], seconds: wait[2] === null
                 ? wait[1] : Math.floor(wait[1] + (performance.now() - wait[2]) / 1000) } }]];
           }));
+          if (residents) {
+            for (const [key, session] of Object.entries(fake.sessions)) {
+              const signal = fake.residentReports[key];
+              now["@" + key] = { sessionId: session.id, sessionKey: key, report: signal?.report ?? "working",
+                waiting: signal?.waiting ?? null };
+            }
+          }
           if (fake.hold) {
             fake.heldActivityCall = fake.calls;
             await fake.hold;
@@ -813,6 +830,10 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           if (agent === "shell") delete fake.slots[id];
           else fake.slots[id] = { key: id, checkout: id, agent, closed: true, recoverable: true };
           delete fake.sessions[id];
+          if (residents) {
+            const remaining = residents.filter(({ key }) => key !== id && fake.sessions[key]);
+            sessionStorage.setItem("fixture-resident-sessions", JSON.stringify(remaining));
+          }
           fake.saveSlots?.();
           return true;
         }
@@ -937,7 +958,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         return null;
       },
     };
-  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals]);
+  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals, residentSessions]);
   if (initPage) await page.addInitScript(initPage);
   // The selectors below define readiness. Navigation need only deliver the document.
   await page.goto(previewPolicy ? url + "?editor-preview-csp" : url, { waitUntil: "commit" });
@@ -963,6 +984,8 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
   if (paused) await pauseClock(page, forestTime);
   const p = {
     page,
+    output: () => page.locator("#terminal-output").textContent(),
+    has: (what) => p.ok(`output has ${what}`, async () => (await p.output()).includes(what)),
     set: (i, r) => page.evaluate(([i, r]) => { fake.reports[i] = r; }, [i, r]),
     see: (i) => page.evaluate((i) => {
       const b = document.querySelector(`.resident[data-desk=w${i}]`);
@@ -1058,8 +1081,7 @@ export async function forest(options) {
     await page.click("#robot-open");
   };
   const title = () => page.locator("#terminal-title").textContent();
-  const output = () => page.locator("#terminal-output").textContent();
-  const has = (what) => p.ok(`output has ${what}`, async () => (await output()).includes(what));
+  const { has } = p;
   const inTerminal = () => page.evaluate(() => !!document.activeElement?.classList.contains("xterm-helper-textarea"));
   const type = async (entry) => {
     await p.ok("typing goes to the terminal", inTerminal);
@@ -1074,7 +1096,7 @@ export async function forest(options) {
   };
   const written = () => page.evaluate(() => fake.writes.map((one) => one.worktreeId + ":" + new TextDecoder().decode(Uint8Array.from(one.bytes))));
   const starts = () => page.evaluate(() => fake.starts.map((one) => one.worktreeId));
-  return Object.assign(p, { desk, look, show, run, title, output, has, type, inTerminal, written, starts });
+  return Object.assign(p, { desk, look, show, run, title, type, inTerminal, written, starts });
 }
 
 export async function close() {
