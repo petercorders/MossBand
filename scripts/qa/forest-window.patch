@@ -63,35 +63,21 @@
      app: tauri::AppHandle,
      diagnostics: State<'_, Diagnostics>,
      fresh: bool,
-@@ -874,26 +925,8 @@
+@@ -874,12 +925,8 @@
      app: tauri::AppHandle,
      worktree_id: String,
  ) -> Result<Vec<SessionTab>, Fault> {
 -    blocking(move || {
 -        let workspace = workspace(&app)?;
 -        let tree = workspace.resolve(&worktree_id)?;
--        let slots = session_slots::list(&workspace, &tree)?;
--        let office = app.state::<Office>();
--        let mut opened: HashMap<_, _> = office.terminal()?.attached_in(&tree).into_iter().collect();
--        slots
--            .into_iter()
--            .map(|slot| {
--                let scoped = tree.clone().for_session(&slot.id)?;
--                Ok(SessionTab {
--                    checkout: scoped.checkout()?,
--                    opened: opened.remove(&scoped.id),
--                    key: scoped.id,
--                    agent: slot.agent,
--                })
--            })
--            .collect()
+-        app.state::<Office>().session_tabs(&workspace, &tree)
 -    })
 -    .await
 +    let _ = (app, worktree_id);
 +    Ok(Vec::new())
  }
 
- #[tauri::command]
+ impl Office {
 @@ -936,12 +969,9 @@
  async fn terminal_attach(
      app: tauri::AppHandle,

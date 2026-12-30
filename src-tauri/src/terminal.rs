@@ -683,14 +683,28 @@ impl Terminals {
         Ok(self.sessions.get_mut(&tree.id).map(Session::opened))
     }
 
-    pub fn close(&mut self, key: &str, id: u32, confirmed: bool) -> Result<bool, Fault> {
-        let Some(session) = self.sessions.get_mut(key).filter(|one| one.id == id) else {
-            return Err(Code::SessionGone.into());
-        };
-        if !confirmed && !matches!(session.opened().state, Status::Exited) {
-            return Ok(false);
+    pub fn close(
+        &mut self,
+        tree: &Worktree,
+        id: Option<u32>,
+        confirmed: bool,
+        save: impl FnOnce(Option<Agent>) -> Result<(), Fault>,
+    ) -> Result<bool, Fault> {
+        if self.starting(|prior| tree.same_session(prior)) != 0 {
+            return Err(Code::ConversationChecking.into());
         }
-        self.remove(key);
+        let agent = match (self.sessions.get_mut(&tree.id), id) {
+            (Some(session), Some(id)) if session.id == id => {
+                if !confirmed && !matches!(session.opened().state, Status::Exited) {
+                    return Ok(false);
+                }
+                Some(session.agent)
+            }
+            (None, None) => None,
+            _ => return Err(Code::SessionGone.into()),
+        };
+        save(agent)?;
+        self.remove(&tree.id);
         Ok(true)
     }
 
@@ -1952,7 +1966,14 @@ test "$CODEX_HOME" = fixture
                 .code,
             Code::SessionGone
         );
-        assert!(!terminals.close(&second.id, another.id, false).unwrap());
+        assert!(!terminals
+            .close(&second, Some(another.id), false, |_| Ok(()))
+            .unwrap());
+        let failed = terminals.close(&second, Some(another.id), true, |_| {
+            Err(Code::Storage.into())
+        });
+        assert_eq!(failed.unwrap_err().code, Code::Storage);
+        assert_eq!(terminals.live_in(tree.project_id()), 2);
         terminals.write(&tree.id, first.id, b"one\r").unwrap();
         let output = wait_for_packet(&mut terminals, &tree.id, first.id, None);
         assert!(output.contains("answer:one"));
@@ -1961,7 +1982,9 @@ test "$CODEX_HOME" = fixture
             terminals.keeps(&tree),
             Some(Fault::with(Code::WorktreeSession, 1))
         );
-        assert!(terminals.close(&second.id, another.id, true).unwrap());
+        assert!(terminals
+            .close(&second, Some(another.id), true, |_| Ok(()))
+            .unwrap());
         assert_eq!(
             terminals
                 .read(&second.id, another.id, 0, false)

@@ -475,7 +475,6 @@ impl Worktree {
         &self.project.id
     }
 
-    /// Names this very folder, also after it was moved. One made again at the same path has another.
     pub fn for_session(mut self, slot: &str) -> Result<Self, Fault> {
         self.session_checkout = Some(key(&(self.checkout()?, slot))?);
         self.id = format!("{}.{}", self.id, slot);
@@ -498,6 +497,7 @@ impl Worktree {
         self.session_checkout.is_some()
     }
 
+    /// Names this very folder, also after it was moved. One made again at the same path has another.
     pub fn checkout(&self) -> Result<String, Fault> {
         if let Some(checkout) = &self.session_checkout {
             return Ok(checkout.clone());

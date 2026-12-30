@@ -793,23 +793,35 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         // into `queue`. `sent` is what a page was given, and `start` where the kept output begins.
         const opened = (one) => ({ id: one.id, state: one.state, agent: one.agent, cols: one.cols ?? 80, rows: one.rows ?? 24, sent: one.sent ?? 0, failed: !!one.failed });
         if (cmd === "terminal_tabs") {
-          return Object.values(fake.slots).filter(({ key }) => key.startsWith(id + ".")).map((slot) => ({
+          return Object.values(fake.slots).filter(({ key }) => key === id || key.startsWith(id + ".")).map((slot) => ({
             ...slot, opened: fake.sessions[slot.key] ? opened(fake.sessions[slot.key]) : null,
           }));
         }
         if (cmd === "terminal_add") {
-          const key = id + "." + (Object.keys(fake.slots).length + 1);
+          const key = id + "." + (fake.slotNumber = (fake.slotNumber ?? 0) + 1);
           const added = fake.slots[key] = { key, checkout: key, agent: args.agent };
           fake.agentChoices[key] = args.agent;
           return { ...added, opened: null };
         }
         if (cmd === "terminal_end") {
-          if (!session || session.id !== args.id) throw { code: "sessionGone" };
-          if (session.state !== "exited" && !args.confirmed) return false;
-          if (session.agent === "claude-code") fake.claudeOffers[id] = "ready";
-          if (session.agent === "codex") fake.offers[id] = "ready";
+          if ((session?.id ?? null) !== args.id) throw { code: "sessionGone" };
+          if (session && session.state !== "exited" && !args.confirmed) return false;
+          if (fake.closeError) throw fake.closeError;
+          const agent = session?.agent ?? fake.agentChoices[id] ?? "codex";
+          if (agent === "claude-code") fake.claudeOffers[id] = "ready";
+          if (agent === "codex") fake.offers[id] = "ready";
+          if (agent === "shell") delete fake.slots[id];
+          else fake.slots[id] = { key: id, checkout: id, agent, closed: true, recoverable: true };
           delete fake.sessions[id];
+          fake.saveSlots?.();
           return true;
+        }
+        if (cmd === "terminal_reopen") {
+          if (!fake.slots[id]?.closed) throw { code: "sessionGone" };
+          if (!id.includes(".")) delete fake.slots[id];
+          else fake.slots[id].closed = false;
+          fake.saveSlots?.();
+          return null;
         }
         if (cmd === "terminal_attach") {
           // The answer is what was true when the request arrived, however late it leaves.

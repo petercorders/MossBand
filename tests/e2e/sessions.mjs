@@ -430,3 +430,56 @@ export async function sessionsResumeAfterRestart() {
   assert.deepEqual(await page.evaluate(() => fake.starts.map(({ worktreeId, resume }) => [worktreeId, resume])),
     [["w0", true], ["w0.1", true], ["w0.2", true]]);
 }
+
+export async function closedTabsStayClosedAfterReload() {
+  const p = await forest({
+    reducedMotion: "reduce",
+    states: Array(12).fill("idle"),
+    initPage: () => {
+      fake.saveSlots = () => localStorage.setItem("test-session-slots", JSON.stringify({
+        slots: fake.slots, offers: fake.offers, agentChoices: fake.agentChoices,
+      }));
+      const saved = localStorage.getItem("test-session-slots");
+      if (saved) Object.assign(fake, JSON.parse(saved));
+      fake.states.fill("idle");
+      fake.attach = null;
+    },
+  });
+  const { page } = p;
+  await p.run(0);
+  const tabs = page.locator("#session-tabs [role=tab]");
+  const picker = page.locator("#session-add-tool");
+  const end = page.locator("#session-end");
+  const modal = page.locator("#session-end-dialog");
+  const doClose = async () => {
+    await end.click();
+    await modal.locator('button[value=end]').click();
+  };
+
+  await page.evaluate(() => { fake.closeError = { code: "storage" }; });
+  await doClose();
+  await p.ok("failed write leaves the original tab enabled", () => end.isEnabled());
+  await page.locator("#terminal-output .xterm-helper-textarea").focus();
+  await p.type("still running");
+  await page.evaluate(() => { fake.closeError = null; });
+  await doClose();
+  await p.ok("the normal start screen returns", () => page.locator("#terminal-start").isVisible());
+  await page.locator("#session-add").click();
+  await picker.selectOption("shell");
+  await p.has("SESSION w0.1");
+  await doClose();
+  await p.ok("the terminal tab disappears", () => tabs.count(), 0);
+
+  await page.reload({ waitUntil: "commit" });
+  await p.show(0);
+  await p.ok("normal start after reload", () => page.locator("#terminal-start").isVisible());
+  assert.equal(await tabs.count(), 0);
+  assert.equal(await page.locator("#terminal-resume").isVisible(), false);
+  await page.locator("#session-add").click();
+  await p.ok("closed agent available", () => picker.locator('option[value=w0]').count(), 1);
+  assert.equal(await picker.locator('option[value="w0.1"]').count(), 0);
+  await picker.selectOption("w0");
+  await p.ok("the saved thread is available", () => page.locator("#terminal-resume").isVisible());
+  await page.locator("#terminal-resume").click();
+  await p.has("RESUMED w0");
+}

@@ -284,6 +284,12 @@ pub fn validate_for(text: &str, agent: Agent) -> Result<(), Fault> {
     Ok(())
 }
 
+impl Draft {
+    pub fn belongs_to(&self, checkout: &str) -> bool {
+        self.checkout.as_deref() == Some(checkout)
+    }
+}
+
 impl Assignments {
     pub fn create(
         &mut self,

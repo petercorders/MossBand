@@ -35,7 +35,7 @@ use agent::Agent;
 use diagnostics::{Action, Diagnostics};
 use fault::{Code, Fault};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Mutex, MutexGuard, OnceLock,
@@ -867,6 +867,8 @@ struct SessionTab {
     checkout: String,
     agent: Agent,
     opened: Option<Opened>,
+    closed: bool,
+    recoverable: bool,
 }
 
 #[tauri::command]
@@ -877,23 +879,135 @@ async fn terminal_tabs(
     blocking(move || {
         let workspace = workspace(&app)?;
         let tree = workspace.resolve(&worktree_id)?;
-        let slots = session_slots::list(&workspace, &tree)?;
-        let office = app.state::<Office>();
-        let mut opened: HashMap<_, _> = office.terminal()?.attached_in(&tree).into_iter().collect();
-        slots
-            .into_iter()
-            .map(|slot| {
-                let scoped = tree.clone().for_session(&slot.id)?;
-                Ok(SessionTab {
-                    checkout: scoped.checkout()?,
-                    opened: opened.remove(&scoped.id),
-                    key: scoped.id,
-                    agent: slot.agent,
-                })
-            })
-            .collect()
+        app.state::<Office>().session_tabs(&workspace, &tree)
     })
     .await
+}
+
+impl Office {
+    fn session_tabs(
+        &self,
+        workspace: &Workspace,
+        tree: &workspace::Worktree,
+    ) -> Result<Vec<SessionTab>, Fault> {
+        let mut terminals = self.terminal()?;
+        let mut slots = session_slots::list(workspace, tree)?;
+        let mut opened: HashMap<_, _> = terminals.attached_in(tree).into_iter().collect();
+        let mut tabs = Vec::new();
+        let mut removed = HashSet::new();
+        for slot in &slots {
+            let first = slot.id.is_empty();
+            let scoped = if first {
+                tree.clone()
+            } else {
+                tree.clone().for_session(&slot.id)?
+            };
+            let checkout = scoped.checkout()?;
+            let recoverable = if slot.closed {
+                let data = session_slots::data(workspace.data(), !first);
+                let offer = match terminals.conversation_check(&scoped) {
+                    Err(offer) => offer,
+                    Ok(_) if slot.agent == Agent::Shell => conversation::Offer::None,
+                    Ok(_) if slot.agent == Agent::ClaudeCode => terminals
+                        .claude_records(&scoped)
+                        .record(&data, &scoped)?
+                        .offer(),
+                    Ok(conversations) => conversations.offer(&data, &checkout, None),
+                };
+                let saved = match offer {
+                    conversation::Offer::None => false,
+                    conversation::Offer::Unsure if slot.agent == Agent::Codex => {
+                        conversation::Conversations::has_saved_record(&data, &checkout)
+                    }
+                    _ => true,
+                };
+                let keep = saved
+                    || self
+                        .assignments()?
+                        .list(&data)?
+                        .iter()
+                        .any(|draft| draft.belongs_to(&checkout));
+                if !keep && !first {
+                    removed.insert(slot.id.clone());
+                    continue;
+                }
+                keep
+            } else {
+                false
+            };
+            tabs.push(SessionTab {
+                checkout,
+                opened: opened.remove(&scoped.id),
+                key: scoped.id,
+                agent: slot.agent,
+                closed: slot.closed,
+                recoverable,
+            });
+        }
+        if !removed.is_empty() {
+            slots.retain(|slot| !removed.contains(&slot.id));
+            session_slots::save(workspace, tree, &slots)?;
+        }
+        Ok(tabs)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn closed_slots_are_hidden_retained_or_pruned_after_reload() {
+    use crate::workspace::tests::Fixture;
+    let fixture = Fixture::new(true);
+    let room = fixture.register();
+    let workspace = fixture.workspace();
+    let tree = workspace.resolve(&room.id).unwrap();
+    let extra = |agent| {
+        let slot = session_slots::create(&workspace, &tree, agent).unwrap();
+        tree.clone().for_session(&slot.id).unwrap()
+    };
+    let saved = extra(Agent::ClaudeCode);
+    let empty = extra(Agent::Codex);
+    let shell = extra(Agent::Shell);
+    let with_draft = extra(Agent::Codex);
+    let data = session_slots::data(workspace.data(), true);
+    claude_conversation::Store::default()
+        .record(&data, &saved)
+        .unwrap()
+        .remember(claude_conversation::new_id().unwrap())
+        .unwrap();
+    let instruction = serde_json::from_value(serde_json::json!({
+        "id": claude_conversation::new_id().unwrap().to_string(), "text": "Save this draft"
+    }))
+    .unwrap();
+    let mut assignments = task::Assignments::default();
+    let draft = assignments
+        .create(&data, instruction, "fern".into(), Agent::Codex)
+        .unwrap();
+    assignments
+        .created(&data, draft, Ok(&with_draft.room()))
+        .unwrap();
+    for (tree, agent) in [
+        (&tree, Agent::Codex),
+        (&saved, Agent::ClaudeCode),
+        (&empty, Agent::Codex),
+        (&shell, Agent::Shell),
+        (&with_draft, Agent::Codex),
+    ] {
+        session_slots::set_closed(&workspace, tree, agent, true).unwrap();
+    }
+
+    let reopened = fixture.workspace();
+    let tabs = Office::default().session_tabs(&reopened, &tree).unwrap();
+    assert_eq!(tabs.len(), 3);
+    assert!(tabs[0].closed && !tabs[0].recoverable && tabs[0].key == tree.id);
+    assert!(tabs[1].closed && tabs[1].recoverable && tabs[1].key == saved.id);
+    assert!(tabs[2].closed && tabs[2].recoverable && tabs[2].key == with_draft.id);
+    assert!(session_slots::resolve(&reopened, &empty.id).is_err());
+    assert!(session_slots::resolve(&reopened, &shell.id).is_err());
+    session_slots::set_closed(&reopened, &saved, Agent::ClaudeCode, false).unwrap();
+    let tabs = Office::default()
+        .session_tabs(&fixture.workspace(), &tree)
+        .unwrap();
+    assert!(!tabs[1].closed);
 }
 
 #[tauri::command]
@@ -917,19 +1031,49 @@ async fn terminal_add(
             key: scoped.id,
             agent,
             opened: None,
+            closed: false,
+            recoverable: false,
         })
     })
     .await
 }
 
 #[tauri::command]
-fn terminal_end(
-    office: State<Office>,
+async fn terminal_end(
+    app: tauri::AppHandle,
     worktree_id: String,
-    id: u32,
+    id: Option<u32>,
     confirmed: bool,
 ) -> Result<bool, Fault> {
-    office.terminal()?.close(&worktree_id, id, confirmed)
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let (tree, agent) = session_slots::resolve(&workspace, &worktree_id)?;
+        let office = app.state::<Office>();
+        let mut terminals = office.terminal()?;
+        workspace.check_registered(&tree)?;
+        terminals.close(&tree, id, confirmed, |running| {
+            let agent = match running.or(agent) {
+                Some(agent) => agent,
+                None => agent::selected(&workspace, &tree)?.unwrap_or_default(),
+            };
+            session_slots::set_closed(&workspace, &tree, agent, true)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn terminal_reopen(app: tauri::AppHandle, worktree_id: String) -> Result<(), Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let (tree, selected) = session_slots::resolve(&workspace, &worktree_id)?;
+        let office = app.state::<Office>();
+        let mut terminals = office.terminal()?;
+        workspace.check_registered(&tree)?;
+        terminals.check_start_allowed(&tree)?;
+        session_slots::set_closed(&workspace, &tree, selected.unwrap_or_default(), false)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1784,6 +1928,7 @@ fn main() {
             terminal_tabs,
             terminal_add,
             terminal_end,
+            terminal_reopen,
             session_agent,
             terminal_start,
             conversation_offer,
