@@ -1,9 +1,8 @@
-> 한국어 안내 · 연결 이슈, 변경 이유, 전후 화면, 시험 결과, 위험과 되돌리는 법, AI 사용과 직접 확인한 내용을 적어 주세요.
+> 한국어 안내 · 관련 이슈가 있다면 연결해 주세요. 변경 이유, 전후 화면, 시험 결과, 위험과 되돌리는 법, AI 사용과 직접 확인한 내용을 적어 주세요.
 
-**Issue**
+**Related issue (if any)**
 
-<!-- Outside contributors must replace NUMBER with an issue number from this repository. Keep the line below as plain text. -->
-Fixes #NUMBER
+<!-- Please link the issue here. If this PR resolves it, use Fixes #NUMBER with its issue number. -->
 
 **What changed and why**
 
