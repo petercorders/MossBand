@@ -115,6 +115,7 @@ fn a_finished_worktree_goes_and_its_branch_and_commits_stay() {
         content(&lab.fixture.repo.join(".git/refs")),
         content(&other.path),
     ];
+    let git_link = fs::read(lab.tree.path.join(".git")).unwrap();
 
     let look = lab.look();
     assert_eq!(look.blocks, []);
@@ -134,6 +135,28 @@ fn a_finished_worktree_goes_and_its_branch_and_commits_stay() {
     fixture_git(&lab.fixture.repo, &["cat-file", "-e", "finished:work.txt"]);
     let commit = fs::read_to_string(lab.fixture.repo.join(".git/refs/heads/finished")).unwrap();
     assert_eq!(commit.trim(), look.commit);
+    let kept = kept_folder(&lab);
+    assert_eq!(fs::read(kept.join(".env")).unwrap(), b"KEY=1\n");
+    assert_eq!(
+        fs::read(kept.join("build/deep/out.bin")).unwrap(),
+        b"made\n"
+    );
+    fixture_git(
+        &lab.fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            lab.tree.path.to_str().unwrap(),
+            "finished",
+        ],
+    );
+    assert_eq!(fs::read(lab.tree.path.join("work.txt")).unwrap(), b"work\n");
+    assert!(!kept.join(".git").exists());
+    let saved_link = kept
+        .join(kept.file_name().unwrap())
+        .with_extension("git-link");
+    assert_eq!(fs::read(saved_link).unwrap(), git_link);
 }
 
 #[test]
@@ -501,91 +524,318 @@ fn keeps_what_changed_after_it_was_shown() {
 }
 
 #[test]
-fn keeps_a_file_that_comes_between_the_last_look_and_git() {
-    for settings in ["normal", "no"] {
-        for name in ["late.txt", "readme.txt"] {
-            let lab = Lab::new();
-            lab.write(".env", "KEY=1\n");
-            lab.git(&["config", "status.showUntrackedFiles", settings]);
-            let shown = lab.look();
-            assert_eq!(shown.blocks, []);
-            let late = lab.tree.path.join(name);
-            let path = late.clone();
-            BEFORE_REMOVAL.set(Some(Box::new(move || fs::write(path, "late\n").unwrap())));
-            let refused = lab.workspace.remove(&lab.tree, &shown.stamp).unwrap_err();
-            assert!(BEFORE_REMOVAL.take().is_none());
-            // Git's own words are handed on, and nothing is said to be gone.
-            assert_eq!(refused.code, Code::WorktreeNotRemoved);
-            assert!(format!("{refused:?}").contains("use --force"));
-            assert_eq!(fs::read_to_string(late).unwrap(), "late\n");
-            let left = content(&lab.tree.path);
-            assert_eq!(left[&lab.tree.path.join(".env")], b"KEY=1\n");
-            assert!(left.contains_key(&lab.tree.path.join(".gitignore")));
-            lab.tree.verify().unwrap();
+fn checks_late_tracked_untracked_and_ignored_writes_after_the_move() {
+    for name in [
+        "late.txt",
+        "readme.txt",
+        ".env",
+        "build/deep/output",
+        "build/new-file",
+    ] {
+        let lab = Lab::new();
+        lab.write(".env", "KEY=1\n");
+        lab.write("build/deep/output", "before");
+        lab.git(&["config", "status.showUntrackedFiles", "no"]);
+        let shown = lab.look();
+        let late = lab.tree.path.join(name);
+        let path = late.clone();
+        BEFORE_REMOVAL.set(Some(Box::new(move || fs::write(path, "late\n").unwrap())));
+        let refused = lab.workspace.remove(&lab.tree, &shown.stamp).unwrap_err();
+        assert!(BEFORE_REMOVAL.take().is_none());
+        assert_eq!(refused.code, Code::WorktreeRemovalChanged, "{name}");
+        assert_eq!(fs::read_to_string(late).unwrap(), "late\n");
+        lab.tree.verify().unwrap();
+        assert!(lab
+            .workspace
+            .snapshot(false)
+            .unwrap()
+            .kept_removals
+            .is_empty());
+    }
+}
+
+#[test]
+fn keeps_files_and_new_files_written_through_open_handles_after_removal() {
+    use rustix::fs::{openat, Mode, OFlags};
+    use std::io::Write;
+
+    let lab = Lab::new();
+    let mut open_file = OpenOptions::new()
+        .append(true)
+        .open(lab.tree.path.join("readme.txt"))
+        .unwrap();
+    let open_dir = File::open(&lab.tree.path).unwrap();
+    let (repo, admin) = (lab.fixture.repo.clone(), lab.tree.admin.clone());
+    kept::CHECKPOINT.set(Some(Box::new(move |phase| {
+        if phase == "moved" {
+            fixture_git(&repo, &["worktree", "prune", "--expire=now"]);
+            assert!(admin.is_dir(), "Git pruned the record during removal");
+        }
+    })));
+    lab.workspace.remove(&lab.tree, &lab.look().stamp).unwrap();
+    kept::CHECKPOINT.set(None);
+    lab.is_gone();
+
+    open_file.write_all(b"more text").unwrap();
+    let mut created = File::from(
+        openat(
+            &open_dir,
+            "new.txt",
+            OFlags::CREATE | OFlags::WRONLY,
+            Mode::RUSR,
+        )
+        .unwrap(),
+    );
+    created.write_all(b"new file").unwrap();
+    let kept = kept_folder(&lab);
+    assert_eq!(kept.parent(), lab.tree.path.parent());
+    assert!(fs::read(kept.join("readme.txt"))
+        .unwrap()
+        .ends_with(b"more text"));
+    assert_eq!(fs::read(kept.join("new.txt")).unwrap(), b"new file");
+    assert!(!lab.tree.path.exists());
+}
+
+fn kept_folder(lab: &Lab) -> PathBuf {
+    let notices = Workspace::new(lab.workspace.data().to_owned(), Known::default())
+        .snapshot(true)
+        .unwrap()
+        .kept_removals;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].code, Code::WorktreeFilesKept);
+    PathBuf::from(notices[0].value.as_ref().unwrap())
+}
+
+#[test]
+fn a_taken_original_path_is_never_replaced() {
+    let lab = Lab::new();
+    let root = lab.tree.path.clone();
+    let original = root.clone();
+    BEFORE_REMOVAL.set(Some(Box::new(move || {
+        fs::write(root.join("late.txt"), "keep").unwrap()
+    })));
+    kept::CHECKPOINT.set(Some(Box::new(move |phase| {
+        if phase == "moved" {
+            // On both platforms a plain rename can replace an existing empty directory.
+            fs::create_dir(&original).unwrap();
+        }
+    })));
+    let result = lab.workspace.remove(&lab.tree, &lab.look().stamp);
+    kept::CHECKPOINT.set(None);
+    let fault = result.unwrap_err();
+    assert_eq!(fault.code, Code::WorktreeFilesKept);
+    assert_eq!(fs::read_dir(&lab.tree.path).unwrap().count(), 0);
+    assert_eq!(
+        fs::read(kept_folder(&lab).join("late.txt")).unwrap(),
+        b"keep"
+    );
+    assert!(!lab.tree.admin.exists());
+    let listed = careful(
+        &lab.fixture.repo,
+        &["worktree", "list", "--porcelain"],
+        CHECKING,
+    )
+    .unwrap();
+    assert!(!String::from_utf8_lossy(&listed).contains(lab.tree.path.to_str().unwrap()));
+}
+
+#[test]
+fn a_failed_move_changes_neither_files_nor_git_registration() {
+    let lab = Lab::new();
+    let parent = lab.tree.path.parent().unwrap().to_owned();
+    let failed = parent.clone();
+    lab.write(".env", "keep");
+    let before = content(&lab.tree.path);
+    let shown = lab.look();
+    BEFORE_REMOVAL.set(Some(Box::new(move || set_mode(&failed, 0o555))));
+    let result = lab.workspace.remove(&lab.tree, &shown.stamp);
+    set_mode(&parent, 0o755);
+    assert_eq!(result.unwrap_err().code, Code::WorktreeMoveFailed);
+    lab.is_there(&before);
+    assert_eq!(lab.codes(), []);
+    assert!(lab
+        .workspace
+        .snapshot(true)
+        .unwrap()
+        .kept_removals
+        .is_empty());
+}
+
+#[test]
+fn a_failed_record_move_restores_the_folder_without_deleting_anything() {
+    let lab = Lab::new();
+    let parent = lab.tree.admin.parent().unwrap();
+    let denied = parent.to_owned();
+    lab.write(".env", "keep");
+    let before = content(&lab.tree.path);
+    kept::CHECKPOINT.set(Some(Box::new(move |phase| {
+        if phase == "checked" {
+            set_mode(&denied, 0o555);
+        }
+    })));
+    let result = lab.workspace.remove(&lab.tree, &lab.look().stamp);
+    kept::CHECKPOINT.set(None);
+    set_mode(parent, 0o755);
+    assert_eq!(result.unwrap_err().code, Code::WorktreeMoveFailed);
+    lab.is_there(&before);
+    assert_eq!(lab.codes(), []);
+}
+
+#[test]
+fn a_git_lock_taken_after_review_is_respected() {
+    let lab = Lab::new();
+    let admin = lab.tree.admin.clone();
+    kept::CHECKPOINT.set(Some(Box::new(move |phase| {
+        if phase == "journal" {
+            fs::write(admin.join("locked"), "another program").unwrap();
+        }
+    })));
+    let before = content(&lab.tree.path);
+    let result = lab.workspace.remove(&lab.tree, &lab.look().stamp);
+    kept::CHECKPOINT.set(None);
+    assert_eq!(result.unwrap_err().code, Code::WorktreeLocked);
+    lab.is_there(&before);
+    assert_eq!(
+        fs::read(lab.tree.admin.join("locked")).unwrap(),
+        b"another program"
+    );
+    assert!(!lab.tree.admin.join("HEAD.lock").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktree_on_another_volume_stays_on_that_volume() {
+    let lab = Lab::new();
+    let Ok(volume) = tempfile::tempdir_in("/dev/shm") else {
+        return;
+    };
+    let (volume_path, identity) = match directory(volume.path()) {
+        Err(fault) if fault.code == Code::FileIdentityUnsupported => return,
+        found => found.unwrap(),
+    };
+    if identity.device == lab.tree.identity.device {
+        return;
+    }
+    let other = volume_path.join("worktree");
+    lab.git(&[
+        "worktree",
+        "add",
+        "-qb",
+        "on-another-volume",
+        other.to_str().unwrap(),
+    ]);
+    fs::write(other.join(".env"), "keep").unwrap();
+    let snapshot = lab.workspace.snapshot(true).unwrap();
+    let tree = lab
+        .workspace
+        .resolve(
+            &snapshot
+                .rooms
+                .iter()
+                .find(|room| room.path == other)
+                .unwrap()
+                .id,
+        )
+        .unwrap();
+    let shown = lab.workspace.removal(&tree).unwrap();
+    lab.workspace.remove(&tree, &shown.stamp).unwrap();
+    let kept = kept_folder(&lab);
+    assert_eq!(kept.parent(), Some(volume_path.as_path()));
+    assert_eq!(fs::read(kept.join(".env")).unwrap(), b"keep");
+    assert!(!other.exists() && !tree.admin.exists());
+}
+
+#[test]
+fn removal_recovers_after_exit_at_each_boundary() {
+    for stage in [
+        "journal",
+        "locked",
+        "head locked",
+        "moved",
+        "checked",
+        "marker saved",
+        "parked",
+        "restored",
+        "taken",
+    ] {
+        let lab = Lab::new();
+        lab.write(".env", "keep");
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "workspace::removal::tests::exit_during_removal"])
+            .env("MOSSBAND_REMOVAL_STAGE", stage)
+            .env("MOSSBAND_REMOVAL_TEST_DATA", lab.workspace.data())
+            .env("MOSSBAND_REMOVAL_TEST_TREE", &lab.tree.id)
+            .status()
+            .unwrap();
+        assert_eq!(child.code(), Some(42), "{stage}");
+
+        let restarted = Workspace::new(lab.workspace.data().to_owned(), Known::default());
+        let snapshot = restarted.snapshot(true).unwrap();
+        if matches!(stage, "parked" | "taken") {
+            let kept = kept_folder(&lab);
+            assert_eq!(fs::read(kept.join(".env")).unwrap(), b"keep");
+            assert_eq!(fs::read(kept.join("late")).unwrap(), b"late");
+            assert!(!lab.tree.admin.exists());
+            assert!(snapshot.rooms.iter().all(|room| room.id != lab.tree.id));
+            if stage == "taken" {
+                assert_eq!(
+                    fs::read(lab.tree.path.join("replacement")).unwrap(),
+                    b"replacement"
+                );
+            }
+        } else {
+            assert!(snapshot.kept_removals.is_empty(), "{stage}");
+            assert_eq!(fs::read(lab.tree.path.join(".env")).unwrap(), b"keep");
+            if stage == "restored" {
+                assert_eq!(fs::read(lab.tree.path.join("late")).unwrap(), b"late");
+            }
+            let current = restarted.resolve(&lab.tree.id).unwrap();
+            assert_eq!(
+                restarted.removal(&current).unwrap().blocks.len(),
+                usize::from(stage == "restored")
+            );
+            assert!(!current.admin.join("locked").exists(), "{stage}");
+            assert!(!current.admin.join("HEAD.lock").exists(), "{stage}");
         }
     }
 }
 
 #[test]
-fn says_what_is_left_when_git_stops_halfway() {
-    // A folder that nothing can be deleted from.
-    let lab = Lab::new();
-    lab.write("build/kept.bin", "1");
-    let folder = lab.tree.path.join("build");
-    set_mode(&folder, 0o555);
-    let left = lab
-        .workspace
-        .remove(&lab.tree, &lab.look().stamp)
-        .unwrap_err();
-    set_mode(&folder, 0o755);
-    assert_eq!(left.code, Code::WorktreeFolderLeft);
-    assert_eq!(left.value.as_deref(), lab.tree.path.to_str());
-    assert!(folder.join("kept.bin").exists() && !lab.tree.admin.exists());
-    fixture_git(
-        &lab.fixture.repo,
-        &["cat-file", "-e", "finished:readme.txt"],
-    );
-
-    // Only Git's record is left.
-    let lab = Lab::new();
-    let records = lab.tree.admin.parent().unwrap();
-    let stamp = lab.look().stamp;
-    set_mode(records, 0o555);
-    let left = lab.workspace.remove(&lab.tree, &stamp).unwrap_err();
-    set_mode(records, 0o755);
-    assert_eq!(left.code, Code::WorktreeRecordLeft);
-    assert!(!lab.tree.path.exists() && lab.tree.admin.exists());
-}
-
-#[test]
-fn claims_that_nothing_is_gone_only_when_that_is_certain() {
-    let lab = Lab::new();
-    lab.write(".env", "KEY=1\n");
-    let before = lab.look().files;
-    let code = |error: Code| {
-        lab.tree
-            .outcome(&before, Some(error.into()))
-            .unwrap_err()
-            .code
+fn exit_during_removal() {
+    let Ok(stage) = std::env::var("MOSSBAND_REMOVAL_STAGE") else {
+        return;
     };
-    assert_eq!(code(Code::GitFailed), Code::WorktreeNotRemoved);
-    // Git was stopped, or its end was not seen.
-    assert_eq!(code(Code::GitTimeout), Code::WorktreePartlyRemoved);
-    for name in [".env", "readme.txt"] {
-        let path = lab.tree.path.join(name);
-        let bytes = fs::read(&path).unwrap();
-        fs::remove_file(&path).unwrap();
-        assert_eq!(code(Code::GitFailed), Code::WorktreePartlyRemoved, "{name}");
-        fs::write(path, bytes).unwrap();
-    }
-    assert_eq!(code(Code::GitFailed), Code::WorktreeNotRemoved);
-    // The disk that has both was unplugged.
-    let base = lab.fixture.repo.parent().unwrap();
-    let away = base.with_extension("away");
-    fs::rename(base, &away).unwrap();
-    let said = code(Code::GitFailed);
-    fs::rename(&away, base).unwrap();
-    assert_eq!(said, Code::WorktreePartlyRemoved);
+    let data = std::env::var_os("MOSSBAND_REMOVAL_TEST_DATA").unwrap();
+    let id = std::env::var("MOSSBAND_REMOVAL_TEST_TREE").unwrap();
+    let workspace = Workspace::new(data.into(), Known::default());
+    let tree = workspace.resolve(&id).unwrap();
+    let shown = workspace.removal(&tree).unwrap();
+    let path = tree.path.clone();
+    let mut open = File::open(&path).unwrap();
+    kept::CHECKPOINT.set(Some(Box::new(move |phase| {
+        if stage == "restored" && phase == "after locks" {
+            fs::write(path.join("late"), "late").unwrap();
+        }
+        if stage == "taken" && phase == "moved" {
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("replacement"), "replacement").unwrap();
+        }
+        if stage == phase || (stage == "taken" && phase == "moved") {
+            if stage == "parked" || stage == "taken" {
+                use rustix::fs::{openat, Mode, OFlags};
+                use std::io::Write;
+                open = File::from(
+                    openat(&open, "late", OFlags::CREATE | OFlags::WRONLY, Mode::RUSR).unwrap(),
+                );
+                open.write_all(b"late").unwrap();
+            }
+            std::process::exit(42);
+        }
+    })));
+    panic!(
+        "removal returned before exit: {:?}",
+        workspace.remove(&tree, &shown.stamp)
+    );
 }
 
 #[test]

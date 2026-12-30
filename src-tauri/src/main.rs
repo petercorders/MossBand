@@ -440,7 +440,7 @@ impl Office {
             return Err(reason);
         }
         workspace.remove(&tree, expected)?;
-        // The worktree is gone by now, whatever becomes of the rest.
+        // The worktree has left its old path and Git's list.
         #[cfg(target_os = "macos")]
         workspace.forget_session(&tree);
         let conversations = self

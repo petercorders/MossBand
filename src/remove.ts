@@ -10,7 +10,7 @@ interface Removal {
   branch: string | null;
   commit: string;
   blocks: Fault[];
-  // Git deletes these without a word, so they need an agreement of their own.
+  // Files Git ignores are reviewed before the folder moves.
   ignored: string[];
   commits: { hash: string; title: string }[];
   // Names this state. Removing is refused when it is another by then.

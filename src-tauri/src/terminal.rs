@@ -2207,7 +2207,7 @@ test "$CODEX_HOME" = fixture
             assert!(BEFORE_REMOVAL.take().is_none());
             if late {
                 // It stayed, so it can be used again.
-                assert_eq!(removed.unwrap_err().code, Code::WorktreeNotRemoved);
+                assert_eq!(removed.unwrap_err().code, Code::WorktreeRemovalChanged);
                 assert_eq!(start(&office, &lab.tree), Ok(()));
                 std::fs::remove_file(lab.tree.path.join("late.txt")).unwrap();
             } else {

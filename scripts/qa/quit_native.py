@@ -777,6 +777,7 @@ def remove_worktree():
     git = lambda folder, *args: subprocess.run(["git", "-C", str(folder), "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", *args],
                                                check=True, capture_output=True, text=True).stdout.strip()
     done, origin = root / "끝난 일", root / "origin.git"
+    old_copies = set(root.glob(".mossband-kept-*"))
     (repo / ".gitignore").write_text(".env\n")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "Ignore")
@@ -813,12 +814,15 @@ def remove_worktree():
     click("button", "워크트리 제거")
     # What Git ignores needs an agreement of its own.
     wait_for("브랜치 finished", "Git이 무시하는 항목 1개", "text .env", "button (disabled) 제거", gone=("아래 이유로",))
-    click("이 항목들이 지워져도 됩니다")
+    click("이 항목들을 함께 옮겨도 됩니다")
     call("get-app-state", shot="remove-question")
     click("button 제거")
-    wait_for("끝난 일 워크트리를 제거했습니다", gone=("끝난 일,", "워크트리를 제거할까요?"))
+    wait_for("끝난 일 워크트리를 제거했습니다", "여기에 보관했습니다", gone=("끝난 일,", "워크트리를 제거할까요?"))
     call("get-app-state", shot="remove-done")
     assert not done.exists() and git(repo, "rev-parse", "finished") == commit
+    kept, = set(root.glob(".mossband-kept-*")) - old_copies
+    assert (kept / ".env").read_text() == "KEY=1\n"
+    assert (kept / "work.txt").read_text() == "work\n"
     assert "끝난 일" not in git(repo, "-c", "core.quotePath=false", "worktree", "list")
     changed = {path for path, was in main.items() if "/.git" not in path and on_disk().get(path) != was}
     assert not changed, changed

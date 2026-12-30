@@ -513,6 +513,7 @@ pub struct Snapshot {
     pub projects: Vec<Registered>,
     pub project_count: usize,
     pub warnings: Vec<Warning>,
+    pub kept_removals: Vec<Fault>,
     pub recoveries: Vec<crate::editor::Recovery>,
     pub recovery_fault: Option<Fault>,
     pub draft_notice: bool,
@@ -800,6 +801,7 @@ impl Workspace {
     }
 
     pub fn snapshot(&self, fresh: bool) -> Result<Snapshot, Fault> {
+        let kept_removals = removal::recover(self);
         let record = self.record()?;
         if record.missing && self.damage()?.is_some() {
             return Err(Code::ProjectsMissing.into());
@@ -814,6 +816,7 @@ impl Workspace {
         let mut snapshot = Snapshot {
             project_count: projects.len(),
             warnings: newer.into_iter().collect(),
+            kept_removals,
             ..Snapshot::default()
         };
         for project in projects {
@@ -1462,11 +1465,6 @@ pub mod tests {
         }
         if args.windows(2).any(|pair| pair == ["worktree", "add"]) {
             if let Some(change) = BEFORE_CHECKOUT.take() {
-                change();
-            }
-        }
-        if args.windows(2).any(|pair| pair == ["worktree", "remove"]) {
-            if let Some(change) = BEFORE_REMOVAL.take() {
                 change();
             }
         }

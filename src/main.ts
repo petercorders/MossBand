@@ -835,6 +835,9 @@ function renderNotice(news = true) {
     ...(problem ? [problem] : []), ...(damage ? [damage.backup ? () => t.restoreOffered : damageWithoutBackup(damage)] : []),
     ...(eventMessage ? [eventMessage] : []),
     ...(snapshot?.warnings ?? []).map((warning) => () => warningText(warning)),
+    ...(snapshot?.keptRemovals ?? [])
+      .filter((fault) => errorText(fault) !== eventMessage?.())
+      .map((fault) => () => errorText(fault)),
     ...recoveryAlerts
       .map(({ original, path, interrupted, removed }) => () => !original ? t.editorRecoveryUnknown
         : removed ? t.editorRecoveryRemoved(original)
