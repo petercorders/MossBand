@@ -913,6 +913,12 @@ kbd {
   color: inherit;
   font: inherit;
 }
+#create-git-fields { display: grid; gap: 10px; }
+#create-details { border-block-start: 1px solid #a1afa0; padding-block-start: 8px; }
+#create-details summary { cursor: pointer; font-size: 0.875rem; }
+#create-details label { display: block; }
+#create-details input { width: 100%; box-sizing: border-box; margin: 4px 0 8px; }
+#create-technical:empty, #create-error:empty { display: none; }
 #create-form #create-agent {
   appearance: none;
   max-width: 100%;

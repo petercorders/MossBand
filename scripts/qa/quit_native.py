@@ -805,7 +805,7 @@ def remove_worktree():
     while not sessions():
         assert time.time() < until, call("get-app-state")
         time.sleep(.2)
-    click("button", "워크트리 제거")
+    click("button", "워크스페이스 제거")
     wait_for("아래 이유로 제거하지 않습니다", "세션이 실행 중이거나", "추적하지 않는 파일이 1개", "memo.txt", "어느 원격에도 없는 커밋이 1개")
     call("get-app-state", shot="remove-blocked")
     assert files(done) == before and sessions()
@@ -815,13 +815,13 @@ def remove_worktree():
     (done / "memo.txt").unlink()
     git(done, "push", "-q", "origin", "finished")
     wait_for("Codex 다시 시작")
-    click("button", "워크트리 제거")
+    click("button", "워크스페이스 제거")
     # What Git ignores needs an agreement of its own.
     wait_for("이끼 · finished", "Git이 무시하는 항목 1개도 폴더와 함께 휴지통으로 옮깁니다.", "text .env", "button (disabled) 제거", gone=("아래 이유로",))
     click("이 항목들도 함께 휴지통으로 옮겨도 됩니다")
     call("get-app-state", shot="remove-question")
     click("button 제거")
-    wait_for("끝난 일 워크트리 폴더를 휴지통으로 옮겼습니다", gone=("끝난 일,", "워크트리를 제거할까요?", "여기에 보관했습니다"))
+    wait_for("끝난 일 워크스페이스 폴더를 휴지통으로 옮겼습니다", gone=("끝난 일,", "워크스페이스를 제거할까요?", "여기에 보관했습니다"))
     call("get-app-state", shot="remove-done")
     assert not done.exists() and git(repo, "rev-parse", "finished") == commit
     assert set(root.glob(".mossband-kept-*")) == old_copies

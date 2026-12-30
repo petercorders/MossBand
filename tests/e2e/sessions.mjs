@@ -141,7 +141,7 @@ export async function sessionAgentSettingsNeedAChoice() {
     fake.agentChoiceError = { code: "agentSettings" };
   });
   await p.show(0);
-  await p.ok("storage fault", () => page.locator("#terminal-status").textContent(), "워크트리의 세션 도구 설정을 읽거나 저장할 수 없습니다. 다시 확인해 주세요.");
+  await p.ok("storage fault", () => page.locator("#terminal-status").textContent(), "워크스페이스의 세션 도구 설정을 읽거나 저장할 수 없습니다. 다시 확인해 주세요.");
   await idleHasNoAgent(p);
   assert.equal(await page.locator("#terminal-start").isVisible(), false);
   await page.evaluate(() => { fake.agentChoiceError = null; });

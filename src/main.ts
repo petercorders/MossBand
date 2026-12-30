@@ -89,6 +89,13 @@ const hiddenSigns = element("hidden-sign-count");
 const still = element<HTMLButtonElement>("still");
 const createDialog = element<HTMLDialogElement>("create-dialog");
 const createForm = element<HTMLFormElement>("create-form");
+const createGitFields = element("create-git-fields");
+const createFolderHelp = element("create-folder-help");
+const createPickFolder = element<HTMLButtonElement>("create-pick-folder");
+const createDetails = element<HTMLDetailsElement>("create-details");
+const createBranch = element<HTMLInputElement>("create-branch");
+const createTechnical = element("create-technical");
+const createStart = element("create-base");
 const createName = element<HTMLInputElement>("create-name");
 const createAgent = element<HTMLSelectElement>("create-agent");
 const createAgentChoice = element("create-agent-choice");
@@ -144,12 +151,14 @@ let queuedRefresh = false;
 let fresh = false;
 let creating = false;
 let createUnknown = false;
+let composingCreateField = false;
 interface WorktreeStart { branch: string | null; commit: string }
 interface CreateBase {
   room: Room;
   start?: WorktreeStart;
   agent?: Agent;
   chooseAgent?: boolean;
+  branchOverride?: string;
 }
 type CreatedSpot = Room & { agentFault?: unknown };
 let createBase: CreateBase | undefined;
@@ -157,6 +166,7 @@ let refreshTimer: number | undefined;
 let problem: Said | undefined;
 let eventMessage: Said | undefined;
 let createMessage: Said | undefined;
+let createFault: Said | undefined;
 let workspaceState: "checking" | "ready" | "partly" | "failed" = "checking";
 let gridFallback = false;
 let scene: OfficeScene | undefined;
@@ -921,7 +931,7 @@ function renderNavigation() {
     button?.setAttribute("aria-current", "location");
     locationButton = button;
   }
-  addDesk.hidden = index < 0 || sections[index].room.git === false;
+  addDesk.hidden = index < 0;
   addDesk.disabled = addDesk.hidden;
 }
 
@@ -1067,25 +1077,26 @@ function renderConnection() {
 }
 
 function renderCreate() {
-  if (createBase) {
-    const { room, start } = createBase;
-    const label = element("create-base");
-    label.textContent = start ? t.createBase(room.name, start.branch ?? t.detached, start.commit.slice(0, 12))
-      : createMessage ? room.name : t.createBaseChecking(room.name);
-    label.title = start?.commit ?? "";
-  }
+  const plain = createBase?.room.git === false;
+  createFolderHelp.hidden = createPickFolder.hidden = !plain;
+  createGitFields.hidden = createSubmit.hidden = plain;
+  createPickFolder.disabled = creating;
+  createName.disabled = plain || creating;
+  createInstruction.disabled = createCancel.disabled = creating;
+  createBranch.disabled = creating || createUnknown;
+  setText(createStart, createBase?.start
+    ? t.createBase(createBase.room.name, createBase.start.branch ?? t.detached, createBase.start.commit.slice(0, 12))
+    : createBase && !createFault ? t.createBaseChecking(createBase.room.name) : "");
+  createStart.title = createBase?.start?.commit ?? "";
+  setText(createTechnical, createFault?.() ?? "");
   const agent = createBase?.agent;
-  const name = agentName(agent) ?? t.codexName;
-  const showsTool = !!createBase?.chooseAgent || agent === "claude-code";
   createAgentChoice.hidden = !createBase?.chooseAgent;
   createAgent.disabled = creating || createUnknown;
   if (agent) createAgent.value = agent;
-  createTaskHelp.textContent = createBase ? t.taskCreatePrivacy(name) : "";
+  createTaskHelp.textContent = agent ? t.taskCreatePrivacy(agentName(agent) ?? t.codexName) : "";
   const issue = agent ? taskIssue(createInstruction.value, agent) : "";
-  createSubmit.textContent = agent && createInstruction.value.trim() ? t.taskCreate(name)
-    : showsTool ? t.createFor(name) : t.create;
   createSubmit.disabled = creating || createUnknown || !createBase?.start || !agent || !!issue;
-  setText(createError, createMessage?.() || issue || (createBase && !agent ? t.setupChecking : ""));
+  setText(createError, createMessage?.() || issue || (createBase && !plain && !agent ? t.setupChecking : ""));
 }
 
 // Before the first answer about the workspace, or without one.
@@ -1253,18 +1264,83 @@ async function refreshWorkspace() {
 }
 
 function openCreate(room: Room) {
-  if (createDialog.open || room.git === false) return;
+  if (createDialog.open) return;
   const base = createBase = { room };
-  createName.value = "";
-  createInstruction.value = "";
+  createName.value = createBranch.value = createInstruction.value = "";
+  createDetails.open = false;
+  composingCreateField = false;
   createUnknown = false;
-  createMessage = undefined;
+  createMessage = createFault = undefined;
   renderCreate();
   openModal(createDialog);
+  if (room.git === false) {
+    createPickFolder.focus();
+    return;
+  }
   createName.focus();
   void readCreateStart(base);
   void readCreateTools(base);
 }
+
+async function readBranchSuggestion() {
+  const base = createBase;
+  const name = createName.value;
+  if (!base || !createDialog.open || !createDetails.open || base.branchOverride) return;
+  createBranch.value = "";
+  if (!name.trim()) return;
+  const branch = await invoke<string>("worktree_suggest_branch", { worktreeId: base.room.id, name }).catch(() => "");
+  if (createDialog.open && createBase === base && createName.value === name && !base.branchOverride) {
+    createBranch.value = branch;
+  }
+}
+
+createDetails.addEventListener("toggle", () => void readBranchSuggestion());
+for (const field of [createName, createBranch]) {
+  field.addEventListener("compositionstart", () => { composingCreateField = true; });
+  field.addEventListener("compositionend", () => { composingCreateField = false; });
+}
+createName.addEventListener("input", () => {
+  if (!createUnknown && createBase?.start) createMessage = createFault = undefined;
+  renderCreate();
+  void readBranchSuggestion();
+});
+createBranch.addEventListener("input", () => {
+  if (!createBase) return;
+  createBase.branchOverride = createBranch.value || undefined;
+  if (!createUnknown && createBase.start) createMessage = createFault = undefined;
+  renderCreate();
+});
+
+createPickFolder.addEventListener("click", async () => {
+  const base = createBase;
+  if (!base || creating) return;
+  creating = true;
+  createMessage = undefined;
+  renderCreate();
+  createDialog.focus();
+  try {
+    const projectId = await invoke<string | null>("project_register", { fromFolder: base.room.projectId });
+    if (!projectId) return;
+    eventMessage = () => t.registered;
+    await update();
+    createDialog.close();
+    terminal.close();
+    clearSelection();
+    const index = sections.findIndex(({ room }) => room.projectId === projectId);
+    if (index >= 0) {
+      goToRoom(index, true);
+      selectDesk(sections[index].room.id);
+    }
+  } catch (error) {
+    createMessage = () => errorText(error);
+    // The selected folder may have acquired repository metadata since the dialog opened.
+    void update();
+  } finally {
+    creating = false;
+    renderCreate();
+    if (createDialog.open) createPickFolder.focus();
+  }
+});
 
 async function readCreateTools(base: CreateBase) {
   const readiness = await invoke<Readiness>("readiness").catch(() => undefined);
@@ -1282,7 +1358,10 @@ async function readCreateStart(base: CreateBase) {
     const start = await invoke<WorktreeStart>("worktree_start", { worktreeId: base.room.id });
     if (current()) base.start = start;
   } catch (error) {
-    if (current()) createMessage = () => errorText(error);
+    if (current()) {
+      createFault = () => errorText(error);
+      createMessage = () => t.createStartUnavailable;
+    }
   } finally {
     if (current()) renderCreate();
   }
@@ -1295,7 +1374,7 @@ addDesk.addEventListener("click", () => {
 
 createCancel.addEventListener("click", () => createDialog.close());
 createDialog.addEventListener("cancel", (event) => {
-  if (creating || composingCreateTask()) event.preventDefault();
+  if (creating || composingCreateField || composingCreateTask()) event.preventDefault();
 });
 // A browser closes a dialog on a second Escape whatever its cancel listener says, and the reason of a
 // refusal would then be written where nobody sees it.
@@ -1309,13 +1388,13 @@ createDialog.addEventListener("close", () => {
   renderCreate();
 });
 const composingCreateTask = writingTask(createInstruction, () => {
-  if (!creating && !createUnknown && createBase?.start) createMessage = undefined;
+  if (!creating && !createUnknown && createBase?.start) createMessage = createFault = undefined;
   renderCreate();
 });
 createAgent.addEventListener("change", () => {
   if (!createBase?.chooseAgent || creating || createUnknown) return;
   createBase.agent = createAgent.value === "claude-code" ? "claude-code" : "codex";
-  createMessage = undefined;
+  createMessage = createFault = undefined;
   renderCreate();
 });
 createForm.addEventListener("submit", async (event) => {
@@ -1323,13 +1402,13 @@ createForm.addEventListener("submit", async (event) => {
   const base = createBase;
   const agent = base?.agent;
   const text = createInstruction.value;
-  if (!base?.start || !agent || creating || createUnknown || composingCreateTask() || taskIssue(text, agent)) return;
+  if (!base?.start || !agent || creating || createUnknown || composingCreateField || composingCreateTask() || taskIssue(text, agent)) return;
   const tool = agentName(agent) ?? t.codexName;
   const showsTool = base.chooseAgent || agent === "claude-code";
   const assign = !!text.trim();
-  const args = { worktreeId: base.room.id, name: createName.value.trim(), expected: base.start, agent };
+  const args = { worktreeId: base.room.id, name: createName.value, branch: base.branchOverride, expected: base.start, agent };
   creating = true;
-  createCancel.disabled = createName.disabled = createInstruction.disabled = createSubmit.disabled = true;
+  createFault = undefined;
   createMessage = () => assign ? t.taskCreating(tool) : showsTool ? t.creatingFor(tool) : t.creating;
   renderCreate();
   // The disabled controls drop the focus, and Escape would not reach the listener above.
@@ -1369,11 +1448,12 @@ createForm.addEventListener("submit", async (event) => {
     void update();
   } catch (error) {
     createUnknown = outcomeUnknown(error);
-    createMessage = createUnknown ? () => {
-      const message = assign ? t.taskCreateUnknown(tool) : t.createUnknown(tool);
-      return isFault(error) && error.code === "worktreePartlyCreated" ? `${message} ${errorText(error)}` : message;
-    }
-      : () => assign || showsTool ? t.createFailed(tool, errorText(error)) : errorText(error);
+    createFault = () => errorText(error);
+    createMessage = createUnknown
+      ? () => assign ? t.taskCreateUnknown(tool) : t.createUnknown(tool)
+      : () => isFault(error) && error.code === "badWorkspaceName" ? errorText(error)
+        : isFault(error) && error.code === "worktreeBaseChanged" ? t.createStartChanged
+        : assign || showsTool ? t.createFailed(tool, t.createReviewDetails) : t.createWorkspaceFailed;
     if (isFault(error) && error.code === "worktreeBaseChanged") {
       base.start = undefined;
       renderCreate();
@@ -1383,7 +1463,6 @@ createForm.addEventListener("submit", async (event) => {
     void update();
   } finally {
     creating = false;
-    createCancel.disabled = createName.disabled = createInstruction.disabled = false;
     renderCreate();
     if (createDialog.open) createName.focus();
   }
@@ -1397,7 +1476,7 @@ async function registerProject(button: HTMLButtonElement) {
   let added = false;
   const first = button.id === "setup-register" || snapshot?.projectCount === 0;
   try {
-    added = await invoke<boolean>("project_register");
+    added = !!await invoke<string | null>("project_register");
     if (added) eventMessage = () => t.registered;
   } catch (error) {
     eventMessage = () => errorText(error);

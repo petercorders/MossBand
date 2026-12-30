@@ -240,9 +240,9 @@ async function matrix(locale) {
 
     if (width === sizes[0][0]) {
       await page.click("#terminal-create");
-      await inspect(page, `${name} create worktree`, {
+      await inspect(page, `${name} create workspace`, {
         controls: ["#create-name", "#create-cancel", "#create-submit"],
-        labels: ["#create-title", "#create-base", "#create-form label"], backdrop: "#create-dialog",
+        labels: ["#create-title", "#create-details summary", "label[for=create-name]"], backdrop: "#create-dialog",
       });
       await p.shot(`${name}-create`);
       await page.click("#create-cancel");

@@ -91,6 +91,7 @@ interface Selection {
   checking: boolean;
   attachment?: object;
   openingFiles: boolean;
+  showGitHelp?: boolean;
   verified: boolean;
   // Absent until the answer is there. No session can be started meanwhile.
   offer?: Offer;
@@ -272,7 +273,12 @@ export class WorktreeTerminal {
     });
     this.changesButton.addEventListener("click", () => {
       const selection = this.selection;
-      if (!selection?.verified || selection.room.git === false) return;
+      if (!selection?.verified) return;
+      if (selection.room.git === false) {
+        selection.showGitHelp = !selection.showGitHelp;
+        this.render();
+        return;
+      }
       this.changesButton.focus();
       openChanges(selection.room, () => this.selection === selection && selection.verified && selection.room.git !== false);
     });
@@ -740,10 +746,11 @@ export class WorktreeTerminal {
     const current = selection && rooms.find(({ id }) => id === selection.room.id);
     if (selection && current && current.git !== selection.room.git) {
       selection.room.git = current.git;
+      selection.showGitHelp = false;
       selection.room.main = current.main;
       const focus = document.activeElement;
       this.render();
-      if (focus === this.createButton || focus === this.changesButton || focus === this.removeButton) {
+      if (focus === this.removeButton) {
         if (current.git === false) this.filesButton.focus({ preventScroll: true });
       }
     }
@@ -858,8 +865,15 @@ export class WorktreeTerminal {
     this.findButton.hidden = this.pathButton.hidden = !toolsAvailable;
     const plain = selection.room.git === false;
     this.filesButton.hidden = !selection.verified;
-    this.gitHelp.hidden = !selection.verified || !plain;
-    this.createButton.hidden = this.changesButton.hidden = !selection.verified || plain;
+    this.gitHelp.hidden = !selection.verified || !plain || !selection.showGitHelp;
+    if (plain) {
+      this.changesButton.setAttribute("aria-controls", this.gitHelp.id);
+      this.changesButton.setAttribute("aria-expanded", String(!this.gitHelp.hidden));
+    } else {
+      this.changesButton.removeAttribute("aria-expanded");
+      this.changesButton.removeAttribute("aria-controls");
+    }
+    this.createButton.hidden = this.changesButton.hidden = !selection.verified;
     this.removeButton.hidden = !selection.verified || plain || !!selection.room.main;
     this.filesButton.ariaBusy = String(selection.openingFiles);
     const needsAgentCheck = !selection.choice && !!selection.error;

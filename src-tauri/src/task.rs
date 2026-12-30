@@ -151,6 +151,7 @@ pub(super) async fn task_create(
     app: tauri::AppHandle,
     worktree_id: String,
     name: String,
+    branch: Option<String>,
     expected: workspace::Start,
     instruction: Instruction,
     agent: Option<Agent>,
@@ -162,6 +163,7 @@ pub(super) async fn task_create(
             &workspace,
             &worktree_id,
             &name,
+            branch.as_deref(),
             &expected,
             instruction,
             agent,
@@ -176,6 +178,7 @@ impl Office {
         workspace: &Workspace,
         worktree_id: &str,
         name: &str,
+        branch: Option<&str>,
         expected: &workspace::Start,
         instruction: Instruction,
         agent: Option<Agent>,
@@ -187,7 +190,7 @@ impl Office {
         let draft = self
             .assignments()?
             .create(data, instruction, name.to_owned(), chosen)?;
-        let room = match workspace.create_spot(worktree_id, name, expected, agent) {
+        let room = match workspace.create_spot(worktree_id, name, branch, expected, agent) {
             Ok(room) => room,
             Err(error) => {
                 let stage = if error.code == Code::WorktreePartlyCreated {
@@ -295,7 +298,7 @@ impl Assignments {
         &mut self,
         data: &Path,
         input: Instruction,
-        branch: String,
+        name: String,
         agent: Agent,
     ) -> Result<Draft, Fault> {
         let attempt = id(&input.id)?;
@@ -303,21 +306,13 @@ impl Assignments {
         if input.replaces.is_some() {
             return Err(Code::TaskUnavailable.into());
         }
-        if branch.is_empty()
-            || branch.len() > 64
-            || !branch.as_bytes()[0].is_ascii_alphanumeric()
-            || !branch
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        {
-            return Err(Code::BadBranchName.into());
-        }
+        workspace::validate_workspace_name(&name)?;
         let draft = Draft {
             id: attempt.to_string(),
             text: input.text,
             agent,
             created: now(),
-            name: branch,
+            name,
             worktree: None,
             checkout: None,
             replaces: None,
@@ -689,6 +684,7 @@ mod tests {
                 &workspace,
                 &main.id,
                 "fern",
+                Some("fern"),
                 &start,
                 task,
                 Some(Agent::ClaudeCode),
@@ -716,6 +712,7 @@ mod tests {
                 &workspace,
                 &main.id,
                 "second",
+                Some("second"),
                 &start,
                 instruction(),
                 Some(Agent::ClaudeCode),
@@ -778,6 +775,7 @@ mod tests {
                 &workspace,
                 &main.id,
                 "fern",
+                Some("fern"),
                 &start,
                 instruction(),
                 Some(Agent::ClaudeCode),
@@ -836,6 +834,7 @@ mod tests {
                 &workspace,
                 &main.id,
                 "fern",
+                Some("fern"),
                 &start,
                 instruction(),
                 Some(Agent::ClaudeCode),
@@ -872,6 +871,7 @@ mod tests {
                     &workspace,
                     &main.id,
                     "existing",
+                    Some("existing"),
                     &start,
                     instruction(),
                     Some(Agent::ClaudeCode)
@@ -893,6 +893,7 @@ mod tests {
                     &workspace,
                     &main.id,
                     "partial",
+                    Some("partial"),
                     &start,
                     second,
                     Some(Agent::ClaudeCode)

@@ -93,14 +93,14 @@ terminal	src/terminal.ts	session.terminal.focus();		시작 뒤 터미널에 포�
 terminal	src/terminal.ts	 || this.output.contains(event.target as Node)) return;\n      event.preventDefault();\n      this.close();\n    });	) return;\n      event.preventDefault();\n      this.close();\n    }, true);	패널이 터미널의 Escape 를 먼저 가져감
 create	src/main.ts	createCancel.addEventListener("click", () => createDialog.close());		취소 버튼이 닫지 않음
 create	src/main.ts	createCancel.addEventListener("click", () => createDialog.close());	createCancel.addEventListener("click", () => { createDialog.close(); map.focus(); });	취소 뒤 포커스가 연 곳으로 안 감
-create	src/main.ts	createName.value = "";\n  createMessage = undefined;	createMessage = undefined;	앞에 적은 이름이 남음
-create	src/main.ts	createMessage = () => errorText(error);\n    if (isFault(error)	createMessage = () => errorText(error); createName.value = "";\n    if (isFault(error)	거절 뒤 입력을 지움
-create	src/main.ts	createMessage = () => errorText(error);\n    if (isFault(error)	if (isFault(error)	거절 사유를 알리지 않음
-create	src/main.ts	createMessage = () => errorText(error);\n    if (isFault(error)	createDialog.close();\n    if (isFault(error)	거절에 창을 닫음
+create	src/main.ts	createName.value = createBranch.value = createInstruction.value = "";	createBranch.value = createInstruction.value = "";	앞에 적은 이름이 남음
+create	src/main.ts	createUnknown = outcomeUnknown(error);	createUnknown = outcomeUnknown(error);\n    createName.value = "";	거절 뒤 입력을 지움
+create	src/main.ts	setText(createError, createMessage?.() || issue	setText(createError, issue	거절 사유를 알리지 않음
+create	src/main.ts	createUnknown = outcomeUnknown(error);	createUnknown = outcomeUnknown(error);\n    createDialog.close();	거절에 창을 닫음
 create	src/main.ts	if (createDialog.open) createName.focus();		거절 뒤 입력칸에 포커스가 안 감
-create	src/main.ts	createCancel.disabled = createName.disabled = createSubmit.disabled = true;		생성 중에 버튼이 살아 있음
-create	src/main.ts	terminal.close();\n    clearSelection();	clearSelection();	성공 뒤 앞 방의 패널이 남음
-create	src/main.ts	selectDesk(room.id);\n    void update();	void update();	새 자리를 고르지 않음
+create	src/main.ts	renderCreate();\n  // The disabled controls	// The disabled controls	생성 중에 버튼이 살아 있음
+create	src/main.ts	createDialog.close();\n    terminal.close();\n    clearSelection();\n    const existing	createDialog.close();\n    clearSelection();\n    const existing	성공 뒤 앞 방의 패널이 남음
+create	src/main.ts	selectDesk(room.id);\n    void update();	void update();	새 워크스페이스를 고르지 않음
 keyboard	src/main.ts	attention.focus())) restoreDeskFocus(section?.desk, anchor);	attention.focus())) map.focus();	말풍선을 닫은 뒤 그 자리로 돌아가지 않음
 keyboard	src/main.ts	element("terminal-panel").contains(event.target as Node) && !document.querySelector("dialog[open]")) {\n    event.preventDefault();\n    clearSelection(true);	element("terminal-panel").contains(event.target as Node) && !document.querySelector("dialog[open]")) {\n    event.preventDefault();	Escape 가 말풍선을 닫지 않음
 keyboard	src/office.ts	button.tabIndex = outing ? 0 : -1;	button.tabIndex = -1;	앉은 주민에게 Tab 이 가지 않음
@@ -141,7 +141,7 @@ walking	src/office.ts	button.style.transform = `translate3d(${x}px, ${foot - box
 walking	src/main.ts	: work.text);	: work.hint);	말풍선에 문장이 없음
 walking	src/text.ts	done: "응답을 마치고 대기 중",	done: "새 활동 신호 없음",	답을 마친 주민의 문장이 다름
 create	src/main.ts	if (creating && event.key === "Escape") event.preventDefault();		생성 중 Escape 를 브라우저에 맡김
-create	src/main.ts	createDialog.focus();		꺼진 버튼과 함께 포커스가 창 밖으로 나감
+create	src/main.ts	createDialog.focus();\n  try {\n    const result = assign	try {\n    const result = assign	꺼진 버튼과 함께 포커스가 창 밖으로 나감
 layout	src/main.ts	() => clearSelection());	() => {});	the bubble stays when the waiting list opens
 layout	src/attention.ts	!target.closest("#placards")) this.setOpen(false);	!target.closest("#placards")) return;	the waiting list stays open after the focus leaves it
 setup	src/main.ts	setup.show(data.projectCount === 0,	setup.show(data.rooms.length >= 0,	프로젝트가 있어도 준비 카드가 남음

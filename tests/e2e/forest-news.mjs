@@ -51,11 +51,11 @@ export async function forestNewsVisitAndClear() {
   // The selected news row depends on this exact checkout. Refresh returns while the click is in flight.
   await page.evaluate(() => { fake.checkoutKeys[0] = "replacement"; });
   await recent.getByRole("button", { name: /Alder/ }).click();
-  await dialog.getByRole("status").getByText("This resident’s worktree is no longer in the forest.").waitFor();
+  await dialog.getByRole("status").getByText("This resident’s workspace is no longer in the forest.").waitFor();
   assert.equal(await page.locator("#terminal-panel").isVisible(), false);
   await page.evaluate(() => { fake.missingRooms = ["w3"]; });
   await recent.getByRole("button", { name: /Violet/ }).click();
-  await dialog.getByText("This resident’s worktree is no longer in the forest.").waitFor();
+  await dialog.getByText("This resident’s workspace is no longer in the forest.").waitFor();
   assert.equal(await page.locator("#changes-dialog").isVisible(), false);
 
   await recent.getByRole("button", { name: /Moss/ }).click();
