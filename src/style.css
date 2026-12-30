@@ -359,7 +359,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   overflow-wrap: anywhere;
   pointer-events: none;
 }
-#placards .resident[data-highlighted] { outline: 2px solid #ffdf9f; outline-offset: 1px; }
+#placards .resident:focus-visible { outline: 2px solid #ffdf9f; outline-offset: 1px; }
 #placards .worksite:is(:hover, :focus-visible) .desk-label { background: #3f654c; }
 #placards .worksite[aria-current] .desk-label { border-color: #f6cf92; border-left-color: var(--department-color); }
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
