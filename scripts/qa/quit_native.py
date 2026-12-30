@@ -697,7 +697,7 @@ def damaged_list():
         time.sleep(.1)
     assert names(data / "projects-saved-1.json") == ["이끼"] and registry.read_bytes() == before
     (home / "pick-folder").write_text(str(second))
-    click("button", "프로젝트 등록")
+    click("button", "폴더 추가")
     wait_for("이끼,", "고사리,")
     (home / "pick-folder").unlink()
     dock_quit()
@@ -817,7 +817,7 @@ def remove_worktree():
     wait_for("Codex 다시 시작")
     click("button", "워크트리 제거")
     # What Git ignores needs an agreement of its own.
-    wait_for("이끼 · finished", "Git이 무시하는 항목 1개", "text .env", "button (disabled) 제거", gone=("아래 이유로",))
+    wait_for("이끼 · finished", "Git이 무시하는 항목 1개도 폴더와 함께 휴지통으로 옮깁니다.", "text .env", "button (disabled) 제거", gone=("아래 이유로",))
     click("이 항목들도 함께 휴지통으로 옮겨도 됩니다")
     call("get-app-state", shot="remove-question")
     click("button 제거")
@@ -861,7 +861,7 @@ def unregister():
     tree = wait_for("취소")
     lines = [line for line in tree.splitlines() if "button" in line and "등록 해제" in line and "이끼" not in line]
     call("click", "--element-index", re.match(r"\s*(\d+)", lines[-1])[1])
-    wait_for("시작 전 준비", gone=("프로젝트 확인",))
+    wait_for("작업할 폴더를 고르세요", gone=("프로젝트 확인",))
     call("get-app-state", shot="unregister-done")
     assert json.loads((data / "projects.json").read_text()) == []
     assert on_disk() == files, "a file of the repository changed"

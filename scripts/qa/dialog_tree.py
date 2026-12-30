@@ -28,7 +28,7 @@ def look(pid):
     if "등록 해제" in tree:
         return "dialog"
     # The page without a dialog has this button: then the dialog did not open.
-    return "closed" if "프로젝트 등록" in tree else "empty" if "HTML content" in tree else "no page"
+    return "closed" if "폴더 추가" in tree else "empty" if "HTML content" in tree else "no page"
 
 
 def start(number):

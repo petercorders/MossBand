@@ -108,12 +108,12 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
 
         try:
             if startup_only:
-                wait("Mossband desktop", lambda n: n.name == "Add a Git project"
+                wait("Mossband desktop", lambda n: n.name == "Choose folder…"
                      and n.getRole() == pyatspi.ROLE_PUSH_BUTTON)
                 return
-            press("Add a Git project")
+            press("Choose folder…")
             wait("GTK folder picker", lambda n: n.getRole() == pyatspi.ROLE_FILE_CHOOSER
-                 or n.name == "Choose a local Git folder")
+                 or n.name == "Choose a folder to work in")
             # GTK keeps Open disabled for a typed path while the picker shows recent files.
             key("key", "alt+Home")
             wait("home folder listing", lambda n: n.name == repo.name and n.getRole() == pyatspi.ROLE_TABLE_CELL)
@@ -123,15 +123,15 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
             key("type", str(repo))
             wait("typed folder", lambda n: accessible_text(n).rstrip("/") == str(repo))
             press("Open")
-            wait("registered sample", lambda n: n.name == "Find a resident or worktree"
+            wait("registered sample", lambda n: n.name == "Find a resident or place"
                  and n.getState().contains(pyatspi.STATE_SENSITIVE))
             record = data / "io.github.petercorders.mossband" / "projects.json"
             if not record.is_file() or str(repo) not in record.read_text():
                 raise RuntimeError("Registration did not write the sample repository to XDG app data")
             key("key", "ctrl+f")
             # WebKitGTK gives the focused state to the active option instead of the search field.
-            wait("worktree search", lambda n: n.getRole() == pyatspi.ROLE_COMBO_BOX
-                 and n.name == "Name, branch, or project")
+            wait("place search", lambda n: n.getRole() == pyatspi.ROLE_COMBO_BOX
+                 and n.name == "Name, folder, or branch")
             wait("search option", lambda n: n.getRole() == pyatspi.ROLE_LIST_ITEM and "Sample Checkout" in n.name)
             key("type", "Sample Checkout")
             wait("typed search", lambda n: n.getRole() == pyatspi.ROLE_COMBO_BOX
