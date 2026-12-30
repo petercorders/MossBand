@@ -1,0 +1,159 @@
+name: Release checks
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  screen-plan:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, 'day/'))
+    name: Screen test plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - id: plan
+        run: |
+          node tests/e2e/run.mjs --check-shards
+          shards=$(node tests/e2e/run.mjs --shard-matrix)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+  screen-shards:
+    name: Screen tests (${{ matrix.shard }})
+    needs: screen-plan
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.screen-plan.outputs.shards) }}
+    uses: ./.github/workflows/screen-shard.yml
+    with:
+      shard: ${{ matrix.shard }}
+
+  rust:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, 'day/'))
+    name: Rust tests
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
+      - name: Test with Apple Git
+        run: |
+          /usr/bin/git --version
+          cargo test --locked --manifest-path src-tauri/Cargo.toml -- --show-output
+        env:
+          CODEX_HOME: ${{ runner.temp }}/mossband-codex
+          GIT_CONFIG_GLOBAL: /dev/null
+      - name: Test remote operations with the runner's bundled Git
+        run: |
+          # The Apple Git run checks compatibility. This run must exercise the remote operations themselves.
+          export MOSSBAND_TEST_REMOTE_GIT="$(command -v git)"
+          "$MOSSBAND_TEST_REMOTE_GIT" --version
+          cargo test --locked --manifest-path src-tauri/Cargo.toml workspace::push::tests:: -- --show-output
+        env:
+          CODEX_HOME: ${{ runner.temp }}/mossband-codex
+          GIT_CONFIG_GLOBAL: /dev/null
+
+  intel-package:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, 'day/'))
+    name: Intel macOS package
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: rustup target add x86_64-apple-darwin
+      - run: bash scripts/release/macos.sh adhoc x86_64
+        env:
+          CARGO_BUILD_JOBS: 4
+
+  linux-package:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, 'day/'))
+    name: Ubuntu package and Rust tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install Tauri and desktop test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf file libfuse2t64 xdg-utils xvfb xauth xdotool dbus-x11 openbox at-spi2-core python3-pyatspi gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - run: npm ci
+        id: npm
+      - run: npm run build
+      - name: Test with system Git
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: 1
+          CODEX_HOME: ${{ runner.temp }}/mossband-codex
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/mossband-claude
+        run: |
+          /usr/bin/git --version
+          export MOSSBAND_TEST_REMOTE_GIT=/usr/bin/git
+          cargo test -j 4 --locked --manifest-path src-tauri/Cargo.toml -- --show-output
+      - name: Bundle AppImage and Debian package
+        if: ${{ !cancelled() && steps.npm.outcome == 'success' }}
+        id: bundle
+        run: npm run tauri -- build --ci --bundles appimage,deb -- --locked -j 4
+      - name: Start the packaged app under Xvfb
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: |
+          shopt -s failglob
+          set -- src-tauri/target/release/bundle/appimage/*.AppImage
+          test "$#" -eq 1
+          deb=(src-tauri/target/release/bundle/deb/*.deb)
+          dpkg-deb --info "${deb[0]}"
+          xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- bash -c '
+            openbox &
+            exec /usr/bin/python3 scripts/qa/linux-smoke.py "$1"
+          ' bash "$1"

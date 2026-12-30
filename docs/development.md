@@ -73,9 +73,13 @@ git --version
 
 ## Checks on GitHub
 
-The [pull request workflow](../.github/workflows/pr.yml) runs the type check, build and Node tests on Ubuntu 24.04. The workflow splits the Chromium scenarios across Ubuntu jobs with software rendering and Korean fonts. The Rust job on macOS 15 checks formatting, runs the suite with Apple Git, and repeats the remote tests with the runner’s bundled Git. **PR checks passed** collects these results and the linked-issue check. The scheduled Chromium job runs the full screen suite on macOS 15.
+The owner decides whether to approve a pull request. Each pull request runs one short check on Ubuntu 24.04 for types, Node tests, screen shard coverage and the build. It appears as **PR checks passed**. [Pull request workflow](../.github/workflows/pr.yml)
 
-[풀 리퀘스트 검사](../.github/workflows/pr.yml)에서 타입 확인, 웹 빌드와 Node 시험은 Ubuntu 24.04에서 실행합니다. Ubuntu의 Chromium 작업은 화면 시험을 나누어 실행하며 소프트웨어 렌더링과 한글 글꼴을 사용합니다. macOS 15의 Rust 작업은 서식을 확인하고 Apple Git으로 전체 Rust 시험을 실행한 뒤 러너의 Git으로 원격 시험을 다시 실행합니다. **PR checks passed**는 이 검사와 연결 이슈 결과를 모읍니다. 예약 화면 시험은 macOS 15에서 전체를 실행합니다.
+Before the daily release, maintainers review the full checks on the pull request from this repository’s `day/*` branch to `main`. The workflow runs all Chromium shards, macOS Rust tests and formatting, the Intel macOS package, and the Ubuntu package with Rust tests and a packaged-app smoke test. It can also be run by hand from the Actions tab. [Release checks workflow](../.github/workflows/full-checks.yml)
+
+PR 승인 여부는 소유자가 결정합니다. 각 PR에서 Ubuntu 24.04로 타입, Node 시험, 화면 시험 분배와 빌드를 확인하는 짧은 검사 하나를 실행합니다. GitHub에는 **PR checks passed**로 표시됩니다.
+
+하루 한 번 릴리스하기 전에 이 저장소의 `day/*` 브랜치에서 `main`으로 보내는 PR에서 전체 검사를 실행하고 관리자가 결과를 확인합니다. 전체 Chromium 화면 시험, macOS Rust 시험과 서식, Intel macOS 패키지, Ubuntu 패키지와 Rust 시험 및 패키지 실행을 확인합니다. Actions 탭에서도 직접 실행할 수 있습니다.
 
 ## Screen tests
 
