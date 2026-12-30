@@ -23,11 +23,13 @@ On macOS, install the first release with in-app updates manually if you are usin
 
 Choose **Update** to download and verify the archive. You can cancel during the download. When it is ready, choose **Install and restart** or **Install when I quit**. Mossband asks about unsaved edits and running sessions through the usual quit flow. If you stay, your sessions continue. Installation needs space on the app’s volume and a writable app folder. If you opened Mossband from a disk image, drag it to Applications and open that copy.
 
-Automatic checks read the public GitHub release listing shortly after opening the app, then at most once a day while it stays open. They send no user identifier or project information. Turn them off in **Forest settings** and continue checking manually when you choose.
+On Ubuntu, choose **See releases** in **About** and update manually by replacing the AppImage or installing the new deb with Apt.
+
+On macOS, automatic checks read the public GitHub release listing shortly after opening the app, then at most once a day while it stays open. They send no user identifier or project information. Turn them off in **Forest settings** and continue checking manually when you choose.
 
 ## Start a session
 
-1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). To install from a ZIP, open it, move **Mossband.app** to **Applications**, then open the app. The Apple Silicon version requires macOS 14 or later.
+1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). On macOS 14 or later, pick the `macos-arm64.zip` for Apple Silicon or the `macos-x86_64.zip` for Intel. Open the ZIP and move **Mossband.app** to **Applications**. On Ubuntu 24.04 x86-64, make the `linux-x86_64.AppImage` executable and run it, or install the `linux-x86_64.deb` using `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`.
 2. Check `/usr/bin/git --version` in Terminal. Install Apple’s Command Line Tools with `xcode-select --install` on macOS or Git from your package manager on Ubuntu. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the tool you plan to use. Check it with `codex --version` or `claude --version`.
 3. Open Mossband. With no projects, **Before you start** checks Git and the session tools. **Check again** repeats the check. Returning from Terminal also refreshes the card. A ready tool has answered a version check. You may still need to sign in or approve a folder.
 4. Choose **Add a Git project** on the card or **Add project** at the top. Select the top folder of a Git checkout you trust. The forest lists its worktrees. You can register a project and edit files before starting a CLI.

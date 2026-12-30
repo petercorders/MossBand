@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-function audit(t, content, { changeOriginal = false, kind = "cargo", encoding = "utf8", name = "artifact" } = {}) {
+function audit(t, content, { changeOriginal = false, kind = "cargo", encoding = "utf8", name = "artifact", symlink, linux = false } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "mossband-release-audit-"));
   t.after(() => fs.rmSync(folder, { recursive: true }));
   const release = path.join(folder, "release");
@@ -22,8 +22,10 @@ function audit(t, content, { changeOriginal = false, kind = "cargo", encoding = 
   fs.writeFileSync(path.join(notices, "email-notices.json"),
     JSON.stringify({ [id]: changeOriginal ? original + " extra@example.com" : original }));
   const artifact = path.join(folder, name);
-  fs.writeFileSync(artifact, content, encoding);
-  return spawnSync(process.execPath, [path.join(release, "audit-artifact.mjs"), artifact], { encoding: "utf8" });
+  if (symlink) fs.symlinkSync(symlink, artifact);
+  else fs.writeFileSync(artifact, content, encoding);
+  const flags = linux ? ["--linux"] : [];
+  return spawnSync(process.execPath, [path.join(release, "audit-artifact.mjs"), ...flags, artifact], { encoding: "utf8" });
 }
 
 test("only exact complete addresses in indexed third-party originals pass the artifact audit", (t) => {
@@ -59,4 +61,13 @@ test("a modified original, a project asset, and user home paths fail the audit",
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Potential user home path/);
   }
+});
+
+test("Linux package symlinks are allowed and their targets are audited", (t) => {
+  const symlink = "usr/bin/agent-office";
+  assert.equal(audit(t, "", { symlink, linux: true }).status, 0);
+  assert.equal(audit(t, "", { symlink }).status, 1);
+  const result = audit(t, "", { symlink: "/home/" + "example/private", linux: true });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Potential user home path in an artifact entry/);
 });

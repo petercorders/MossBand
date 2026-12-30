@@ -95,7 +95,8 @@ export function pageContext(lang, page, metadata) {
   });
 
   function home(platforms) {
-    const available = platforms.filter(item => item.state === "available" && item.url).map(item => item.id).join(" ");
+    const available = platforms.filter(item => item.state === "available" && item.url)
+      .map(item => item.id === "linux-deb" ? "linux" : item.id).join(" ");
     const otherPlatforms = [
       ["mac-arm64", "macOS Apple Silicon"], ["mac-x64", "macOS Intel"], ["windows", "Windows"], ["linux", "Linux"], ["mobile", t("mobilePlatforms")],
     ].map(([key, label]) => '<a data-platform="' + key + '" href="' + href("download") + '#' + key + '">' + label + '</a>').join(" ");
@@ -154,28 +155,32 @@ export function pageContext(lang, page, metadata) {
   function download(platforms) {
     const tile = platform => {
       const { id, name, detail, state, file, url, version, bytes, sha256, command } = platform;
-      return '<article class="card platform" id="' + id + '"><h3>' + escape(name) + '</h3><p>' + text(detail) + '</p><p class="status">' +
+      return '<article class="card platform" id="' + (id === "linux" ? "linux-appimage" : id) + '"><h3>' + escape(name) + '</h3><p>' + text(detail) + '</p><p class="status">' +
         t(state === "available" ? "available" : "preparing") + '</p>' +
         (url ? '<dl><dt>' + t("version") + '</dt><dd>' + escape(version) + '</dd><dt>SHA-256</dt><dd><code>' + escape(sha256) +
           '</code></dd></dl><a class="button" data-release-file href="' + escape(url) + '">' + escape(file) + ' · ' +
           new Intl.NumberFormat(lang, { style: "unit", unit: "megabyte", maximumFractionDigits: 1 }).format(bytes / 1e6) +
           ' (' + new Intl.NumberFormat(lang).format(bytes) + ' B)</a>' +
-          (id.startsWith("mac-") && /\.zip$/i.test(file) ? '<p>' + t("zipInstall") + '</p>' : '') : '') +
+          (id.startsWith("mac-") && /\.zip$/i.test(file) ? '<p>' + t("zipInstall") + '</p>' : '') +
+          (id === "linux" ? '<p>' + t("appImageInstall") + '</p>' : '') +
+          (id === "linux-deb" ? '<p>' + t("debInstall") + '</p>' : '') : '') +
         (command ? '<p class="row"><code class="code">' + escape(command) + '</code><button class="switch" type="button" data-copy="' +
           escape(command) + '" data-ok="' + t("copied") + '" data-fail="' + t("copyFailed") + '">' + t("copy") +
           '</button><span role="status"></span></p>' : '') + '</article>';
     };
+    const tiles = (...ids) => platforms.filter(platform => ids.includes(platform.id)).map(tile).join("");
     return layout(t("downloadTitle"), t("downloadLead"), intro("downloadTitle", "downloadLead", true) +
       '<section class="wrap download-section" id="macos">' + head("desktop", "desktopLead") +
       '<p>' + t("macRequirements") + ' ' + external(github + (lang === "ko" ?
         "/blob/main/docs/readme/README.ko.md#시작-전-준비" : "/blob/main/README.md#before-you-start"), t("macSetup")) + '</p>' +
       '<p>' + t("firstUpdate") + '</p>' +
       '<div class="row download-nav">' + external(github + "/releases", t("allReleases"), 'class="button secondary"') +
-      '<a href="#mobile">' + t("jumpMobile") + '</a></div><div class="grid">' + platforms.slice(0, 2).map(tile).join("") +
-      '</div><div class="grid download-row" id="windows">' + platforms.slice(2, 4).map(tile).join("") +
-      '</div><div class="grid download-row">' + platforms.slice(4, 6).map(tile).join("") + '</div></section>' +
+      '<a href="#mobile">' + t("jumpMobile") + '</a></div><div class="grid">' + tiles("mac-arm64", "mac-x64") +
+      '</div><div class="grid download-row" id="windows">' + tiles("win-x64", "win-arm64") +
+      '</div><div class="grid download-row" id="linux">' + tiles("linux", "linux-deb") +
+      '</div><div class="grid download-row">' + tiles("brew") + '</div></section>' +
       '<section class="wrap download-section" id="mobile">' + head("mobilePlatforms", "mobileLead") + '<div class="grid">' +
-      platforms.slice(6).map(tile).join("") + '</div></section>');
+      tiles("ios", "android") + '</div></section>');
   }
 
   function report() {

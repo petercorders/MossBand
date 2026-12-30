@@ -1,0 +1,148 @@
+name: Build release files
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: 'Version tag (vX.Y.Z) or full commit SHA on main'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve and validate the release commit
+        id: resolve
+        env:
+          SOURCE: ${{ inputs.source }}
+        run: |
+          if [[ "$SOURCE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            ref="refs/tags/$SOURCE"
+          elif [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+            ref="$SOURCE"
+          else
+            echo "Enter a version tag (vX.Y.Z) or a full commit SHA." >&2
+            exit 1
+          fi
+          commit=$(git rev-parse --verify "$ref^{commit}")
+          git merge-base --is-ancestor "$commit" HEAD
+          version=$(git show "$commit:src-tauri/tauri.conf.json" | jq -er '.version | strings')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$ref" == refs/tags/* ]]; then
+            test "$SOURCE" = "v$version"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  intel:
+    name: Unsigned Intel macOS app
+    needs: source
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: rustup target add x86_64-apple-darwin
+      - name: Prepare audited unsigned bundle
+        env:
+          CARGO_BUILD_JOBS: 4
+          MOSSBAND_RELEASE_DIR: ${{ runner.temp }}/intel
+        run: |
+          mkdir "$MOSSBAND_RELEASE_DIR"
+          bash scripts/release/macos.sh prebuild x86_64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mossband-intel-unsigned-${{ needs.source.outputs.commit }}
+          path: ${{ runner.temp }}/intel/mossband-prebuild.*/*
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    name: Build and audit Ubuntu packages
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: 4
+      VERSION: ${{ needs.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install Tauri and desktop test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf file libfuse2t64 xdg-utils xvfb xauth xdotool dbus-x11 openbox at-spi2-core python3-pyatspi gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - run: npm ci
+      - name: Bundle AppImage and Debian package
+        run: |
+          export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/mossband-build"
+          CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+          CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$(rustc --print sysroot)=/rust"
+          CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$HOME=/build-home"
+          node scripts/notices.mjs --check
+          npm run tauri -- build --ci --bundles appimage,deb -- --locked -j 4
+      - name: Audit packages and smoke-test the AppImage
+        run: bash scripts/release/linux.sh "$VERSION" "$RUNNER_TEMP/linux-files"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mossband-linux-${{ needs.source.outputs.commit }}
+          path: ${{ runner.temp }}/linux-files/*
+          if-no-files-found: error
+          compression-level: 0
+
+  deb-install:
+    name: Install and start deb on a fresh Ubuntu runner
+    needs: [source, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mossband-linux-${{ needs.source.outputs.commit }}
+          path: ${{ runner.temp }}/linux-files
+      - name: Install the checksummed deb with Apt
+        working-directory: ${{ runner.temp }}/linux-files
+        run: |
+          deb="Mossband-$VERSION-linux-x86_64.deb"
+          sha256sum --check --strict "$deb.sha256"
+          sudo apt-get update
+          sudo apt-get install -y "./$deb"
+      - name: Check that the installed program opens
+        run: |
+          sudo apt-get install -y xvfb xauth dbus-x11 at-spi2-core python3-pyatspi
+          xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- \
+            /usr/bin/python3 scripts/qa/linux-smoke.py /usr/bin/agent-office --startup-only

@@ -18,6 +18,9 @@ for (const [id, original] of Object.entries(originals)) {
 }
 const userPath = /(?:\/Users\/|\/home\/|[A-Z]:\\Users\\)[^/\\\s"'<>]+/i;
 const ownHome = process.env.HOME;
+const targets = process.argv.slice(2);
+const linux = targets[0] === "--linux";
+if (linux) targets.shift();
 let failed = false;
 
 function hasUserPath(content) {
@@ -69,13 +72,15 @@ function scan(candidate) {
     for (const name of fs.readdirSync(candidate)) scan(path.join(candidate, name));
   } else if (stat.isFile()) {
     auditFile(candidate, fs.readFileSync(candidate));
+  } else if (linux && stat.isSymbolicLink()) {
+    const destination = fs.readlinkSync(candidate);
+    inspect(candidate, emailAddresses(destination).some((address) => !allowed.has(address)), hasUserPath(destination), true);
   } else {
     console.error("Unexpected link or special file in release artifact");
     failed = true;
   }
 }
 
-const targets = process.argv.slice(2);
 if (!targets.length) throw new Error("Supply the artifact files or directories to inspect.");
 for (const target of targets) scan(target);
 if (failed) process.exitCode = 1;

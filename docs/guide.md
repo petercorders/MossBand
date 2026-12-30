@@ -10,13 +10,15 @@ macOS에서 0.1.0을 쓰고 있다면 앱 업데이트 기능이 들어간 첫 �
 
 **업데이트**를 누르면 파일을 내려받아 서명을 확인합니다. 다운로드는 취소할 수 있습니다. 다운로드가 끝나면 **설치하고 다시 시작** 또는 **종료할 때 설치**를 선택합니다. 설치 전에는 평소처럼 저장하지 않은 편집과 실행 중인 세션을 확인합니다. 계속 사용하기로 하면 세션은 유지됩니다. 앱을 설치한 디스크에 공간이 필요하고 앱 폴더에 쓸 수 있어야 합니다. 디스크 이미지에서 앱을 열었다면 응용 프로그램 폴더에 복사한 뒤 복사본을 엽니다.
 
-Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 읽고, 계속 실행 중이면 하루에 한 번만 자동 확인합니다. 사용자 식별자나 프로젝트 정보는 보내지 않습니다. **숲 설정**에서 자동 확인을 끈 뒤 필요할 때 직접 확인할 수 있습니다.
+Ubuntu에서는 **정보 → 릴리스 보기**에서 새 AppImage를 받아 기존 파일을 교체하거나, 새 deb를 Apt로 설치해 직접 업데이트합니다.
+
+macOS에서 Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 읽고, 계속 실행 중이면 하루에 한 번만 자동 확인합니다. 사용자 식별자나 프로젝트 정보는 보내지 않습니다. **숲 설정**에서 자동 확인을 끈 뒤 필요할 때 직접 확인할 수 있습니다.
 
 ## 시작하기
 
 Mossband는 macOS 14 이상의 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64에서 Git 워크트리와 터미널을 한곳에 보여 줍니다. 워크트리는 같은 저장소의 파일을 별도 폴더에서 작업할 수 있게 해 줍니다. 워크트리의 세션을 시작하면 숲에 주민이 나타납니다. 숲의 움직임은 연출입니다. 실제 작업 결과와 승인 요청은 터미널에서 확인하세요.
 
-[다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하거나 [소스에서 직접 빌드](readme/README.ko.md#소스에서-빌드하기)하세요. ZIP 파일의 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮긴 다음 실행하세요. Apple Silicon 버전에는 macOS 14 이상이 필요합니다.
+[다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하거나 [소스에서 직접 빌드](readme/README.ko.md#소스에서-빌드하기)하세요. macOS 14 이상에서 Apple Silicon Mac은 `macos-arm64.zip`을, Intel Mac은 `macos-x86_64.zip`을 받으세요. 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮긴 다음 실행하세요. Ubuntu 24.04 x86-64에서는 `linux-x86_64.AppImage`에 실행 권한을 주고 실행하거나 `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`로 deb를 설치하세요.
 
 ### 도구 준비와 프로젝트 등록
 

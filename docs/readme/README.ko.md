@@ -20,7 +20,16 @@ Mossband는 한국어와 영어를 지원하는 오픈소스 데스크톱 앱입
 
 ## 시작 전 준비
 
-[다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하세요. ZIP 파일의 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮긴 다음 실행하세요. [소스에서 직접 빌드](#소스에서-빌드하기)할 수도 있습니다.
+[다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하세요. 아래에서 환경에 맞는 파일을 고르거나 [소스에서 직접 빌드](#소스에서-빌드하기)하세요.
+
+| 릴리스 파일 | 지원 환경과 설치 방법 |
+| --- | --- |
+| `Mossband-X.Y.Z-macos-arm64.zip` | macOS 14 이상 Apple Silicon Mac. 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮깁니다. |
+| `Mossband-X.Y.Z-macos-x86_64.zip` | macOS 14 이상 Intel Mac. 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮깁니다. |
+| `Mossband-X.Y.Z-linux-x86_64.AppImage` | Ubuntu 24.04 x86-64. `chmod +x`로 실행 권한을 준 뒤 실행합니다. |
+| `Mossband-X.Y.Z-linux-x86_64.deb` | Ubuntu 24.04 x86-64. `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`로 설치합니다. |
+
+각 파일의 체크섬은 같은 이름에 `.sha256`을 붙인 파일에서 확인할 수 있습니다. Ubuntu에서 FUSE로 AppImage를 마운트할 수 없으면 `APPIMAGE_EXTRACT_AND_RUN=1`을 붙여 실행하세요.
 
 macOS 14 이상 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64를 대상으로 합니다. macOS에서는 Apple 명령어 라인 도구(`xcode-select --install`)를, Ubuntu에서는 패키지 관리자로 Git을 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요.
 
@@ -34,7 +43,7 @@ macOS에서 0.1.0을 쓰다가 앱 업데이트 기능이 있는 버전으로 �
 
 ## 개인정보
 
-macOS에서 Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 확인하고, 앱이 계속 열려 있으면 하루에 한 번만 자동으로 확인합니다. 사용자 식별자나 프로젝트 정보는 보내지 않습니다. **숲 설정**에서 자동 확인을 끌 수 있습니다. **업데이트**를 선택하면 GitHub에서 서명된 파일을 받습니다.
+macOS에서 Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 확인하고, 앱이 계속 열려 있으면 하루에 한 번만 자동으로 확인합니다. 사용자 식별자나 프로젝트 정보는 보내지 않습니다. **숲 설정**에서 자동 확인을 끌 수 있습니다. **업데이트**를 선택하면 GitHub에서 Mac에 맞는 서명된 파일을 받습니다. Ubuntu에서는 **정보 → 릴리스 보기**에서 새 AppImage 또는 deb를 내려받아 직접 업데이트합니다.
 
 프로젝트 이름과 경로, 저장소와 대화 식별자, 편집 초안과 복구본, 숲 소식과 설정은 이 컴퓨터에 저장됩니다. 커밋·받아오기·푸시 복구 기록에는 메시지, 패치, 훅 출력, 대상과 커밋 ID가 들어갈 수 있습니다. 받아오기에서 만든 파일과 index 복구본은 저장소의 Git 관리 폴더에 남을 수 있습니다. WebKit에는 선택한 코드가 들어갈 수 있는 변경 메모, 커밋 메시지 초안, Git 작업 상태도 남습니다. Mossband는 이용 통계나 진단을 자동으로 보내지 않습니다. 진단은 미리 본 뒤 선택한 파일에 저장할 수 있습니다.
 

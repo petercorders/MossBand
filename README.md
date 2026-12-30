@@ -20,7 +20,16 @@ Mossband is an open-source desktop app available in English and Korean. The scre
 
 ## Before you start
 
-Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases). To install from a ZIP, open the archive, move **Mossband.app** to **Applications**, then open the app. You can also [build from source](#build-from-source).
+Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases). Pick the file for your system, or [build from source](#build-from-source).
+
+| Release file | System and installation |
+| --- | --- |
+| `Mossband-X.Y.Z-macos-arm64.zip` | Apple Silicon, macOS 14 or later. Unzip and move **Mossband.app** to **Applications**. |
+| `Mossband-X.Y.Z-macos-x86_64.zip` | Intel, macOS 14 or later. Unzip and move **Mossband.app** to **Applications**. |
+| `Mossband-X.Y.Z-linux-x86_64.AppImage` | Ubuntu 24.04 x86-64. Make the file executable with `chmod +x` and run it. |
+| `Mossband-X.Y.Z-linux-x86_64.deb` | Ubuntu 24.04 x86-64. Install with `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`. |
+
+Each of these files has a corresponding `.sha256` checksum. If Ubuntu cannot mount the AppImage with FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
 Mossband targets macOS 14 or newer on Apple Silicon and Intel, and Ubuntu 24.04 x64. The PR checks include separate Intel and Ubuntu packaging jobs. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
 
@@ -30,7 +39,7 @@ If you used the earlier app with the identifier `local.agentoffice.desktop`, cop
 
 To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove settings and local records, check `~/Library/Application Support/io.github.petercorders.mossband` and `~/Library/WebKit/io.github.petercorders.mossband`. Move or finish any Git worktrees and save drafts before removing the data folder. Earlier copies may live under `local.agentoffice.desktop`. Each CLI manages its own conversation history.
 
-On macOS, download and install the first release with in-app updates manually if you have Mossband 0.1.0. After that, choose **Check for updates** from the Mossband menu or **About**. Mossband asks before downloading and uses its normal quit questions before installing and restarting.
+On macOS, download and install the first release with in-app updates manually if you have Mossband 0.1.0. After that, choose **Check for updates** from the Mossband menu or **About**. Mossband selects the signed update for your Mac’s architecture, asks before downloading, and uses its normal quit questions before installing and restarting. On Ubuntu, open **About → See releases** to download the new AppImage or deb and update manually.
 
 ## Life in the forest
 
