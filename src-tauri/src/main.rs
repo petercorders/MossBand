@@ -427,21 +427,21 @@ impl Office {
     }
 
     /// Everything is looked at again, and `expected` names what the user agreed to lose. Answers
-    /// which tools' saved conversation links could not be cleared after removal.
+    /// where the folder went and which saved conversation links could not be cleared.
     fn remove_worktree(
         &self,
         workspace: &Workspace,
         id: &str,
         expected: &str,
-    ) -> Result<Vec<Agent>, Fault> {
+    ) -> Result<RemovedWorktree, Fault> {
         let tree = workspace.resolve(id)?;
         let _no_session = self.terminal()?.begin_removal(&tree)?;
         let _pull = workspace::push::pull::share(&tree, workspace.data())?;
         if let Some(reason) = self.edits(workspace, &tree).into_iter().next() {
             return Err(reason);
         }
-        workspace.remove(&tree, expected)?;
-        // The worktree is gone by now, whatever becomes of the rest.
+        let trashed = workspace.remove(&tree, expected)?;
+        // The worktree has left its old path and Git's list.
         #[cfg(target_os = "macos")]
         workspace.forget_session(&tree);
         let conversations = self
@@ -459,8 +459,14 @@ impl Office {
             })
             // Neither record could be checked if we couldn't get the stores or the key.
             .unwrap_or_else(|_| vec![Agent::Codex, Agent::ClaudeCode]);
-        Ok(uncleared)
+        Ok(RemovedWorktree { trashed, uncleared })
     }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct RemovedWorktree {
+    trashed: bool,
+    uncleared: Vec<Agent>,
 }
 
 #[tauri::command]
@@ -845,7 +851,7 @@ async fn worktree_remove(
     diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
     expected: String,
-) -> Result<Vec<Agent>, Fault> {
+) -> Result<RemovedWorktree, Fault> {
     let removed = blocking(move || {
         app.state::<Office>()
             .remove_worktree(&workspace(&app)?, &worktree_id, &expected)

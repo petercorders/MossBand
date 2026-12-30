@@ -320,6 +320,7 @@ struct Entry {
 #[derive(Clone, Default)]
 pub struct Known {
     projects: Arc<Mutex<HashMap<String, Arc<Entry>>>>,
+    kept_removals: Arc<Mutex<HashMap<PathBuf, Vec<Fault>>>>,
     #[cfg(target_os = "macos")]
     sessions: Arc<Mutex<HashMap<String, Worktree>>>,
 }
@@ -625,6 +626,7 @@ pub struct Snapshot {
     pub projects: Vec<Registered>,
     pub project_count: usize,
     pub warnings: Vec<Warning>,
+    pub kept_removals: Vec<Fault>,
     pub recoveries: Vec<crate::editor::Recovery>,
     pub recovery_fault: Option<Fault>,
     pub draft_notice: bool,
@@ -658,9 +660,9 @@ pub struct Workspace {
     known: Known,
 }
 
-pub(crate) struct TryFileLock(File);
+pub(crate) struct FileLock(File);
 
-impl Drop for TryFileLock {
+impl Drop for FileLock {
     fn drop(&mut self) {
         // A child between fork and exec can still have a copy of this descriptor.
         let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
@@ -1052,16 +1054,19 @@ impl Workspace {
         Ok(())
     }
 
-    pub(crate) fn lock(&self, name: &str) -> Result<File, Fault> {
+    pub(crate) fn lock(&self, name: &str) -> Result<FileLock, Fault> {
         self.lock_with(name, rustix::fs::FlockOperation::LockExclusive)
     }
 
-    pub(crate) fn try_lock(&self, name: &str) -> Result<TryFileLock, Fault> {
+    pub(crate) fn try_lock(&self, name: &str) -> Result<FileLock, Fault> {
         self.lock_with(name, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .map(TryFileLock)
     }
 
-    fn lock_with(&self, name: &str, operation: rustix::fs::FlockOperation) -> Result<File, Fault> {
+    fn lock_with(
+        &self,
+        name: &str,
+        operation: rustix::fs::FlockOperation,
+    ) -> Result<FileLock, Fault> {
         fs::create_dir_all(&self.data).map_err(storage_error)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -1071,7 +1076,7 @@ impl Workspace {
             .open(self.data.join(name))
             .map_err(storage_error)?;
         rustix::fs::flock(&lock, operation).map_err(storage_error)?;
-        Ok(lock)
+        Ok(FileLock(lock))
     }
 
     #[cfg(test)]
@@ -1084,6 +1089,7 @@ impl Workspace {
         fresh: bool,
         mut observe: impl FnMut(&Worktree),
     ) -> Result<Snapshot, Fault> {
+        let kept_removals = removal::recover(self);
         let repos = Self::record::<Project>(&self.registry())?;
         let folders = Self::record::<Folder>(&self.folders())?;
         if Self::missing_list(&self.registry(), &repos)?
@@ -1105,6 +1111,7 @@ impl Workspace {
                 .then(|| Code::ProjectsNewer.into())
                 .into_iter()
                 .collect(),
+            kept_removals,
             ..Snapshot::default()
         };
         for project in projects {
@@ -1798,11 +1805,6 @@ pub mod tests {
         }
         if args.windows(2).any(|pair| pair == ["worktree", "add"]) {
             if let Some(change) = BEFORE_CHECKOUT.take() {
-                change();
-            }
-        }
-        if args.windows(2).any(|pair| pair == ["worktree", "remove"]) {
-            if let Some(change) = BEFORE_REMOVAL.take() {
                 change();
             }
         }

@@ -2143,7 +2143,7 @@ test "$CODEX_HOME" = fixture
             self.office.removal(&self.workspace, &self.tree.id).unwrap()
         }
 
-        fn remove(&self) -> Result<Vec<Agent>, Fault> {
+        fn remove(&self) -> Result<crate::RemovedWorktree, Fault> {
             let stamp = self.look().stamp;
             self.office
                 .remove_worktree(&self.workspace, &self.tree.id, &stamp)
@@ -2241,11 +2241,17 @@ test "$CODEX_HOME" = fixture
             assert!(BEFORE_REMOVAL.take().is_none());
             if late {
                 // It stayed, so it can be used again.
-                assert_eq!(removed.unwrap_err().code, Code::WorktreeNotRemoved);
+                assert_eq!(removed.unwrap_err().code, Code::WorktreeRemovalChanged);
                 assert_eq!(start(&office, &lab.tree), Ok(()));
                 std::fs::remove_file(lab.tree.path.join("late.txt")).unwrap();
             } else {
-                assert_eq!(removed, Ok(Vec::new()));
+                assert_eq!(
+                    removed,
+                    Ok(crate::RemovedWorktree {
+                        trashed: false,
+                        uncleared: Vec::new()
+                    })
+                );
                 assert!(start(&office, &lab.tree).is_err());
             }
         }
@@ -2343,7 +2349,10 @@ test "$CODEX_HOME" = fixture
             assert_eq!(left.contains(&own), fails);
             assert!(left.contains(&other));
         }
-        assert_eq!(serde_json::to_value(removed).unwrap(), json!(expected));
+        assert_eq!(
+            serde_json::to_value(removed.uncleared).unwrap(),
+            json!(expected)
+        );
     }
 
     #[test]
