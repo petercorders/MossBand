@@ -31,7 +31,7 @@ Mossband는 한국어와 영어를 지원하는 오픈소스 데스크톱 앱입
 
 각 파일의 체크섬은 같은 이름에 `.sha256`을 붙인 파일에서 확인할 수 있습니다. Ubuntu에서 FUSE로 AppImage를 마운트할 수 없으면 `APPIMAGE_EXTRACT_AND_RUN=1`을 붙여 실행하세요.
 
-macOS 14 이상 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64를 대상으로 합니다. macOS에서는 Apple 명령어 라인 도구(`xcode-select --install`)를, Ubuntu에서는 패키지 관리자로 Git을 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요.
+macOS 14 이상 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64를 대상으로 합니다. Git 없이도 폴더에서 작업할 수 있습니다. Git을 쓰려면 macOS에서는 Apple 명령어 라인 도구(`xcode-select --install`)를, Ubuntu에서는 패키지 관리자로 Git을 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요.
 
 Ubuntu 빌드 절차는 [영문 README](../../README.md#build-from-source)에 있습니다. Ubuntu에서는 Ctrl+F로 검색합니다. 터미널에 포커스가 있으면 Ctrl 키 조합을 세션에 보냅니다. 앱 데이터는 `$XDG_DATA_HOME/io.github.petercorders.mossband`에 저장하며, 기본 경로는 `~/.local/share/io.github.petercorders.mossband`입니다.
 
@@ -178,8 +178,8 @@ open "${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle/macos/Mossband.app"
 
 ## 첫 주민 맞이하기
 
-1. 시작 전 준비 카드의 **Git 프로젝트 등록**이나 창 위의 **프로젝트 등록**을 누르고 Git 저장소의 최상위 폴더를 고릅니다.
-2. **시작 전** 줄에서 워크트리를 고른 뒤 **창에서 보기**를 누릅니다. **Codex 시작**을 누르거나 **세션 도구**에서 Claude Code를 고른 뒤 **Claude Code 시작**을 누릅니다.
+1. 첫 화면의 **폴더 선택…**이나 창 위의 **폴더 추가**를 눌러 작업할 폴더를 고릅니다. Git은 선택 사항입니다.
+2. 세션 패널에서 맡길 일이 있으면 적고 도구를 골라 시작합니다. 숲에서는 **시작 전** 줄의 자리를 골라 **창에서 보기**를 누르면 세션 패널이 열립니다.
 3. Codex에 **Hooks need review**가 표시되면 Mossband의 hook 5개를 확인합니다. 앱에 활동 종류와 어느 대화인지만 알리고 요청, 명령, 파일 이름은 보내지 않습니다. 신뢰하지 않아도 Codex를 실행할 수 있습니다. 말풍선의 작업 상태, 응답을 마친 주민의 휴식, 이전 대화 이어가기는 hook이 있어야 동작합니다.
 
 <kbd>⌘1</kbd>로 숲에 돌아가고 <kbd>⌘2</kbd>로 선택한 주민의 세션을 엽니다. **글자 크게**(Aa)로 글자를 키우고 **움직임 멈추기**(❚❚)로 숲의 움직임을 멈출 수 있습니다. 메뉴 막대의 **Mossband › 언어**에서 한국어와 영어를 고릅니다.
