@@ -377,7 +377,29 @@ pub struct Worktree {
     pointers: Vec<GitPointer>,
 }
 
+#[derive(Default, Deserialize, Serialize)]
+struct WorkspaceLabel {
+    name: String,
+}
+
 impl Worktree {
+    fn label_record(&self) -> PathBuf {
+        self.admin.join("mossband-workspace.json")
+    }
+
+    fn display_name(&self) -> String {
+        // This sidecar belongs to the linked checkout and travels with its Git metadata.
+        // Older Mossband versions ignore it and continue to use the folder name.
+        if self.has_git() && !self.is_main() {
+            if let Ok(record) = record_file::read::<WorkspaceLabel>(&self.label_record()) {
+                if validate_workspace_name(&record.content.name).is_ok() {
+                    return record.content.name;
+                }
+            }
+        }
+        label(&self.path)
+    }
+
     fn inspect(project: &Project, listed: Listed) -> Result<Self, Fault> {
         if !listed.available || listed.primary_unlocated {
             return Err(CHANGED.into());
@@ -582,7 +604,7 @@ impl Worktree {
             id: self.id.clone(),
             checkout_key: self.checkout().ok(),
             project_id: self.project.id.clone(),
-            name: label(&self.path),
+            name: self.display_name(),
             project: self.project.name.clone(),
             branch: self.branch.clone(),
             path: self.path.clone(),
@@ -1303,32 +1325,39 @@ impl Workspace {
         name: &str,
         expected: &Start,
     ) -> Result<Room, Fault> {
-        Ok(self.create_spot(worktree_id, name, expected, None)?.room)
+        Ok(self
+            .create_spot(worktree_id, name, Some(name), expected, None)?
+            .room)
+    }
+
+    pub fn suggested_branch(&self, worktree_id: &str, name: &str) -> Result<String, Fault> {
+        validate_workspace_name(name)?;
+        let base = self.resolve(worktree_id)?;
+        base.verify_git()?;
+        let parent = self
+            .data
+            .canonicalize()
+            .map_err(storage_error)?
+            .join("worktrees")
+            .join(&base.project.id);
+        automatic_branch(&base, &parent, name)
     }
 
     pub fn create_spot(
         &self,
         worktree_id: &str,
         name: &str,
+        branch: Option<&str>,
         expected: &Start,
         agent: Option<crate::agent::Agent>,
     ) -> Result<CreatedSpot, Fault> {
-        if name.is_empty()
-            || name.len() > 64
-            || !name.as_bytes()[0].is_ascii_alphanumeric()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        {
-            return Err(Code::BadBranchName.into());
-        }
+        validate_workspace_name(name)?;
         let _lock = self.lock("worktrees.lock")?;
         let base = self.resolve(worktree_id)?;
         base.verify_git()?;
-        let data = self.data.canonicalize().map_err(storage_error)?;
-        let mut parent = data;
-        for name in ["worktrees", &base.project.id] {
-            parent.push(name);
+        let mut parent = self.data.canonicalize().map_err(storage_error)?;
+        for component in ["worktrees", &base.project.id] {
+            parent.push(component);
             match fs::create_dir(&parent) {
                 Ok(()) => (),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -1344,28 +1373,21 @@ impl Workspace {
         if parent.canonicalize().map_err(storage_error)? != parent {
             return Err(Code::WorktreeNotCreated.into());
         }
-        let path = parent.join(name);
-        if !matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        {
+        let branch = match branch {
+            Some(branch) => {
+                check_branch(&base, branch)?;
+                if branch_taken(&local_branches(&base)?, branch) {
+                    return Err(Fault::with(Code::BranchExists, branch));
+                }
+                branch.to_owned()
+            }
+            None => automatic_branch(&base, &parent, name)?,
+        };
+        let path = parent.join(branch_folder(&branch));
+        if folder_taken(&path)? {
             return Err(Code::WorktreeExists.into());
         }
         let path_string = path.to_str().ok_or(Code::PathUnsupported)?;
-        base.verify_git()?;
-        git(
-            &base.path,
-            &["check-ref-format", "--branch", name],
-            Duration::from_secs(5),
-        )
-        .map_err(|error| Fault::because(Code::BadBranchName, error))?;
-        if !git(
-            &base.path,
-            &["branch", "--list", "--", name],
-            Duration::from_secs(5),
-        )?
-        .is_empty()
-        {
-            return Err(Fault::with(Code::BranchExists, name));
-        }
         let current = Self::start_for(&base).map_err(|error| match error.code {
             Code::WorktreeNoCommit => Fault::from(Code::WorktreeBaseChanged),
             _ => error,
@@ -1411,12 +1433,20 @@ impl Workspace {
                     "core.hooksPath=/dev/null",
                     "switch",
                     "-c",
-                    name,
+                    &branch,
                     &current.commit,
                 ],
                 Duration::from_secs(30),
             )?;
-            Self::created_tree(&base.project, &path, Some(name), &current.commit)
+            let tree = Self::created_tree(&base.project, &path, Some(&branch), &current.commit)?;
+            record_file::store(
+                &tree.label_record(),
+                &WorkspaceLabel {
+                    name: name.to_owned(),
+                },
+            )
+            .map_err(storage_error)?;
+            Ok(tree)
         };
         let attached = finish().map_err(|error| Self::partial_create(&path, error))?;
         let agent_fault =
@@ -1449,6 +1479,135 @@ impl Workspace {
         }
         Worktree::inspect(project, entry)
     }
+}
+
+pub(crate) fn validate_workspace_name(name: &str) -> Result<(), Fault> {
+    if name.trim().is_empty()
+        || name.encode_utf16().count() > 256
+        || name.chars().any(char::is_control)
+    {
+        return Err(Code::BadWorkspaceName.into());
+    }
+    Ok(())
+}
+
+fn branch_stem(name: &str) -> String {
+    let mut stem = String::new();
+    let mut separate = false;
+    for ch in name.chars() {
+        if !ch.is_alphanumeric() {
+            separate = !stem.is_empty();
+            continue;
+        }
+        if stem.len() + ch.len_utf8() + usize::from(separate) > 80 {
+            break;
+        }
+        if separate {
+            stem.push('-');
+            separate = false;
+        }
+        stem.push(ch);
+    }
+    if stem.is_empty() {
+        return "workspace".into();
+    }
+    if reserved_component(&stem) {
+        stem.insert_str(0, "workspace-");
+    }
+    stem
+}
+
+fn reserved_component(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "HEAD" | "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(
+            stem.strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT")),
+            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+        )
+}
+
+fn branch_folder(branch: &str) -> String {
+    // Paths are single components even when the branch is under a ref namespace.
+    let component = branch.replace(['/', '"', '<', '>', '|'], "-");
+    if reserved_component(&component) {
+        format!("workspace-{component}")
+    } else {
+        component
+    }
+}
+
+fn check_branch(base: &Worktree, branch: &str) -> Result<(), Fault> {
+    if branch.is_empty()
+        || branch.len() > 160
+        || branch.starts_with('-')
+        || branch.starts_with("@{")
+        || branch == "@"
+    {
+        return Err(Code::BadBranchName.into());
+    }
+    git(
+        &base.path,
+        &["check-ref-format", "--branch", branch],
+        Duration::from_secs(5),
+    )
+    .map_err(|error| Fault::because(Code::BadBranchName, error))?;
+    Ok(())
+}
+
+fn local_branches(base: &Worktree) -> Result<Vec<String>, Fault> {
+    let output = git(
+        &base.path,
+        &["for-each-ref", "--format=%(refname)", "refs/heads"],
+        Duration::from_secs(5),
+    )?;
+    Ok(String::from_utf8_lossy(&output)
+        .lines()
+        .filter_map(|line| line.strip_prefix("refs/heads/"))
+        .map(str::to_lowercase)
+        .collect())
+}
+
+fn branch_taken(branches: &[String], candidate: &str) -> bool {
+    let candidate = candidate.to_lowercase();
+    branches.iter().any(|branch| {
+        branch == &candidate
+            || branch
+                .strip_prefix(&candidate)
+                .is_some_and(|rest| rest.starts_with('/'))
+            || candidate
+                .strip_prefix(branch)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+fn folder_taken(path: &Path) -> Result<bool, Fault> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(storage_error(error)),
+    }
+}
+
+fn automatic_branch(base: &Worktree, parent: &Path, name: &str) -> Result<String, Fault> {
+    let stem = branch_stem(name);
+    let branches = local_branches(base)?;
+    for number in 1..=u32::MAX {
+        let candidate = if number == 1 {
+            stem.clone()
+        } else {
+            format!("{stem}-{number}")
+        };
+        if !branch_taken(&branches, &candidate) && !folder_taken(&parent.join(&candidate))? {
+            check_branch(base, &candidate)?;
+            return Ok(candidate);
+        }
+    }
+    Err(Code::WorktreeExists.into())
 }
 
 /// The window already says that the list is of a newer version, so this has to read as an answer.
@@ -2181,6 +2340,137 @@ pub mod tests {
         assert_eq!(
             workspace.start(&detached.id).unwrap().commit,
             workspace.start(&main.id).unwrap().commit
+        );
+    }
+
+    #[test]
+    fn workspace_names_produce_valid_readable_branches() {
+        let f = Fixture::new(true);
+        let room = f.register();
+        let workspace = f.workspace();
+        for (name, expected) in [
+            ("  새 숲 🍃 기록  ", "새-숲-기록"),
+            ("Field notes", "Field-notes"),
+            ("🍄🪴", "workspace"),
+            ("-- ... @{} / ? *", "workspace"),
+            ("HEAD", "workspace-HEAD"),
+            ("con", "workspace-con"),
+        ] {
+            assert_eq!(
+                workspace.suggested_branch(&room.id, name).unwrap(),
+                expected
+            );
+        }
+        let korean = workspace
+            .create_spot(
+                &room.id,
+                "새 숲 🍃 기록",
+                None,
+                &workspace.start(&room.id).unwrap(),
+                None,
+            )
+            .unwrap()
+            .room;
+        assert_eq!(korean.name, "새 숲 🍃 기록");
+        assert_eq!(korean.branch.as_deref(), Some("새-숲-기록"));
+        assert_eq!(korean.path.file_name().unwrap(), "새-숲-기록");
+        let long = workspace
+            .suggested_branch(&room.id, &"한".repeat(256))
+            .unwrap();
+        assert_eq!(long, "한".repeat(26));
+        for invalid in ["", "  ", "with\ncontrol", &"a".repeat(257)] {
+            assert_eq!(
+                workspace
+                    .suggested_branch(&room.id, invalid)
+                    .unwrap_err()
+                    .code,
+                Code::BadWorkspaceName
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_creation_allocates_around_existing_folders_and_branches_concurrently() {
+        let f = Fixture::new(true);
+        let main = f.register();
+        let workspace = f.workspace();
+        let expected = workspace.start(&main.id).unwrap();
+        fixture_git(&f.repo, &["branch", "Field-notes/topic"]);
+        let parent = f.data.join("worktrees").join(&main.project_id);
+        let occupied = parent.join("Field-notes-2");
+        fs::create_dir_all(&occupied).unwrap();
+        assert_eq!(
+            workspace.suggested_branch(&main.id, "Field notes").unwrap(),
+            "Field-notes-3"
+        );
+
+        let barrier = Barrier::new(2);
+        let branches = thread::scope(|scope| {
+            let run = || {
+                let workspace = f.workspace();
+                barrier.wait();
+                let made = workspace
+                    .create_spot(&main.id, "Field notes", None, &expected, None)
+                    .unwrap()
+                    .room;
+                assert_eq!(made.name, "Field notes");
+                let branch = made.branch.unwrap();
+                assert_eq!(made.path.file_name().unwrap(), branch.as_str());
+                branch
+            };
+            let a = scope.spawn(run);
+            let b = scope.spawn(run);
+            let mut branches = [a.join().unwrap(), b.join().unwrap()];
+            branches.sort();
+            branches
+        });
+        assert_eq!(branches, ["Field-notes-3", "Field-notes-4"]);
+        assert!(occupied.is_dir());
+    }
+
+    #[test]
+    fn typed_workspace_label_survives_restart_and_older_checkouts_use_the_folder() {
+        let f = Fixture::new(true);
+        let main = f.register();
+        let workspace = f.workspace();
+        let legacy = f.repo.parent().unwrap().join("legacy-checkout");
+        fixture_git(
+            &f.repo,
+            &["worktree", "add", "-b", "old", legacy.to_str().unwrap()],
+        );
+        let expected = workspace.start(&main.id).unwrap();
+        let typed = "  한글 이름 🍃  ";
+        let created = workspace
+            .create_spot(&main.id, typed, Some("review/spring"), &expected, None)
+            .unwrap()
+            .room;
+        assert_eq!(created.name, typed);
+        assert_eq!(created.branch.as_deref(), Some("review/spring"));
+        drop(workspace);
+
+        let restarted = Workspace::new(f.data.clone(), Known::default());
+        let snapshot = restarted.snapshot(true).unwrap();
+        let label = |id: &str| {
+            snapshot
+                .rooms
+                .iter()
+                .find(|room| room.id == id)
+                .unwrap()
+                .name
+                .as_str()
+        };
+        assert_eq!(label(&created.id), typed);
+        assert_eq!(label(&main.id), main.name);
+        assert!(snapshot
+            .rooms
+            .iter()
+            .any(|room| room.name == "legacy-checkout"));
+
+        let tree = restarted.resolve(&created.id).unwrap();
+        fs::write(tree.label_record(), b"broken").unwrap();
+        assert_eq!(
+            f.workspace().resolve(&created.id).unwrap().room().name,
+            "review-spring"
         );
     }
 

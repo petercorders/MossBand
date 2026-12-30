@@ -123,7 +123,7 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
             key("type", str(repo))
             wait("typed folder", lambda n: accessible_text(n).rstrip("/") == str(repo))
             press("Open")
-            wait("registered sample", lambda n: n.name == "Find a resident or place"
+            wait("registered sample", lambda n: n.name == "Find a resident or workspace"
                  and n.getState().contains(pyatspi.STATE_SENSITIVE))
             record = data / "io.github.petercorders.mossband" / "projects.json"
             if not record.is_file() or str(repo) not in record.read_text():

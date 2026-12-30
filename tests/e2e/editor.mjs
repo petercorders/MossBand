@@ -395,7 +395,7 @@ export async function editorRecoveryLoadKeepsUnsavedAndChecksDestination() {
   await page.click("#editor-recovery");
   const load = page.locator("#editor-recovery-load");
   await compare(page, "other").click();
-  await recoveryHistory(page).getByText(/belongs to another worktree/).waitFor();
+  await recoveryHistory(page).getByText(/belongs to another workspace/).waitFor();
   assert.equal(await load.isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => fake.recoveryLoads), []);
   await compare(page, "second").click();
@@ -411,7 +411,7 @@ export async function editorRecoveryLoadKeepsUnsavedAndChecksDestination() {
   assert.match(await p.content(), /local edit/);
   assert.deepEqual(await p.saves(), []);
   await compare(page, "second").click();
-  await recoveryHistory(page).getByText(/original file or worktree could not be opened/).waitFor();
+  await recoveryHistory(page).getByText(/original file or workspace could not be opened/).waitFor();
   assert.equal(await load.isDisabled(), true);
 
   await page.evaluate(() => { fake.editorMissing = false; });
@@ -915,7 +915,7 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   const firstScroll = await scroll();
   await page.getByRole("button", { name: "shared.txt", exact: true }).click();
   await p.ok("second tab", path, "notes/shared.txt");
-  assert.deepEqual(await page.locator(".editor-tab-folder").allTextContents(), ["Root folder", "notes"]);
+  assert.deepEqual(await page.locator(".editor-tab-folder").allTextContents(), ["Workspace root", "notes"]);
   const tabIds = await tabs.evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("aria-controls")));
   assert.equal(new Set(tabIds).size, 2);
   assert.equal(await page.getByRole("tabpanel").filter({ has: page.locator(".cm-editor") }).getAttribute("id"), tabIds[1]);

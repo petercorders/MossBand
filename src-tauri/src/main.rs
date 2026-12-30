@@ -603,7 +603,8 @@ async fn readiness() -> Result<setup::Readiness, Fault> {
 async fn project_register(
     window: tauri::WebviewWindow,
     replacing: Option<String>,
-) -> Result<bool, Fault> {
+    from_folder: Option<String>,
+) -> Result<Option<String>, Fault> {
     blocking(move || {
         let mut dialog = window
             .dialog()
@@ -614,20 +615,23 @@ async fn project_register(
             dialog = dialog.set_title(&words.pick_folder);
         }
         let Some(folder) = dialog.blocking_pick_folder() else {
-            return Ok(false);
+            return Ok(None);
         };
         let began = Instant::now();
-        let registered = (|| -> Result<bool, Fault> {
+        let registered = (|| -> Result<Option<String>, Fault> {
             let path = folder
                 .into_path()
                 .map_err(|error| Fault::said(Code::System, error))?;
             let workspace = workspace(window.app_handle())?;
             let id = workspace.register(&path)?;
+            if from_folder.as_deref() == Some(id.as_str()) {
+                return Err(Code::FolderGitOptional.into());
+            }
             if let Some(old) = replacing.filter(|old| *old != id) {
                 // The window shows what is left of it, with the reason.
                 let _ = window.state::<Office>().unregister(&workspace, &old, true);
             }
-            Ok(true)
+            Ok(Some(id))
         })();
         window.state::<Diagnostics>().record(
             Action::ProjectRegister,
@@ -673,16 +677,27 @@ async fn worktree_start(
 }
 
 #[tauri::command]
+async fn worktree_suggest_branch(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    name: String,
+) -> Result<String, Fault> {
+    blocking(move || workspace(&app)?.suggested_branch(&worktree_id, &name)).await
+}
+
+#[tauri::command]
 async fn worktree_create(
     app: tauri::AppHandle,
     diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
     name: String,
+    branch: Option<String>,
     expected: workspace::Start,
     agent: Option<Agent>,
 ) -> Result<workspace::CreatedSpot, Fault> {
-    let created =
-        blocking(move || workspace(&app)?.create_spot(&worktree_id, &name, &expected, agent));
+    let created = blocking(move || {
+        workspace(&app)?.create_spot(&worktree_id, &name, branch.as_deref(), &expected, agent)
+    });
     diagnostics.measure(Action::WorktreeCreate, created).await
 }
 
@@ -1901,6 +1916,7 @@ fn main() {
             projects_restore,
             readiness,
             worktree_create,
+            worktree_suggest_branch,
             task::task_create,
             task::task_drafts,
             task::task_discard,

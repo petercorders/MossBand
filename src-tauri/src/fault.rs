@@ -65,6 +65,7 @@ pub enum Code {
     NotAbsolute,
     PathUnsupported,
     BadBranchName,
+    BadWorkspaceName,
     // Git.
     GitNotRun,
     GitTimeout,

@@ -224,7 +224,7 @@ mod tests {
         let workspace = fixture.workspace();
         let expected = workspace.start(&main.id).unwrap();
         let created = workspace
-            .create_spot(&main.id, "fern", &expected, Some(Agent::ClaudeCode))
+            .create_spot(&main.id, "fern", None, &expected, Some(Agent::ClaudeCode))
             .unwrap();
         assert!(created.agent_fault.is_none());
         let reopened = fixture.workspace();

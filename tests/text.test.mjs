@@ -49,8 +49,8 @@ test("English holds no Korean but the name of that language", () => {
 
 test("English counts one thing as one", () => {
   const { en } = sentences;
-  assert.equal(en.counts(1, 1, 1), "1 project · 1 place · 1 session");
-  assert.equal(en.counts(2, 0, 3), "2 projects · 0 places · 3 sessions");
+  assert.equal(en.counts(1, 1, 1), "1 project · 1 workspace · 1 session");
+  assert.equal(en.counts(2, 0, 3), "2 projects · 0 workspaces · 3 sessions");
   assert.equal(en.quitRunning(1), "1 resident has a session running.");
   assert.equal(en.quitEnds(1), "Quitting ends this session.");
   assert.equal(en.quitEnds(2), "Quitting ends all 2 sessions.");

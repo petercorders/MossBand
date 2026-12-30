@@ -221,10 +221,32 @@ export async function plainFolderFirstSessionAndConnectGit() {
     await p.ok("opens straight into the folder's task", p.focus, "terminal-instruction");
     assert.equal(await p.text("#terminal-cwd"), "/field-notes");
     assert.equal(await page.locator("#terminal-files").isVisible(), true);
-    assert.equal(await page.locator("#terminal-changes").isVisible(), false);
-    assert.equal(await page.locator("#terminal-create").isVisible(), false);
-    assert.equal(await page.locator("#add-desk").isVisible(), false);
+    assert.equal(await page.locator("#terminal-changes").isVisible(), true);
+    assert.equal(await page.locator("#terminal-create").isVisible(), true);
+    assert.equal(await page.locator("#add-desk").isVisible(), true);
+    assert.equal(await page.locator("#terminal-git-help").isVisible(), false);
+    await page.focus("#terminal-changes");
+    await page.keyboard.press("Enter");
+    await p.ok("changes reveal the hint", () => page.locator("#terminal-git-help").isVisible());
     assert.match(await p.text("#terminal-git-help"), /git init/);
+    await page.keyboard.press("Enter");
+    await p.ok("changes hide the hint again", () => page.locator("#terminal-git-help").isVisible(), false);
+    await page.focus("#terminal-create");
+    await page.keyboard.press("Enter");
+    await p.ok("folder picker action focused", p.focus, "create-pick-folder");
+    assert.equal(await p.text("#create-title"), en ? "New workspace" : "새 워크스페이스");
+    assert.doesNotMatch(await p.text("#create-folder-help"), /Git|branch|브랜치/);
+    assert.equal(await page.locator("#create-name").isVisible(), false);
+    await page.evaluate(() => { fake.pickCancels = true; });
+    await page.keyboard.press("Enter");
+    await p.ok("cancelled folder picker returns focus", p.focus, "create-pick-folder");
+    assert.doesNotMatch(await p.text("#create-error"), /git init/);
+    await page.evaluate(() => { fake.pickCancels = false; });
+    await page.keyboard.press("Enter");
+    await p.ok("same folder reveals the hint", async () => (await p.text("#create-error")).includes("git init"));
+    await page.keyboard.press("Escape");
+    await p.ok("back to the session panel", p.focus, "terminal-create");
+    await page.focus("#terminal-instruction");
     await p.shot(en ? "plain-session-panel-en" : "plain-session-panel-ko");
 
     await page.keyboard.insertText(task);
@@ -265,8 +287,16 @@ export async function plainFolderFirstSessionAndConnectGit() {
     await page.evaluate(() => { fake.plainPlace = true; });
     await page.focus("#refresh");
     await page.keyboard.press("Enter");
-    await p.ok("Git controls disappear", () => page.locator("#terminal-changes").isVisible(), false);
+    await p.ok("plain folder changes control can reveal help", () => page.locator("#terminal-changes").getAttribute("aria-expanded"), "false");
     assert.equal(await page.locator("#terminal-files").isVisible(), true);
     assert.equal(await session(), original);
+    await page.evaluate(() => { fake.pickedFolder = { name: "Garden notes", path: "/garden-notes" }; });
+    await page.focus("#terminal-create");
+    await page.keyboard.press("Enter");
+    await p.ok("pick a different folder", p.focus, "create-pick-folder");
+    await page.keyboard.press("Enter");
+    await p.ok("new folder selected as a workspace", () => page.inputValue("#room-select"), "new-folder");
+    assert.equal(await page.evaluate(() => fake.creates.length), 0);
+
   }
 }

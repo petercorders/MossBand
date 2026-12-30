@@ -443,8 +443,15 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         }
         if (cmd === "project_register") {
           await fake.held["register"];
-          if (fake.pickCancels) return false;
+          if (fake.pickCancels) return null;
           if (fake.registerErrors.length) throw fake.registerErrors.shift();
+          if (args.fromFolder) {
+            fake.folderPicks = (fake.folderPicks ?? 0) + 1;
+            if (!fake.pickedFolder) throw { code: "folderGitOptional" };
+            const { name, path } = fake.pickedFolder;
+            fake.added.push({ id: "new-folder", projectId: "new-project", name, project: name, path, git: false, state: "idle" });
+            return "new-project";
+          }
           fake.projects = 1;
           fake.registered++;
           fake.registers.push(args.replacing ?? null);
@@ -455,7 +462,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
             if (!fake.keepsOld) fake.more = fake.more.filter(({ id }) => id !== args.replacing);
             fake.more.push({ id: "p9", name: "새집", path: "/new", problem: null, blocked: null });
           }
-          return true;
+          return fake.pickedOther ? "p9" : "p0";
         }
         if (cmd === "project_unregister") {
           fake.unregisters.push(args.projectId);
@@ -701,6 +708,14 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
               return { ...one, state, agent, liveSessions, sessionId: state === "idle" ? null : joined?.id ?? sessionId(one.id, i) };
             }) };
         }
+        const suggestedBranch = (name) => {
+          const stem = name.match(/[\p{L}\p{N}]+/gu)?.join("-") || "workspace";
+          const taken = new Set([...names.map((_, i) => "b" + i), ...fake.added.map((room) => room.branch)]);
+          let branch = stem;
+          for (let n = 2; taken.has(branch); n++) branch = stem + "-" + n;
+          return branch;
+        };
+        if (cmd === "worktree_suggest_branch") return suggestedBranch(args.name);
         if (cmd === "worktree_start") {
           const index = Number(args.worktreeId.slice(1));
           return fake.bases[args.worktreeId] ?? { branch: "b" + index, commit: (index + 1).toString(16).slice(-1).repeat(40) };
@@ -718,7 +733,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
             fake.assignments.push({ name: args.name, agent, instruction: structuredClone(instruction) });
             fake.taskDrafts.push(draft);
           }
-          fake.creates.push({ worktreeId: args.worktreeId, name: args.name, expected: args.expected });
+          fake.creates.push({ worktreeId: args.worktreeId, name: args.name, branch: args.branch, expected: args.expected });
           await fake.held["create"];
           if (fake.createErrors.length) {
             const fault = fake.createErrors.shift();
@@ -727,7 +742,8 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           }
           const id = "w" + (names.length + fake.added.length);
           const checkoutKey = "added-" + id;
-          const added = { id, checkoutKey, projectId: "p0", name: args.name, project, branch: args.name, path: "/x/" + args.name, state: "idle" };
+          const branch = args.branch ?? suggestedBranch(args.name);
+          const added = { id, checkoutKey, projectId: "p0", name: args.name, project, branch, path: "/x/" + branch.replaceAll("/", "-"), state: "idle" };
           fake.added.push(added);
           const agentFault = fake.createAgentFault;
           fake.agentChoices[checkoutKey] = agentFault ? null : agent;

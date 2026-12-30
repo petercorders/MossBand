@@ -146,7 +146,7 @@ export class ProjectList {
     // An earlier failure may still be told outside.
     this.report();
     try {
-      if (!await invoke<boolean>("project_register", { replacing: id })) return;
+      if (!await invoke<string | null>("project_register", { replacing: id })) return;
       await this.update();
       const old = this.projects.find((project) => project.id === id);
       this.tell(() => !old ? t.registeredOther(name) : old.problem ? t.registeredBeside : t.registeredAgain);

@@ -171,7 +171,7 @@ export async function accessNames() {
   await check("editor");
   await page.keyboard.press("Escape");
   await page.click("#add-desk");
-  await check("new worktree");
+  await check("new workspace");
   await page.keyboard.press("Escape");
   await page.click("#projects");
   await check("projects");
@@ -371,10 +371,10 @@ export async function accessNews() {
   // A warning is read as well, only the new line of it.
   await page.evaluate(() => { fake.warnings = [{ project: "숲", worktree: "옛가지", fault: { code: "worktreeChanged" } }]; });
   await p.refresh();
-  await p.ok("warned", async () => (await p.said()).at(-1), "숲 / 옛가지 · 워크트리 경로나 Git 정보가 변경되었습니다. 새로고침해 주세요.");
+  await p.ok("warned", async () => (await p.said()).at(-1), "숲 / 옛가지 · 워크스페이스 폴더나 연결 정보가 변경되었습니다. 새로고침해 주세요.");
   await page.evaluate(() => { fake.warnings = ["옛가지", "새가지"].map((worktree) => ({ project: "숲", worktree, fault: { code: "worktreeChanged" } })); });
   await p.refresh();
-  await p.ok("warned again", async () => (await p.said()).at(-1), "숲 / 새가지 · 워크트리 경로나 Git 정보가 변경되었습니다. 새로고침해 주세요.");
+  await p.ok("warned again", async () => (await p.said()).at(-1), "숲 / 새가지 · 워크스페이스 폴더나 연결 정보가 변경되었습니다. 새로고침해 주세요.");
   assert((await p.said()).every((one) => !one.endsWith("(hidden)")));
 }
 

@@ -63,7 +63,7 @@ fn plain_folder_is_a_place_without_git_probes_or_git_operations() {
         };
         let denied = lab
             .workspace
-            .create_spot(&room.id, "second", &expected, None);
+            .create_spot(&room.id, "second", None, &expected, None);
         assert_eq!(denied.err().unwrap().code, Code::FolderGitOptional);
         assert!(!lab.workspace.data().join("worktrees").exists());
         agent::select(&lab.workspace, &tree, Agent::ClaudeCode).unwrap();
