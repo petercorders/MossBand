@@ -171,7 +171,7 @@ export async function accessNames() {
   await check("editor");
   await page.keyboard.press("Escape");
   await page.click("#add-desk");
-  await check("new worktree");
+  await check("new workspace");
   await page.keyboard.press("Escape");
   await page.click("#projects");
   await check("projects");

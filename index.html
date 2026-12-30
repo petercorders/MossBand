@@ -697,8 +697,8 @@
           <textarea id="create-instruction" class="task-input" rows="3" spellcheck="false" autocomplete="off"
             aria-describedby="create-task-help create-error"></textarea>
           <p id="create-task-help" class="task-detail"></p>
-          <details id="create-details">
-            <summary data-t="createDetails"></summary>
+          <details id="create-details" aria-labelledby="create-details-label">
+            <summary id="create-details-label" data-t="createDetails"></summary>
             <label for="create-branch" data-t="createBranch"></label>
             <input id="create-branch" type="text" maxlength="160" autocomplete="off" spellcheck="false"
               data-t-placeholder="createAutomatic" aria-describedby="create-base create-technical">
