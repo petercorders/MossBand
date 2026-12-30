@@ -17,6 +17,7 @@
     "allow-projects-restore",
     "allow-readiness",
     "allow-worktree-create",
+    "allow-worktree-suggest-branch",
     "allow-task-create",
     "allow-task-drafts",
     "allow-task-discard",

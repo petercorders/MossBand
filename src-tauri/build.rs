@@ -15,6 +15,7 @@ fn main() {
             "projects_restore",
             "readiness",
             "worktree_create",
+            "worktree_suggest_branch",
             "task_create",
             "task_drafts",
             "task_discard",

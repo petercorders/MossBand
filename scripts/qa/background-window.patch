@@ -29,7 +29,7 @@
 +        let named = window.path().home_dir().ok().and_then(|home| std::fs::read_to_string(home.join("pick-folder")).ok());
 +        let named = named.map(|path| tauri_plugin_dialog::FilePath::Path(path.into()));
 +        let Some(folder) = named.or_else(|| dialog.blocking_pick_folder()) else {
-             return Ok(false);
+             return Ok(None);
          };
          let began = Instant::now();
 @@ -624,18 +640,22 @@

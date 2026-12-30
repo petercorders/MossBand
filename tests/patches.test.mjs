@@ -17,9 +17,11 @@ test("the patches for the native checks apply to these sources", () => {
   }
 });
 
-test("the native office window can invoke the forest news command", () => {
-  const read = (file) => fs.readFileSync(path.join(root, "src-tauri", file), "utf8");
-  assert.match(read("build.rs"), /^\s*"forest_news",$/m);
-  assert.match(read("src/main.rs"), /^\s*forest_news,$/m);
-  assert(JSON.parse(read("capabilities/office.json")).permissions.includes("allow-forest-news"));
-});
+for (const command of ["forest_news", "worktree_suggest_branch"]) {
+  test(`the native office window can invoke ${command}`, () => {
+    const read = (file) => fs.readFileSync(path.join(root, "src-tauri", file), "utf8");
+    assert.match(read("build.rs"), new RegExp(`^\\s*"${command}",$`, "m"));
+    assert.match(read("src/main.rs"), new RegExp(`^\\s*${command},$`, "m"));
+    assert(JSON.parse(read("capabilities/office.json")).permissions.includes(`allow-${command.replaceAll("_", "-")}`));
+  });
+}
