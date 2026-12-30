@@ -80,7 +80,7 @@ test("only Ubuntu's libraries and copyright files in an AppImage skip the audit"
     assert.equal(audit(t, personal, { name: "squashfs-root/" + name }).status, 1, name);
     assert.equal(audit(t, personal, { name: "deb/" + name, linux: true }).status, 1, name);
   }
-  for (const name of ["usr/bin/agent-office", "usr/lib/Mossband/libexample.so", "usr/lib/Mossband/LICENSE", "usr/lib/notes.txt",
+  for (const name of ["usr/bin/agent-office", "usr/lib/Mossband/libexample.so", "usr/lib/Mossband/gstreamer-1.0/libgsttauriasset.so", "usr/lib/Mossband/LICENSE", "usr/lib/notes.txt",
     "usr/share/doc/example/readme", "usr/share/applications/Mossband.desktop", "AppRun"]) {
     assert.equal(audit(t, personal, { name: "squashfs-root/" + name, linux: true }).status, 1, name);
   }

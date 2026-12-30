@@ -32,6 +32,14 @@ function fromUbuntu(candidate) {
     (/^usr\/lib\/.+\.so(?:\.\d+)*$/.test(inside) && !/^usr\/lib\/mossband\//i.test(inside)));
 }
 
+// Prebuilt by the Tauri project and copied unchanged into the deb by @tauri-apps/cli 2.13.1. It names their
+// build machine. A new Tauri version may bring another file: inspect it before changing this digest.
+const tauriPlugin = "7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8";
+function fromTauri(candidate, bytes) {
+  return linux && path.basename(candidate) === "libgsttauriasset.so" &&
+    createHash("sha256").update(bytes).digest("hex") === tauriPlugin;
+}
+
 function hasUserPath(content) {
   return userPath.test(content) || Boolean(ownHome && ownHome !== "/" && content.includes(ownHome + "/"));
 }
@@ -81,7 +89,10 @@ function scan(candidate) {
     for (const name of fs.readdirSync(candidate)) scan(path.join(candidate, name));
   } else if (stat.isFile()) {
     if (fromUbuntu(candidate)) bundled++;
-    else auditFile(candidate, fs.readFileSync(candidate));
+    else {
+      const bytes = fs.readFileSync(candidate);
+      if (!fromTauri(candidate, bytes)) auditFile(candidate, bytes);
+    }
   } else if (linux && stat.isSymbolicLink()) {
     const destination = fs.readlinkSync(candidate);
     inspect(candidate, emailAddresses(destination).some((address) => !allowed.has(address)), hasUserPath(destination), true);
