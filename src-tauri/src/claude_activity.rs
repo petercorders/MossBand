@@ -5,15 +5,14 @@ use crate::{
     claude_conversation::{Record, TerminalClaims},
     conversation::{self, Thread},
     forest_news::{self, Reporter},
+    signal_pipe,
 };
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsStr,
     io::{self, Read},
-    os::unix::{fs::PermissionsExt, net::UnixDatagram},
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -186,6 +185,7 @@ struct Packet {
     signal: Option<Signal>,
 }
 
+#[cfg(unix)]
 fn timestamp() -> u64 {
     let mut time = libc::timespec {
         tv_sec: 0,
@@ -197,7 +197,25 @@ fn timestamp() -> u64 {
     (time.tv_sec as u64).saturating_mul(1_000_000_000) + time.tv_nsec as u64
 }
 
+#[cfg(windows)]
+fn timestamp() -> u64 {
+    use windows_sys::Win32::System::Performance::QueryPerformanceCounter;
+    let mut ticks = 0;
+    // SAFETY: QueryPerformanceCounter writes one i64. Only order, not units, is used.
+    if unsafe { QueryPerformanceCounter(&mut ticks) } == 0 {
+        return 0;
+    }
+    u64::try_from(ticks).unwrap_or_default()
+}
+
 fn read_hook(expected: Option<&str>) -> Option<Signal> {
+    serde_json::from_slice::<Hook>(&read_input()?)
+        .ok()?
+        .signal_for(expected)
+}
+
+#[cfg(unix)]
+fn read_input() -> Option<Vec<u8>> {
     let mut input = Vec::new();
     let started = Instant::now();
     let stdin = io::stdin();
@@ -222,9 +240,33 @@ fn read_hook(expected: Option<&str>) -> Option<Signal> {
             return None;
         }
     }
-    serde_json::from_slice::<Hook>(&input)
-        .ok()?
-        .signal_for(expected)
+    Some(input)
+}
+
+#[cfg(windows)]
+fn read_input() -> Option<Vec<u8>> {
+    read_with_timeout(|| io::stdin().lock(), POLL)
+}
+
+#[cfg(any(windows, test))]
+fn read_with_timeout<R: Read>(
+    input: impl FnOnce() -> R + Send + 'static,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    let (done, reading) = std::sync::mpsc::channel();
+    // A blocked reader is left behind only in the short-lived hook process.
+    thread::Builder::new()
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let ok = input()
+                .take(INPUT_LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .is_ok()
+                && bytes.len() as u64 <= INPUT_LIMIT;
+            let _ = done.send(ok.then_some(bytes));
+        })
+        .ok()?;
+    reading.recv_timeout(timeout).ok().flatten()
 }
 
 pub fn task_fingerprint(text: &str) -> String {
@@ -236,15 +278,20 @@ pub fn task_fingerprint(text: &str) -> String {
 
 pub fn run_hook() {
     let stamp = timestamp();
-    let Some(socket_path) = std::env::args_os().nth(2) else {
+    let mut args = std::env::args_os().skip(2);
+    let Some(address) = args.next() else {
         return;
     };
-    let expected = std::env::args().nth(3);
+    let expected = args.next().and_then(|value| value.into_string().ok());
     // Claim the first submit before writing to the socket. A dropped packet must not
     // let a later, identical manual prompt stand in for the positional argument.
-    let first = expected.is_some()
-        && std::env::args().nth(4).as_deref() == Some("submit")
-        && claim_first_prompt(Path::new(&socket_path));
+    let first = expected.is_some() && args.next().is_some_and(|mode| mode == "submit") && {
+        #[cfg(unix)]
+        let marker = Some(Path::new(&address).with_file_name("first-prompt"));
+        #[cfg(windows)]
+        let marker = args.next().map(std::path::PathBuf::from);
+        marker.is_some_and(|path| claim_first_prompt(&path))
+    };
     let mut signal = read_hook(expected.as_deref());
     if let Some(signal) = &mut signal {
         signal.assignment_matches &= first;
@@ -253,19 +300,14 @@ pub fn run_hook() {
     let Ok(bytes) = serde_json::to_vec(&packet) else {
         return;
     };
-    let Ok(socket) = UnixDatagram::unbound() else {
-        return;
-    };
-    if socket.set_nonblocking(true).is_ok() {
-        let _ = socket.send_to(&bytes, socket_path);
-    }
+    let _ = signal_pipe::send(Path::new(&address), &bytes);
 }
 
-fn claim_first_prompt(socket: &Path) -> bool {
+fn claim_first_prompt(marker: &Path) -> bool {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(socket.with_file_name("first-prompt"))
+        .open(marker)
         .is_ok()
 }
 
@@ -919,38 +961,30 @@ impl Activity {
         task: Option<(String, crate::task::OnReceipt)>,
     ) -> io::Result<Self> {
         let (expected, mut on_receipt) = task.unzip();
-        let folder = tempfile::Builder::new()
-            .prefix("mossband-claude-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()?;
-        let socket_path = folder.path().join("s");
-        let socket = UnixDatagram::bind(&socket_path)?;
-        socket.set_read_timeout(Some(POLL))?;
+        #[cfg(unix)]
+        let (address, mut receiver) = signal_pipe::listen_with_prefix("mossband-claude-")?;
+        #[cfg(windows)]
+        let (address, mut receiver) = signal_pipe::listen()?;
+        #[cfg(unix)]
+        let settings = address.with_file_name("settings.json");
+        #[cfg(windows)]
+        let folder = WindowsSessionFolder::create(&address)?;
+        #[cfg(windows)]
         let settings = folder.path().join("settings.json");
         let helper = std::env::current_exe()?;
-        let mut hook = vec![
-            shell_word(helper.as_os_str())?,
-            HOOK_FLAG.into(),
-            shell_word(socket_path.as_os_str())?,
-        ];
-        if let Some(expected) = &expected {
-            hook.push(expected.clone());
-        }
-        let hook = hook.join(" ");
+        #[cfg(windows)]
+        let marker = folder.path().join("first-prompt");
         let hooks: serde_json::Map<_, _> = Event::HOOKS
             .iter()
             .map(|&event| {
-                let hook = if expected.is_some() && event == "UserPromptSubmit" {
-                    format!("{hook} submit")
-                } else {
-                    hook.clone()
-                };
-                (
-                    event.to_owned(),
-                    serde_json::json!([{"hooks":[{"type":"command","command":hook,"timeout":1}]}]),
-                )
+                let submit = event == "UserPromptSubmit";
+                #[cfg(unix)]
+                let hook = unix_hook(&helper, &address, expected.as_deref(), submit)?;
+                #[cfg(windows)]
+                let hook = windows_hook(&helper, &address, &marker, expected.as_deref(), submit)?;
+                Ok((event.to_owned(), serde_json::json!([{"hooks":[hook]}])))
             })
-            .collect();
+            .collect::<io::Result<_>>()?;
         std::fs::write(
             &settings,
             serde_json::to_vec(&serde_json::json!({ "hooks": hooks }))?,
@@ -969,6 +1003,7 @@ impl Activity {
         let listener = thread::Builder::new()
             .name("claude-activity".into())
             .spawn(move || {
+                #[cfg(windows)]
                 let _folder = folder;
                 let mut bytes = [0; PACKET_LIMIT];
                 let mut drain_until = None;
@@ -979,7 +1014,7 @@ impl Activity {
                     {
                         break;
                     }
-                    let received = socket.recv(&mut bytes);
+                    let received = receiver.recv(&mut bytes, POLL);
                     let now = Instant::now();
                     let before = tracker.waiting.map(|wait| wait.number);
                     let note = match received {
@@ -1080,11 +1115,123 @@ impl Drop for Activity {
     }
 }
 
-fn shell_word(word: &OsStr) -> io::Result<String> {
+#[cfg(unix)]
+fn unix_hook(
+    helper: &Path,
+    address: &Path,
+    expected: Option<&str>,
+    submit: bool,
+) -> io::Result<serde_json::Value> {
+    let mut command = format!(
+        "{} {HOOK_FLAG} {}",
+        shell_word(helper)?,
+        shell_word(address)?
+    );
+    if let Some(expected) = expected {
+        command.push(' ');
+        command.push_str(expected);
+        if submit {
+            command.push_str(" submit");
+        }
+    }
+    Ok(serde_json::json!({"type":"command","command":command,"timeout":1}))
+}
+
+#[cfg(unix)]
+fn shell_word(word: &Path) -> io::Result<String> {
     let word = word
         .to_str()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
     Ok(format!("'{}'", word.replace('\'', "'\\''")))
+}
+
+#[cfg(any(windows, test))]
+fn windows_hook(
+    helper: &Path,
+    address: &Path,
+    marker: &Path,
+    expected: Option<&str>,
+    submit: bool,
+) -> io::Result<serde_json::Value> {
+    // Claude Code's exec form substitutes path placeholders but never interprets shell quoting.
+    let [helper, address, marker] = [helper, address, marker].map(|path| {
+        path.to_str()
+            .filter(|path| !path.contains("${"))
+            .ok_or(io::ErrorKind::InvalidData)
+    });
+    let mut args = vec![HOOK_FLAG, address?];
+    if let Some(expected) = expected {
+        args.extend([expected, if submit { "submit" } else { "observe" }, marker?]);
+    }
+    Ok(serde_json::json!({"type":"command","command":helper?,"args":args,"timeout":1}))
+}
+
+#[cfg(windows)]
+struct WindowsSessionFolder(std::path::PathBuf);
+
+#[cfg(windows)]
+impl WindowsSessionFolder {
+    fn create(address: &Path) -> io::Result<Self> {
+        use std::{
+            ffi::OsString,
+            os::windows::ffi::{OsStrExt, OsStringExt},
+            ptr,
+        };
+        use windows_sys::Win32::{
+            Security::SECURITY_ATTRIBUTES,
+            Storage::FileSystem::CreateDirectoryW,
+            UI::Shell::{SHGetFolderPathW, CSIDL_LOCAL_APPDATA, SHGFP_TYPE_CURRENT},
+        };
+
+        let name = address.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut data = [0; 260];
+        // SAFETY: SHGetFolderPathW takes a writable MAX_PATH buffer.
+        let result = unsafe {
+            SHGetFolderPathW(
+                ptr::null_mut(),
+                CSIDL_LOCAL_APPDATA as i32,
+                ptr::null_mut(),
+                SHGFP_TYPE_CURRENT as u32,
+                data.as_mut_ptr(),
+            )
+        };
+        let len = data
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(data.len());
+        if result < 0 || len == 0 || len == data.len() {
+            return Err(io::Error::other(
+                "could not find the Windows user data directory",
+            ));
+        }
+        let path = std::path::PathBuf::from(OsString::from_wide(&data[..len]))
+            .join("Temp")
+            .join(name);
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let sid = crate::single::user()?;
+        let descriptor = crate::single::Descriptor::new(&format!("O:{sid}D:P(A;OICI;GA;;;{sid})"))?;
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: 0,
+        };
+        // SAFETY: the path is NUL-terminated and the descriptor is live during creation.
+        if unsafe { CreateDirectoryW(wide.as_ptr(), &attrs) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsSessionFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 #[cfg(test)]

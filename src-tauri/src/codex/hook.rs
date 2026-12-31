@@ -3,12 +3,12 @@
 use crate::{
     activity::{Message, Signal, Step},
     conversation::{beginning, number, Talk, Thread},
+    signal_pipe,
 };
 use portable_pty::CommandBuilder;
 use serde::Deserialize;
 use std::{
     io::{self, Read},
-    os::unix::net::UnixDatagram,
     path::{Path, PathBuf},
 };
 
@@ -17,6 +17,47 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn windows_hook_passes_the_executable_path_without_shell_interpolation() {
+        let mut command = CommandBuilder::new("codex");
+        let program = Path::new(r"C:\Tools\O'Brien & Team\100% $ Mossband.exe");
+        let address = Path::new(r"\\.\pipe\mossband-signal-123");
+        let shell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        attach_windows(&mut command, program, address, shell);
+        assert_eq!(command.get_env(WINDOWS_HELPER), Some(program.as_os_str()));
+        assert_eq!(command.get_env(SOCKET), Some(address.as_os_str()));
+        let line = format!(
+            "{shell} -NoProfile -NonInteractive -Command \"& ([Environment]::GetEnvironmentVariable('MOSSBAND_CODEX_HELPER')) --codex-hook\""
+        );
+        let encoded = serde_json::to_string(&line).unwrap();
+        let (configs, extra) = command.get_argv()[1..].as_chunks::<2>();
+        assert!(extra.is_empty());
+        assert_eq!(configs.len(), EVENTS.len());
+        for (event, [flag, config]) in EVENTS.iter().zip(configs) {
+            assert_eq!(flag, "-c");
+            assert_eq!(
+                config,
+                format!(
+                    "hooks.{event}=[{{hooks=[{{type=\"command\",command={encoded},timeout=2}}]}}]"
+                )
+                .as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn windows_hook_does_not_use_an_ambiguous_shell_path() {
+        let mut command = CommandBuilder::new("codex");
+        attach_windows(
+            &mut command,
+            Path::new(r"C:\Mossband.exe"),
+            Path::new(r"\\.\pipe\mossband-signal-123"),
+            r"C:\With Space\powershell.exe",
+        );
+        assert_eq!(command.get_argv().len(), 1);
+        assert_eq!(command.get_env(SOCKET), None);
+    }
 
     #[test]
     fn transcript_metadata_must_belong_to_the_hook_session() {
@@ -52,6 +93,8 @@ mod tests {
 
 pub const HOOK_FLAG: &str = "--codex-hook";
 const SOCKET: &str = "MOSSBAND_ACTIVITY";
+#[cfg(any(windows, test))]
+const WINDOWS_HELPER: &str = "MOSSBAND_CODEX_HELPER";
 const EVENTS: [&str; 5] = [
     "UserPromptSubmit",
     "PreToolUse",
@@ -64,12 +107,55 @@ const MAX_EVENT: u64 = 4 * 1024 * 1024;
 /// Adds the hooks to this one session. Codex asks the user to trust them before running any,
 /// and keeps running the hooks from the user's own configuration beside them.
 pub fn attach(command: &mut CommandBuilder, program: &Path, socket: &Path) {
-    let Some(program) = program.to_str() else {
+    #[cfg(unix)]
+    {
+        let Some(program) = program.to_str() else {
+            return;
+        };
+        let line = format!("'{}' {HOOK_FLAG}", program.replace('\'', r"'\''"));
+        attach_command(command, socket, &line);
+    }
+    #[cfg(windows)]
+    if let Some(powershell) = system_powershell() {
+        attach_windows(command, program, socket, &powershell);
+    }
+}
+
+#[cfg(windows)]
+fn system_powershell() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut directory = [0; 260];
+    // SAFETY: the buffer has room for the specified number of UTF-16 units.
+    let len = unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) };
+    if len == 0 || len as usize >= directory.len() {
+        return None;
+    }
+    let root = String::from_utf16(&directory[..len as usize]).ok()?;
+    Some(format!(r"{root}\WindowsPowerShell\v1.0\powershell.exe"))
+}
+
+#[cfg(any(windows, test))]
+fn attach_windows(command: &mut CommandBuilder, program: &Path, socket: &Path, powershell: &str) {
+    // Codex normally runs hooks in PowerShell on Windows, with cmd.exe as a fallback.
+    // This fixed invocation works in either shell. Neither shell re-parses the helper path.
+    let absolute = powershell.as_bytes().get(1..3) == Some(b":\\");
+    if !absolute
+        || !powershell
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":\\-._".contains(&byte))
+    {
         return;
-    };
-    let line = format!("'{}' {HOOK_FLAG}", program.replace('\'', r"'\''"));
+    }
+    let line = format!(
+        "{powershell} -NoProfile -NonInteractive -Command \"& ([Environment]::GetEnvironmentVariable('{WINDOWS_HELPER}')) {HOOK_FLAG}\""
+    );
+    attach_command(command, socket, &line);
+    command.env(WINDOWS_HELPER, program);
+}
+
+fn attach_command(command: &mut CommandBuilder, socket: &Path, line: &str) {
     // A JSON string is also a TOML basic string.
-    let Ok(line) = serde_json::to_string(&line) else {
+    let Ok(line) = serde_json::to_string(line) else {
         return;
     };
     for event in EVENTS {
@@ -181,10 +267,7 @@ pub(crate) fn forward(input: &mut impl Read, socket: &Path) {
             })
         });
     if let Some(message) = message.and_then(|message| serde_json::to_vec(&message).ok()) {
-        if let Ok(sender) = UnixDatagram::unbound() {
-            let _ = sender.set_nonblocking(true);
-            let _ = sender.send_to(&message, socket);
-        }
+        let _ = signal_pipe::send(socket, &message);
     }
 }
 

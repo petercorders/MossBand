@@ -3,18 +3,19 @@
 //! The hook process sends fixed names and numbers to the session's socket. This includes the
 //! conversation ID and carries no request text, command, path, or terminal output.
 
-use crate::conversation::{Follower, Talk, Thread};
+use crate::{
+    conversation::{Follower, Talk, Thread},
+    signal_pipe,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     io,
-    os::unix::net::UnixDatagram,
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
-use tempfile::TempDir;
 
 // A tool message can hold two conversation ids and a turn timestamp.
 const MAX_SIGNAL: usize = 384;
@@ -262,7 +263,7 @@ impl Tracker {
 /// Listens for one PTY. Another PTY has another socket, so signals cannot mix.
 pub struct Activity {
     tracker: Arc<Mutex<Tracker>>,
-    folder: TempDir,
+    address: PathBuf,
     worked: Arc<std::sync::atomic::AtomicBool>,
     finish: mpsc::Sender<Finished>,
     thread: thread::JoinHandle<()>,
@@ -271,7 +272,6 @@ pub struct Activity {
 struct Finished {
     until: Instant,
     _tracker: Arc<Mutex<Tracker>>,
-    _folder: TempDir,
     follower: Option<Follower>,
     worked: bool,
 }
@@ -292,10 +292,8 @@ impl Activity {
         worked: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
         use std::sync::atomic::Ordering::Relaxed;
-        let folder = tempfile::Builder::new().prefix("mossband-").tempdir()?;
-        let socket = UnixDatagram::bind(folder.path().join("s"))?;
+        let (address, mut receiver) = signal_pipe::listen()?;
         const POLL: Duration = Duration::from_millis(500);
-        socket.set_read_timeout(Some(POLL))?;
         let tracker = Arc::new(Mutex::new(Tracker::new(Instant::now())));
         let shared = Arc::downgrade(&tracker);
         let work = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -316,11 +314,7 @@ impl Activity {
                         // A hook can spend the whole grace period in the callback while
                         // a newer observation is already queued in the socket.
                         if draining.is_none() && Instant::now() >= finished.until {
-                            draining = Some(if socket.set_nonblocking(true).is_ok() {
-                                64
-                            } else {
-                                0
-                            });
+                            draining = Some(64);
                         }
                         if let Some(remaining) = draining.as_mut() {
                             if *remaining == 0 {
@@ -335,7 +329,12 @@ impl Activity {
                     if finished.is_none() && reported.swap(false, Relaxed) {
                         worked();
                     }
-                    let length = match socket.recv(&mut buffer) {
+                    let wait = if draining.is_some() {
+                        Duration::ZERO
+                    } else {
+                        POLL
+                    };
+                    let length = match receiver.recv(&mut buffer, wait) {
                         Ok(length) => length,
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(error) => {
@@ -377,7 +376,7 @@ impl Activity {
             })?;
         Ok(Self {
             tracker,
-            folder,
+            address,
             worked: work,
             finish,
             thread,
@@ -390,12 +389,24 @@ impl Activity {
     }
 
     pub fn finish(self, follower: Option<Follower>, worked: bool) -> thread::JoinHandle<()> {
+        self.finish_at(
+            Instant::now() + Duration::from_millis(500),
+            follower,
+            worked,
+        )
+    }
+
+    fn finish_at(
+        self,
+        until: Instant,
+        follower: Option<Follower>,
+        worked: bool,
+    ) -> thread::JoinHandle<()> {
         // Let the socket's own thread receive hooks already in transit. No
         // window polling or new thread is needed to release the final resources.
         let sent = self.finish.send(Finished {
-            until: Instant::now() + Duration::from_millis(500),
+            until,
             _tracker: self.tracker,
-            _folder: self.folder,
             follower,
             worked,
         });
@@ -411,7 +422,7 @@ impl Activity {
     }
 
     pub fn socket_path(&self) -> PathBuf {
-        self.folder.path().join("s")
+        self.address.clone()
     }
 
     pub fn report(&self) -> Option<Report> {
@@ -653,8 +664,7 @@ pub mod tests {
     #[test]
     fn a_socket_takes_only_known_signals() {
         let activity = Activity::listen(|_, _| panic!("nothing was said"), || {}).unwrap();
-        let path = activity.folder.path().join("s");
-        let sender = UnixDatagram::unbound().unwrap();
+        let path = activity.socket_path();
         for forged in [
             "hunter2",
             r#"{"event":"prompt","turn":1}"#,
@@ -663,12 +673,15 @@ pub mod tests {
             r#"{"signal":{"event":"prompt","turn":1},"talk":{"thread":"hunter2","folder":1,"born":1,"parent":null}}"#,
             r#"{"signal":{"event":"tool","turn":1,"id":1,"step":"hunter2"},"talk":null}"#,
         ] {
-            sender.send_to(forged.as_bytes(), &path).unwrap();
+            assert!(signal_pipe::send(&path, forged.as_bytes()));
         }
-        thread::sleep(Duration::from_millis(60));
-        assert_eq!(activity.report(), Some(Report::None));
-        drop(activity);
-        assert!(!path.exists());
+        let tracker = activity.tracker.clone();
+        activity
+            .finish_at(Instant::now(), None, false)
+            .join()
+            .unwrap();
+        assert_eq!(tracker.lock().unwrap().report(Instant::now()), Report::None);
+        assert!(!signal_pipe::send(&path, b"gone"));
         deliver(&path, event("UserPromptSubmit", "1", "", ""));
     }
 
@@ -693,15 +706,15 @@ pub mod tests {
             start_ms: Some(u64::MAX),
             talk: Some(talk),
         };
-        let sender = UnixDatagram::unbound().unwrap();
-        let path = activity.folder.path().join("s");
+        let path = activity.socket_path();
         activity.tracker.lock().unwrap().turn = Some(Turn {
             id: 0,
             thread: Some(thread),
         });
-        sender
-            .send_to(&serde_json::to_vec(&message).unwrap(), path)
-            .unwrap();
+        assert!(signal_pipe::send(
+            &path,
+            &serde_json::to_vec(&message).unwrap()
+        ));
         assert_eq!(
             received.recv_timeout(Duration::from_secs(1)),
             Ok(Some(talk))
@@ -726,8 +739,7 @@ pub mod tests {
             || {},
         )
         .unwrap();
-        let socket = UnixDatagram::unbound().unwrap();
-        let path = activity.folder.path().join("s");
+        let path = activity.socket_path();
         let hook = |thread, turn| {
             let message = Message {
                 signal: Signal::Prompt { turn },
@@ -740,15 +752,15 @@ pub mod tests {
                     side: false,
                 }),
             };
-            socket
-                .send_to(&serde_json::to_vec(&message).unwrap(), &path)
-                .unwrap();
+            assert!(signal_pipe::send(
+                &path,
+                &serde_json::to_vec(&message).unwrap()
+            ));
         };
         hook(first, 1);
         assert_eq!(received.recv_timeout(Duration::from_secs(1)), Ok(first));
         hook(last, 2);
-        let worker = activity.finish(None, false);
-        thread::sleep(Duration::from_millis(550));
+        let worker = activity.finish_at(Instant::now(), None, false);
         release.send(()).unwrap();
         worker.join().unwrap();
         assert_eq!(received.try_recv(), Ok(last));
@@ -794,7 +806,7 @@ pub mod tests {
                 )
                 .unwrap();
                 deliver(
-                    &activity.folder.path().join("s"),
+                    &activity.socket_path(),
                     json!({
                         "hook_event_name": name, "cwd": root, "session_id": ids[thread],
                         "turn_id": turn,

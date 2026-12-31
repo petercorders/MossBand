@@ -4,9 +4,66 @@ use serde_json::{json, Value};
 #[test]
 fn a_missed_first_submit_cannot_be_replaced_by_a_later_submit() {
     let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("s");
-    assert!(claim_first_prompt(&socket));
-    assert!(!claim_first_prompt(&socket));
+    let marker = directory.path().join("first-prompt");
+    assert!(claim_first_prompt(&marker));
+    assert!(!claim_first_prompt(&marker));
+}
+
+#[test]
+fn windows_hook_preserves_spaces_and_apostrophes_as_arguments() {
+    let helper = Path::new(r"C:\O'Brien Tools\Mossband.exe");
+    let address = Path::new(r"\\.\pipe\mossband-signal-123");
+    let marker = Path::new(r"C:\Users\O'Brien Team\first-prompt");
+    let submit = windows_hook(helper, address, marker, Some("digest"), true).unwrap();
+    assert_eq!(submit["command"], helper.to_str().unwrap());
+    assert_eq!(
+        submit["args"],
+        json!([HOOK_FLAG, address, "digest", "submit", marker])
+    );
+    let observe = windows_hook(helper, address, marker, Some("digest"), false).unwrap();
+    assert_eq!(observe["args"][3], "observe");
+    let unassigned = windows_hook(helper, address, marker, None, true).unwrap();
+    assert_eq!(unassigned["args"], json!([HOOK_FLAG, address]));
+}
+
+#[test]
+fn windows_hook_does_not_expand_a_placeholder_in_the_executable_path() {
+    assert!(windows_hook(
+        Path::new(r"C:\${CLAUDE_PROJECT_DIR}\Mossband.exe"),
+        Path::new(r"\\.\pipe\mossband-signal-123"),
+        Path::new(r"C:\private\first-prompt"),
+        None,
+        false,
+    )
+    .is_err());
+}
+
+#[test]
+fn a_hook_stops_waiting_for_stdin_that_stays_open() {
+    let (_open, blocked) = std::sync::mpsc::channel::<()>();
+    let input = move || {
+        let _ = blocked.recv_timeout(Duration::from_secs(1));
+        io::Cursor::new(b"event")
+    };
+    assert!(read_with_timeout(input, POLL).is_none());
+}
+
+#[test]
+fn a_hook_refuses_stdin_above_its_input_limit() {
+    assert_eq!(
+        read_with_timeout(
+            || io::repeat(b'x').take(INPUT_LIMIT),
+            Duration::from_secs(1)
+        )
+        .unwrap()
+        .len() as u64,
+        INPUT_LIMIT
+    );
+    assert!(read_with_timeout(
+        || io::repeat(b'x').take(INPUT_LIMIT + 1),
+        Duration::from_secs(1)
+    )
+    .is_none());
 }
 
 #[test]
@@ -1043,8 +1100,9 @@ fn launch_settings_are_private_and_observe_without_overriding_user_settings() {
     .unwrap();
     let settings_path = std::path::Path::new(&command.get_argv()[2]);
     let folder = settings_path.parent().unwrap();
+    #[cfg(unix)]
     assert_eq!(
-        folder.metadata().unwrap().permissions().mode() & 0o777,
+        std::os::unix::fs::PermissionsExt::mode(&folder.metadata().unwrap().permissions()) & 0o777,
         0o700
     );
     let settings: Value =
@@ -1138,10 +1196,11 @@ fn matching_final_after_stop_saves_the_conversation_and_settles() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_confirmed_task_survives_quit_before_any_frontend_poll() {
     use crate::{agent, task, workspace::tests::Fixture, Office};
-    use std::fs;
+    use std::{fs, os::unix::fs::PermissionsExt};
     let fixture = Fixture::new(true);
     let room = fixture.register();
     let workspace = fixture.workspace();
@@ -1181,7 +1240,6 @@ fn a_confirmed_task_survives_quit_before_any_frontend_poll() {
     };
     let (session, settings) = launch.trim().split_once('\n').unwrap();
     let socket = Path::new(settings).with_file_name("s");
-    let sender = UnixDatagram::unbound().unwrap();
     for (index, fields) in [
         json!({"hook_event_name":"SessionStart","source":"startup","cwd":tree.path}),
         json!({"hook_event_name":"UserPromptSubmit","prompt":"fixture"}),
@@ -1198,9 +1256,10 @@ fn a_confirmed_task_survives_quit_before_any_frontend_poll() {
             stamp: index as u64 + 1,
             signal: hook.signal_for(Some(&task_fingerprint("fixture"))),
         };
-        sender
-            .send_to(&serde_json::to_vec(&packet).unwrap(), &socket)
-            .unwrap();
+        assert!(signal_pipe::send(
+            &socket,
+            &serde_json::to_vec(&packet).unwrap()
+        ));
     }
     office.stop_terminals();
     let saved = task::Assignments::default().list(workspace.data()).unwrap();

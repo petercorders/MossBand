@@ -20,8 +20,12 @@ pub(super) struct Receiver {
 }
 
 pub(super) fn listen() -> io::Result<(PathBuf, Receiver)> {
+    listen_with_prefix("mossband-")
+}
+
+pub(super) fn listen_with_prefix(prefix: &str) -> io::Result<(PathBuf, Receiver)> {
     let folder = tempfile::Builder::new()
-        .prefix("mossband-")
+        .prefix(prefix)
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let address = folder.path().join("s");

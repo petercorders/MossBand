@@ -14,7 +14,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_BROKEN_PIPE, ERROR_MORE_DATA, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
+        ERROR_BROKEN_PIPE, ERROR_MORE_DATA, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
         ERROR_PIPE_LISTENING, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
     },
     Security::{
@@ -118,16 +118,30 @@ fn arm(pipe: &OwnedHandle) -> io::Result<()> {
 }
 
 pub(super) fn send(address: &Path, bytes: &[u8]) -> bool {
-    let try_send = || -> io::Result<bool> {
+    send_with_busy(address, bytes, || {})
+}
+
+pub(super) fn send_with_busy(address: &Path, bytes: &[u8], mut busy: impl FnMut()) -> bool {
+    let mut try_send = || -> io::Result<bool> {
         let name = address
             .to_str()
             .and_then(|address| address.strip_prefix(PREFIX))
             .filter(|name| name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .ok_or(io::ErrorKind::InvalidInput)?;
-        let mut pipe = OpenOptions::new()
-            .write(true)
-            .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(format!("{PREFIX}{name}"))?;
+        let address = format!("{PREFIX}{name}");
+        let mut pipe = super::open_when_available(|| {
+            let opened = OpenOptions::new()
+                .write(true)
+                .security_qos_flags(SECURITY_IDENTIFICATION)
+                .open(&address);
+            if opened
+                .as_ref()
+                .is_err_and(|error| error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32))
+            {
+                busy();
+            }
+            opened
+        })?;
         let mut owner = ptr::null_mut();
         // Verify ownership on the connected handle before sending, in case the original
         // listener has quit and another account has created a pipe with its former name.
