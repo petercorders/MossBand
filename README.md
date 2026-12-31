@@ -18,14 +18,15 @@
 
 Mossband is an open-source desktop app available in English and Korean. The screenshots use sample projects.
 
-## New in 0.2.0
+## New in 0.3.0
 
-- **A small flower garden.** Plant, water and pick flowers beside the forest path.
-- **Updates inside the app on macOS.** Mossband tells you about a new version and installs it when you choose.
-- **From a push to a pull request.** Open the new pull request page on GitHub or the merge request page on GitLab with your branch chosen.
-- **Intel Macs and Ubuntu 24.04.** Both have their own files below.
+- **Workspaces by name.** Type a name and start. Mossband takes care of the branch and folder.
+- **Several sessions in one workspace.** Open Codex, Claude Code and terminals as tabs, each with its own resident in the forest.
+- **Any folder, with or without Git.** Git features appear when the folder has a repository.
+- **Agents outside Mossband.** Codex and Claude Code sessions in other terminals and apps show up in the forest too.
+- **Safer removal.** Removed worktrees go to the Trash, and a folder whose files change at the last moment is kept.
 
-**Coming from 0.1.0 on a Mac?** Download and install 0.2.0 by hand once. Your projects and records stay in place. See the [release notes](https://github.com/petercorders/MossBand/releases) for every version.
+**On a Mac with 0.2.0,** choose **Check for updates** in the Mossband menu. Version 0.1.0 has to be replaced by hand once. See the [release notes](https://github.com/petercorders/MossBand/releases) for every version.
 
 ## Before you start
 
