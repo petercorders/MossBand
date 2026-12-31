@@ -179,11 +179,42 @@ impl<'a> Root<'a> {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn allowed_root(root: &Path) -> bool {
-    root.parent().is_some()
+    project_root(root)
         && !std::env::var_os("HOME")
             .and_then(|home| std::fs::canonicalize(home).ok())
             .is_some_and(|home| root == home)
+}
+
+#[cfg(windows)]
+pub(crate) fn allowed_root(root: &Path) -> bool {
+    allowed_windows_root(root, std::env::home_dir().as_deref())
+}
+
+#[cfg(any(windows, test))]
+fn allowed_windows_root(root: &Path, home: Option<&Path>) -> bool {
+    let identity =
+        |path: &Path| held_folder::open(path).and_then(|dir| held_folder::identity(&dir));
+    let Some(home) = home
+        .filter(|path| path.is_absolute())
+        .and_then(|path| path.canonicalize().ok())
+    else {
+        return false;
+    };
+    if !root.is_absolute() || !project_root(root) {
+        return false;
+    }
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    project_root(&root)
+        && root != home
+        && matches!((identity(&root), identity(&home)), (Ok(root), Ok(home)) if root != home)
+}
+
+fn project_root(root: &Path) -> bool {
+    root.parent().is_some()
         && !root.iter().any(|part| {
             part.to_str().is_some_and(|part| {
                 let name = policy_name(part);
@@ -913,6 +944,7 @@ thread_local! {
     static AFTER_COMMIT_SYNC: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1978,7 +2010,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn kill_test_process() -> ! {
     // SIGKILL can arrive after kill returns. Unwinding would clean up the very files
     // a sudden process exit is supposed to leave behind.
@@ -1994,7 +2026,7 @@ fn kill_test_process() -> ! {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod review4_interrupted {
     use super::*;
     use std::{fs, os::unix::process::ExitStatusExt, process::Command, time::SystemTime};
@@ -2352,6 +2384,46 @@ mod review4_interrupted {
         crash(&base, "before-swap");
         let after = protected();
         assert_eq!(after.len(), 16, "{:?}", entries(&editor, &app));
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn refuses_the_home_folder_in_both_path_forms() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let home = sandbox.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let canonical = home.canonicalize().unwrap();
+        #[cfg(windows)]
+        let alias = {
+            let canonical = canonical.to_str().unwrap();
+            let ordinary = canonical.strip_prefix(r"\\?\").unwrap();
+            if let Some(unc) = ordinary.strip_prefix(r"UNC\") {
+                std::path::PathBuf::from(format!(r"\\{unc}"))
+            } else {
+                std::path::PathBuf::from(ordinary)
+            }
+        };
+        #[cfg(unix)]
+        let alias = {
+            let alias = sandbox.path().join("alias");
+            std::os::unix::fs::symlink(&home, &alias).unwrap();
+            alias
+        };
+        assert_ne!(alias, canonical);
+        for profile in [&canonical, &alias] {
+            assert!(!allowed_windows_root(&canonical, Some(profile)));
+            assert!(!allowed_windows_root(&alias, Some(profile)));
+        }
+        let project = home.join("project");
+        fs::create_dir(&project).unwrap();
+        assert!(allowed_windows_root(&project, Some(&canonical)));
+        assert!(!allowed_windows_root(&project, None));
+        assert!(!allowed_windows_root(&project, Some(&home.join("missing"))));
     }
 }
 
