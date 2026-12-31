@@ -189,4 +189,6 @@ Use the original artifact filename. The signing script uses the workflow artifac
 
 Upload the signed installer ZIPs, AppImage and deb and their `.sha256` files. Add the macOS `.app.tar.gz` updater archives and their `.sig` files, and one `latest.json`. Ubuntu users update through the releases link. If building the architectures separately, combine their manifests with `node scripts/release/update-manifest.mjs merge <new-latest.json> <arm64-latest.json> <x86_64-latest.json>`. Use the merged result as `latest.json`. The merge preserves both signed platform entries and requires matching release notes and versions. Add the files to a draft before making the release latest, so people see a complete set. The first release that includes the updater must still be installed manually by 0.1.0 users.
 
+After the release is public, download its two macOS ZIP `.sha256` files and run `node scripts/release/cask.mjs X.Y.Z <path-to-arm64.zip.sha256> <path-to-x86_64.zip.sha256>`. Commit the changed `Casks/mossband.rb` to `main`, which is what `brew tap` reads.
+
 Use throwaway updater keys and a separate app identifier for ad-hoc tests. Only the `update-test` Cargo feature with `io.github.petercorders.mossband.updatetest` permits an explicit localhost address, set at build time through `MOSSBAND_UPDATE_TEST_ENDPOINT`. The release script builds without that feature.

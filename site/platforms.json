@@ -5,7 +5,7 @@
   {"id":"win-arm64","name":"Windows","detail":["ARM64","ARM64"],"state":"preparing","asset":"(?:aarch64|arm64).*(?:-setup\\.exe|\\.msi)$"},
   {"id":"linux","name":"Linux","detail":["AppImage","AppImage"],"state":"preparing","asset":"\\.AppImage$"},
   {"id":"linux-deb","name":"Linux","detail":["Debian package (.deb)","Debian 패키지 (.deb)"],"state":"preparing","asset":"^Mossband-[0-9]+\\.[0-9]+\\.[0-9]+-linux-x86_64\\.deb$"},
-  {"id":"brew","name":"Homebrew","detail":["macOS cask","macOS용 cask"],"state":"preparing"},
+  {"id":"brew","name":"Homebrew","detail":["macOS cask","macOS용 cask"],"state":"preparing","cask":"mossband"},
   {"id":"ios","name":"iOS","detail":["iPhone and iPad","iPhone 및 iPad"],"state":"preparing"},
   {"id":"android","name":"Android","detail":["Android devices","Android 기기"],"state":"preparing","asset":"\\.apk$"}
 ]

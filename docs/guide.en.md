@@ -30,6 +30,13 @@ On macOS, automatic checks read the public GitHub release listing shortly after 
 ## Start a session
 
 1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). On macOS 14 or later, pick the `macos-arm64.zip` for Apple Silicon or the `macos-x86_64.zip` for Intel. Open the ZIP and move **Mossband.app** to **Applications**. On Ubuntu 24.04 x86-64, make the `linux-x86_64.AppImage` executable and run it, or install the `linux-x86_64.deb` using `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`.
+
+   On a Mac you can install with [Homebrew](https://brew.sh) instead:
+
+   ```sh
+   brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask petercorders/mossband/mossband
+   ```
+
 2. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup) to run a session. Sign in through your chosen tool. **Check again** on the first screen checks the installed tools. Coming back from Terminal also refreshes the card.
 3. Choose **Choose folder…** on the first screen or **Add folder** at the top. Pick a folder you own. You can browse and edit its files before starting a session.
 4. In the session panel, write a task if you have one, choose the tool and start. Mossband remembers the tool for that session. To open the panel from the forest, choose a workspace under **Not started**, then **Open session** in its speech bubble. You can use Tab and Return.

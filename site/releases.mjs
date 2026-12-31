@@ -65,17 +65,11 @@ export async function verifyDownloads(platforms, offline) {
       const response = await fetch(platform.url, { method: "HEAD", signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error("Release download could not be verified: " + platform.url + " (" + response.status + ")");
     }
-    if (platform.id !== "brew" || !platform.cask) return platform;
-    // The optional source must be a public cask in a named Homebrew tap.
-    const { owner, tap, name, branch } = platform.cask;
-    if (![owner, tap, name, branch].every(value => typeof value === "string" && /^[\w-]+$/.test(value))) {
-      throw new Error("Invalid Homebrew tap configuration");
-    }
-    const url = "https://raw.githubusercontent.com/" + owner + "/homebrew-" + tap + "/" + branch + "/Casks/" + name + ".rb";
-    const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-    if (response.status === 404) return platform;
-    if (!response.ok) throw new Error("Homebrew cask could not be verified: " + response.status);
-    if (!(await response.text()).split("\n").some(line => line.trim() === 'cask "' + name + '" do')) return platform;
-    return { ...platform, state: "available", command: "brew install --cask " + owner + "/" + tap + "/" + name };
+    if (!platform.cask) return platform;
+    // This repository is its own tap, so the cask is published with the site's source.
+    const cask = await readFile(new URL("../Casks/" + platform.cask + ".rb", import.meta.url), "utf8");
+    if (!cask.startsWith('cask "' + platform.cask + '" do\n')) throw new Error("Homebrew cask could not be verified: " + platform.cask);
+    return { ...platform, state: "available", command: "brew tap petercorders/mossband " + github +
+      " && brew install --cask petercorders/mossband/" + platform.cask };
   }));
 }
