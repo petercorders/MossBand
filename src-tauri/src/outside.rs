@@ -5,15 +5,17 @@
 
 use crate::agent::Agent;
 use serde::Serialize;
+#[cfg(unix)]
 use std::{
     collections::{HashMap, HashSet},
-    fs, io,
+    fs,
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Mutex, PoisonError},
 };
+use std::{io, path::PathBuf};
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -24,12 +26,14 @@ use linux as system;
 use macos as system;
 
 /// The system can give a number to another process, but not with the same start.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Key {
     pid: libc::pid_t,
     start: u64,
 }
 
+#[cfg(unix)]
 struct Process {
     key: Key,
     parent: libc::pid_t,
@@ -48,9 +52,17 @@ pub struct Outside {
     started: u64,
 }
 
+#[cfg(unix)]
 #[derive(Default)]
 pub struct Agents(Mutex<State>);
 
+#[cfg(windows)]
+#[derive(Default)]
+pub struct Agents {
+    _private: (),
+}
+
+#[cfg(unix)]
 #[derive(Default)]
 struct State {
     /// What our sessions started, also after the process in between ended.
@@ -58,6 +70,7 @@ struct State {
     folders: HashMap<String, PathBuf>,
 }
 
+#[cfg(unix)]
 impl Agents {
     pub fn list(&self) -> io::Result<Vec<Outside>> {
         // Held until the end, so that the folders kept here are those of the newest answer.
@@ -72,6 +85,18 @@ impl Agents {
     }
 }
 
+#[cfg(windows)]
+impl Agents {
+    pub fn list(&self) -> io::Result<Vec<Outside>> {
+        Ok(Vec::new())
+    }
+
+    pub fn folder(&self, _id: &str) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[cfg(unix)]
 impl State {
     fn find(
         &mut self,
@@ -150,6 +175,7 @@ impl State {
 }
 
 /// A server of a desktop app runs in "/" or in the folder where the tool keeps its own files.
+#[cfg(unix)]
 fn is_background(agent: Agent, folder: &Path) -> bool {
     let own = match agent {
         Agent::Codex => ".codex",
@@ -159,6 +185,7 @@ fn is_background(agent: Agent, folder: &Path) -> bool {
         || std::env::var_os("HOME").is_some_and(|home| folder == Path::new(&home).join(own))
 }
 
+#[cfg(unix)]
 fn folder(process: &Process) -> Option<PathBuf> {
     let (path, inode) = system::folder(process.key.pid)?;
     // The process may have ended meanwhile and its number belong to another one.
@@ -169,6 +196,7 @@ fn folder(process: &Process) -> Option<PathBuf> {
 }
 
 /// The system keeps the path of a folder that was removed, and another one may be there now.
+#[cfg(unix)]
 fn still_there(path: &Path, inode: u64) -> bool {
     match fs::metadata(path) {
         Ok(found) => found.is_dir() && found.ino() == inode,
@@ -180,6 +208,7 @@ fn still_there(path: &Path, inode: u64) -> bool {
 }
 
 /// Both tools also come as a program that is named after its version or its platform.
+#[cfg(unix)]
 fn agent(name: &str, program: Option<&Path>) -> Option<Agent> {
     let file = program
         .and_then(|path| path.file_name())
@@ -200,5 +229,5 @@ fn agent(name: &str, program: Option<&Path>) -> Option<Agent> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
