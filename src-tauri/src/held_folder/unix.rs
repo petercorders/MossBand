@@ -36,6 +36,11 @@ pub fn open_file(folder: &File, name: &OsStr) -> io::Result<File> {
     Ok(fs::openat(folder, name, flags, Mode::empty())?.into())
 }
 
+pub fn open_file_to_change(folder: &File, name: &OsStr) -> io::Result<File> {
+    let flags = OFlags::RDWR | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(fs::openat(folder, name, flags, Mode::empty())?.into())
+}
+
 pub fn create_file(folder: &File, name: &OsStr) -> io::Result<File> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     Ok(fs::openat(folder, name, flags, Mode::RUSR | Mode::WUSR)?.into())
@@ -49,10 +54,21 @@ pub fn kind(folder: &File, name: &OsStr) -> io::Result<Kind> {
     Ok(stat(folder, name)?.kind)
 }
 
-#[allow(clippy::unnecessary_cast)] // The types differ between the systems.
 pub fn stat(folder: &File, name: &OsStr) -> io::Result<Stat> {
-    let found = fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    Ok(Stat {
+    Ok(told(fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?))
+}
+
+pub fn stat_open(file: &File) -> io::Result<Stat> {
+    Ok(told(fs::fstat(file)?))
+}
+
+pub fn is_blocked(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+}
+
+#[allow(clippy::unnecessary_cast)] // The types differ between the systems.
+fn told(found: fs::Stat) -> Stat {
+    Stat {
         kind: match FileType::from_raw_mode(found.st_mode) {
             FileType::RegularFile => Kind::File,
             FileType::Directory => Kind::Folder,
@@ -64,7 +80,11 @@ pub fn stat(folder: &File, name: &OsStr) -> io::Result<Stat> {
         allocated: (found.st_blocks as u64).saturating_mul(512),
         modified: (found.st_mtime as i64, found.st_mtime_nsec as i64),
         changed: (found.st_ctime as i64, found.st_ctime_nsec as i64),
-    })
+        mode: found.st_mode as u32,
+        owner: found.st_uid,
+        group: found.st_gid,
+        read_only: found.st_mode & 0o222 == 0,
+    }
 }
 
 pub fn rename(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<()> {

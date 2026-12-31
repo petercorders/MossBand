@@ -1,12 +1,11 @@
-use super::super::{allowed_name, preview, DIRECTORY};
-use crate::fault::{Code, Fault};
-use rustix::fs::{self, AtFlags, Dir, FileType, Mode};
-
+use super::super::{allowed_name, preview};
+use crate::{
+    fault::{Code, Fault},
+    held_folder::{self, Kind},
+};
 use std::{
     fs::File,
     io::{self, Read},
-    os::fd::{AsFd, AsRawFd},
-    os::unix::fs::MetadataExt,
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -49,7 +48,7 @@ pub(super) fn folder_paths(
     current: &dyn Fn() -> bool,
 ) -> Result<(Vec<u8>, bool), Fault> {
     let mut scan = FolderScan {
-        device: root.metadata()?.dev(),
+        device: held_folder::identity(root)?.0,
         remaining: 25_000,
         bytes: Vec::new(),
         limit,
@@ -75,22 +74,21 @@ impl FolderScan<'_> {
             self.limited = true;
             return Ok(());
         }
-        for entry in Dir::read_from(folder)? {
+        for entry in held_folder::names(folder)? {
             if self.remaining == 0 || !(self.running)() {
                 self.limited = true;
                 break;
             }
             self.remaining -= 1;
-            let entry = entry?;
-            let name = entry.file_name();
-            let Ok(text) = name.to_str() else { continue };
+            let name = entry?;
+            let Some(text) = name.to_str() else { continue };
             if !allowed_name(text) {
                 continue;
             }
-            let Ok(stat) = fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
+            let Ok(stat) = held_folder::stat(folder, text) else {
                 continue;
             };
-            if stat.st_dev as u64 != self.device {
+            if stat.identity.0 != self.device {
                 continue;
             }
             let path = format!("{prefix}{text}");
@@ -98,18 +96,15 @@ impl FolderScan<'_> {
                 self.limited = true;
                 continue;
             }
-            match FileType::from_raw_mode(stat.st_mode) {
-                FileType::Directory
+            match stat.kind {
+                Kind::Folder
                     if !text.eq_ignore_ascii_case("dist")
                         && !text.eq_ignore_ascii_case("build") =>
                 {
-                    if let Ok(child) = fs::openat(folder, name, DIRECTORY, Mode::empty()) {
-                        let child = File::from(child);
-                        if child.metadata().is_ok_and(|meta| meta.dev() == self.device)
-                            && matches!(
-                                fs::statat(&child, ".git", AtFlags::SYMLINK_NOFOLLOW),
-                                Err(rustix::io::Errno::NOENT)
-                            )
+                    if let Ok(child) = held_folder::open_folder(folder, text) {
+                        if held_folder::identity(&child).is_ok_and(|child| child.0 == self.device)
+                            && held_folder::kind(&child, ".git")
+                                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
                         {
                             if self.visit(&child, &format!("{path}/"), depth + 1).is_err() {
                                 self.limited = true;
@@ -117,9 +112,8 @@ impl FolderScan<'_> {
                         }
                     }
                 }
-                FileType::RegularFile
-                    if stat.st_nlink == 1
-                        && stat.st_size <= preview::listing_limit(text) as i64 =>
+                Kind::File
+                    if stat.links == 1 && stat.size <= preview::listing_limit(text) as u64 =>
                 {
                     if self.bytes.len() + path.len() + 1 > self.limit {
                         self.remaining = 0;
@@ -225,7 +219,9 @@ fn collect(
     Ok((output, true))
 }
 
-fn nonblocking(pipe: &impl AsFd) -> io::Result<()> {
+#[cfg(unix)]
+fn nonblocking(pipe: &impl std::os::fd::AsFd) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
     let fd = pipe.as_fd().as_raw_fd();
     // SAFETY: the borrowed pipe is open. This changes only the status flags on its read end.
     if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {

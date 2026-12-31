@@ -1,17 +1,15 @@
 //! Keep a private history of the file displaced by an editor save.
 
-use super::{flush_volume, identity, open_directory, snapshot, Root, Snapshot};
+use super::{flush_volume, open_directory, snapshot, Root, Snapshot};
 use crate::fault::{Code, Fault};
-use crate::held_folder::{self, attribute_names, Kind, Locked, Stat};
-use rustix::fs::{self, OFlags};
+use crate::held_folder::{self, Kind, Locked, Stat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    ffi::{CStr, OsStr, OsString},
+    ffi::{OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -19,9 +17,6 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-
-#[cfg(target_os = "macos")]
-use std::os::fd::AsRawFd;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -113,7 +108,7 @@ impl Record {
             .filter(|path| !path.is_empty())
             .ok_or(Code::WorktreeChanged)?;
         let (parent, name) = super::file_target(root, path)?;
-        let current = snapshot(&parent, name, OFlags::RDONLY)?;
+        let current = snapshot(&parent, name)?;
         // Older records can prove that the original or the installed replacement
         // is still present at this path.
         let matches = match &self.checkout {
@@ -121,7 +116,7 @@ impl Record {
                 .worktree
                 .is_some_and(|tree| tree.checkout().is_ok_and(|known| known == *checkout)),
             None => {
-                let current = identity(&current.metadata);
+                let current = current.stat.identity;
                 self.original_identity == Some(current) || self.replacement == current
             }
         };
@@ -170,11 +165,11 @@ impl Store {
             .ok_or(Code::RecoveryUnavailable)?
             .canonicalize()?;
         let base = held_folder::open(&base_path)?;
-        if inside(&base, identity(&root.metadata()?))? || !outside_git(&base)? {
+        if inside(&base, held_folder::identity(root)?)? || !outside_git(&base)? {
             return Err(Code::RecoveryUnavailable.into());
         }
         let store = Self::create_at(base_path.join(name), &base, name)?;
-        if inside(&store.dir, identity(&root.metadata()?))? {
+        if inside(&store.dir, held_folder::identity(root)?)? {
             return Err(Code::RecoveryUnavailable.into());
         }
         store.scan(SystemTime::now(), false)?;
@@ -212,9 +207,8 @@ impl Store {
             let path = tree.recovery_admin_path();
             let result = (|| {
                 let base = open_directory(path)?;
-                let metadata = base.metadata()?;
-                if !tree.matches_recovery_admin(&metadata)
-                    || metadata.dev() != device
+                if !tree.matches_recovery_admin(&base.metadata()?)
+                    || held_folder::identity(&base)?.0 != device
                     || (!path.components().any(|part| part.as_os_str() == ".git")
                         && !outside_git(&base)?)
                 {
@@ -231,7 +225,7 @@ impl Store {
         // Look above the checkout for a same-device location that no Git worktree contains.
         for path in root.path.ancestors().skip(1) {
             let base = open_directory(path)?;
-            if base.metadata()?.dev() != device {
+            if held_folder::identity(&base)?.0 != device {
                 break;
             }
             if outside_git(&base)? {
@@ -421,7 +415,7 @@ impl Store {
         id: &str,
     ) -> Result<(super::Document, Option<Record>), Fault> {
         Self::with_entry(data, id, false, |dir, record| {
-            let file = snapshot(dir, PREVIOUS, OFlags::RDONLY)?;
+            let file = snapshot(dir, PREVIOUS)?;
             if protected_id(dir, &held_folder::stat(dir, PREVIOUS)?)? != id {
                 return Err(Code::FileChanged.into());
             }
@@ -510,7 +504,7 @@ impl Store {
                 history.protected += 1;
                 if report {
                     let checked = record.as_ref().map(|record| {
-                        snapshot(&dir, PREVIOUS, OFlags::RDONLY)
+                        snapshot(&dir, PREVIOUS)
                             .and_then(|file| fingerprint(&file))
                             .map(|value| value != record.prepared)
                     });
@@ -562,8 +556,7 @@ impl Store {
             used = used.saturating_add(bytes).min(BYTE_LIMIT);
             count = (count + 1).min(COUNT_LIMIT);
             if report {
-                let checked =
-                    snapshot(&dir, PREVIOUS, OFlags::RDONLY).and_then(|file| fingerprint(&file));
+                let checked = snapshot(&dir, PREVIOUS).and_then(|file| fingerprint(&file));
                 let unreadable = checked.is_err();
                 let changed = checked.is_ok_and(|value| value != record.fingerprint);
                 history.entries.push(Recovery {
@@ -815,39 +808,11 @@ impl Stage {
     }
 
     pub fn flush_copy(&self) -> bool {
-        snapshot(&self.dir, PREVIOUS, OFlags::RDONLY).is_ok_and(|copy| flush_volume(&copy.file))
+        snapshot(&self.dir, PREVIOUS).is_ok_and(|copy| flush_volume(&copy.file))
     }
 
-    pub fn swap(&mut self, parent: &File, name: &CStr) -> Result<(), Fault> {
-        #[cfg(target_os = "macos")]
-        let result = if unsafe {
-            libc::renameatx_np(
-                self.dir.as_raw_fd(),
-                c"previous".as_ptr(),
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                libc::RENAME_SWAP,
-            )
-        } == 0
-        {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        };
-        #[cfg(target_os = "linux")]
-        let result =
-            fs::renameat_with(&self.dir, PREVIOUS, parent, name, fs::RenameFlags::EXCHANGE)
-                .map_err(io::Error::from);
-        if let Err(error) = result {
-            let unsupported = error.raw_os_error() == Some(libc::ENOTSUP);
-            #[cfg(target_os = "linux")]
-            let unsupported =
-                unsupported || matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL));
-            if unsupported {
-                return Err(Code::FileExchangeUnsupported.into());
-            }
-            return Err(error.into());
-        }
+    pub fn swap(&mut self, parent: &File, name: &OsStr) -> Result<(), Fault> {
+        swap_files(&self.dir, parent, name)?;
         self.keep = true;
         Ok(())
     }
@@ -858,13 +823,12 @@ impl Stage {
 
     pub fn rollback(
         &mut self,
-        (parent, name, original): (&File, &CStr, &Path),
+        (parent, name, original): (&File, &OsStr, &Path),
         mut expected: (u64, u64),
         current_parent: impl Fn() -> bool,
         is_replacement: impl Fn(&Snapshot) -> bool,
         mut before_swap: impl FnMut(usize),
     ) -> Result<(), Fault> {
-        let entry = OsStr::from_bytes(name.to_bytes());
         let mut expected_stamp = None;
         // Allow two corrections after the rollback. Every exchange can race a
         // rename, so verify the displaced inode even on the last attempt.
@@ -872,7 +836,7 @@ impl Stage {
             let Ok(incoming) = entry_stamp(&self.dir, PREVIOUS) else {
                 break;
             };
-            let Ok(live) = entry_stamp(parent, entry) else {
+            let Ok(live) = entry_stamp(parent, name) else {
                 break;
             };
             if !current_parent()
@@ -892,7 +856,7 @@ impl Stage {
             let Ok(displaced) = entry_stamp(&self.dir, PREVIOUS) else {
                 break;
             };
-            if !current_parent() || entry_stamp(parent, entry).ok() != Some(incoming) {
+            if !current_parent() || entry_stamp(parent, name).ok() != Some(incoming) {
                 break;
             }
             if displaced == live {
@@ -900,15 +864,13 @@ impl Stage {
                     if held_folder::sync(parent).is_ok()
                         && held_folder::sync(&self.dir).is_ok()
                         && current_parent()
-                        && entry_stamp(parent, entry).ok() == Some(incoming)
+                        && entry_stamp(parent, name).ok() == Some(incoming)
                     {
                         return Err(self.recovery());
                     }
                     break;
                 }
-                if snapshot(&self.dir, PREVIOUS, OFlags::RDONLY)
-                    .is_ok_and(|file| is_replacement(&file))
-                {
+                if snapshot(&self.dir, PREVIOUS).is_ok_and(|file| is_replacement(&file)) {
                     return Ok(());
                 }
             }
@@ -918,13 +880,13 @@ impl Stage {
         Err(self.unverified(parent, name, original))
     }
 
-    pub fn unverified(&self, parent: &File, name: &CStr, original: &Path) -> Fault {
+    pub fn unverified(&self, parent: &File, name: &OsStr, original: &Path) -> Fault {
         // Keep ambiguous contents out of the normal history pruning limits.
         let _ = held_folder::rename(&self.dir, RECORD, &self.dir, UNVERIFIED_RECORD);
         let _ = held_folder::sync(&self.dir);
         let _ = held_folder::sync(parent);
         let working = held_folder::path(parent)
-            .map(|path| path.join(OsStr::from_bytes(name.to_bytes())))
+            .map(|path| path.join(name))
             .unwrap_or_else(|| original.to_owned());
         let previous = held_folder::path(&self.dir)
             .unwrap_or_else(|| self.parent_path.join(&self.name))
@@ -947,6 +909,51 @@ impl Stage {
             |path| Fault::with(Code::SaveOverlapped, path.join(PREVIOUS).display()),
         )
     }
+}
+
+/// Swaps `previous` in the stage with the file at `name`, in one step.
+#[cfg(unix)]
+fn swap_files(stage: &File, parent: &File, name: &OsStr) -> Result<(), Fault> {
+    #[cfg(target_os = "macos")]
+    let result = {
+        use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+        let name = std::ffi::CString::new(name.as_bytes()).map_err(|_| Code::FileBlocked)?;
+        // SAFETY: both folders are open and both names end in a zero.
+        if unsafe {
+            libc::renameatx_np(
+                stage.as_raw_fd(),
+                c"previous".as_ptr(),
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::RENAME_SWAP,
+            )
+        } == 0
+        {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let result = rustix::fs::renameat_with(
+        stage,
+        PREVIOUS,
+        parent,
+        name,
+        rustix::fs::RenameFlags::EXCHANGE,
+    )
+    .map_err(io::Error::from);
+    if let Err(error) = result {
+        let unsupported = error.raw_os_error() == Some(libc::ENOTSUP);
+        #[cfg(target_os = "linux")]
+        let unsupported =
+            unsupported || matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL));
+        if unsupported {
+            return Err(Code::FileExchangeUnsupported.into());
+        }
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn entry_identity(dir: &File, name: impl AsRef<OsStr>) -> io::Result<(u64, u64)> {
@@ -983,22 +990,21 @@ pub(super) fn copy_version(dir: &File, source: &Snapshot, baseline: &str) -> Res
     let pending = super::new_version(dir, "pending")?;
     let result = (|| {
         super::write_version_into(pending, source, &source.document.text)?;
-        let copy = snapshot(dir, "pending", OFlags::RDONLY)?;
-        let permissions =
-            |metadata: &std::fs::Metadata| (metadata.mode(), metadata.uid(), metadata.gid());
+        let copy = snapshot(dir, "pending")?;
+        let permissions = |stat: &Stat| (stat.mode, stat.owner, stat.group);
         if copy.document.text != source.document.text
-            || permissions(&copy.metadata) != permissions(&source.metadata)
+            || permissions(&copy.stat) != permissions(&source.stat)
             || attributes(&copy.file)? != attributes(&source.file)?
         {
             return Err(Code::RecoveryUnavailable.into());
         }
-        let after = super::snapshot_open(source.file.try_clone()?, source.metadata.nlink())?;
+        let after = super::snapshot_open(source.file.try_clone()?, source.stat.links)?;
         if fingerprint(&after)? != baseline {
             return Err(Code::FileChanged.into());
         }
         held_folder::rename(dir, "pending", dir, PREVIOUS)?;
         held_folder::sync(dir)?;
-        fingerprint(&snapshot(dir, PREVIOUS, OFlags::RDONLY)?)
+        fingerprint(&snapshot(dir, PREVIOUS)?)
     })();
     if result.is_err() {
         let _ = held_folder::remove_file(dir, "pending");
@@ -1049,16 +1055,16 @@ impl Watch {
     }
 
     fn capture(&mut self) -> Result<(), Fault> {
-        let meta = self.source.metadata()?;
-        let stamp = (meta.ctime(), meta.ctime_nsec());
+        let meta = held_folder::stat_open(&self.source)?;
+        let stamp = meta.changed;
         if self.observed == Some(stamp) {
             return Ok(());
         }
-        let source = super::snapshot_open(self.source.try_clone()?, meta.nlink())?;
+        let source = super::snapshot_open(self.source.try_clone()?, meta.links)?;
         let current = fingerprint(&source)?;
         if current != self.last_copy {
             let record = read_record(&self.backup)?.ok_or(Code::RecoveryUnavailable)?;
-            let saved = snapshot(&self.backup, PREVIOUS, OFlags::RDONLY)?;
+            let saved = snapshot(&self.backup, PREVIOUS)?;
             let expected = self.last_backup.as_ref().unwrap_or(&record.fingerprint);
             let copied = if fingerprint(&saved)? == *expected {
                 copy_version(&self.backup, &source, &current)?
@@ -1090,7 +1096,7 @@ impl Watch {
             self.last_backup = Some(copied);
             self.last_copy = current;
         }
-        self.observed = Some((source.metadata.ctime(), source.metadata.ctime_nsec()));
+        self.observed = Some(source.stat.changed);
         Ok(())
     }
 }
@@ -1102,20 +1108,23 @@ fn check_private(dir: File) -> Result<File, Fault> {
     Ok(dir)
 }
 
-fn attribute(file: &File, name: &CStr) -> Result<Vec<u8>, Fault> {
-    let size = fs::fgetxattr_query(file, name)?;
-    if size as u64 > BYTE_LIMIT {
-        return Err(Code::RecoveryUnavailable.into());
-    }
-    let mut value = vec![0; size];
-    if fs::fgetxattr(file, name, &mut value[..])? != size {
-        return Err(Code::FileChanged.into());
-    }
-    Ok(value)
-}
-
+/// A digest of the extended attributes, the access list and the flags.
+#[cfg(unix)]
 fn attributes(file: &File) -> Result<Vec<u8>, Fault> {
-    let names = attribute_names(file)?;
+    use rustix::fs;
+    use std::ffi::CStr;
+    fn attribute(file: &File, name: &CStr) -> Result<Vec<u8>, Fault> {
+        let size = fs::fgetxattr_query(file, name)?;
+        if size as u64 > BYTE_LIMIT {
+            return Err(Code::RecoveryUnavailable.into());
+        }
+        let mut value = vec![0; size];
+        if fs::fgetxattr(file, name, &mut value[..])? != size {
+            return Err(Code::FileChanged.into());
+        }
+        Ok(value)
+    }
+    let names = held_folder::attribute_names(file)?;
     let mut names: Vec<_> = names.split_inclusive(|byte| *byte == 0).collect();
     names.sort_unstable();
     let mut hash = Sha256::new();
@@ -1142,11 +1151,8 @@ fn attributes(file: &File) -> Result<Vec<u8>, Fault> {
 
 pub(super) fn fingerprint(file: &Snapshot) -> Result<String, Fault> {
     let hash = attributes(&file.file)?;
-    let current = file.file.metadata()?;
-    if identity(&current) != identity(&file.metadata)
-        || (current.ctime(), current.ctime_nsec())
-            != (file.metadata.ctime(), file.metadata.ctime_nsec())
-    {
+    let current = held_folder::stat_open(&file.file)?;
+    if (current.identity, current.changed) != (file.stat.identity, file.stat.changed) {
         return Err(Code::FileChanged.into());
     }
     Ok(format!("{}:{:02x?}", file.content_version, hash))
@@ -1380,7 +1386,7 @@ pub mod tests {
         let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
         let path = root.path().join("old.txt");
         std::fs::write(&path, "initial").unwrap();
-        let source = snapshot(&checkout, "old.txt", OFlags::RDONLY).unwrap();
+        let source = snapshot(&checkout, "old.txt").unwrap();
         let baseline = fingerprint(&source).unwrap();
         let mut stage = store.stage(true).unwrap();
         let copy = copy_version(&stage.dir, &source, &baseline).unwrap();
@@ -1410,12 +1416,7 @@ pub mod tests {
         let path = source.path().join("old.txt");
         std::fs::write(&path, "initial text").unwrap();
         std::fs::write(backup.path().join(PREVIOUS), "verified copy").unwrap();
-        let source = snapshot(
-            &File::open(source.path()).unwrap(),
-            "old.txt",
-            OFlags::RDONLY,
-        )
-        .unwrap();
+        let source = snapshot(&File::open(source.path()).unwrap(), "old.txt").unwrap();
         let baseline = fingerprint(&source).unwrap();
         std::fs::write(path, "changed outside Mossband").unwrap();
         let backup_dir = File::open(backup.path()).unwrap();
@@ -1433,7 +1434,7 @@ pub mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = File::open(root.path()).unwrap();
         std::fs::write(root.path().join("old.txt"), "initial").unwrap();
-        let source = snapshot(&dir, "old.txt", OFlags::RDONLY).unwrap();
+        let source = snapshot(&dir, "old.txt").unwrap();
         let pending = root.path().join("pending");
         std::fs::write(&pending, "other work").unwrap();
         assert!(copy_version(&dir, &source, &fingerprint(&source).unwrap()).is_err());

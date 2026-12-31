@@ -5,7 +5,7 @@
 //! a link at that name is not followed.
 //!
 //! A missing name is `NotFound`, and creating over something is `AlreadyExists`. A refusal, such as
-//! of a link, is neither.
+//! of a link, is neither, and `is_blocked` tells it apart from other failures.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -41,7 +41,6 @@ pub struct Stat {
     pub kind: Kind,
     pub identity: (u64, u64),
     /// How many names it has.
-    #[allow(dead_code)] // The editor will read it when it works in held folders.
     pub links: u64,
     pub size: u64,
     /// What it takes on the disk.
@@ -50,6 +49,13 @@ pub struct Stat {
     pub modified: (i64, i64),
     /// Also changes when only the name or the access does.
     pub changed: (i64, i64),
+    /// The type and access bits of Unix, or the attributes of Windows.
+    pub mode: u32,
+    /// The Unix user and group. Windows has neither here, and both are 0.
+    pub owner: u32,
+    pub group: u32,
+    /// Nobody may write it: no write bit on Unix, the attribute on Windows.
+    pub read_only: bool,
 }
 
 /// Opens the folder to hold. Only its last part may not be a link.
@@ -69,6 +75,12 @@ pub fn parent(folder: &File) -> io::Result<File> {
 /// Opens for reading, and never waits for the other end of a pipe. Unix also opens a folder.
 pub fn open_file(folder: &File, name: impl AsRef<OsStr>) -> io::Result<File> {
     system::open_file(folder, one(name.as_ref())?)
+}
+
+/// Like `open_file`, for reading and writing. A file that may not be written is
+/// `PermissionDenied`, or `ReadOnlyFilesystem` where the whole volume is.
+pub fn open_file_to_change(folder: &File, name: impl AsRef<OsStr>) -> io::Result<File> {
+    system::open_file_to_change(folder, one(name.as_ref())?)
 }
 
 /// Makes a file to write. On Unix it is for this user alone; Windows gives it the access of the
@@ -91,6 +103,17 @@ pub fn kind(folder: &File, name: impl AsRef<OsStr>) -> io::Result<Kind> {
 /// About what is at the name itself.
 pub fn stat(folder: &File, name: impl AsRef<OsStr>) -> io::Result<Stat> {
     system::stat(folder, one(name.as_ref())?)
+}
+
+/// About the open file or folder.
+pub fn stat_open(file: &File) -> io::Result<Stat> {
+    system::stat_open(file)
+}
+
+/// Whether the error says that a link was refused, or that something other than a folder is where
+/// a folder must be.
+pub fn is_blocked(error: &io::Error) -> bool {
+    system::is_blocked(error)
 }
 
 /// Whether this user owns the open file or folder and nobody else has access to it. SYSTEM and

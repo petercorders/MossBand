@@ -2,12 +2,13 @@
 //! Only the window can ask to open a web link, separately from reading any file.
 mod raster;
 
-use super::{file_target, open_regular, preview_entry, verify_read_path, Root, MAX_BYTES};
-use crate::fault::{Code, Fault};
-use rustix::fs::OFlags;
+use super::{file_target, preview_entry, verify_read_path, Root, MAX_BYTES};
+use crate::{
+    fault::{Code, Fault},
+    held_folder::{self, Kind},
+};
 use std::{
     io::Read,
-    os::unix::fs::MetadataExt,
     process::{Command, Stdio},
 };
 use tauri::Url;
@@ -49,9 +50,12 @@ fn read_image(root: Root<'_>, path: &str, after_read: impl FnOnce()) -> Result<V
     let (parent, name) = file_target(root, path)?;
     let format = format(name).ok_or(Code::FileBlocked)?;
     preview_entry(&parent, name)?;
-    let mut file = open_regular(&parent, name, OFlags::RDONLY)?;
-    let before = file.metadata()?;
-    if !before.is_file() || before.nlink() != 1 || before.dev() != parent.metadata()?.dev() {
+    let mut file = held_folder::open_file(&parent, name)?;
+    let before = held_folder::stat_open(&file)?;
+    if before.kind != Kind::File
+        || before.links != 1
+        || before.identity.0 != held_folder::identity(&parent)?.0
+    {
         return Err(Code::FileBlocked.into());
     }
     let limit = if matches!(format, Format::Svg) {
@@ -59,17 +63,17 @@ fn read_image(root: Root<'_>, path: &str, after_read: impl FnOnce()) -> Result<V
     } else {
         listing_limit(name)
     };
-    if before.len() > limit as u64 {
+    if before.size > limit as u64 {
         return Err(Code::FileTooLarge.into());
     }
-    let mut response = vec![0; 8 + before.len() as usize];
+    let mut response = vec![0; 8 + before.size as usize];
     file.read_exact(&mut response[8..])?;
     after_read();
     // Directory descriptors can outlive the name under which they were opened.
     verify_read_path(root, path, &before)?;
     let cost = raster::cost(format, &response[8..])?;
     response[..4].copy_from_slice(&cost.to_le_bytes());
-    response[4..8].copy_from_slice(&(before.len() as u32).to_le_bytes());
+    response[4..8].copy_from_slice(&(before.size as u32).to_le_bytes());
     if matches!(format, Format::Png) {
         raster::strip_png_metadata(&mut response, 8);
     }

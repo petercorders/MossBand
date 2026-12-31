@@ -3,7 +3,7 @@
 
 use super::{Kind, Stat, LOCK};
 use crate::{
-    record_file::windows::{done, information, no_link, retried},
+    record_file::windows::{done, information, retried},
     single::{sid_text, user, Descriptor},
 };
 use std::{
@@ -12,7 +12,7 @@ use std::{
     io, mem,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
-        fs::OpenOptionsExt,
+        fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle},
     },
     path::{Path, PathBuf},
@@ -46,12 +46,13 @@ use windows_sys::{
         Storage::FileSystem::{
             ExtendedFileIdType, FileBasicInfo, FileFullDirectoryInfo, FileIdType, FileStandardInfo,
             GetFileInformationByHandleEx, GetFinalPathNameByHandleW, LockFileEx, OpenFileById,
-            UnlockFileEx, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_FULL_DIR_INFO, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_DESCRIPTOR,
-            FILE_ID_DESCRIPTOR_0, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-            FILE_TRAVERSE, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, SYNCHRONIZE,
+            UnlockFileEx, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_READ,
+            FILE_GENERIC_WRITE, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0,
+            FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, LOCKFILE_EXCLUSIVE_LOCK,
+            LOCKFILE_FAIL_IMMEDIATELY, SYNCHRONIZE,
         },
         System::{
             Ioctl::{FSCTL_READ_FILE_USN_DATA, READ_FILE_USN_DATA, USN_RECORD_V2, USN_RECORD_V3},
@@ -64,6 +65,30 @@ use windows_sys::{
 const FOLDER: u32 = FILE_GENERIC_READ | FILE_TRAVERSE;
 /// Others may go on using what is open here, and may rename or remove it.
 const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// What a link is refused with.
+#[derive(Debug)]
+struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a link or a folder is in the way")
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn no_link(file: File) -> io::Result<File> {
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other(Refused));
+    }
+    Ok(file)
+}
+
+pub fn is_blocked(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotADirectory
+        || error.get_ref().is_some_and(|inner| inner.is::<Refused>())
+}
 
 pub fn open(path: &Path) -> io::Result<File> {
     let folder = retried(|| {
@@ -161,13 +186,20 @@ pub fn parent(folder: &File) -> io::Result<File> {
 }
 
 pub fn open_file(folder: &File, name: &OsStr) -> io::Result<File> {
-    no_link(at(
-        folder,
-        name,
-        FILE_GENERIC_READ,
-        FILE_OPEN,
-        FILE_NON_DIRECTORY_FILE,
-    )?)
+    existing(folder, name, FILE_GENERIC_READ)
+}
+
+pub fn open_file_to_change(folder: &File, name: &OsStr) -> io::Result<File> {
+    existing(folder, name, FILE_GENERIC_READ | FILE_GENERIC_WRITE)
+}
+
+fn existing(folder: &File, name: &OsStr, access: u32) -> io::Result<File> {
+    let file = at(folder, name, access, FILE_OPEN, FILE_NON_DIRECTORY_FILE);
+    // A folder, or a link to one.
+    no_link(file.map_err(|error| match error.kind() {
+        io::ErrorKind::IsADirectory => io::Error::other(Refused),
+        _ => error,
+    })?)
 }
 
 /// The owner is said to be this user: for a process that was run as administrator, Windows would
@@ -212,11 +244,14 @@ pub fn kind(folder: &File, name: &OsStr) -> io::Result<Kind> {
 }
 
 pub fn stat(folder: &File, name: &OsStr) -> io::Result<Stat> {
-    let found = at(folder, name, FILE_READ_ATTRIBUTES, FILE_OPEN, 0)?;
+    stat_open(&at(folder, name, FILE_READ_ATTRIBUTES, FILE_OPEN, 0)?)
+}
+
+pub fn stat_open(found: &File) -> io::Result<Stat> {
     let mut basic = FILE_BASIC_INFO::default();
-    query(&found, FileBasicInfo, &mut basic)?;
+    query(found, FileBasicInfo, &mut basic)?;
     let mut standard = FILE_STANDARD_INFO::default();
-    query(&found, FileStandardInfo, &mut standard)?;
+    query(found, FileStandardInfo, &mut standard)?;
     Ok(Stat {
         kind: if basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             Kind::Other
@@ -225,12 +260,16 @@ pub fn stat(folder: &File, name: &OsStr) -> io::Result<Stat> {
         } else {
             Kind::File
         },
-        identity: identity(&found)?,
+        identity: identity(found)?,
         links: standard.NumberOfLinks.into(),
         size: standard.EndOfFile as u64,
         allocated: standard.AllocationSize as u64,
         modified: since_1970(basic.LastWriteTime),
         changed: since_1970(basic.ChangeTime),
+        mode: basic.FileAttributes,
+        owner: 0,
+        group: 0,
+        read_only: basic.FileAttributes & FILE_ATTRIBUTE_READONLY != 0,
     })
 }
 

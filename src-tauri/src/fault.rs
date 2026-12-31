@@ -247,3 +247,24 @@ impl From<Code> for Fault {
         }
     }
 }
+
+impl From<std::io::Error> for Fault {
+    fn from(error: std::io::Error) -> Self {
+        use std::io::ErrorKind;
+        if crate::held_folder::is_blocked(&error) {
+            return Code::FileBlocked.into();
+        }
+        match error.kind() {
+            ErrorKind::NotFound => Code::FileMissing.into(),
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Code::DiskFull.into(),
+            _ => Self::said(Code::Disk, error),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl From<rustix::io::Errno> for Fault {
+    fn from(error: rustix::io::Errno) -> Self {
+        std::io::Error::from(error).into()
+    }
+}
