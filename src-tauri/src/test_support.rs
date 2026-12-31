@@ -234,6 +234,69 @@ pub fn end_process(pid: u32) {
         .output();
 }
 
+/// A process taken hold of while it runs. Windows gives the id of an ended process to the next one
+/// at once, and a handle stays with the process it was opened for.
+pub struct Held {
+    #[cfg(unix)]
+    pid: u32,
+    #[cfg(windows)]
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+impl Held {
+    #[cfg(unix)]
+    pub fn new(pid: u32) -> Self {
+        assert!(process_runs(pid), "process {pid} does not run");
+        Self { pid }
+    }
+
+    #[cfg(windows)]
+    pub fn new(pid: u32) -> Self {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        };
+        // SAFETY: no pointer is passed, and the handle gets one owner below.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+        assert!(!handle.is_null(), "process {pid} does not run");
+        // SAFETY: the handle is open and nothing else closes it.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let held = Self { handle };
+        assert!(held.runs(), "process {pid} does not run");
+        held
+    }
+
+    pub fn runs(&self) -> bool {
+        #[cfg(unix)]
+        return process_runs(self.pid);
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::{
+                Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject,
+            };
+            // SAFETY: the handle is open for as long as self.
+            unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+        }
+    }
+
+    pub fn end(&self) {
+        #[cfg(unix)]
+        end_process(self.pid);
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            // SAFETY: the handle is open for as long as self.
+            unsafe {
+                windows_sys::Win32::System::Threading::TerminateProcess(
+                    self.handle.as_raw_handle(),
+                    1,
+                );
+            }
+        }
+    }
+}
+
 /// Cargo runs tests in a job that no process can leave, so under it nothing that has to outlive
 /// the app can start. There, this runs the test in a process that Windows Management starts,
 /// which is in no job of the runner's, requires that it passes, and answers true: the caller is

@@ -1,6 +1,6 @@
 * { box-sizing: border-box; }
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", "Malgun Gothic", sans-serif;
   color: #253a30;
   background: #f3ead7;
   font-synthesis: none;

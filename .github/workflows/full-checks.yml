@@ -46,7 +46,7 @@ jobs:
       shard: ${{ matrix.shard }}
 
   windows-layers:
-    name: Windows tool search and child processes
+    name: Windows shared module
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -58,6 +58,63 @@ jobs:
         with:
           node-version: 24
       - run: cargo test -j 4 --locked --manifest-path src-tauri/layers/Cargo.toml -- --show-output
+
+  windows-app-tests:
+    name: windows-app-tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Test the whole app
+        shell: bash
+        env:
+          CODEX_HOME: ${{ runner.temp }}/mossband-codex
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/mossband-claude
+        run: |
+          # The app embeds the built page; its tests do not read it.
+          mkdir -p dist && echo ok > dist/index.html
+          cargo test -j 4 --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml -- --show-output
+
+  windows-installer:
+    name: windows-installer
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: npm run tauri -- build --ci --bundles nsis -- --locked -j 4
+      - name: Install, use and uninstall the app
+        shell: pwsh
+        run: |
+          # The runner starts with a screen smaller than the window of the app.
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe
+          node scripts/qa/windows-smoke.mjs $setup.FullName --out windows-smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Keep the screenshots and the installer
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mossband-windows
+          path: |
+            windows-smoke/*.png
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+          retention-days: 3
 
   linux-package:
     name: Ubuntu package and Rust tests

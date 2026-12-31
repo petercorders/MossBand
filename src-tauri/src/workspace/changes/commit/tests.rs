@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{
-    end_process, make_executable, process_runs, sh_path, sh_save_last_pid, symlink,
+    end_process, make_executable, process_runs, sh_path, sh_save_last_pid, symlink, Held,
 };
 use crate::workspace::tests::{fixture_git, Fixture};
 #[cfg(target_os = "macos")]
@@ -983,13 +983,15 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
             std::thread::sleep(Duration::from_millis(15));
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        struct Cleanup(u32);
-        impl Drop for Cleanup {
+        // Taken before Cancel, while the sleep surely runs.
+        let child = Held::new(pid);
+        struct Cleanup<'a>(&'a Held);
+        impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
-                end_process(self.0);
+                self.0.end();
             }
         }
-        let cleanup = Cleanup(pid);
+        let cleanup = Cleanup(&child);
         assert_eq!(repo.commit(&review).unwrap_err().code, Code::CommitBusy);
         let attempt = "00000000-0000-4000-8000-000000000001".to_owned();
         loop {
@@ -1019,7 +1021,7 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
         ));
         ended(&repo, result.join().unwrap(), Code::CommitCanceled);
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        while process_runs(pid) {
+        while child.runs() {
             assert!(std::time::Instant::now() < deadline, "hook child survived");
             std::thread::sleep(Duration::from_millis(15));
         }
