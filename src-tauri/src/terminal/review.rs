@@ -1,6 +1,6 @@
 //! Submits a message through the local Codex inbox addressed to the resident's verified conversation.
 
-use super::{Pty, Session, Terminals};
+use super::{Session, Terminals};
 use crate::{
     activity::{Activity, Report},
     attention::Composer,
@@ -506,21 +506,6 @@ impl Rpc {
             }
             line.clear();
         }
-    }
-}
-
-impl Pty {
-    fn output_pending(&self) -> bool {
-        let Some(fd) = self.master.as_ref().and_then(|master| master.as_raw_fd()) else {
-            return true;
-        };
-        let mut ready = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one initialized pollfd lives for this non-blocking poll.
-        unsafe { libc::poll(&mut ready, 1, 0) != 0 }
     }
 }
 

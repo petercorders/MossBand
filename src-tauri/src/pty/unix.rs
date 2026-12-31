@@ -1,4 +1,4 @@
-use super::{Output, CHUNK};
+use super::{queue, Drain, Output, OutputControl, OutputReceiver, CHUNK};
 use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use std::{
     fs::File,
@@ -7,25 +7,24 @@ use std::{
         fd::{AsRawFd, FromRawFd, RawFd},
         unix::net::UnixStream,
     },
-    sync::mpsc::{self, Receiver, Sender},
     thread,
+    time::Duration,
 };
 
 type ChildHandle = Box<dyn Child + Send + Sync>;
 
 pub(crate) struct Pty {
     master: Option<Box<dyn MasterPty + Send>>,
-    child: Option<ChildHandle>,
-    status: Option<ExitStatus>,
+    pub(crate) child: ChildHandle,
     wake: Option<UnixStream>,
-    reap: Sender<ChildHandle>,
+    output: OutputControl,
 }
 
 impl Pty {
     pub(crate) fn spawn(
         command: CommandBuilder,
         size: PtySize,
-    ) -> io::Result<(Self, Receiver<Output>)> {
+    ) -> io::Result<(Self, OutputReceiver)> {
         let pair = native_pty_system()
             .openpty(size)
             .map_err(io::Error::other)?;
@@ -43,8 +42,7 @@ impl Pty {
             File::from_raw_fd(copy)
         };
         let (wake, control) = UnixStream::pair()?;
-        let (output, received) = mpsc::channel();
-        let (reap, exited) = mpsc::channel::<ChildHandle>();
+        let (output, received) = queue::channel();
         // Keep the slave open until spawn completes so the reader can start before the child.
         thread::Builder::new()
             .name("pty reader".into())
@@ -53,11 +51,7 @@ impl Pty {
                     Ok(()) => Output::Closed,
                     Err(error) => Output::Failed(error),
                 };
-                let _ = output.send(end);
-                drop(output);
-                if let Ok(mut child) = exited.recv() {
-                    let _ = child.wait();
-                }
+                output.finish(end);
             })?;
         let child = pair
             .slave
@@ -66,10 +60,9 @@ impl Pty {
         Ok((
             Self {
                 master: Some(pair.master),
-                child: Some(child),
-                status: None,
+                child,
                 wake: Some(wake),
-                reap,
+                output: received.control(),
             },
             received,
         ))
@@ -101,105 +94,96 @@ impl Pty {
         Ok(())
     }
 
-    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        if let Some(child) = &mut self.child {
-            if self.master.is_some() {
-                let pid = child.process_id().ok_or(io::ErrorKind::NotFound)?;
-                // Leave the PID reserved until stop has signaled its process group.
-                if !exited(pid)? {
-                    return Ok(None);
-                }
-                // Darwin can reject a group signal when its only members are zombies.
-                // Keep the child's recorded exit status even if group cleanup reports an error.
-                let _ = self.stop();
-            }
-            if let Some(status) = self.child.as_mut().unwrap().try_wait()? {
-                self.status = Some(status);
-                self.child.take();
-            }
-        }
-        Ok(self.status.clone())
+    pub(crate) fn size(&self) -> Option<PtySize> {
+        self.master
+            .as_ref()
+            .and_then(|master| master.get_size().ok())
     }
 
-    /// Signals the session's initial and foreground process groups and wakes the reader to drain.
+    /// Output in the terminal or on its way from it. Yes when that cannot be told.
+    pub(crate) fn output_pending(&self) -> bool {
+        let Some(fd) = self.master.as_ref().and_then(|master| master.as_raw_fd()) else {
+            return true;
+        };
+        let mut ready = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // The terminal first: what leaves it meanwhile is already counted by the queue.
+        // SAFETY: one initialized pollfd lives for this non-blocking poll.
+        unsafe { libc::poll(&mut ready, 1, 0) != 0 || self.output.pending() }
+    }
+
+    /// Reaps the program only. What it left in the background goes on.
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// Hands the terminal to whoever reads the last output. Dropping it closes the terminal.
+    pub(crate) fn release(&mut self) -> Option<Drain> {
+        Some(Drain {
+            _master: self.master.take()?,
+            _wake: self.wake.take()?,
+        })
+    }
+
+    /// Hangs up, closes the terminal and reaps the program before it returns.
     /// Unix job control allows descendants to move to other groups or create their own sessions.
     pub(crate) fn stop(&mut self) -> io::Result<()> {
-        let Some(master) = self.master.take() else {
-            return Ok(());
-        };
-        let leader = self.child.as_ref().and_then(|child| child.process_id());
-        let foreground = master.process_group_leader().filter(|group| *group > 0);
-        let mut result = Ok(());
-        if let Some(group) = foreground.filter(|group| Some(*group as u32) != leader) {
-            result = kill_group(group);
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            if let Some(group) = self
+                .master
+                .as_ref()
+                .and_then(|master| master.process_group_leader())
+            {
+                // SAFETY: portable-pty reports the foreground group on this controlling tty.
+                unsafe {
+                    libc::kill(-group, libc::SIGHUP);
+                    libc::kill(-group, libc::SIGCONT);
+                }
+            }
+            let _ = self.child.kill();
         }
-        if let Some(leader) = leader {
-            result = result.and(kill_group(leader as libc::pid_t));
-        }
+        self.output.discard();
+        // Closing the master also hangs up the tty and releases pending I/O.
         self.wake.take();
-        result
+        self.master.take();
+        for _ in 0..10 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        if let Some(pid) = self.child.process_id() {
+            // SAFETY: the child has not been reaped and still owns this PID.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+        self.child.wait().map(drop)
     }
 }
 
 impl Drop for Pty {
     fn drop(&mut self) {
         let _ = self.stop();
-        if let Some(child) = self.child.take() {
-            // Reap off the caller's thread even if the kill has yet to take effect.
-            let _ = self.reap.send(child);
-        }
     }
 }
 
-fn kill_group(group: libc::pid_t) -> io::Result<()> {
-    // SAFETY: group is a positive process group ID.
-    if unsafe { libc::kill(-group, libc::SIGKILL) } == 0 {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        return Ok(());
-    }
-    Err(error)
-}
-
-fn exited(pid: u32) -> io::Result<bool> {
-    loop {
-        // SAFETY: waitid writes a siginfo_t. Start cleared for a nonblocking wait without status.
-        let mut status: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut status,
-                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
-            )
-        };
-        if result == 0 {
-            // SAFETY: status has the initialized result of waitid.
-            return Ok(unsafe { status.si_pid() } != 0);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
-fn read_output(mut reader: File, control: UnixStream, output: &Sender<Output>) -> io::Result<()> {
+fn read_output(
+    mut reader: File,
+    control: UnixStream,
+    output: &queue::OutputSender,
+) -> io::Result<()> {
     let mut buffer = [0; CHUNK];
     let mut draining = false;
     loop {
         if !draining {
             draining = woken(reader.as_raw_fd(), control.as_raw_fd())?;
         }
-        match reader.read(&mut buffer) {
+        match take(&mut reader, &mut buffer, output) {
             Ok(0) => return Ok(()),
             Ok(length) => {
-                if output
-                    .send(Output::Chunk(buffer[..length].to_vec()))
-                    .is_err()
-                {
+                if !output.chunk(&buffer[..length]) {
                     return Ok(());
                 }
             }
@@ -214,6 +198,20 @@ fn read_output(mut reader: File, control: UnixStream, output: &Sender<Output>) -
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Reads with the queue counting the bytes as on their way. The chunk that follows ends that.
+pub(super) fn take(
+    reader: &mut impl Read,
+    buffer: &mut [u8],
+    output: &queue::OutputSender,
+) -> io::Result<usize> {
+    output.taking(true);
+    let read = reader.read(buffer);
+    if !matches!(read, Ok(length) if length > 0) {
+        output.taking(false);
+    }
+    read
 }
 
 fn woken(master: RawFd, control: RawFd) -> io::Result<bool> {

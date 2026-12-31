@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, Write},
     path::Path,
     process::{self, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -25,7 +25,7 @@ fn size(rows: u16, cols: u16) -> PtySize {
     }
 }
 
-fn spawn(mode: &str, folder: &Path) -> (Pty, Receiver<Output>) {
+fn spawn(mode: &str, folder: &Path) -> (Pty, OutputReceiver) {
     let mut command = CommandBuilder::new(std::env::current_exe().unwrap());
     command.args(HELPER);
     command.cwd(folder);
@@ -56,12 +56,12 @@ fn send(pty: &Pty, mut bytes: &[u8]) {
     });
 }
 
-fn read_until(output: &Receiver<Output>, marker: Option<&str>) -> Vec<u8> {
+fn read_until(output: &OutputReceiver, marker: Option<&str>) -> Vec<u8> {
     let mut bytes = Vec::new();
     let deadline = Instant::now() + LIMIT;
     loop {
         match output.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Output::Chunk(chunk)) => {
+            Some(Output::Chunk(chunk)) => {
                 bytes.extend(chunk);
                 if marker.is_some_and(|marker| {
                     bytes
@@ -71,7 +71,7 @@ fn read_until(output: &Receiver<Output>, marker: Option<&str>) -> Vec<u8> {
                     return bytes;
                 }
             }
-            Ok(Output::Closed) if marker.is_none() => return bytes,
+            Some(Output::Closed) if marker.is_none() => return bytes,
             end => panic!(
                 "expected {:?}, received {end:?} after {:?}",
                 marker,
@@ -122,8 +122,9 @@ fn line(index: usize) -> String {
 fn large_output_is_complete_after_exit() {
     let folder = tempfile::tempdir().unwrap();
     let (mut pty, output) = spawn("large", folder.path());
-    assert!(wait(&mut pty).success());
+    // Read first: a program that nobody reads waits instead of exiting.
     let bytes = read_until(&output, None);
+    assert!(wait(&mut pty).success());
     let text = String::from_utf8_lossy(&bytes);
     #[cfg(unix)]
     {
@@ -142,6 +143,106 @@ fn large_output_is_complete_after_exit() {
             rest = &rest[position + expected.len()..];
         }
     }
+}
+
+/// An endless program in front of a queue nobody reads, once the reader has had to wait.
+fn full_queue(folder: &Path) -> (Pty, OutputReceiver) {
+    let (pty, output) = spawn("endless", folder);
+    let queued = until(LIMIT, || {
+        let (waited, queued, finished) = output.state();
+        assert!(!finished, "the program ended by itself");
+        (waited || queued > queue::CAPACITY).then_some(queued)
+    });
+    assert_eq!(queued, queue::CAPACITY);
+    (pty, output)
+}
+
+#[test]
+fn a_program_that_is_not_read_waits_and_stop_ends_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut pty, output) = full_queue(folder.path());
+    assert!(pty.try_wait().unwrap().is_none());
+    pty.stop().unwrap();
+    until(LIMIT, || output.state().2.then_some(()));
+    wait(&mut pty);
+}
+
+#[test]
+fn dropping_a_pty_with_a_full_queue_ends_its_reader() {
+    let folder = tempfile::tempdir().unwrap();
+    let (pty, output) = full_queue(folder.path());
+    drop(pty);
+    until(LIMIT, || output.state().2.then_some(()));
+}
+
+#[test]
+fn output_counts_as_pending_until_the_next_is_asked_for() {
+    let (sender, output) = channel();
+    let control = output.control();
+    assert!(!control.pending());
+    assert!(sender.chunk(b"one"));
+    assert!(control.pending());
+    // Taken off the queue, and still not dealt with.
+    assert!(matches!(output.recv(None), Some(Output::Chunk(_))));
+    assert!(control.pending());
+    assert!(output.recv(Some(Duration::ZERO)).is_none());
+    assert!(!control.pending());
+}
+
+#[cfg(unix)]
+#[test]
+fn output_is_pending_while_it_is_between_the_terminal_and_the_queue() {
+    /// Looks from where the bytes have just left the terminal.
+    struct Terminal(OutputControl, usize);
+    impl io::Read for Terminal {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            assert!(self.0.pending(), "the bytes are nowhere");
+            match self.1 {
+                0 => Err(io::ErrorKind::WouldBlock.into()),
+                length => Ok(length),
+            }
+        }
+    }
+    let (sender, output) = channel();
+    let control = output.control();
+    let mut buffer = [0; 4];
+    let mut terminal = Terminal(control.clone(), 4);
+    assert_eq!(unix::take(&mut terminal, &mut buffer, &sender).unwrap(), 4);
+    assert!(control.pending());
+    assert!(sender.chunk(&buffer));
+    assert!(matches!(output.recv(None), Some(Output::Chunk(_))));
+    assert!(output.recv(Some(Duration::ZERO)).is_none());
+    assert!(!control.pending());
+    terminal.1 = 0;
+    assert!(unix::take(&mut terminal, &mut buffer, &sender).is_err());
+    assert!(!control.pending());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_exit_leaves_what_it_started_and_releasing_closes_the_terminal() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut command = CommandBuilder::new("/bin/sh");
+    // The background program ignores the hangup, from before it starts, and reports when it can
+    // no longer write.
+    command.args([
+        "-c",
+        "trap '' HUP; ( while [ ! -e go ]; do sleep 0.01; done; \
+         if printf late >/dev/tty 2>/dev/null; then echo open >result; else echo closed >result; fi) &",
+    ]);
+    command.cwd(folder.path());
+    let (mut pty, output) = Pty::spawn(command, size(24, 80)).unwrap();
+    assert!(wait(&mut pty).success());
+    drop(pty.release().expect("the terminal is still held"));
+    assert!(pty.release().is_none());
+    until(LIMIT, || output.state().2.then_some(()));
+    fs::write(folder.path().join("go"), []).unwrap();
+    let result = until(LIMIT, || {
+        fs::read_to_string(folder.path().join("result"))
+            .ok()
+            .filter(|result| !result.is_empty())
+    });
+    assert_eq!(result.trim(), "closed");
 }
 
 #[test]
@@ -277,6 +378,12 @@ fn terminal_program() {
             }
             io::stdout().lock().write_all(text.as_bytes()).unwrap();
         }
+        "endless" => loop {
+            let block = [b'y'; CHUNK];
+            if io::stdout().lock().write_all(&block).is_err() {
+                break;
+            }
+        },
         "parent" => descendant("child"),
         "child" => descendant("grandchild"),
         "grandchild" => {
