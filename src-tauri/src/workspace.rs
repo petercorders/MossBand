@@ -17,7 +17,6 @@ use std::{
     collections::HashMap,
     fs::{self, File, Metadata, OpenOptions},
     io::Read,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -27,6 +26,11 @@ use std::{
     thread,
     time::{Duration, UNIX_EPOCH},
 };
+
+#[cfg(windows)]
+use crate::{file_lock, held_folder};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 
 const CHANGED: Code = Code::WorktreeChanged;
 const MAX_POINTER: u64 = 8192;
@@ -39,18 +43,114 @@ struct Identity {
     created: Option<u128>,
 }
 
+fn created_at(metadata: &Metadata) -> Option<u128> {
+    metadata
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|age| age.as_nanos())
+}
+
+#[cfg(unix)]
 impl Identity {
     fn of(metadata: &Metadata) -> Self {
         Self {
             device: metadata.dev(),
             inode: metadata.ino(),
-            created: metadata
-                .created()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|age| age.as_nanos()),
+            created: created_at(metadata),
         }
     }
+
+    /// Of what the path leads to now.
+    fn at(path: &Path) -> Option<Self> {
+        fs::metadata(path).ok().map(|of| Self::of(&of))
+    }
+}
+
+/// Both halves, or none: without either a folder made anew could pass for the old one. A file
+/// system that has no number for a file gives 0 or all ones.
+#[cfg(any(windows, test))]
+fn full_identity((device, inode): (u64, u64), created: Option<u128>) -> Option<Identity> {
+    (inode != 0 && inode != u64::MAX && created.is_some()).then_some(Identity {
+        device,
+        inode,
+        created,
+    })
+}
+
+#[cfg(windows)]
+impl Identity {
+    fn of_open(file: &File) -> Result<Self, Fault> {
+        let stat = held_folder::stat_open(file).map_err(|_| CHANGED)?;
+        let metadata = file.metadata().map_err(|_| CHANGED)?;
+        full_identity(stat.identity, created_at(&metadata))
+            .ok_or_else(|| Code::FileIdentityUnsupported.into())
+    }
+
+    /// Of the folder that the path leads to now.
+    fn at(path: &Path) -> Option<Self> {
+        let folder = held_folder::open(&fs::canonicalize(path).ok()?).ok()?;
+        Self::of_open(&folder).ok()
+    }
+}
+
+/// The plain form, `C:\folder`, of a full path on a drive, however Windows or Git writes it. `None`
+/// for a network or device path, and for a name that would mean something else in the plain form.
+#[cfg(any(windows, test))]
+fn drive_path(text: &str) -> Option<String> {
+    let text = text.replace('/', "\\");
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let mut start = text.chars();
+    let drive = start.next().filter(char::is_ascii_alphabetic)?;
+    if start.next() != Some(':') || start.next() != Some('\\') {
+        return None;
+    }
+    let rest = start.as_str();
+    // Windows drops a last dot or space of a plain name, and opens a device for a device name.
+    let changes = |part: &str| part.ends_with(['.', ' ']) || device_name(part);
+    if rest.split('\\').any(changes) {
+        return None;
+    }
+    Some(format!("{}:\\{rest}", drive.to_ascii_uppercase()))
+}
+
+/// As `fs::canonicalize`, in the form that is stored and given to Git.
+#[cfg(unix)]
+fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    fs::canonicalize(path)
+}
+
+#[cfg(windows)]
+fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    let found = fs::canonicalize(path)?;
+    found
+        .to_str()
+        .and_then(drive_path)
+        .map(PathBuf::from)
+        .ok_or_else(|| std::io::ErrorKind::Unsupported.into())
+}
+
+/// A path as Git prints it, in the form of `canonical`. One that has no such form stays as it is,
+/// and `directory` refuses it.
+fn from_git(text: &str) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(plain) = drive_path(text) {
+        return plain.into();
+    }
+    text.into()
+}
+
+/// When the file or what is known about it last changed, to the nanosecond.
+#[cfg(unix)]
+fn changed_at(_: &Path, metadata: &Metadata) -> Option<(i64, i64)> {
+    Some((metadata.ctime(), metadata.ctime_nsec()))
+}
+
+#[cfg(windows)]
+fn changed_at(path: &Path, _: &Metadata) -> Option<(i64, i64)> {
+    let folder = held_folder::open(path.parent()?).ok()?;
+    let found = held_folder::stat(&folder, path.file_name()?).ok()?;
+    Some(found.changed)
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,7 +262,7 @@ impl Project {
                 }
                 metadata => {
                     // Git may have read a branch that was left again since.
-                    written = metadata.ok().map(|of| (of.ctime(), of.ctime_nsec()));
+                    written = metadata.ok().and_then(|of| changed_at(&path, &of));
                     Some(small_file(&path, limit)?)
                 }
             };
@@ -191,7 +291,7 @@ impl Project {
         }
         read(self.git_dir.join("config"), MAX_CONFIG)?;
         // A missing worktree may come back, and a repository without these two is none.
-        let folder = |path: &Path| fs::metadata(path).ok().map(|of| Identity::of(&of));
+        let folder = |path: &Path| Identity::at(path);
         let mut folders = vec![
             self.path().join(".git").parent().and_then(folder),
             folder(&self.git_dir.join("objects")),
@@ -248,7 +348,7 @@ impl Project {
             .split("\0\0")
             .filter_map(|record| {
                 let mut fields = record.split('\0');
-                let mut path = PathBuf::from(fields.next()?.strip_prefix("worktree ")?);
+                let mut path = from_git(fields.next()?.strip_prefix("worktree ")?);
                 let mut branch = None;
                 let mut head = None;
                 let mut available = true;
@@ -355,7 +455,7 @@ impl GitPointer {
         let path = std::str::from_utf8(relative).map_err(|_| CHANGED)?;
         let path = path.strip_suffix('\n').unwrap_or(path);
         let base = self.path.parent().ok_or(CHANGED)?;
-        if fs::canonicalize(base.join(path)).ok().as_ref() != Some(&self.target) {
+        if canonical(&base.join(path)).ok().as_ref() != Some(&self.target) {
             return Err(CHANGED.into());
         }
         Ok(())
@@ -541,6 +641,7 @@ impl Worktree {
         self.same_checkout(other) && self.session_checkout == other.session_checkout
     }
 
+    #[cfg(unix)]
     pub fn matches_root(&self, metadata: &Metadata) -> bool {
         Identity::of(metadata) == self.identity
     }
@@ -549,8 +650,20 @@ impl Worktree {
         &self.project.git_dir
     }
 
+    #[cfg(unix)]
     pub fn matches_recovery_admin(&self, metadata: &Metadata) -> bool {
         Identity::of(metadata) == self.project.identity
+    }
+
+    /// Windows tells which folder it is only of an open one.
+    #[cfg(windows)]
+    pub fn matches_root(&self, folder: &File) -> bool {
+        Identity::of_open(folder).is_ok_and(|found| found == self.identity)
+    }
+
+    #[cfg(windows)]
+    pub fn matches_recovery_admin(&self, folder: &File) -> bool {
+        Identity::of_open(folder).is_ok_and(|found| found == self.project.identity)
     }
 
     /// Whether it is the checkout that holds the repository. Git never removes that one.
@@ -561,10 +674,7 @@ impl Worktree {
     fn is_listed_as(&self, entry: &Listed) -> bool {
         entry.available
             && (entry.path == self.path
-                || entry
-                    .path
-                    .canonicalize()
-                    .is_ok_and(|path| path == self.path))
+                || canonical(&entry.path).is_ok_and(|path| path == self.path))
     }
 
     pub fn verify(&self) -> Result<(), Fault> {
@@ -719,8 +829,13 @@ pub struct Workspace {
     known: Known,
 }
 
+#[cfg(unix)]
 pub(crate) struct FileLock(File);
 
+#[cfg(windows)]
+pub(crate) struct FileLock(#[allow(dead_code)] file_lock::Lock);
+
+#[cfg(unix)]
 impl Drop for FileLock {
     fn drop(&mut self) {
         // A child between fork and exec can still have a copy of this descriptor.
@@ -948,12 +1063,14 @@ impl Workspace {
     /// Answers with the id the project has on the list.
     pub fn register(&self, selected: &Path) -> Result<String, Fault> {
         let (selected, identity) = directory(selected)?;
-        if !crate::editor::allowed_root(&selected)
-            || selected
-                .parent()
-                .and_then(|parent| fs::metadata(parent).ok())
-                .is_some_and(|parent| parent.dev() != identity.device)
-        {
+        // A folder with no parent is a whole drive on Windows.
+        let broad = match selected.parent() {
+            Some(parent) => {
+                Identity::at(parent).is_some_and(|parent| parent.device != identity.device)
+            }
+            None => cfg!(windows),
+        };
+        if !crate::editor::allowed_root(&selected) || broad {
             return Err(Code::FolderTooBroad.into());
         }
         let _lock = self.lock("projects.lock")?;
@@ -990,11 +1107,7 @@ impl Workspace {
             return Err(Code::NotTopFolder.into());
         }
         if plain {
-            if self
-                .data
-                .canonicalize()
-                .is_ok_and(|data| overlaps(&selected, &data))
-            {
+            if canonical(&self.data).is_ok_and(|data| overlaps(&selected, &data)) {
                 return Err(Code::FolderTooBroad.into());
             }
             for entry in &projects {
@@ -1042,7 +1155,7 @@ impl Workspace {
         let entry = listed
             .into_iter()
             .find(|entry| {
-                fs::canonicalize(&entry.path)
+                canonical(&entry.path)
                     .as_ref()
                     .is_ok_and(|path| path == &selected)
             })
@@ -1114,28 +1227,38 @@ impl Workspace {
     }
 
     pub(crate) fn lock(&self, name: &str) -> Result<FileLock, Fault> {
-        self.lock_with(name, rustix::fs::FlockOperation::LockExclusive)
+        self.lock_with(name, true)
     }
 
     pub(crate) fn try_lock(&self, name: &str) -> Result<FileLock, Fault> {
-        self.lock_with(name, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+        self.lock_with(name, false)
     }
 
-    fn lock_with(
-        &self,
-        name: &str,
-        operation: rustix::fs::FlockOperation,
-    ) -> Result<FileLock, Fault> {
+    fn lock_with(&self, name: &str, wait: bool) -> Result<FileLock, Fault> {
         fs::create_dir_all(&self.data).map_err(storage_error)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.data.join(name))
-            .map_err(storage_error)?;
-        rustix::fs::flock(&lock, operation).map_err(storage_error)?;
-        Ok(FileLock(lock))
+        let path = self.data.join(name);
+        #[cfg(unix)]
+        {
+            use rustix::fs::FlockOperation;
+            let lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)
+                .map_err(storage_error)?;
+            let operation = if wait {
+                FlockOperation::LockExclusive
+            } else {
+                FlockOperation::NonBlockingLockExclusive
+            };
+            rustix::fs::flock(&lock, operation).map_err(storage_error)?;
+            Ok(FileLock(lock))
+        }
+        #[cfg(windows)]
+        file_lock::exclusive(&path, wait)
+            .map(FileLock)
+            .map_err(storage_error)
     }
 
     #[cfg(test)]
@@ -1333,9 +1456,7 @@ impl Workspace {
         validate_workspace_name(name)?;
         let base = self.resolve(worktree_id)?;
         base.verify_git()?;
-        let parent = self
-            .data
-            .canonicalize()
+        let parent = canonical(&self.data)
             .map_err(storage_error)?
             .join("worktrees")
             .join(&base.project.id);
@@ -1354,7 +1475,7 @@ impl Workspace {
         let _lock = self.lock("worktrees.lock")?;
         let base = self.resolve(worktree_id)?;
         base.verify_git()?;
-        let mut parent = self.data.canonicalize().map_err(storage_error)?;
+        let mut parent = canonical(&self.data).map_err(storage_error)?;
         for component in ["worktrees", &base.project.id] {
             parent.push(component);
             match fs::create_dir(&parent) {
@@ -1369,7 +1490,7 @@ impl Workspace {
                 return Err(Code::WorktreeNotCreated.into());
             }
         }
-        if parent.canonicalize().map_err(storage_error)? != parent {
+        if canonical(&parent).map_err(storage_error)? != parent {
             return Err(Code::WorktreeNotCreated.into());
         }
         let branch = match branch {
@@ -1517,12 +1638,18 @@ fn branch_stem(name: &str) -> String {
 }
 
 fn reserved_component(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or_default();
+    stem.eq_ignore_ascii_case("HEAD") || device_name(component)
+}
+
+fn device_name(component: &str) -> bool {
     let stem = component
         .split('.')
         .next()
         .unwrap_or_default()
+        .trim_end_matches(' ')
         .to_ascii_uppercase();
-    matches!(stem.as_str(), "HEAD" | "CON" | "PRN" | "AUX" | "NUL")
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || matches!(
             stem.strip_prefix("COM")
                 .or_else(|| stem.strip_prefix("LPT")),
@@ -1639,11 +1766,9 @@ pub(super) fn key(value: &impl Serialize) -> Result<String, Fault> {
 fn overlaps(one: &Path, other: &Path) -> bool {
     fn contains(root: &Path, path: &Path) -> bool {
         path.starts_with(root)
-            || fs::metadata(root).is_ok_and(|metadata| {
-                let identity = Identity::of(&metadata);
-                path.ancestors().any(|ancestor| {
-                    fs::metadata(ancestor).is_ok_and(|metadata| Identity::of(&metadata) == identity)
-                })
+            || Identity::at(root).is_some_and(|identity| {
+                path.ancestors()
+                    .any(|ancestor| Identity::at(ancestor).as_ref() == Some(&identity))
             })
     }
     contains(one, other) || contains(other, one)
@@ -1657,7 +1782,18 @@ fn directory(path: &Path) -> Result<(PathBuf, Identity), Fault> {
     if !path.is_absolute() {
         return Err(Code::NotAbsolute.into());
     }
-    let canonical = fs::canonicalize(path).map_err(|_| CHANGED)?;
+    // Windows would open another folder for a name that has no plain form.
+    #[cfg(windows)]
+    if path.to_str().and_then(drive_path).is_none() {
+        return Err(Code::PathUnsupported.into());
+    }
+    let canonical = canonical(path).map_err(|error| {
+        if cfg!(windows) && error.kind() == std::io::ErrorKind::Unsupported {
+            Code::PathUnsupported
+        } else {
+            CHANGED
+        }
+    })?;
     let metadata = fs::metadata(&canonical).map_err(|_| CHANGED)?;
     if !metadata.is_dir()
         || canonical
@@ -1666,7 +1802,10 @@ fn directory(path: &Path) -> Result<(PathBuf, Identity), Fault> {
     {
         return Err(Code::PathUnsupported.into());
     }
+    #[cfg(unix)]
     let identity = Identity::of(&metadata);
+    #[cfg(windows)]
+    let identity = Identity::of_open(&held_folder::open(&canonical).map_err(|_| CHANGED)?)?;
     #[cfg(target_os = "linux")]
     if identity.created.is_none() {
         return Err(Code::FileIdentityUnsupported.into());
@@ -1674,20 +1813,38 @@ fn directory(path: &Path) -> Result<(PathBuf, Identity), Fault> {
     Ok((canonical, identity))
 }
 
+#[cfg(unix)]
 fn small_file(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
     let metadata = fs::symlink_metadata(path).map_err(|_| CHANGED)?;
     if !metadata.is_file() || metadata.len() > limit {
         return Err(CHANGED.into());
     }
-    let mut bytes = Vec::new();
     // A replacement fifo or symlink cannot block a terminal read.
     use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(|_| CHANGED)?
-        .take(limit + 1)
+        .map_err(|_| CHANGED)?;
+    read_small(file, limit)
+}
+
+#[cfg(windows)]
+fn small_file(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
+    let parent = path.parent().ok_or(CHANGED)?;
+    let folder = held_folder::open(parent).map_err(|_| CHANGED)?;
+    let name = path.file_name().ok_or(CHANGED)?;
+    let file = held_folder::open_file(&folder, name).map_err(|_| CHANGED)?;
+    let found = held_folder::stat_open(&file).map_err(|_| CHANGED)?;
+    if found.kind != held_folder::Kind::File || found.size > limit {
+        return Err(CHANGED.into());
+    }
+    read_small(file, limit)
+}
+
+fn read_small(file: File, limit: u64) -> Result<Vec<u8>, Fault> {
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| CHANGED)?;
     if bytes.len() as u64 > limit {
@@ -1698,7 +1855,7 @@ fn small_file(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
 
 fn parse_path(bytes: &[u8]) -> Result<PathBuf, Fault> {
     let text = std::str::from_utf8(bytes).map_err(|_| CHANGED)?;
-    let path = PathBuf::from(text.strip_suffix('\n').unwrap_or(text));
+    let path = from_git(text.strip_suffix('\n').unwrap_or(text));
     if !path.is_absolute() {
         return Err(CHANGED.into());
     }
@@ -1799,6 +1956,7 @@ pub mod tests {
     use crate::record_file::published;
     use std::sync::Barrier;
 
+    #[cfg(unix)]
     #[test]
     fn nonblocking_lock_releases_even_while_a_duplicate_descriptor_is_open() {
         let dir = tempfile::tempdir().unwrap();
@@ -1892,7 +2050,7 @@ pub mod tests {
             let dir = tempfile::tempdir().unwrap();
             let repo = dir.path().join("sample checkout");
             fs::create_dir(&repo).unwrap();
-            let repo = repo.canonicalize().unwrap();
+            let repo = canonical(&repo).unwrap();
             let data = repo.parent().unwrap().join("app data");
             fixture_git(&repo, &["init", "-q", "-b", "main", "--template="]);
             if commit {
@@ -2457,6 +2615,7 @@ pub mod tests {
         assert!(workspace.resolve(&another.id).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn does_not_replace_the_project_list_when_opening_it_is_temporarily_denied() {
         use std::os::unix::fs::PermissionsExt;
@@ -2819,6 +2978,7 @@ pub mod tests {
         assert_eq!(fs::read(&registry).unwrap(), b"[damaged");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_newer_or_unreadable_project_list_is_not_offered_a_backup() {
         use std::os::unix::fs::PermissionsExt;
@@ -2856,6 +3016,7 @@ pub mod tests {
         assert!(published::names(&fixture.data, "projects-damaged-").is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_written_keeps_the_project_list() {
         use std::os::unix::fs::PermissionsExt;
@@ -3037,6 +3198,7 @@ pub mod tests {
         assert!(before == state(), "a file on disk changed");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_moved_deleted_or_replaced_repository_says_why_and_can_be_ended() {
         let f = Fixture::new(true);
@@ -3383,5 +3545,95 @@ pub mod tests {
             requests.into_iter().map(|one| one.join().unwrap()).sum()
         });
         assert_eq!(asked, 2);
+    }
+
+    #[test]
+    fn every_form_of_a_drive_path_is_the_one_that_is_stored() {
+        for form in [
+            r"C:\Users\a b\.git",
+            "C:/Users/a b/.git",
+            "c:/Users/a b/.git",
+            r"\\?\C:\Users\a b\.git",
+            r"\\?\c:\Users\a b\.git",
+        ] {
+            assert_eq!(
+                drive_path(form).as_deref(),
+                Some(r"C:\Users\a b\.git"),
+                "{form}"
+            );
+        }
+        assert_eq!(drive_path(r"\\?\D:\").as_deref(), Some(r"D:\"));
+    }
+
+    #[test]
+    fn network_device_and_relative_paths_are_refused() {
+        for form in [
+            r"\\server\share\repo",
+            "//server/share/repo",
+            r"\\?\UNC\server\share\repo",
+            "//?/UNC/server/share/repo",
+            r"\\.\C:\repo",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\repo",
+            "C:repo",
+            "C:",
+            r"\repo",
+            "/repo",
+            "repo",
+            "",
+        ] {
+            assert_eq!(drive_path(form), None, "{form}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_means_another_in_the_plain_form_is_refused() {
+        for form in [
+            r"\\?\C:\a\old.",
+            r"\\?\C:\a\old ",
+            r"\\?\C:\old.\a",
+            r"\\?\C:\a\nul",
+            r"\\?\C:\a\Com1.txt",
+            r"\\?\C:\a\aux .txt",
+            "C:/a/../b",
+        ] {
+            assert_eq!(drive_path(form), None, "{form}");
+        }
+        for form in [r"C:\a\HEAD", r"C:\a\.git", r"C:\a\console"] {
+            assert_eq!(drive_path(form).as_deref(), Some(form));
+        }
+    }
+
+    #[test]
+    fn an_identity_with_a_part_missing_is_none() {
+        assert!(full_identity((1, 2), Some(3)).is_some());
+        assert!(full_identity((1, 2), None).is_none());
+        assert!(full_identity((1, 0), Some(3)).is_none());
+        assert!(full_identity((1, u64::MAX), Some(3)).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_made_anew_at_the_same_path_is_not_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checkout");
+        fs::create_dir(&path).unwrap();
+        let (plain, old) = directory(&path).unwrap();
+        assert!(!plain.to_str().unwrap().starts_with(r"\\"));
+        assert_eq!(from_git(&plain.to_str().unwrap().replace('\\', "/")), plain);
+        fs::rename(&path, dir.path().join("moved")).unwrap();
+        assert!(directory(&path).is_err());
+        fs::create_dir(&path).unwrap();
+        assert!(directory(&path).unwrap().1 != old);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_is_refused_while_another_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(dir.path().to_owned(), Known::default());
+        let lock = workspace.try_lock("record.lock").unwrap();
+        assert!(workspace.try_lock("record.lock").is_err());
+        drop(lock);
+        assert!(workspace.try_lock("record.lock").is_ok());
     }
 }

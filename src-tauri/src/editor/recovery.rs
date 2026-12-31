@@ -201,7 +201,11 @@ impl Store {
             let path = tree.recovery_admin_path();
             let result = (|| {
                 let base = open_directory(path)?;
-                if !tree.matches_recovery_admin(&base.metadata()?)
+                #[cfg(unix)]
+                let found = base.metadata()?;
+                #[cfg(windows)]
+                let found = &base;
+                if !tree.matches_recovery_admin(&found)
                     || held_folder::identity(&base)?.0 != device
                     || (!path.components().any(|part| part.as_os_str() == ".git")
                         && !outside_git(&base)?)

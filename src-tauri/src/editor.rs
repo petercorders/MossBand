@@ -231,9 +231,12 @@ fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
         return Err(Code::FileBlocked.into());
     }
     let current = open_directory(root)?;
-    let metadata = current.metadata()?;
     if let Some(tree) = worktree {
-        if !tree.matches_root(&metadata) {
+        #[cfg(unix)]
+        let found = current.metadata()?;
+        #[cfg(windows)]
+        let found = &current;
+        if !tree.matches_root(&found) {
             return Err(Code::WorktreeChanged.into());
         }
         tree.verify()?;
