@@ -332,6 +332,11 @@ fn agrees_on_crlf_line_counts_and_refuses_a_copied_reflog() {
         patch.lines().filter(|line| line.starts_with('-')).count(),
         1
     );
+    // An attribute that would convert them must not reach the two files being compared.
+    fs::write(tree.path.join(".gitattributes"), "* text=auto eol=lf\n").unwrap();
+    let view = look(&tree, Scope::Pending, Some("readme.txt")).unwrap();
+    assert_eq!(view.preview.unwrap().patch, patch);
+    fs::remove_file(tree.path.join(".gitattributes")).unwrap();
     fixture_git(&tree.path, &["branch", "-c", "copied"]);
     fixture_git(&tree.path, &["switch", "-q", "copied"]);
     assert!(look(&tree, Scope::All, None).unwrap().base.is_none());

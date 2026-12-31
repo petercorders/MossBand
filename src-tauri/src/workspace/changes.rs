@@ -439,11 +439,17 @@ impl<'a> ReadGit<'a> {
         let after = self.shadow.path().join("after");
         fs::write(&before, old)?;
         fs::write(&after, new)?;
-        // The two files are compared as they are: a line ending setting would convert them, and
-        // warn that it will.
+        // The two files are compared as they are: a line ending setting or attribute would
+        // convert them, and warn that it will. Run from the folder that holds them, Git reads
+        // no .gitattributes of the repository.
+        let shadow = self.shadow.path().to_str().ok_or(Code::FileBlocked)?;
         let mut args = vec![
+            "-C",
+            shadow,
             "-c",
             "core.autocrlf=false",
+            "-c",
+            "core.attributesFile=/dev/null",
             "diff",
             "--no-index",
             "--no-color",

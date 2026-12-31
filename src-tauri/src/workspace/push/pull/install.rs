@@ -219,12 +219,12 @@ impl<'a> Install<'a> {
                             .iter()
                             .any(|file| file != &path && file.starts_with(&path))
                         {
-                            return Err(Fault::with(Code::PullUntracked, path.display()));
+                            return Err(Fault::with(Code::PullUntracked, shown(&path)));
                         }
                         continue;
                     }
                     if !unit.old_leaves.contains(&path) {
-                        return Err(Fault::with(Code::PullUntracked, path.display()));
+                        return Err(Fault::with(Code::PullUntracked, shown(&path)));
                     }
                     let expected = plan
                         .paths
@@ -373,6 +373,16 @@ impl<'a> Install<'a> {
 
     fn owns_lock(&self, expected: (u64, u64)) -> bool {
         recover::lock_inode(&self.lock) == Some(expected)
+    }
+}
+
+/// A path of the checkout as Git names it, which is how the app lists paths.
+pub(super) fn shown(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
     }
 }
 

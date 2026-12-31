@@ -480,7 +480,7 @@ fn launch(job: &Job, files: &Files, request: &Request<'_>) -> Result<(), Fault> 
     exchange(child, request)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn launch(job: &Job, files: &Files, request: &Request<'_>) -> Result<(), Fault> {
     let command = helper_command(&files.receipt)?;
     let child =
@@ -488,7 +488,7 @@ fn launch(job: &Job, files: &Files, request: &Request<'_>) -> Result<(), Fault> 
     exchange(child, request)
 }
 
-#[cfg(any(windows, not(test)))]
+#[cfg(not(test))]
 fn helper_command(receipt: &Path) -> io::Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
     command
@@ -515,6 +515,17 @@ fn exchange(mut child: Child, request: &Request<'_>) -> Result<(), Fault> {
     serde_json::from_slice::<Reply>(&answer)
         .map_err(|_| Code::PullUnknown)?
         .result()
+}
+
+// Tests pull in their own process: a test binary has no helper to start. The process that
+// Windows starts for a pull is tried on its own below.
+#[cfg(all(windows, test))]
+fn launch(job: &Job, files: &Files, request: &Request<'_>) -> Result<(), Fault> {
+    job.seal(|| Ok(()))?;
+    if let Some(result) = recover::tests::kill_at_checkpoint(request, &files.receipt) {
+        return result;
+    }
+    execute_locked(&files.receipt, request)
 }
 
 #[cfg(all(unix, test))]
@@ -583,25 +594,31 @@ fn execute_locked(receipt: &Path, request: &Request<'_>) -> Result<(), Fault> {
     execute(receipt, request, &lock)
 }
 
-#[cfg(all(unix, test))]
+#[cfg(test)]
 #[test]
 fn crash_helper() {
     let Some(receipt) = std::env::var_os("MOSSBAND_PULL_TEST_RECEIPT") else {
         return;
     };
-    let lock: i32 = std::env::var("MOSSBAND_PULL_TEST_LEASE")
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(
-        unsafe { libc::fcntl(lock, libc::F_SETFD, libc::FD_CLOEXEC) },
-        0
-    );
-    let lock = unsafe { File::from_raw_fd(lock) };
+    #[cfg(unix)]
+    let lock = {
+        let lock: i32 = std::env::var("MOSSBAND_PULL_TEST_LEASE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::fcntl(lock, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+        unsafe { File::from_raw_fd(lock) }
+    };
     let mut request = String::new();
     std::io::stdin().lock().read_line(&mut request).unwrap();
     let request = serde_json::from_str::<OwnedRequest>(&request).unwrap();
+    #[cfg(unix)]
     execute(Path::new(&receipt), &request.borrow(), &lock).unwrap();
+    #[cfg(windows)]
+    execute_locked(Path::new(&receipt), &request.borrow()).unwrap();
     panic!("helper completed without reaching the requested checkpoint");
 }
 

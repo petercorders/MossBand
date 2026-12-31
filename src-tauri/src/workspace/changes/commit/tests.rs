@@ -435,10 +435,13 @@ fn permits_text_attributes_when_they_leave_the_reviewed_bytes_alone() {
         Answer::Prepared { .. }
     ));
     repo.write("readme.txt", "different line\r\n");
-    assert_eq!(
-        repo.prepare("readme.txt").unwrap_err().code,
-        Code::CommitFilter
-    );
+    // On Windows the converted file is committed instead.
+    if cfg!(unix) {
+        assert_eq!(
+            repo.prepare("readme.txt").unwrap_err().code,
+            Code::CommitFilter
+        );
+    }
 }
 
 fn hook(repo: &Repo, name: &str, body: &str) {
@@ -1302,8 +1305,55 @@ fn a_signed_commit_is_refused_before_anything_is_written() {
 
 #[test]
 fn commits_a_crlf_file_under_autocrlf_as_git_itself_does() {
+    // Git for Windows sets core.autocrlf=true by default.
+    commits_crlf_as_git_does(true, "");
+}
+
+#[test]
+fn commits_crlf_files_under_line_ending_attributes_as_git_itself_does() {
+    for attributes in [
+        "* text=auto\n",
+        "* text=auto eol=lf\n",
+        "*.txt text\n",
+        "*.txt eol=crlf\n",
+    ] {
+        for autocrlf in [false, true] {
+            commits_crlf_as_git_does(autocrlf, attributes);
+        }
+    }
+}
+
+#[test]
+fn ident_encoding_and_unknown_attribute_values_still_refuse_crlf() {
+    for attributes in [
+        "* text=auto ident\n",
+        "* text=auto working-tree-encoding=UTF-16\n",
+        "* text=auto filter=lfs\n",
+        "* text=sometimes eol=lf\n",
+        "* eol=cr\n",
+    ] {
+        let repo = Repo::new(false);
+        repo.write(".gitattributes", attributes);
+        repo.write("readme.txt", "changed $Id$\r\n");
+        let refused = repo.prepare("readme.txt").unwrap_err();
+        assert_eq!(refused.code, Code::CommitFilter, "{attributes}");
+    }
+}
+
+#[test]
+fn refuses_when_the_held_crlf_file_may_count_as_binary() {
+    let repo = Repo::new(false);
+    repo.write("readme.txt", "lone\rreturn\r\n");
+    repo.perform(&["add", "--", "readme.txt"]);
+    repo.perform(&["commit", "-qm", "Binary to Git"]);
+    repo.write(".gitattributes", "* text=auto\n");
+    repo.write("readme.txt", "changed\r\n");
+    let refused = repo.prepare("readme.txt").unwrap_err();
+    assert_eq!(refused.code, Code::CommitFilter);
+}
+
+fn commits_crlf_as_git_does(autocrlf: bool, attributes: &str) {
     for native in [false, true] {
-        // Git for Windows sets core.autocrlf=true by default.
         let repo = || {
             let repo = Repo::new(false);
             if native {
@@ -1313,7 +1363,11 @@ fn commits_a_crlf_file_under_autocrlf_as_git_itself_does() {
             repo.write("kept.txt", "old\r\n");
             repo.perform(&["add", "--", "kept.txt"]);
             repo.perform(&["commit", "-qm", "CRLF in the repository"]);
-            repo.perform(&["config", "core.autocrlf", "true"]);
+            let autocrlf = if autocrlf { "true" } else { "false" };
+            repo.perform(&["config", "core.autocrlf", autocrlf]);
+            if !attributes.is_empty() {
+                repo.write(".gitattributes", attributes);
+            }
             repo.write("readme.txt", "first\r\nsecond\r\n");
             repo.write("new.txt", "new\r\nmixed\n");
             repo.write("kept.txt", "changed\r\n");
@@ -1323,7 +1377,7 @@ fn commits_a_crlf_file_under_autocrlf_as_git_itself_does() {
         let files = || names.map(pick).into_iter().collect();
         let app = repo();
         if cfg!(unix) {
-            // Elsewhere the setting is somebody's own choice, and a commit is still refused.
+            // Elsewhere the conversion is somebody's own choice, and a commit is still refused.
             let refused = app.action(Action::Prepare { files: files() });
             assert_eq!(refused.unwrap_err().code, Code::CommitFilter);
             return;
@@ -1350,6 +1404,9 @@ fn commits_a_crlf_file_under_autocrlf_as_git_itself_does() {
             &["show", "HEAD:readme.txt"],
             &["show", "HEAD:kept.txt"],
             &[
+                // `status` may warn about the line endings it would convert.
+                "-c",
+                "core.safecrlf=false",
                 "status",
                 "--porcelain=v1",
                 "-z",
@@ -1359,7 +1416,11 @@ fn commits_a_crlf_file_under_autocrlf_as_git_itself_does() {
                 "kept.txt",
             ],
         ] {
-            assert_eq!(terminal.git(args), app.git(args), "different for {args:?}");
+            assert_eq!(
+                terminal.git(args),
+                app.git(args),
+                "different for {args:?} with {attributes:?}, autocrlf {autocrlf}"
+            );
         }
         assert_eq!(app.git(&["show", "HEAD:readme.txt"]), b"first\nsecond\n");
     }

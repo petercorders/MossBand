@@ -779,8 +779,8 @@ fn saved_files(stage: &Path) -> Vec<SavedFile> {
                 && present(&stage.join(saved)).unwrap_or(false)
         })
         .map(|(original, saved)| SavedFile {
-            original: original.to_string_lossy().into_owned(),
-            saved: saved.to_string_lossy().into_owned(),
+            original: super::install::shown(&original),
+            saved: super::install::shown(&saved),
         })
         .collect()
 }
@@ -1021,9 +1021,9 @@ fn closed_archive(stage: &Path) -> bool {
 }
 
 pub(super) fn checkpoint(point: &str) {
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     tests::checkpoint(point);
-    #[cfg(any(not(test), windows))]
+    #[cfg(not(test))]
     let _ = point;
 }
 

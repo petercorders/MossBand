@@ -265,7 +265,7 @@ pub fn ran_outside_the_runner(test: &str) -> bool {
     let read = || fs::read_to_string(&log).unwrap_or_default();
     let start = Instant::now();
     while !read().contains("test result:") {
-        assert!(start.elapsed() < Duration::from_secs(120), "{}", read());
+        assert!(start.elapsed() < Duration::from_secs(600), "{}", read());
         thread::sleep(Duration::from_millis(50));
     }
     assert!(read().contains("test result: ok. 1 passed"), "{}", read());

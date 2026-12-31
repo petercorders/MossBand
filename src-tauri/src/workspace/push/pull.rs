@@ -4,7 +4,7 @@ mod finish;
 mod install;
 pub(in crate::workspace) use install::move_exclusive;
 mod recover;
-#[cfg(all(unix, test))]
+#[cfg(test)]
 pub(super) use recover::tests::crash_at;
 
 use super::{branch, commits, head, is_ancestor, local, local_optional, tips, unchanged};
