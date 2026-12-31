@@ -403,11 +403,13 @@ fn a_thousand_processes_are_listed_in_time() {
         .map(|_| Command::new("/bin/sleep").arg("120").spawn().unwrap())
         .collect();
     let count = system::processes().unwrap().len();
-    let agents = Agents::default();
+    let mut state = State::default();
     let mut times: Vec<_> = (0..20)
         .map(|_| {
             let began = Instant::now();
-            agents.list().unwrap();
+            // The stand-ins count as outside here, so their folders are read as well.
+            let listed = state.find(NOBODY, &system::processes().unwrap(), folder);
+            assert!(listed.len() >= 10);
             began.elapsed()
         })
         .collect();
