@@ -9,17 +9,21 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    fmt,
-    fs::{self, File, OpenOptions},
+    fmt, fs,
     io::{self, Read, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
-    },
     path::{Path, PathBuf},
     time::SystemTime,
 };
 use tempfile::NamedTempFile;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 /// Goes up when a version that does not know the change would lose something by writing the record.
 const FORMAT: u64 = 1;
@@ -81,11 +85,7 @@ pub fn read<T: Default + DeserializeOwned>(path: &Path) -> io::Result<Record<T>>
 /// What is in the file, or nothing when it is not there. Of one that is too large for a record it
 /// is one byte more than the limit. A failure says nothing about the content.
 fn load(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let file = match system::open_record(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -136,8 +136,10 @@ pub fn store<T: Default + DeserializeOwned + Serialize>(path: &Path, record: &T)
     let data = folder(path)?;
     let file = written(data, record)?;
     preserve_current::<T>(data, path)?;
-    file.persist(path)?;
-    File::open(data)?.sync_all()
+    reached("kept");
+    system::replace_with(file, path)?;
+    reached("published");
+    system::sync_folder(data)
 }
 
 /// Publish the empty list and its recovery boundary with the same rename. A staged source
@@ -190,20 +192,17 @@ fn clear_with<T: DeserializeOwned + Serialize>(
     serde_json::to_writer(&mut journal, &mark)?;
     journal.as_file().sync_all()?;
     let (_, stage) = stage.keep()?;
-    journal.persist(boundary_path(data, path)?)?;
-    File::open(data)?.sync_all()?;
+    system::replace_with(journal, &boundary_path(data, path)?)?;
+    system::sync_folder(data)?;
     before_publish();
-    fs::rename(stage, path)?;
-    File::open(data)?.sync_all()?;
+    system::rename(stage, path)?;
+    system::sync_folder(data)?;
     after_publish();
 
     // Older versions use the same JSON list backups. The journal is already committed even
     // if the app stops before this redundant empty copy reaches its compatibility name.
-    if empty_backup
-        .persist_noclobber(backup_path(data, path, SAVED, saved_number)?)
-        .is_ok()
-    {
-        File::open(data)?.sync_all()?;
+    if system::place_new(empty_backup, &backup_path(data, path, SAVED, saved_number)?).is_ok() {
+        system::sync_folder(data)?;
         trim_saved(data, path, saved, saved_number, true)?;
     }
     Ok(())
@@ -231,7 +230,9 @@ fn folder(path: &Path) -> io::Result<&Path> {
 fn written(data: &Path, record: &impl Serialize) -> io::Result<NamedTempFile> {
     let mut file = NamedTempFile::new_in(data)?;
     file.write_all(&encoded(record)?)?;
+    reached("written");
     file.as_file().sync_all()?;
+    reached("synced");
     Ok(file)
 }
 
@@ -274,9 +275,8 @@ fn keep_list(path: &Path, entries: &[impl Serialize], saved: SystemTime) -> io::
         if (last > boundary || last == boundary && entries.is_empty())
             && load(&backup).ok().flatten().as_deref() == Some(encoded.as_slice())
         {
-            let backup = File::open(backup)?;
-            if backup.metadata()?.modified()? != saved {
-                backup.set_modified(saved)?;
+            if fs::metadata(&backup)?.modified()? != saved {
+                system::set_modified(&backup, saved)?;
             }
             return Ok(last);
         }
@@ -289,8 +289,8 @@ fn keep_list(path: &Path, entries: &[impl Serialize], saved: SystemTime) -> io::
     };
     let file = written(data, &entries)?;
     file.as_file().set_modified(saved)?;
-    file.persist_noclobber(backup_path(data, path, SAVED, new)?)?;
-    File::open(data)?.sync_all()?;
+    system::place_new(file, &backup_path(data, path, SAVED, new)?)?;
+    system::sync_folder(data)?;
     trim_saved(data, path, numbers, new, entries.is_empty())?;
     Ok(new)
 }
@@ -431,7 +431,7 @@ pub fn damage<T: DeserializeOwned>(path: &Path) -> io::Result<Option<Damage<T>>>
                 damage.skipped += 1;
                 continue;
             }
-            hash.update(path.as_os_str().as_bytes());
+            hash.update(path.as_os_str().as_encoded_bytes());
             hash.update(Sha256::digest(bytes));
             damage.backup = Some(backup);
             break;
@@ -524,30 +524,25 @@ pub fn restore<T: DeserializeOwned + Serialize>(
         let kept = preserve(data, path)?;
         return Ok(replace(file, path, &kept, &bytes)?.then_some(Restored::Damaged(kept)));
     }
-    match file.persist_noclobber(path) {
-        Ok(_) => {
-            let _ = File::open(data).and_then(|data| data.sync_all());
+    match system::place_new(file, path) {
+        Ok(()) => {
+            let _ = system::sync_folder(data);
             Ok(Some(Restored::Missing))
         }
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-        Err(error) => Err(error.error),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
 /// Replaces the list only while it is the file that was kept, with the content that was judged.
 /// Another program does not wait for our lock.
 fn replace(file: NamedTempFile, path: &Path, kept: &Path, judged: &[u8]) -> io::Result<bool> {
-    let inode = |path| {
-        fs::symlink_metadata(path)
-            .map(|of| (of.dev(), of.ino()))
-            .ok()
-    };
-    if load(kept)?.as_deref() != Some(judged) || inode(path) != inode(kept) {
+    if load(kept)?.as_deref() != Some(judged) || system::identity(path) != system::identity(kept) {
         return Ok(false);
     }
-    file.persist(path)?;
+    system::replace_with(file, path)?;
     // The list is back. If this is lost with the power, the damaged one is there to restore again.
-    let _ = File::open(folder(path)?).and_then(|data| data.sync_all());
+    let _ = system::sync_folder(folder(path)?);
     Ok(true)
 }
 
@@ -559,8 +554,8 @@ fn back_up(data: &Path, path: &Path) -> io::Result<()> {
         .unwrap_or(0);
     let new = next(&[numbers.last().copied().unwrap_or(0).max(boundary)])?;
     numbers.push(new);
-    fs::hard_link(path, backup_path(data, path, BEFORE, new)?)?;
-    File::open(data)?.sync_all()?;
+    system::link(path, backup_path(data, path, BEFORE, new)?)?;
+    system::sync_folder(data)?;
     forget(data, path, BEFORE, &numbers)
 }
 
@@ -609,9 +604,9 @@ fn preserve(data: &Path, path: &Path) -> io::Result<PathBuf> {
         .prefix(&format!("{}-damaged-", stem(path)?))
         .tempdir_in(data)?;
     let name = path.file_name().ok_or(io::ErrorKind::NotFound)?;
-    fs::hard_link(path, saved.path().join(name))?;
-    File::open(saved.path())?.sync_all()?;
-    File::open(data)?.sync_all()?;
+    system::link(path, saved.path().join(name))?;
+    system::sync_folder(saved.path())?;
+    system::sync_folder(data)?;
     Ok(saved.keep().join(name))
 }
 
@@ -621,6 +616,13 @@ fn stem(path: &Path) -> io::Result<&str> {
         .and_then(|stem| stem.to_str())
         .ok_or(io::ErrorKind::NotFound)?)
 }
+
+/// The tests kill a process here, at each step of a save.
+#[cfg(not(test))]
+fn reached(_: &str) {}
+
+#[cfg(test)]
+use tests::reached;
 
 #[cfg(test)]
 pub mod published;
@@ -633,6 +635,40 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
+
+    const STEP: &str = "MOSSBAND_RECORD_STEP";
+
+    /// Ends this process when it is the one that was started to end at this step.
+    pub(super) fn reached(step: &str) {
+        if std::env::var(STEP).as_deref() == Ok(step) {
+            end_now();
+        }
+    }
+
+    /// Ends the process as a kill does: nothing of it runs afterwards.
+    pub(super) fn end_now() {
+        #[cfg(unix)]
+        // SAFETY: the signal goes to this process.
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        // SAFETY: the handle of this process is always open.
+        unsafe {
+            windows_sys::Win32::System::Threading::TerminateProcess(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                9,
+            );
+        }
+        panic!("the process should have ended");
+    }
+
+    pub(super) fn ended_by_end_now(status: std::process::ExitStatus) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGKILL);
+        #[cfg(windows)]
+        return status.code() == Some(9);
+    }
 
     const TASK: &str = "MOSSBAND_RECORD_TASK";
     const DATA: &str = "MOSSBAND_RECORD_DATA";
@@ -688,7 +724,10 @@ mod tests {
                 published::store(&path, &list("old")).unwrap();
                 store(&path, &list("new")).unwrap();
             },
+            // Saves once, and ends at the step it was given.
+            "once" => store(&path, &list("new")).unwrap(),
             // Runs out of room halfway through the file.
+            #[cfg(unix)]
             "full" => {
                 let half = libc::rlimit {
                     rlim_cur: 100_000,
@@ -768,6 +807,32 @@ mod tests {
             let next = read::<Vec<Value>>(&path).unwrap().content;
             assert_eq!(next[0]["name"], "next");
             assert!(published::backups(data, "projects").len() <= BACKUPS + 1);
+        }
+    }
+
+    #[test]
+    fn a_save_killed_at_each_step_leaves_a_whole_record() {
+        for step in ["written", "synced", "kept", "published"] {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path();
+            let path = path_of(data);
+            published::store(&path, &list("old")).unwrap();
+            let status = child("once", data).env(STEP, step).status().unwrap();
+            assert!(ended_by_end_now(status), "{step}");
+
+            let found = read::<Vec<Value>>(&path).unwrap();
+            let expected = if step == "published" { "new" } else { "old" };
+            assert_eq!(found.content.len(), 1000, "{step}");
+            assert_eq!(found.content[0]["name"], expected, "{step}");
+            // What was there is kept before it is replaced.
+            let kept = usize::from(matches!(step, "kept" | "published"));
+            let old = serde_json::to_vec_pretty(&list("old")).unwrap();
+            let backups = published::backups(data, "projects");
+            assert_eq!(backups.len(), kept, "{step}");
+            assert!(backups.iter().all(|(_, bytes)| *bytes == old), "{step}");
+            store(&path, &list("next")).unwrap();
+            let next = read::<Vec<Value>>(&path).unwrap().content;
+            assert_eq!(next[0]["name"], "next", "{step}");
         }
     }
 
@@ -858,7 +923,7 @@ mod tests {
             let path = data.join(name);
             fs::write(&path, content).unwrap();
             let time = SystemTime::UNIX_EPOCH + Duration::from_secs(second);
-            File::open(path).unwrap().set_modified(time).unwrap();
+            system::set_modified(&path, time).unwrap();
         };
         let found = || {
             let found = damage::<Value>(&path).unwrap().unwrap();
@@ -888,7 +953,7 @@ mod tests {
         let path = path_of(data);
         let at = |second| {
             let time = SystemTime::UNIX_EPOCH + Duration::from_secs(second);
-            File::open(&path).unwrap().set_modified(time).unwrap();
+            system::set_modified(&path, time).unwrap();
         };
         store(&path, &one("this")).unwrap();
         at(10);
@@ -963,13 +1028,17 @@ mod tests {
                 for _ in 0..30 {
                     let mut file = NamedTempFile::new_in(data).unwrap();
                     file.write_all(&damaged(0)).unwrap();
-                    file.persist(&path).unwrap();
+                    system::replace_with(file, &path).unwrap();
                     let stamp = damage::<Value>(&path).unwrap().unwrap().stamp;
                     restore::<Value>(&path, &stamp).unwrap().unwrap();
                 }
             });
             while !restoring.is_finished() {
-                let now = fs::read(&path).unwrap();
+                // Windows replaces no file that is open, so it is left alone now and then.
+                if cfg!(windows) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                let now = load(&path).unwrap().unwrap();
                 assert!(
                     now == damaged(0) || parse::<Vec<Value>>(&now).unwrap().content.len() == 1000
                 );
@@ -1095,6 +1164,45 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"[{");
     }
 
+    /// Windows has no limit on the size of one file to set, so there the save is stopped at the
+    /// last step instead, by a program that holds the list and lets nobody replace it.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_that_cannot_be_published_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = path_of(data);
+        store(&path, &one("old")).unwrap();
+        // Others may read it, as they do when they share only that.
+        let hold = || {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+                .open(&path)
+                .unwrap()
+        };
+        let holder = hold();
+        let before = everything(data);
+        store(&path, &one("new")).unwrap_err();
+        assert_eq!(everything(data), before);
+        drop(holder);
+
+        // One that lets go in a moment, as a virus scanner does, only delays the save.
+        let holder = hold();
+        thread::scope(|scope| {
+            let saving = scope.spawn(|| store(&path, &one("new")));
+            while published::names(data, "").len() < 2 && !saving.is_finished() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            thread::sleep(Duration::from_millis(200));
+            drop(holder);
+            saving.join().unwrap().unwrap();
+        });
+        assert_eq!(read::<Vec<Value>>(&path).unwrap().content[0]["name"], "new");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_save_without_room_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1211,7 +1319,11 @@ mod tests {
         let path = data.join("notifications.json");
         let elsewhere = data.join("elsewhere");
         fs::write(&elsewhere, "[]").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        // This needs an administrator or developer mode, as the Windows runner has.
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&elsewhere, &path).unwrap();
         for _ in 0..2 {
             assert!(read::<Vec<Value>>(&path).is_err());
             store(&path, &list("new")).unwrap_err();
@@ -1226,8 +1338,9 @@ mod tests {
 
 #[cfg(test)]
 mod review4_records {
+    use super::tests::{end_now, ended_by_end_now};
     use super::*;
-    use std::{os::unix::process::ExitStatusExt, process::Command, time::Duration};
+    use std::{process::Command, time::Duration};
 
     const CLEAR_CHILD: &str = "MOSSBAND_TEST_CLEAR_PATH";
     const CLEAR_STEP: &str = "MOSSBAND_TEST_CLEAR_STEP";
@@ -1263,10 +1376,7 @@ mod review4_records {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("projects.json");
         published::store(&path, &list("legacy A")).unwrap();
-        File::open(&path)
-            .unwrap()
-            .set_modified(SystemTime::now() + std::time::Duration::from_secs(3600))
-            .unwrap();
+        system::set_modified(&path, SystemTime::now() + Duration::from_secs(3600)).unwrap();
         clear_list::<Value>(&path).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"[]");
         assert_eq!(
@@ -1284,8 +1394,7 @@ mod review4_records {
         };
         let stop = |step| {
             if std::env::var(CLEAR_STEP).as_deref() == Ok(step) {
-                unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
-                panic!("kill should not return");
+                end_now();
             }
         };
         clear_with::<Value>(Path::new(&path), (|| stop("before"), || stop("after"))).unwrap();
@@ -1305,7 +1414,7 @@ mod review4_records {
                 .env(CLEAR_STEP, step)
                 .status()
                 .unwrap();
-            assert_eq!(exit.signal(), Some(libc::SIGKILL), "{step}");
+            assert!(ended_by_end_now(exit), "{step}");
             assert!(!dir.path().join("projects-saved-2.json").exists());
             fs::remove_file(&path).unwrap();
             let damage = damage::<Value>(&path).unwrap();
@@ -1326,10 +1435,7 @@ mod review4_records {
         let data = dir.path();
         let path = data.join("projects.json");
         published::store(&path, &list("old A")).unwrap();
-        File::open(&path)
-            .unwrap()
-            .set_modified(SystemTime::now() + Duration::from_secs(3600))
-            .unwrap();
+        system::set_modified(&path, SystemTime::now() + Duration::from_secs(3600)).unwrap();
         clear_list::<Value>(&path).unwrap();
         let legacy_empty = data.join("projects-saved-1.json");
         assert_eq!(
