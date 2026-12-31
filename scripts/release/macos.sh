@@ -180,6 +180,11 @@ if [ "$mode" = prebuild ]; then
   begin 'unsigned Intel archive'
   printf '%s\n' "$revision" >"$build/source-commit"
   node scripts/release/audit-artifact.mjs dist "$app" "$build/source-commit"
+  # The release signs this app later. Sign a copy here to find a bundle that cannot be signed.
+  ditto "$app" "$build/sign-check/Mossband.app"
+  codesign --force --options runtime --timestamp=none --sign - "$build/sign-check/Mossband.app"
+  codesign --verify --strict --deep "$build/sign-check/Mossband.app"
+  codesign -d --verbose=4 "$build/sign-check/Mossband.app" 2>&1 | grep -E '^CodeDirectory .*flags=.*[(,]runtime[),]' >/dev/null
   /usr/bin/tar --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -czf "$out/$unsigned" \
     -C "$build" source-commit -C "$(dirname "$app")" Mossband.app
   (cd "$out" && shasum -a 256 "$unsigned" >"$unsigned.sha256" && shasum -a 256 -c "$unsigned.sha256")

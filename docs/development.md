@@ -75,11 +75,11 @@ git --version
 
 The owner decides whether to approve a pull request. Each pull request runs one short check on Ubuntu 24.04 for types, Node tests, screen shard coverage and the build. It appears as **PR checks passed**. [Pull request workflow](../.github/workflows/pr.yml)
 
-Before the daily release, maintainers review the full checks on the pull request from this repository’s `day/*` branch to `main`. The workflow runs all Chromium shards, macOS Rust tests and formatting, the Intel macOS package, and the Ubuntu package with Rust tests and a packaged-app smoke test. It can also be run by hand from the Actions tab. [Release checks workflow](../.github/workflows/full-checks.yml)
+Before the daily release, maintainers push the commit to a `check/*` branch and review the full checks there. The workflow runs all Chromium shards and the Ubuntu package with Rust tests and a packaged-app smoke test. It can also be run by hand from the Actions tab. No pull request runs it. Maintainers also run the Rust tests and `cargo fmt --check` on a Mac, and the [release files workflow](../.github/workflows/release-files.yml) builds and checks the Intel macOS app. [Release checks workflow](../.github/workflows/full-checks.yml)
 
 PR 승인 여부는 소유자가 결정합니다. 각 PR에서 Ubuntu 24.04로 타입, Node 시험, 화면 시험 분배와 빌드를 확인하는 짧은 검사 하나를 실행합니다. GitHub에는 **PR checks passed**로 표시됩니다.
 
-하루 한 번 릴리스하기 전에 이 저장소의 `day/*` 브랜치에서 `main`으로 보내는 PR에서 전체 검사를 실행하고 관리자가 결과를 확인합니다. 전체 Chromium 화면 시험, macOS Rust 시험과 서식, Intel macOS 패키지, Ubuntu 패키지와 Rust 시험 및 패키지 실행을 확인합니다. Actions 탭에서도 직접 실행할 수 있습니다.
+하루 한 번 릴리스하기 전에 관리자가 커밋을 `check/*` 브랜치에 올리고 그 전체 검사 결과를 확인합니다. 전체 Chromium 화면 시험, Ubuntu 패키지와 Rust 시험 및 패키지 실행을 확인합니다. Actions 탭에서도 직접 실행할 수 있습니다. PR에서는 실행하지 않습니다. macOS의 Rust 시험과 `cargo fmt --check`는 관리자가 Mac에서 실행하고, Intel macOS 패키지는 릴리스 파일 워크플로에서 만들고 확인합니다.
 
 ## Screen tests
 
