@@ -23,6 +23,11 @@ pub fn folder(pid: libc::pid_t) -> Option<(PathBuf, u64)> {
     folder_in(Path::new(PROC), pid)
 }
 
+#[cfg(all(target_os = "linux", test))]
+pub(super) fn program(pid: libc::pid_t) -> Option<PathBuf> {
+    fs::read_link(Path::new(PROC).join(pid.to_string()).join("exe")).ok()
+}
+
 pub fn processes_in(proc: &Path) -> io::Result<Vec<Process>> {
     // SAFETY: neither call has a pointer argument.
     let (user, ticks) = unsafe { (libc::geteuid(), libc::sysconf(libc::_SC_CLK_TCK)) };

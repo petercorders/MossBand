@@ -16,7 +16,7 @@ fn stand_in() {
         return;
     };
     if let Some((next, rest)) = chain.split_once(':') {
-        command(Path::new(next), rest).spawn().unwrap();
+        spawn(&mut command(Path::new(next), rest));
     }
     let _ = io::stdin().read_line(&mut String::new());
 }
@@ -29,6 +29,18 @@ fn command(program: &Path, chain: &str) -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
+}
+
+/// Linux does not run a program while another test, about to start its own, still has the copy open.
+fn spawn(command: &mut Command) -> Child {
+    loop {
+        match command.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            started => return started.unwrap(),
+        }
+    }
 }
 
 struct Scratch {
@@ -72,11 +84,11 @@ impl Scratch {
             .iter()
             .map(|program| format!("{}:", program.display()))
             .collect();
-        let child = command(&programs[0], &rest)
-            .current_dir(folder)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let child = spawn(
+            command(&programs[0], &rest)
+                .current_dir(folder)
+                .stdin(Stdio::piped()),
+        );
         let pid = child.id() as libc::pid_t;
         let before = self.known.borrow().len();
         self.children.borrow_mut().push(child);
