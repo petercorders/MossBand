@@ -1,8 +1,11 @@
 //! Windows opens a name from an open folder only through the native calls. The calls with a path
 //! would look the folder up again.
 
-use super::Kind;
-use crate::record_file::windows::{done, information, no_link, retried};
+use super::{Kind, Stat, LOCK};
+use crate::{
+    record_file::windows::{done, information, no_link, retried},
+    single::{sid_text, user, Descriptor},
+};
 use std::{
     ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
@@ -12,7 +15,7 @@ use std::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle},
     },
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
 };
 use windows_sys::{
@@ -23,28 +26,36 @@ use windows_sys::{
             FileRenameInformationEx, NtCreateFile, NtSetInformationFile, FILE_CREATE,
             FILE_DIRECTORY_FILE, FILE_DISPOSITION_DELETE, FILE_DISPOSITION_INFORMATION,
             FILE_DISPOSITION_INFORMATION_EX, FILE_DISPOSITION_POSIX_SEMANTICS,
-            FILE_INFORMATION_CLASS, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
-            FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS,
-            FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
+            FILE_INFORMATION_CLASS, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
+            FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS,
+            FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
         },
     },
     Win32::{
         Foundation::{
-            RtlNtStatusToDosError, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
-            OBJ_CASE_INSENSITIVE, STATUS_FILE_IS_A_DIRECTORY, STATUS_INVALID_DEVICE_REQUEST,
-            STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED,
-            UNICODE_STRING,
+            RtlNtStatusToDosError, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, HANDLE,
+            INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE, STATUS_FILE_IS_A_DIRECTORY,
+            STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
+            STATUS_NOT_SUPPORTED, UNICODE_STRING,
+        },
+        Security::{
+            Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+            GetAce, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
+            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
         },
         Storage::FileSystem::{
-            ExtendedFileIdType, FileFullDirectoryInfo, FileIdType, GetFileInformationByHandleEx,
-            OpenFileById, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_READ,
-            FILE_GENERIC_WRITE, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, SYNCHRONIZE,
+            ExtendedFileIdType, FileBasicInfo, FileFullDirectoryInfo, FileIdType, FileStandardInfo,
+            GetFileInformationByHandleEx, GetFinalPathNameByHandleW, LockFileEx, OpenFileById,
+            UnlockFileEx, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_FULL_DIR_INFO, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_DESCRIPTOR,
+            FILE_ID_DESCRIPTOR_0, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+            FILE_TRAVERSE, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, SYNCHRONIZE,
         },
         System::{
             Ioctl::{FSCTL_READ_FILE_USN_DATA, READ_FILE_USN_DATA, USN_RECORD_V2, USN_RECORD_V3},
-            IO::{DeviceIoControl, IO_STATUS_BLOCK},
+            IO::{DeviceIoControl, IO_STATUS_BLOCK, OVERLAPPED},
         },
     },
 };
@@ -159,15 +170,31 @@ pub fn open_file(folder: &File, name: &OsStr) -> io::Result<File> {
     )?)
 }
 
+/// The owner is said to be this user: for a process that was run as administrator, Windows would
+/// make it the Administrators.
 pub fn create_file(folder: &File, name: &OsStr) -> io::Result<File> {
     let access = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES;
     let options = FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH;
-    created(at(folder, name, access, FILE_CREATE, options))
+    let owned = Descriptor::new(&format!("O:{}", user()?))?;
+    created(with(folder, name, access, FILE_CREATE, options, owned.0))
 }
 
 pub fn create_folder(folder: &File, name: &OsStr) -> io::Result<()> {
     let options = FILE_DIRECTORY_FILE | FILE_WRITE_THROUGH;
-    created(at(folder, name, FILE_READ_ATTRIBUTES, FILE_CREATE, options)).map(drop)
+    let user = user()?;
+    // A list of its own, which takes nothing from the folder around it.
+    let private = Descriptor::new(&format!(
+        "O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    ))?;
+    let made = with(
+        folder,
+        name,
+        FILE_READ_ATTRIBUTES,
+        FILE_CREATE,
+        options,
+        private.0,
+    );
+    created(made).map(drop)
 }
 
 /// When what has the name is of the other kind, Windows may say only that. Something is there.
@@ -181,15 +208,171 @@ fn created(result: io::Result<File>) -> io::Result<File> {
 }
 
 pub fn kind(folder: &File, name: &OsStr) -> io::Result<Kind> {
+    Ok(stat(folder, name)?.kind)
+}
+
+pub fn stat(folder: &File, name: &OsStr) -> io::Result<Stat> {
     let found = at(folder, name, FILE_READ_ATTRIBUTES, FILE_OPEN, 0)?;
-    let Ok(found) = no_link(found) else {
-        return Ok(Kind::Other);
-    };
-    Ok(if found.metadata()?.is_dir() {
-        Kind::Folder
-    } else {
-        Kind::File
+    let mut basic = FILE_BASIC_INFO::default();
+    query(&found, FileBasicInfo, &mut basic)?;
+    let mut standard = FILE_STANDARD_INFO::default();
+    query(&found, FileStandardInfo, &mut standard)?;
+    Ok(Stat {
+        kind: if basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            Kind::Other
+        } else if standard.Directory {
+            Kind::Folder
+        } else {
+            Kind::File
+        },
+        identity: identity(&found)?,
+        links: standard.NumberOfLinks.into(),
+        size: standard.EndOfFile as u64,
+        allocated: standard.AllocationSize as u64,
+        modified: since_1970(basic.LastWriteTime),
+        changed: since_1970(basic.ChangeTime),
     })
+}
+
+/// `what` is the structure of this class.
+fn query<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS, what: &mut T) -> io::Result<()> {
+    // SAFETY: the file is open and the size is that of what is passed.
+    done(unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            class,
+            ptr::from_mut(what).cast(),
+            mem::size_of::<T>() as u32,
+        )
+    })
+}
+
+/// Windows counts steps of 100 nanoseconds from 1601.
+fn since_1970(time: i64) -> (i64, i64) {
+    let time = time - 116_444_736_000_000_000;
+    (
+        time.div_euclid(10_000_000),
+        time.rem_euclid(10_000_000) * 100,
+    )
+}
+
+pub fn is_private(file: &File) -> io::Result<bool> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut list: *mut ACL = ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the file is open, and the rest is what the call fills.
+    let error = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            &mut list,
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    // The owner and the list point into this.
+    let _descriptor = Descriptor(descriptor);
+    let user = user()?;
+    // Without a list everybody has access.
+    if list.is_null() || sid_text(owner)? != user {
+        return Ok(false);
+    }
+    // The last two stand for whoever makes or owns a file, which only those here can.
+    let known = [
+        user.as_str(),
+        "S-1-5-18",
+        "S-1-5-32-544",
+        "S-1-3-0",
+        "S-1-3-4",
+    ];
+    // SAFETY: the list is valid as long as the descriptor.
+    for index in 0..u32::from(unsafe { (*list).AceCount }) {
+        let mut entry = ptr::null_mut();
+        // SAFETY: the index is in the list, and entry is what the call fills.
+        done(unsafe { GetAce(list, index, &mut entry) })?;
+        // SAFETY: every entry begins with this.
+        match unsafe { (*entry.cast::<ACE_HEADER>()).AceType } {
+            // Allows. The identifier begins at `SidStart`.
+            0 => {
+                let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+                // SAFETY: an entry of this type is this structure, followed by the identifier.
+                let who = unsafe { &raw mut (*entry).SidStart };
+                if !known.contains(&sid_text(who.cast())?.as_str()) {
+                    return Ok(false);
+                }
+            }
+            // Denies.
+            1 => (),
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+pub fn path(folder: &File) -> Option<PathBuf> {
+    let mut path = vec![0u16; 32 * 1024];
+    // SAFETY: the folder is open and the length is that of path.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            folder.as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            0,
+        )
+    } as usize;
+    (length > 0 && length < path.len()).then(|| OsString::from_wide(&path[..length]).into())
+}
+
+pub const LOCKS_A_FILE_INSIDE: bool = true;
+
+/// The open file named `LOCK`, which is locked.
+pub struct Lock(File);
+
+pub fn lock(folder: &File, wait: bool) -> io::Result<Lock> {
+    let owned = Descriptor::new(&format!("O:{}", user()?))?;
+    let file = no_link(with(
+        folder,
+        OsStr::new(LOCK),
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        FILE_OPEN_IF,
+        FILE_NON_DIRECTORY_FILE,
+        owned.0,
+    )?)?;
+    let mut how = LOCKFILE_EXCLUSIVE_LOCK;
+    if !wait {
+        how |= LOCKFILE_FAIL_IMMEDIATELY;
+    }
+    let mut place = OVERLAPPED::default();
+    // SAFETY: the file is open, and the call ends before place does, as the file is synchronous.
+    let locked = done(unsafe { LockFileEx(file.as_raw_handle(), how, 0, 1, 0, &mut place) });
+    match locked {
+        Ok(()) => Ok(Lock(file)),
+        Err(error) if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) => {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let mut place = OVERLAPPED::default();
+        // SAFETY: as for locking. Closing alone would free it only some time later.
+        unsafe { UnlockFileEx(self.0.as_raw_handle(), 0, 1, 0, &mut place) };
+    }
+}
+
+pub fn remove_lock(folder: &File) -> io::Result<()> {
+    match remove_file(folder, OsStr::new(LOCK)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
 }
 
 pub fn rename(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<()> {
@@ -329,6 +512,18 @@ pub fn links(file: &File) -> io::Result<u64> {
 /// Opens or makes what is at the name in the open folder, and of a link the link itself. An empty
 /// name is the folder.
 fn at(folder: &File, name: &OsStr, access: u32, how: u32, options: u32) -> io::Result<File> {
+    with(folder, name, access, how, options, ptr::null_mut())
+}
+
+/// As `at`, and what is made gets what `security` says.
+fn with(
+    folder: &File,
+    name: &OsStr,
+    access: u32,
+    how: u32,
+    options: u32,
+    security: PSECURITY_DESCRIPTOR,
+) -> io::Result<File> {
     let mut name: Vec<u16> = name.encode_wide().collect();
     let length = u16::try_from(mem::size_of_val(name.as_slice()))
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -342,7 +537,7 @@ fn at(folder: &File, name: &OsStr, access: u32, how: u32, options: u32) -> io::R
         RootDirectory: folder.as_raw_handle(),
         ObjectName: &name,
         Attributes: OBJ_CASE_INSENSITIVE,
-        SecurityDescriptor: ptr::null(),
+        SecurityDescriptor: security.cast_const().cast(),
         SecurityQualityOfService: ptr::null(),
     };
     retried(|| {

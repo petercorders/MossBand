@@ -1,11 +1,13 @@
 //! Unsaved editing buffers. This store has no part in exchanging or archiving a saved file.
 
+#[cfg(test)]
+use super::recovery;
 use super::{
-    directory, identity, line_separator, read, recovery, validate_text, Document, RecoveryVersion,
-    Root, MAX_BYTES,
+    directory, identity, line_separator, read, validate_text, Document, RecoveryVersion, Root,
+    MAX_BYTES,
 };
 use crate::fault::{Code, Fault};
-use crate::held_folder::{self, Kind};
+use crate::held_folder::{self, Kind, Locked};
 use crate::workspace::{Room, Workspace};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -752,9 +754,7 @@ impl Drafts {
         let record = envelope.record;
         let path = &record.target.path;
         let (target, folder) = Target::for_file(root, path).map_err(|_| Code::DraftChanged)?;
-        if record.target.checkout != target.checkout
-            || recovery::inside(&store.dir, folder).map_err(unavailable)?
-        {
+        if record.target.checkout != target.checkout || inside(&store.dir, folder)? {
             return Err(Code::DraftChanged.into());
         }
         let disk = read(root, path).map_err(|_| Code::DraftChanged)?;
@@ -963,7 +963,7 @@ impl Active {
 }
 
 struct Store {
-    dir: recovery::Locked,
+    dir: Locked,
     path: PathBuf,
 }
 
@@ -994,7 +994,7 @@ impl Store {
         let base = held_folder::open(&base_path).map_err(disk_fault)?;
         let outside = |dir: &File| -> Result<(), Fault> {
             if let Some(root) = root {
-                if recovery::inside(dir, root).map_err(unavailable)? {
+                if inside(dir, root)? {
                     return Err(Code::DraftUnavailable.into());
                 }
             }
@@ -1012,14 +1012,14 @@ impl Store {
             }
         }
         let dir = match held_folder::open_folder(&base, FOLDER) {
-            Ok(dir) => recovery::check_private(dir).map_err(unavailable)?,
+            Ok(dir) => check_private(dir)?,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(disk_fault(error)),
         };
         outside(&dir)?;
         outside_git(&dir)?;
         let store = Self {
-            dir: recovery::Locked::now(dir).map_err(|error| disk_fault(error.into()))?,
+            dir: Locked::now(dir).map_err(disk_fault)?,
             path: base_path.join(FOLDER),
         };
         store.recover_pending();
@@ -1125,7 +1125,7 @@ impl Store {
                 Err(error) => return Err(disk_fault(error)),
             }
             let folder = held_folder::open_folder(&self.dir, &name).map_err(disk_fault)?;
-            let folder = recovery::check_private(folder).map_err(unavailable)?;
+            let folder = check_private(folder)?;
             let publish = (|| {
                 let mut metadata =
                     held_folder::create_file(&folder, "target.json").map_err(disk_fault)?;
@@ -1162,7 +1162,7 @@ impl Store {
             }
             let Ok(folder) = held_folder::open_folder(&self.dir, name)
                 .map_err(Fault::from)
-                .and_then(recovery::check_private)
+                .and_then(check_private)
             else {
                 continue;
             };
@@ -1275,19 +1275,24 @@ fn read_bytes(dir: &File, name: &str) -> Result<Option<Vec<u8>>, Fault> {
 }
 
 fn outside_git(base: &File) -> Result<(), Fault> {
-    let mut folder = base.try_clone().map_err(disk_fault)?;
-    for _ in 0..1024 {
-        match held_folder::kind(&folder, ".git") {
-            Err(error) if error.kind() == ErrorKind::NotFound => (),
-            _ => return Err(Code::DraftUnavailable.into()),
-        }
-        let current = held_folder::identity(&folder).map_err(disk_fault)?;
-        folder = held_folder::parent(&folder).map_err(disk_fault)?;
-        if current == held_folder::identity(&folder).map_err(disk_fault)? {
-            return Ok(());
-        }
+    match held_folder::in_git(base) {
+        Ok(Some(false)) => Ok(()),
+        _ => Err(Code::DraftUnavailable.into()),
     }
-    Err(Code::DraftUnavailable.into())
+}
+
+fn inside(dir: &File, root: (u64, u64)) -> Result<bool, Fault> {
+    held_folder::inside(dir, root)
+        .ok()
+        .flatten()
+        .ok_or_else(|| Code::DraftUnavailable.into())
+}
+
+fn check_private(file: File) -> Result<File, Fault> {
+    match held_folder::is_private(&file) {
+        Ok(true) => Ok(file),
+        _ => Err(Code::DraftUnavailable.into()),
+    }
 }
 
 fn private_file(file: File) -> Result<File, Fault> {
@@ -1296,7 +1301,7 @@ fn private_file(file: File) -> Result<File, Fault> {
     if !metadata.is_file() || links != 1 || metadata.len() > RECORD_LIMIT as u64 {
         return Err(Code::DraftUnavailable.into());
     }
-    recovery::check_private(file).map_err(unavailable)
+    check_private(file)
 }
 
 fn is_id(id: &str) -> bool {

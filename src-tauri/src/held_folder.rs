@@ -11,7 +11,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[cfg(unix)]
@@ -20,6 +20,11 @@ mod unix;
 mod windows;
 #[cfg(unix)]
 use unix as system;
+/// What only Unix keeps with a file, which the recovery copies compare.
+#[cfg(target_os = "macos")]
+pub use unix::acl;
+#[cfg(unix)]
+pub use unix::attribute_names;
 #[cfg(windows)]
 use windows as system;
 
@@ -29,6 +34,22 @@ pub enum Kind {
     Folder,
     /// A link, a pipe or a device.
     Other,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stat {
+    pub kind: Kind,
+    pub identity: (u64, u64),
+    /// How many names it has.
+    #[allow(dead_code)] // The editor will read it when it works in held folders.
+    pub links: u64,
+    pub size: u64,
+    /// What it takes on the disk.
+    pub allocated: u64,
+    /// Seconds and nanoseconds since 1970.
+    pub modified: (i64, i64),
+    /// Also changes when only the name or the access does.
+    pub changed: (i64, i64),
 }
 
 /// Opens the folder to hold. Only its last part may not be a link.
@@ -56,7 +77,8 @@ pub fn create_file(folder: &File, name: impl AsRef<OsStr>) -> io::Result<File> {
     system::create_file(folder, one(name.as_ref())?)
 }
 
-/// Makes a folder, with access as for `create_file`.
+/// Makes a folder for this user alone. On Windows SYSTEM and Administrators have access too, and
+/// what is made in the folder takes all of that.
 pub fn create_folder(folder: &File, name: impl AsRef<OsStr>) -> io::Result<()> {
     system::create_folder(folder, one(name.as_ref())?)
 }
@@ -64,6 +86,132 @@ pub fn create_folder(folder: &File, name: impl AsRef<OsStr>) -> io::Result<()> {
 /// What is at the name itself.
 pub fn kind(folder: &File, name: impl AsRef<OsStr>) -> io::Result<Kind> {
     system::kind(folder, one(name.as_ref())?)
+}
+
+/// About what is at the name itself.
+pub fn stat(folder: &File, name: impl AsRef<OsStr>) -> io::Result<Stat> {
+    system::stat(folder, one(name.as_ref())?)
+}
+
+/// Whether this user owns the open file or folder and nobody else has access to it. SYSTEM and
+/// Administrators may have it on Windows.
+pub fn is_private(file: &File) -> io::Result<bool> {
+    system::is_private(file)
+}
+
+/// The path that leads to the open folder now, if the system can tell.
+pub fn path(folder: &File) -> Option<PathBuf> {
+    system::path(folder)
+}
+
+/// Whether the folder is `root` or in it. `None` when there is no end to the folders above.
+pub fn inside(folder: &File, root: (u64, u64)) -> io::Result<Option<bool>> {
+    above(folder, |folder| Ok(identity(folder)? == root))
+}
+
+/// Whether the folder or one above it has something named `.git`. `None` as for `inside`.
+pub fn in_git(folder: &File) -> io::Result<Option<bool>> {
+    above(folder, |folder| match kind(folder, ".git") {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    })
+}
+
+/// Goes from the folder to the top and stops where `found` says yes.
+fn above(
+    folder: &File,
+    mut found: impl FnMut(&File) -> io::Result<bool>,
+) -> io::Result<Option<bool>> {
+    let mut folder = folder.try_clone()?;
+    for _ in 0..1024 {
+        if found(&folder)? {
+            return Ok(Some(true));
+        }
+        let here = identity(&folder)?;
+        folder = parent(&folder)?;
+        if here == identity(&folder)? {
+            return Ok(Some(false));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once, right after this thread locks a folder without waiting.
+    pub static WHILE_LOCKED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A folder that no other holder of this lock may use until this is dropped. The system lets go
+/// of it when the process ends, however it ends.
+///
+/// Unix locks the folder itself. Windows cannot, and locks a file named `LOCK` in it.
+///
+/// Closing what is locked is not enough to let go of it. A process the app starts has a copy of
+/// every open file until its exec, and the lock would last until that copy is closed too.
+pub struct Locked {
+    folder: File,
+    lock: Option<system::Lock>,
+}
+
+/// The name of the file that is locked on Windows.
+#[cfg(windows)]
+const LOCK: &str = ".lock";
+
+impl Locked {
+    /// Fails with `WouldBlock` when another holds it.
+    pub fn now(folder: File) -> io::Result<Self> {
+        let locked = Self::new(folder, false)?;
+        #[cfg(test)]
+        if let Some(meanwhile) = WHILE_LOCKED.take() {
+            meanwhile();
+        }
+        Ok(locked)
+    }
+
+    pub fn wait(folder: File) -> io::Result<Self> {
+        Self::new(folder, true)
+    }
+
+    fn new(folder: File, wait: bool) -> io::Result<Self> {
+        let lock = Some(system::lock(&folder, wait)?);
+        Ok(Self { folder, lock })
+    }
+
+    /// Renames the locked folder, which is at `name` in `parent`.
+    ///
+    /// Windows does not rename a folder while a file in it is open, so it lets go of the lock for
+    /// that moment. Only call this where nobody else can be waiting to take it.
+    pub fn rename(
+        &mut self,
+        parent: &File,
+        name: impl AsRef<OsStr>,
+        new: impl AsRef<OsStr>,
+    ) -> io::Result<()> {
+        if system::LOCKS_A_FILE_INSIDE {
+            self.lock = None;
+        }
+        let renamed = rename(parent, name, parent, new);
+        if self.lock.is_none() {
+            self.lock = system::lock(&self.folder, false).ok();
+        }
+        renamed
+    }
+}
+
+impl std::ops::Deref for Locked {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.folder
+    }
+}
+
+/// Removes what locking left in the folder, before the folder itself is removed.
+pub fn remove_lock(folder: &File) -> io::Result<()> {
+    system::remove_lock(folder)
 }
 
 /// Moves in one step, and replaces a file that is at the new name.

@@ -21,6 +21,8 @@ mod windows;
 use unix as system;
 #[cfg(windows)]
 use windows as system;
+#[cfg(windows)]
+pub(crate) use windows::{sid_text, user, Descriptor};
 
 const LOCK: &str = "instance.lock";
 const PAUSE: Duration = Duration::from_millis(50);

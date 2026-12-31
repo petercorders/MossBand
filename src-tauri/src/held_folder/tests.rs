@@ -5,6 +5,7 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
+    time::{Duration, Instant},
 };
 
 #[cfg(unix)]
@@ -309,7 +310,7 @@ fn what_is_made_is_for_this_user_alone_and_a_pipe_is_not_waited_for() {
 #[cfg(windows)]
 #[test]
 fn a_file_that_another_program_holds_is_waited_for() {
-    use std::{os::windows::fs::OpenOptionsExt, time::Duration};
+    use std::os::windows::fs::OpenOptionsExt;
     let (_dir, path, held) = lab();
     let hold = |name| {
         fs::OpenOptions::new()
@@ -336,4 +337,161 @@ fn a_file_that_another_program_holds_is_waited_for() {
     write(&held, "file", "held");
     let _holder = hold("file");
     refused(open_file(&held, "file"));
+}
+
+fn is_locked(path: &Path) -> bool {
+    match Locked::now(open(path).unwrap()) {
+        Ok(_) => false,
+        Err(error) => {
+            assert_eq!(error.kind(), ErrorKind::WouldBlock);
+            true
+        }
+    }
+}
+
+#[test]
+fn a_second_holder_of_the_lock_is_told_so_or_waits() {
+    let (_dir, path, held) = lab();
+    let first = Locked::now(held).unwrap();
+    assert!(is_locked(&path));
+    let got = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let second = Locked::wait(open(&path).unwrap()).unwrap();
+            got.store(true, Ordering::SeqCst);
+            drop(second);
+        });
+        // It must not get the lock. There is no state to wait for in that.
+        thread::sleep(Duration::from_millis(200));
+        assert!(!got.load(Ordering::SeqCst));
+        drop(first);
+        waiting.join().unwrap();
+    });
+    assert!(got.load(Ordering::SeqCst));
+    assert!(!is_locked(&path));
+}
+
+const HOLD: &str = "MOSSBAND_TEST_HOLD";
+
+/// Not a test of its own: the process that the next test kills.
+#[test]
+fn holds_a_lock_until_killed() {
+    let Some(path) = std::env::var_os(HOLD) else {
+        return;
+    };
+    let _locked = Locked::now(open(Path::new(&path)).unwrap()).unwrap();
+    fs::write(Path::new(&path).join("ready"), "").unwrap();
+    thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn the_lock_is_free_after_its_process_was_killed() {
+    let (_dir, path, _held) = lab();
+    let (_, tests) = module_path!().split_once("::").unwrap();
+    let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{tests}::holds_a_lock_until_killed")])
+        .env(HOLD, &path)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| path.join("ready").exists());
+    assert!(is_locked(&path));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    // Windows may free it a moment after the process has ended.
+    until(|| !is_locked(&path));
+}
+
+fn until(mut done: impl FnMut() -> bool) {
+    let begun = Instant::now();
+    while !done() {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_locked_folder_can_be_renamed_and_removed() {
+    let (_dir, path, held) = lab();
+    create_folder(&held, "entry").unwrap();
+    let mut entry = Locked::now(open_folder(&held, "entry").unwrap()).unwrap();
+    entry.rename(&held, "entry", "retired").unwrap();
+    assert!(is_locked(&path.join("retired")));
+    remove_lock(&entry).unwrap();
+    remove_folder(&held, "retired").unwrap();
+    assert!(listed(&held).is_empty());
+}
+
+/// Lets every user of the computer read what is at the path.
+fn open_to_others(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    assert!(std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/grant", "*S-1-1-0:(RX)"])
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn what_another_user_may_read_is_not_private() {
+    let (_dir, path, held) = lab();
+    create_folder(&held, "folder").unwrap();
+    let folder = open_folder(&held, "folder").unwrap();
+    write(&folder, "file", "text");
+    assert!(is_private(&folder).unwrap());
+    assert!(is_private(&open_file(&folder, "file").unwrap()).unwrap());
+
+    open_to_others(&path.join("folder").join("file"));
+    assert!(!is_private(&open_file(&folder, "file").unwrap()).unwrap());
+    open_to_others(&path.join("folder"));
+    assert!(!is_private(&open_folder(&held, "folder").unwrap()).unwrap());
+}
+
+#[test]
+fn the_stat_of_a_file_changes_when_its_content_is_replaced() {
+    let (_dir, _path, held) = lab();
+    write(&held, "file", "old");
+    let old = stat(&held, "file").unwrap();
+    assert_eq!((old.kind, old.links, old.size), (Kind::File, 1, 3));
+    let file = open_file(&held, "file").unwrap();
+    assert_eq!(old.identity, identity(&file).unwrap());
+    // Since 1970, and not since another start.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!((now - old.modified.0).abs() < 600 && (now - old.changed.0).abs() < 600);
+
+    write(&held, "pending", "longer");
+    rename(&held, "pending", &held, "file").unwrap();
+    let new = stat(&held, "file").unwrap();
+    assert_ne!(new.identity, old.identity);
+    assert_eq!(new.size, 6);
+}
+
+#[test]
+fn the_path_of_a_folder_follows_it() {
+    let (_dir, held_path, held) = lab();
+    let moved = held_path.with_file_name("moved");
+    fs::rename(&held_path, &moved).unwrap();
+    let found = path(&held).unwrap();
+    assert_eq!(found.canonicalize().unwrap(), moved.canonicalize().unwrap());
+}
+
+#[test]
+fn what_is_above_says_whether_a_folder_is_in_git_or_in_another() {
+    let (_dir, _path, held) = lab();
+    create_folder(&held, "a").unwrap();
+    let a = open_folder(&held, "a").unwrap();
+    assert_eq!(inside(&a, identity(&held).unwrap()).unwrap(), Some(true));
+    assert_eq!(inside(&held, identity(&a).unwrap()).unwrap(), Some(false));
+    assert_eq!(in_git(&a).unwrap(), Some(false));
+    create_folder(&held, ".git").unwrap();
+    assert_eq!(in_git(&a).unwrap(), Some(true));
 }
