@@ -15,7 +15,7 @@ export const copy = {
   github: ["View on GitHub", "GitHub에서 보기"],
   stars: ["GitHub stars", "GitHub 스타"],
   hero: ["A forest for your coding sessions", "코딩 세션이 모이는 숲"],
-  intro: ["Follow your Codex and Claude Code sessions in a small forest, and see who needs your attention.", "작은 숲에서 Codex와 Claude Code 세션을 살피고, 누가 답을 기다리는지 확인하세요."],
+  intro: ["Run Codex, Claude Code, and terminals in one workspace. Follow each session’s resident in a small forest.", "한 워크스페이스에서 Codex, Claude Code, 터미널을 실행하세요. 작은 숲에서 세션마다 주민 한 명을 살펴볼 수 있습니다."],
   also: ["Also for", "다른 환경"],
   allPlatforms: ["All platforms", "전체 플랫폼"],
   demo: ["Explore the demo", "데모 둘러보기"],
@@ -26,13 +26,14 @@ export const copy = {
   still: ["Show screenshots", "스크린샷 보기"],
   liveUnavailable: ["The live forest needs WebGL and a wider screen. You can still browse the screenshots.", "실시간 숲에는 WebGL과 넓은 화면이 필요합니다. 스크린샷은 계속 볼 수 있습니다."],
   demoViews: ["Demo views", "데모 화면"],
+  multiSessionAlt: ["The Orchard map workspace shows Codex, Claude Code, and terminal tabs and three residents with signs Orchard map, Claude Code 2, and Terminal 3", "Codex, Claude Code, 터미널 탭이 열린 과수원 지도 워크스페이스. 주민 세 명의 간판은 과수원 지도, Claude Code 2, 터미널 3입니다."],
   tourViews: ["Tour topics", "둘러볼 기능"],
   facts: ["Source code you can read. Work you keep.", "소스는 공개하고, 작업은 내 Mac에"],
   projectFacts: ["How Mossband is built", "Mossband를 만드는 방식"],
   viewPhoto: ["View screenshot", "스크린샷 크게 보기"],
   close: ["Close", "닫기"],
   residentsTitle: ["Meet the residents", "숲의 주민들을 만나보세요"],
-  residentsLead: ["When a session starts in a worktree, a resident takes a place in the forest. Select a state to see what it looks like.", "워크트리에서 세션이 시작되면 주민이 숲에 자리를 잡습니다. 상태를 골라 주민의 모습을 살펴보세요."],
+  residentsLead: ["When a session starts, a resident takes a place in the forest. Select a state to see what it looks like.", "세션이 시작되면 주민이 숲에 자리를 잡습니다. 상태를 골라 주민의 모습을 살펴보세요."],
   tour: ["From first task to finished change", "첫 요청부터 변경 검토까지"],
   agents: ["Bring your own coding tool", "쓰던 코딩 도구 그대로"],
   agentsLead: ["Mossband currently supports Codex CLI and Claude Code. Install and sign in to each tool separately.", "현재 Mossband는 Codex CLI와 Claude Code를 지원합니다. 도구별로 설치하고 로그인하세요."],
@@ -53,7 +54,7 @@ export const copy = {
   source: ["Source code", "소스 코드"],
   desktop: ["Desktop", "데스크톱"],
   desktopLead: ["Each available download includes its version, file size and SHA-256 checksum.", "다운로드가 가능한 파일에는 버전, 파일 크기, SHA-256 체크섬을 표시합니다."],
-  macRequirements: ["Install Apple’s Command Line Tools for Git. To start sessions, install Codex CLI or Claude Code and sign in through that tool. Use /usr/bin/git 2.46 or later for remote checks, pulls and pushes.", "Git을 쓰려면 Apple 명령어 라인 도구를 설치하세요. 세션을 시작하려면 Codex CLI나 Claude Code를 설치하고 해당 도구에서 로그인하세요. 원격 확인, 받아오기, 푸시에는 /usr/bin/git 2.46 이상이 필요합니다."],
+  macRequirements: ["Start in a folder you own. Install Codex CLI or Claude Code and sign in through that tool to start a session. Git is optional. Use Git 2.46 or later for remote checks, pulls and pushes.", "작업할 폴더를 고르세요. 세션을 시작하려면 Codex CLI나 Claude Code를 설치하고 해당 도구에서 로그인하세요. Git은 선택 사항입니다. 원격 확인, 받아오기, 푸시에는 Git 2.46 이상이 필요합니다."],
   macSetup: ["Setup and notes for users of an earlier app", "설치 준비와 이전 앱 사용자를 위한 안내"],
   appImageInstall: ["For Ubuntu 24.04 x86-64, make the AppImage executable and run it.", "Ubuntu 24.04 x86-64에서 AppImage에 실행 권한을 준 다음 실행하세요."],
   debInstall: ["On Ubuntu 24.04 x86-64, install the downloaded .deb with Apt.", "Ubuntu 24.04 x86-64에서 내려받은 .deb 파일을 Apt로 설치하세요."],
@@ -115,23 +116,24 @@ export const issueForms = {
 };
 
 export const features = {
-  forest: ["day", ["Forest overview", "숲 한눈에 보기"], ["See which worktrees have sessions and what their residents are doing.", "어느 워크트리에서 세션이 열려 있는지, 주민이 무엇을 하는지 살펴보세요."]],
+  forest: ["day", ["Forest overview", "숲 한눈에 보기"], ["See which workspaces have sessions and what their residents are doing.", "어느 워크스페이스에서 세션이 열려 있는지, 주민이 무엇을 하는지 살펴보세요."]],
   wait: ["raise-hand-still", ["Raised hands", "손을 든 주민"], ["Find sessions waiting for input or a decision from you.", "입력이나 결정을 기다리는 세션을 찾으세요."]],
+  "multi-session": ["multi-session", ["Run several sessions", "여러 세션 실행"], ["Open several agents and terminals in one workspace. Each tab has its own resident.", "한 워크스페이스에서 에이전트와 터미널을 여러 개 여세요. 탭마다 주민이 한 명씩 있습니다."]],
   sessions: ["resume", ["Return to a conversation", "대화 이어가기"], ["Reopen a saved conversation when the session offers a resume action.", "이어가기 버튼이 보이면 저장된 대화를 다시 열 수 있습니다."]],
-  search: ["search", ["Find a worktree", "워크트리 찾기"], ["Search by worktree, project or branch and jump to its place in the forest.", "워크트리, 프로젝트, 브랜치 이름으로 검색하고 숲의 해당 자리로 이동하세요."]],
+  search: ["search", ["Find a workspace", "워크스페이스 찾기"], ["Search by workspace, project, or branch and jump to the result in the forest.", "워크스페이스, 프로젝트, 브랜치 이름으로 검색하고 숲에서 해당 결과로 이동하세요."]],
   draft: ["draft", ["Recover an edit", "편집 복구"], ["Compare the saved file with a recovered draft before continuing your edits.", "저장된 파일과 복구된 초안을 비교한 뒤 편집을 이어가세요."]],
   light: ["evening", ["Daylight and lanterns", "햇빛과 등불"], ["Watch the forest follow your Mac’s clock or keep the daytime light.", "Mac의 시계에 따라 달라지는 숲을 보거나 낮빛을 유지할 수 있습니다."]],
   task: ["task", ["Give a first task", "첫 요청 보내기"], ["Write a task for a resident and check delivery before trying again.", "주민에게 보낼 요청을 적고, 다시 보내기 전에 전달됐는지 확인하세요."]],
   changes: ["changes", ["Review Git changes", "Git 변경 검토"], ["Read diffs and send selected lines with a note to the session.", "변경 내용을 읽고 선택한 줄과 메모를 세션에 보내세요."]],
   preview: ["preview", ["Preview Markdown", "Markdown 미리 보기"], ["Read Markdown or inspect a local image from the project.", "프로젝트의 Markdown 문서나 이미지 파일을 미리 보세요."]],
-  worktree: ["worktree", ["Create a worktree", "워크트리 만들기"], ["Give a task its own branch and working directory.", "작업에 별도 브랜치와 작업 폴더를 마련하세요."]],
+  worktree: ["worktree", ["Create a workspace", "워크스페이스 만들기"], ["Name a new workspace in a Git project, or choose a folder. Git is optional.", "Git 프로젝트에서는 이름으로 새 워크스페이스를 만들고, 일반 폴더에서는 다른 폴더를 고르세요. Git은 선택 사항입니다."]],
   news: ["news", ["Catch up on forest news", "숲 소식 확인"], ["Read the notices you missed while you were away.", "자리를 비운 사이에 쌓인 소식을 확인하세요."]],
   diagnostics: ["diagnostics", ["Review diagnostics", "진단 정보 살펴보기"], ["Preview timing and error information before saving a local diagnostic file.", "시간과 오류 정보를 미리 본 뒤 로컬 진단 파일로 저장하세요."]],
   terminal: ["terminal", ["Session panel", "세션 패널"], ["Open the resident’s terminal to read output or answer the tool.", "주민의 터미널을 열어 출력을 읽거나 도구에 답하세요."]],
 };
 
-export const tour = ["task", "worktree", "sessions", "wait", "changes", "preview", "draft", "search", "news", "light"];
-export const cards = ["forest", "wait", "sessions", "search", "draft", "light", "task", "changes", "preview", "worktree", "news", "diagnostics"];
+export const tour = ["task", "worktree", "multi-session", "sessions", "wait", "changes", "preview", "draft", "search", "news", "light"];
+export const cards = ["forest", "wait", "multi-session", "sessions", "search", "draft", "light", "task", "changes", "preview", "worktree", "news", "diagnostics"];
 export const demoViews = ["forest", "terminal", "wait", "search", "changes", "news"];
 
 export const residentStates = [
@@ -142,15 +144,15 @@ export const residentStates = [
 
 export const comparison = [
   [["Run Codex or Claude Code", "Codex 또는 Claude Code 실행"], ["Use your installed CLI in the session panel.", "설치한 CLI를 세션 패널에서 실행합니다."], ["Run the installed CLI from your shell.", "셸에서 설치한 CLI를 실행합니다."]],
-  [["Separate work", "작업 분리"], ["Create a Git worktree in the app.", "앱에서 Git 워크트리를 만듭니다."], ["Create it with Git and change directories.", "Git으로 만든 뒤 작업 폴더로 이동합니다."]],
+  [["Separate work", "작업 분리"], ["Name a workspace in the app.", "앱에서 이름을 정해 워크스페이스를 만듭니다."], ["Choose a working folder in your shell.", "셸에서 작업 폴더로 이동합니다."]],
   [["See who is waiting", "대기 중인 세션 확인"], ["Look for a raised hand in the forest.", "숲에서 손을 든 주민을 확인합니다."], ["Check the prompt in each open session.", "각 세션의 입력 요청을 확인합니다."]],
   [["Keep track of edits", "편집 내용 확인"], ["Open the app’s diff and draft views.", "앱의 변경 내용과 초안 화면을 엽니다."], ["Use Git to review changes and your editor to manage drafts.", "Git으로 변경 내용을 보고 편집기에서 초안을 관리합니다."]],
 ];
 
 export const faq = [
-  [["What is Mossband?", "Mossband는 어떤 앱인가요?"], ["Mossband is a macOS app for following coding sessions across Git worktrees. Each started session has a resident in the forest.", "Mossband는 여러 Git 워크트리의 코딩 세션을 살피는 macOS 앱입니다. 시작한 세션마다 숲에 주민이 생깁니다."], "docs"],
-  [["How do worktrees help?", "워크트리를 사용하면 무엇이 좋은가요?"], ["A worktree gives each task a working directory and branch so you can switch between tasks without changing the checkout in another directory.", "작업마다 폴더와 브랜치를 따로 둘 수 있어, 다른 폴더에서 체크아웃한 브랜치를 건드리지 않고 작업을 오갈 수 있습니다."], "docs"],
-  [["What appears in the session panel?", "세션 패널에는 무엇이 보이나요?"], ["The panel shows the actual command-line session. Read output, answer a prompt, or open related files and Git changes from the panel.", "실제 명령줄 세션이 보입니다. 출력을 읽고 입력 요청에 답하거나 관련 파일과 Git 변경 내용을 열 수 있습니다."], "docs"],
+  [["What is Mossband?", "Mossband는 어떤 앱인가요?"], ["Mossband is a macOS app for following coding sessions in folders. Each started session has a resident in the forest.", "Mossband는 여러 폴더의 코딩 세션을 살피는 macOS 앱입니다. 시작한 세션마다 숲에 주민이 생깁니다."], "docs"],
+  [["What is a workspace?", "워크스페이스란 무엇인가요?"], ["A workspace is a folder. Git is optional. In a Git project, a new workspace gets its own branch and working folder.", "워크스페이스는 작업할 폴더입니다. Git은 선택 사항입니다. Git 프로젝트에서 새 워크스페이스를 만들면 별도 브랜치와 작업 폴더가 생깁니다."], "docs"],
+  [["What appears in the session panel?", "세션 패널에는 무엇이 보이나요?"], ["The panel shows the command-line session for the selected tab. Read output, answer a prompt, or open related files and Git changes from the panel.", "선택한 탭의 명령줄 세션이 보입니다. 출력을 읽고 입력 요청에 답하거나 관련 파일과 Git 변경 내용을 열 수 있습니다."], "docs"],
   [["Can I connect to an agent on a remote machine?", "원격 컴퓨터의 에이전트에 연결할 수 있나요?"], ["Mossband starts supported tools on your Mac. Git can still contact the remote that you have configured for the repository.", "Mossband는 내 Mac에서 지원 도구를 실행합니다. Git은 저장소에 설정된 원격 저장소에 연결할 수 있습니다."], "docs"],
   [["How do I install Mossband?", "Mossband는 어떻게 설치하나요?"], ["The download page lists platform availability and installation instructions. You can also build Mossband from source on an Apple Silicon Mac running macOS 14 or later.", "다운로드 페이지에서 기기별 준비 상태와 설치 방법을 확인할 수 있습니다. macOS 14 이상을 사용하는 Apple Silicon Mac에서는 소스에서 직접 빌드할 수도 있습니다."], "download"],
   [["Which tools can I use?", "어떤 도구를 사용할 수 있나요?"], ["The app supports Codex CLI and Claude Code. Each tool manages its own account, history and requests.", "앱은 Codex CLI와 Claude Code를 지원합니다. 계정, 대화 기록, 요청은 각 도구에서 관리합니다."], "docs"],

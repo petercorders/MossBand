@@ -15,7 +15,7 @@ interface View {
   authorization: Authorization;
 }
 type Setting = { kind: "badge" | "alerts"; on: boolean } | { kind: "hour" | "today" | "resume" };
-interface Target { id: string; number: number }
+interface Target { id: string; session?: string; number: number }
 interface Open { target: Target | null }
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;

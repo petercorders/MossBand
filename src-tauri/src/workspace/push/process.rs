@@ -1,4 +1,3 @@
-use super::super::GIT;
 use crate::fault::Code;
 use std::{
     io::{Read, Write},
@@ -154,15 +153,15 @@ impl Job {
         trace_hook: bool,
         config: &[(String, String)],
     ) -> Result<Output, Code> {
-        #[cfg(not(test))]
-        let executable = GIT;
+        let mut command = crate::git_binary::command();
         #[cfg(test)]
-        let executable = self
+        if let Some(executable) = self
             .1
             .clone()
             .or_else(|| std::env::var_os("MOSSBAND_TEST_REMOTE_GIT").map(Into::into))
-            .unwrap_or_else(|| GIT.into());
-        let mut command = Command::new(executable);
+        {
+            command = Command::new(executable);
+        }
         command
             .current_dir(cwd)
             .args([

@@ -27,6 +27,7 @@ import * as narrow from "./narrow.mjs";
 import * as nudge from "./nudge.mjs";
 import { alone, close, launch } from "./harness.mjs";
 import * as output from "./output.mjs";
+import * as outside from "./outside.mjs";
 import * as projects from "./projects.mjs";
 import * as quit from "./quit.mjs";
 import * as remove from "./remove.mjs";
@@ -36,6 +37,8 @@ import * as resume from "./resume.mjs";
 import * as search from "./search.mjs";
 import * as season from "./season.mjs";
 import * as sessions from "./sessions.mjs";
+import { sessionResidentsEnglish, sessionResidentsKorean, sessionResidentsGrowEnglish, sessionResidentsGrowKorean,
+  sessionResidentsKeepSeatsEnglish, sessionResidentsKeepSeatsKorean } from "./session-residents.mjs";
 import * as setup from "./setup.mjs";
 import * as stroll from "./stroll.mjs";
 import * as terminal from "./terminal.mjs";
@@ -49,7 +52,9 @@ import * as weather from "./weather.mjs";
 const scenarios = [
   access, assignment, attention, changes, create, daylight, display, editor, editorFind, editorLanguages,
   forestAudio, forestNews, forestNotebook, garden, hidden, information, keyboard, language, layout, lowered, many, narrow,
-  nudge, output, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
+  nudge, output, outside, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
+  { sessionResidentsEnglish, sessionResidentsKorean, sessionResidentsGrowEnglish, sessionResidentsGrowKorean,
+    sessionResidentsKeepSeatsEnglish, sessionResidentsKeepSeatsKorean },
   setup, stroll, terminal, terminalFind, walking, wildlife, workRoles, weather, dressingRoom, editorPreview, update,
 ].flatMap((suite) => Object.entries(suite));
 const all = Object.fromEntries(scenarios);

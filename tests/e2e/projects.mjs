@@ -343,12 +343,12 @@ export async function projectsReplaced() {
   await p.more(lost);
   await p.ok("warned", () => p.visible("#notice-projects"));
   await page.click("#notice-projects");
-  await page.evaluate(() => { fake.registerErrors.push({ code: "notGitFolder" }); gate("register"); });
+  await page.evaluate(() => { fake.registerErrors.push({ code: "folderOverlaps" }); gate("register"); });
   await page.click("[aria-label='옛집 다시 등록']");
   await page.keyboard.press("Escape");
   await p.ok("closed", () => p.visible("#projects-dialog"), false);
   await page.evaluate(() => fake.release["register"]());
-  await p.ok("told outside", async () => (await p.text("#notice-text")).includes("Git 작업 폴더를 확인해 주세요."));
+  await p.ok("told outside", async () => (await p.text("#notice-text")).includes("이미 추가한 워크스페이스와 겹칩니다. 겹치지 않는 폴더를 골라 주세요."));
   await page.click("#notice-projects");
   await page.evaluate(() => { fake.pickedOther = true; });
   await page.click("[aria-label='옛집 다시 등록']");

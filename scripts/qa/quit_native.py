@@ -42,6 +42,7 @@ FOLLOWS = ("    *Follow macOS", "    *macOS 언어 따르기")
 
 def spawn(language="ko", bundle=app, house=home):
     env = {"HOME": str(house), "CODEX_HOME": str(house / "codex"), "PATH": f"{tools}:/usr/bin:/bin", "LANG": "ko_KR.UTF-8", "TMPDIR": os.environ["TMPDIR"]}
+    env["MOSSBAND_QA_TRASH"] = str(root / "trash")
     with open(root / "app.log", "a") as log:
         # The scenarios kill the app, and macOS would ask at the next start whether to reopen its windows.
         return subprocess.Popen([bundle / "Contents/MacOS/agent-office", "-ApplePersistenceIgnoreState", "YES",
@@ -696,7 +697,7 @@ def damaged_list():
         time.sleep(.1)
     assert names(data / "projects-saved-1.json") == ["이끼"] and registry.read_bytes() == before
     (home / "pick-folder").write_text(str(second))
-    click("button", "프로젝트 등록")
+    click("button", "폴더 추가")
     wait_for("이끼,", "고사리,")
     (home / "pick-folder").unlink()
     dock_quit()
@@ -774,9 +775,13 @@ def callers_close_on_tab():
 
 def remove_worktree():
     """A worktree with something to lose stays as it is, and a finished one goes without its branch."""
+    assert b"MOSSBAND_QA_TRASH" in (app / "Contents/MacOS/agent-office").read_bytes(), "Build with the current background-window.patch for scratch Trash support"
+    trash = root / "trash"
+    trash.mkdir()
     git = lambda folder, *args: subprocess.run(["git", "-C", str(folder), "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", *args],
                                                check=True, capture_output=True, text=True).stdout.strip()
     done, origin = root / "끝난 일", root / "origin.git"
+    old_copies = set(root.glob(".mossband-kept-*"))
     (repo / ".gitignore").write_text(".env\n")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "Ignore")
@@ -800,7 +805,7 @@ def remove_worktree():
     while not sessions():
         assert time.time() < until, call("get-app-state")
         time.sleep(.2)
-    click("button", "워크트리 제거")
+    click("button", "워크스페이스 제거")
     wait_for("아래 이유로 제거하지 않습니다", "세션이 실행 중이거나", "추적하지 않는 파일이 1개", "memo.txt", "어느 원격에도 없는 커밋이 1개")
     call("get-app-state", shot="remove-blocked")
     assert files(done) == before and sessions()
@@ -810,18 +815,121 @@ def remove_worktree():
     (done / "memo.txt").unlink()
     git(done, "push", "-q", "origin", "finished")
     wait_for("Codex 다시 시작")
-    click("button", "워크트리 제거")
+    click("button", "워크스페이스 제거")
     # What Git ignores needs an agreement of its own.
-    wait_for("브랜치 finished", "Git이 무시하는 항목 1개", "text .env", "button (disabled) 제거", gone=("아래 이유로",))
-    click("이 항목들이 지워져도 됩니다")
+    wait_for("이끼 · finished", "Git이 무시하는 항목 1개도 폴더와 함께 휴지통으로 옮깁니다.", "text .env", "button (disabled) 제거", gone=("아래 이유로",))
+    click("이 항목들도 함께 휴지통으로 옮겨도 됩니다")
     call("get-app-state", shot="remove-question")
     click("button 제거")
-    wait_for("끝난 일 워크트리를 제거했습니다", gone=("끝난 일,", "워크트리를 제거할까요?"))
+    wait_for("끝난 일 워크스페이스 폴더를 휴지통으로 옮겼습니다", gone=("끝난 일,", "워크스페이스를 제거할까요?", "여기에 보관했습니다"))
     call("get-app-state", shot="remove-done")
     assert not done.exists() and git(repo, "rev-parse", "finished") == commit
+    assert set(root.glob(".mossband-kept-*")) == old_copies
+    trashed = trash / done.name
+    assert (trashed / ".env").read_text() == "KEY=1\n"
+    assert (trashed / "work.txt").read_text() == "work\n"
     assert "끝난 일" not in git(repo, "-c", "core.quotePath=false", "worktree", "list")
     changed = {path for path, was in main.items() if "/.git" not in path and on_disk().get(path) != was}
     assert not changed, changed
+
+
+def tabs():
+    """Several sessions in one workspace: started, added, one closed, and as left after a quit. A command the
+    window may not invoke reads "not allowed by ACL" in the tree. In English, so that typing can pick a tool:
+    the check tool opens no <select>."""
+    elsewhere = root / "밖에서 시작"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(elsewhere)], check=True)
+    # Named codex, and nothing else: the list of outside agents reads names and folders only.
+    outsider = tools.parent / "outside"
+    outsider.mkdir()
+    subprocess.run(["cc", "-x", "c", "-o", str(outsider / "codex"), "-"], check=True, text=True,
+                   input="#include <unistd.h>\nint main(void) { sleep(600); return 0; }\n")
+    other = subprocess.Popen([outsider / "codex"], cwd=elsewhere, start_new_session=True)
+
+    def look(shot, *words, gone=()):
+        tree = wait_for(*words, gone=gone)
+        assert "not allowed" not in tree, tree
+        call("get-app-state", shot=shot)
+        print("     ", shot, [line.strip() for line in tree.splitlines() if re.search(r"\btab\b", line)], flush=True)
+        return tree
+
+    def turn_to(*words):
+        """Agents this Mac runs elsewhere have places too, so what is looked for may be pages away."""
+        tree = wait_for("Previous workspace")
+        for way in ("Previous workspace", "Next workspace"):
+            while not element(tree, *words) and f"(disabled) {way}" not in tree:
+                call("click", "--element-index", element(tree, f"button {way}"))
+                tree = wait_for(way)
+        assert element(tree, *words), (words, tree)
+
+    def count(number):
+        end = time.time() + 8
+        while len(sessions()) != number:
+            assert time.time() < end, (number, sessions(), call("get-app-state"))
+            time.sleep(.2)
+
+    def add(tool):
+        click("button", "Add session")
+        wait_for("Tool for new session")
+        # The tool opens no <select>. The picker gives it the focus, and typing picks an option by its name.
+        # WebKit joins keys typed within a second into one name to look for.
+        time.sleep(1.5)
+        call("type-text", "--text", tool)
+
+    try:
+        launch("en")
+        wait_for("running elsewhere")
+        turn_to("button", elsewhere.name, "Running elsewhere")
+        look("tabs-outside", elsewhere.name)
+        turn_to("button", "이끼", "select workspace")
+        click("button", "이끼", "select workspace")
+        click("button", "Open session")
+        click("button", "Start Codex")
+        count(1)
+        look("tabs-first", "Codex · 이끼")
+        add("Codex")
+        count(2)
+        look("tabs-second", "Codex · 이끼")
+        add("Terminal")
+        look("tabs-terminal", "Terminal · 3")
+        click("tab ", "Codex · 2")
+        # "Close session panel" begins with the same words.
+        lines = wait_for("Close session").splitlines()
+        call("click", "--element-index", next(line.split()[0] for line in lines if line.endswith("button Close session")))
+        click("button", "End session")
+        count(1)
+        look("tabs-closed", "Terminal · 3", gone=("End this session", "Codex · 2"))
+        # Gone before the next start, so the forest opens on the workspace again.
+        other.kill()
+        other.wait()
+        dock_quit()
+        wait_for("Quit Mossband?")
+        agree("button", "End sessions and quit")
+        ends()
+        count(0)
+        launch("en", first="Forest village", keep=True)
+        # Its residents are named "이끼 · …" now that it has more than one.
+        turn_to("button", "이끼", "select workspace")
+        click("button", "이끼", "select workspace")
+        click("button", "Open session")
+        # Numbers follow the places in the row, so the terminal is now the second.
+        tree = look("tabs-reopened", "Codex · 이끼", "Terminal · 2", gone=("Codex · 2",))
+        assert len([line for line in tree.splitlines() if re.search(r"^\s*\d+ tab (?!group)", line)]) == 2, tree
+        click("button", "New workspace")
+        tree = wait_for("Workspace name")
+        field = next(line.split()[0] for line in tree.splitlines() if re.search(r"^\s*\d+ text (field|entry area)\b.*Workspace name", line))
+        call("set-value", "--element-index", field, "--value", "named-here")
+        click("button", "Create")
+        end = time.time() + 12
+        while "named-here" not in subprocess.check_output(["git", "-C", str(repo), "worktree", "list"], text=True):
+            assert time.time() < end, call("get-app-state")
+            time.sleep(.2)
+        look("tabs-created", "Workspace named-here added")
+        dock_quit()
+        ends()
+    finally:
+        other.kill()
+        other.wait()
 
 
 def unregister():
@@ -852,7 +960,7 @@ def unregister():
     tree = wait_for("취소")
     lines = [line for line in tree.splitlines() if "button" in line and "등록 해제" in line and "이끼" not in line]
     call("click", "--element-index", re.match(r"\s*(\d+)", lines[-1])[1])
-    wait_for("시작 전 준비", gone=("프로젝트 확인",))
+    wait_for("작업할 폴더를 고르세요", gone=("프로젝트 확인",))
     call("get-app-state", shot="unregister-done")
     assert json.loads((data / "projects.json").read_text()) == []
     assert on_disk() == files, "a file of the repository changed"
@@ -863,7 +971,7 @@ def unregister():
 failed = 0
 every = {one.__name__: one for one in (nothing_running, live_session, reloaded_page, unsaved_file, language, second_start,
                                           starts_together, start_after_kill, start_while_quitting, start_at_each_step,
-                                          delayed_page, expired_question, stuck_first, damaged_list, callers_close_on_tab, remove_worktree, unregister)}
+                                          delayed_page, expired_question, stuck_first, damaged_list, callers_close_on_tab, remove_worktree, tabs, unregister)}
 for scenario in [every[name] for name in sys.argv[3:]] or every.values():
     try:
         scenario()

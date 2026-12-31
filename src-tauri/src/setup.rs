@@ -1,16 +1,18 @@
 //! What the first screen can tell before anything is registered: whether Git and the session CLIs answer.
 //! It reads versions only. It does not sign in, install or change anything.
 
-use crate::fault::{Code, Fault};
+use crate::{
+    child,
+    fault::{Code, Fault},
+    tools::Program,
+};
 use serde::Serialize;
 use std::{
     io::{Read, Seek},
-    os::unix::process::CommandExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     time::Duration,
 };
-use wait_timeout::ChildExt;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -33,34 +35,20 @@ pub struct Readiness {
 }
 
 pub fn git() -> Tool {
-    #[cfg(target_os = "macos")]
-    {
-        // Without the developer tools /usr/bin/git opens an installer of its own. Asking first keeps
-        // that window from appearing before the card has said what it is.
-        let tools = Command::new("/usr/bin/xcode-select")
-            .arg("-p")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if tools.is_ok_and(|status| !status.success()) {
-            return Tool::Missing;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    if !Path::new("/usr/bin/git").is_file() {
+    let Some(path) = crate::git_binary::path() else {
         return Tool::Missing;
-    }
-    let mut command = Command::new("/usr/bin/git");
+    };
+    let mut command = Command::new(path);
     command.arg("--version").env("LC_ALL", "C");
     version(command, TIMEOUT)
 }
 
 /// `paths` are the folders a session looks in, so the card and the start button agree.
-pub fn cli(executable: Option<PathBuf>, paths: &[PathBuf]) -> Tool {
-    let Some(executable) = executable else {
+pub fn cli(program: Option<Program>, paths: &[PathBuf]) -> Tool {
+    let Some(program) = program else {
         return Tool::Missing;
     };
-    let mut command = Command::new(executable);
+    let mut command = program.command();
     command.arg("--version");
     match std::env::join_paths(paths) {
         Ok(path) => command.env("PATH", path),
@@ -79,21 +67,17 @@ fn version(mut command: Command, timeout: Duration) -> Tool {
     let (Ok(out_copy), Ok(error_copy)) = (out.try_clone(), error.try_clone()) else {
         return Tool::Broken(Code::ToolFailed.into());
     };
-    let child = command
-        .current_dir(Path::new("/"))
-        .process_group(0)
+    command
+        .current_dir(child::folder())
         .stdin(Stdio::null())
         .stdout(out_copy)
-        .stderr(error_copy)
-        .spawn();
-    let mut child = match child {
+        .stderr(error_copy);
+    let mut child = match child::spawn(&mut command) {
         Ok(child) => child,
         Err(error) => return Tool::Broken(Fault::said(Code::ToolFailed, error)),
     };
     let Ok(Some(status)) = child.wait_timeout(timeout) else {
-        // SAFETY: this child leads its own process group and hasn't been reaped.
-        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-        let _ = child.wait();
+        child.stop();
         return Tool::Broken(Code::ToolTimeout.into());
     };
     let first_line = |file: &mut std::fs::File| {
@@ -116,6 +100,7 @@ fn version(mut command: Command, timeout: Duration) -> Tool {
     }
 }
 
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,7 +116,7 @@ mod tests {
 
     fn ask(body: &str) -> Tool {
         let (folder, path) = program(body);
-        cli(Some(path), &[folder.path().to_path_buf()])
+        cli(Some(path.into()), &[folder.path().to_path_buf()])
     }
 
     #[test]
@@ -184,8 +169,51 @@ mod tests {
     fn its_own_search_path_is_passed_on() {
         let (folder, path) = program("echo \"$PATH\"");
         assert_eq!(
-            cli(Some(path), &[folder.path().to_path_buf()]),
+            cli(Some(path.into()), &[folder.path().to_path_buf()]),
             Tool::Ready(folder.path().display().to_string())
         );
+    }
+}
+
+#[cfg(windows)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::{self, windows::tests::script_shim};
+    use std::fs;
+
+    /// What npm installs, with this as its script.
+    fn installed(body: &str) -> (tempfile::TempDir, Vec<PathBuf>) {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("codex.js"), body).unwrap();
+        fs::write(folder.path().join("codex.cmd"), script_shim("", "codex.js")).unwrap();
+        let mut paths = vec![folder.path().to_owned()];
+        paths.extend(tools::paths(true));
+        (folder, paths)
+    }
+
+    #[test]
+    fn a_tool_from_npm_answers_or_says_why_not() {
+        assert_eq!(cli(None, &[]), Tool::Missing);
+        let ask = |body| {
+            let (_folder, paths) = installed(body);
+            cli(tools::executable(&paths, "codex"), &paths)
+        };
+        assert_eq!(
+            ask("console.log('\\ncodex-cli 9.8.7\\nmore')"),
+            Tool::Ready("codex-cli 9.8.7".into())
+        );
+        assert_eq!(
+            ask("console.log('codex-cli 9.8.7'); console.error('no'); process.exitCode = 1"),
+            Tool::Broken(Fault::said(Code::ToolFailed, "no"))
+        );
+    }
+
+    #[test]
+    fn a_program_that_never_answers_is_given_up_on() {
+        let (_folder, paths) = installed("setInterval(() => {}, 1000)");
+        let command = tools::executable(&paths, "codex").unwrap().command();
+        let answer = version(command, Duration::from_millis(200));
+        assert_eq!(answer, Tool::Broken(Code::ToolTimeout.into()));
     }
 }

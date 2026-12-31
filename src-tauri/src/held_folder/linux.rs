@@ -1,26 +1,12 @@
 //! Inspect and preserve Linux inode metadata before an atomic editor exchange.
 
-use super::{attribute_names, identity};
+use super::unix::attribute_names;
 use crate::fault::{Code, Fault};
 use rustix::fs::{self, Mode};
 use std::{
     fs::File,
-    io,
     os::{fd::AsRawFd, unix::fs::MetadataExt},
-    path::PathBuf,
 };
-
-pub(super) fn directory_path(dir: &File) -> Option<PathBuf> {
-    let path = std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd())).ok()?;
-    let named = std::fs::metadata(&path).ok()?;
-    (identity(&named) == identity(&dir.metadata().ok()?)).then_some(path)
-}
-
-pub(super) fn has_acl(file: &File) -> io::Result<bool> {
-    Ok(attribute_names(file)?
-        .split_inclusive(|byte| *byte == 0)
-        .any(|name| name.starts_with(b"system.")))
-}
 
 pub(super) fn metadata_policy(file: &File) -> Result<[u32; 6], Fault> {
     use rustix::ioctl::{ioctl, opcode, Getter, Opcode};
@@ -89,7 +75,7 @@ fn ext4_attribute_extents(file: &File) -> Result<u32, Fault> {
     Ok(map.mapped_extents)
 }
 
-pub(in crate::editor) fn copy_metadata(from: &File, to: &File) -> Result<(), Fault> {
+pub(super) fn copy_metadata(from: &File, to: &File) -> Result<(), Fault> {
     fn copy(from: &File, to: &File) -> Result<(), Fault> {
         if !plain_metadata(from)? || !plain_metadata(to)? {
             return Err(Code::FileMetadataUnsupported.into());

@@ -395,7 +395,7 @@ export async function editorRecoveryLoadKeepsUnsavedAndChecksDestination() {
   await page.click("#editor-recovery");
   const load = page.locator("#editor-recovery-load");
   await compare(page, "other").click();
-  await recoveryHistory(page).getByText(/belongs to another worktree/).waitFor();
+  await recoveryHistory(page).getByText(/belongs to another workspace/).waitFor();
   assert.equal(await load.isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => fake.recoveryLoads), []);
   await compare(page, "second").click();
@@ -411,7 +411,7 @@ export async function editorRecoveryLoadKeepsUnsavedAndChecksDestination() {
   assert.match(await p.content(), /local edit/);
   assert.deepEqual(await p.saves(), []);
   await compare(page, "second").click();
-  await recoveryHistory(page).getByText(/original file or worktree could not be opened/).waitFor();
+  await recoveryHistory(page).getByText(/original file or workspace could not be opened/).waitFor();
   assert.equal(await load.isDisabled(), true);
 
   await page.evaluate(() => { fake.editorMissing = false; });
@@ -883,7 +883,8 @@ export async function editorAppearanceContrast() {
 export async function editorTabsKeepStateAndFenceLateResponses() {
   const p = await start({ locale: "en-US", colorScheme: "light", viewport: { width: 660, height: 570 }, controlledTime: true });
   const { page } = p;
-  const select = (path) => page.getByRole("tab", { name: new RegExp("^" + path.replace(/[.]/g, "\\.")) });
+  const tabs = page.locator("#editor-tabs").getByRole("tab");
+  const select = (path) => page.locator("#editor-tabs").getByRole("tab", { name: new RegExp("^" + path.replace(/[.]/g, "\\.")) });
   const path = () => page.locator("#editor-path").textContent();
   await p.show(1);
   await page.evaluate(() => {
@@ -914,20 +915,20 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   const firstScroll = await scroll();
   await page.getByRole("button", { name: "shared.txt", exact: true }).click();
   await p.ok("second tab", path, "notes/shared.txt");
-  assert.deepEqual(await page.locator(".editor-tab-folder").allTextContents(), ["Root folder", "notes"]);
-  const tabIds = await page.getByRole("tab").evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("aria-controls")));
+  assert.deepEqual(await page.locator(".editor-tab-folder").allTextContents(), ["Workspace root", "notes"]);
+  const tabIds = await tabs.evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("aria-controls")));
   assert.equal(new Set(tabIds).size, 2);
-  assert.equal(await page.getByRole("tabpanel").getAttribute("id"), tabIds[1]);
+  assert.equal(await page.getByRole("tabpanel").filter({ has: page.locator(".cm-editor") }).getAttribute("id"), tabIds[1]);
   await page.keyboard.insertText("Second edit ");
   await p.shot("editor-tabs-narrow-light");
   await page.getByRole("button", { name: "shared.txt", exact: true }).click();
-  assert.equal(await page.getByRole("tab").count(), 2, "reopening the same path reuses the tab");
+  assert.equal(await tabs.count(), 2, "reopening the same path reuses the tab");
   assert.equal(await p.prompt(), false);
 
   await page.locator(".cm-content").evaluate((node) => {
     node.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "한" }));
     node.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", ctrlKey: true, isComposing: true, bubbles: true }));
-    document.querySelector('[role="tab"][aria-selected="false"]').click();
+    document.querySelector('#editor-tabs [role="tab"][aria-selected="false"]').click();
   });
   assert.equal(await path(), "notes/shared.txt · Edited");
   await page.locator(".cm-content").evaluate((node) => {
@@ -965,7 +966,7 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   await page.keyboard.press("Meta+1");
   await p.ok("first conflict detected upon return", () => page.locator("#editor-alert").isVisible());
   await page.getByRole("button", { name: "Close notes/shared.txt tab" }).click();
-  assert.equal(await page.getByRole("tab").count(), 2);
+  assert.equal(await tabs.count(), 2);
   await page.evaluate(() => fake.release["save:notes/shared.txt"]());
   await p.ok("second file saved", () => page.evaluate(() => fake.files["w1/notes/shared.txt"]), "Second edit second file\n");
   assert.match(await page.locator(".cm-activeLine").textContent(), /Kept First line 70/);
@@ -976,7 +977,7 @@ export async function editorTabsKeepStateAndFenceLateResponses() {
   await p.ok("next tab by keyboard", path, "notes/shared.txt");
   assert.equal(await page.locator("#editor-alert").isVisible(), false);
   await page.keyboard.press("Control+Shift+w");
-  await p.ok("keyboard closes clean tab", () => page.getByRole("tab").count(), 1);
+  await p.ok("keyboard closes clean tab", () => tabs.count(), 1);
   assert.equal(await select("shared.txt").getAttribute("aria-selected"), "true");
 }
 
@@ -1030,6 +1031,7 @@ export async function editorTabsKeepThreeDraftsOnCloseAndQuit() {
 export async function editorTabLimitAndDraftSlots() {
   const p = await start({ locale: "en-US", viewport: { width: 610, height: 540 }, colorScheme: "dark" });
   const { page } = p;
+  const tabs = page.locator("#editor-tabs").getByRole("tab");
   await p.show(1);
   await page.evaluate(() => {
     fake.listing = { entries: Array.from({ length: 17 }, (_, index) => ({ name: `file-${index + 1}.txt`, directory: false })) };
@@ -1039,7 +1041,7 @@ export async function editorTabLimitAndDraftSlots() {
   await page.click("#terminal-files");
   for (let i = 1; i <= 16; i++) {
     await page.getByRole("button", { name: `file-${i}.txt`, exact: true }).click();
-    await p.ok("tab opened", () => page.getByRole("tab").count(), i);
+    await p.ok("tab opened", () => tabs.count(), i);
   }
   assert.match(await page.locator("#editor-alert-text").textContent(), /All 16 draft slots/);
   const code = page.locator(".cm-content");
@@ -1047,7 +1049,7 @@ export async function editorTabLimitAndDraftSlots() {
   assert.doesNotMatch(await code.textContent(), /cannot edit/);
   await page.getByRole("button", { name: "file-17.txt", exact: true }).click();
   assert.match(await page.locator("#editor-status").textContent(), /Up to 16 tabs/);
-  assert.equal(await page.getByRole("tab").count(), 16);
+  assert.equal(await tabs.count(), 16);
   assert.equal(await page.locator("#editor-tabs").evaluate((element) => element.scrollWidth > element.clientWidth), true);
   const scrollLeft = () => page.locator("#editor-tabs").evaluate((element) => element.scrollLeft);
   const before = await scrollLeft();

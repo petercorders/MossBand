@@ -5,49 +5,24 @@ mod recovery;
 
 use crate::{
     fault::{Code, Fault},
+    held_folder::{self, Kind, Stat},
     workspace::Worktree,
 };
 use recovery::{copy_version, fingerprint, Stage, Store, Watch, WATCH_LIMIT};
 pub use recovery::{History, Recovery};
-use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::CString,
-    fs::{File, Metadata},
+    ffi::OsStr,
+    fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::MetadataExt,
     path::{Component, Path},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-#[cfg(target_os = "macos")]
-use std::os::fd::AsRawFd;
-
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_ENTRIES: usize = 2_000;
-const DIRECTORY: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-
-impl From<std::io::Error> for Fault {
-    fn from(error: std::io::Error) -> Self {
-        match error.raw_os_error() {
-            Some(libc::ENOENT) => Code::FileMissing.into(),
-            Some(libc::ELOOP | libc::ENOTDIR) => Code::FileBlocked.into(),
-            Some(libc::ENOSPC | libc::EDQUOT) => Code::DiskFull.into(),
-            _ => Self::said(Code::Disk, error),
-        }
-    }
-}
-
-impl From<rustix::io::Errno> for Fault {
-    fn from(error: rustix::io::Errno) -> Self {
-        std::io::Error::from(error).into()
-    }
-}
 
 #[derive(Serialize)]
 pub struct Entry {
@@ -204,20 +179,24 @@ impl<'a> Root<'a> {
     }
 }
 
-fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
-    let worktree = root.worktree;
-    let root = root.path;
-    if root.parent().is_none()
-        || std::env::var_os("HOME").is_some_and(|home| root == Path::new(&home))
-        || root.iter().any(|part| {
+pub(crate) fn allowed_root(root: &Path) -> bool {
+    root.parent().is_some()
+        && !std::env::var_os("HOME")
+            .and_then(|home| std::fs::canonicalize(home).ok())
+            .is_some_and(|home| root == home)
+        && !root.iter().any(|part| {
             part.to_str().is_some_and(|part| {
                 let name = policy_name(part);
                 sensitive_name(&name)
                     || matches!(name.as_str(), ".ssh" | ".gnupg" | ".aws" | ".git")
             })
         })
-        || relative.len() > 4096
-    {
+}
+
+fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
+    let worktree = root.worktree;
+    let root = root.path;
+    if !allowed_root(root) || relative.len() > 4096 {
         return Err(Code::FileBlocked.into());
     }
     let current = open_directory(root)?;
@@ -228,7 +207,8 @@ fn directory(root: Root<'_>, relative: &str) -> Result<File, Fault> {
         }
         tree.verify()?;
     }
-    descend(current, metadata.dev(), relative)
+    let device = held_folder::identity(&current)?.0;
+    descend(current, device, relative)
 }
 
 fn descend(mut current: File, device: u64, relative: &str) -> Result<File, Fault> {
@@ -237,8 +217,8 @@ fn descend(mut current: File, device: u64, relative: &str) -> Result<File, Fault
             if !allowed_name(part) {
                 return Err(Code::FileBlocked.into());
             }
-            current = File::from(fs::openat(&current, part, DIRECTORY, Mode::empty())?);
-            if current.metadata()?.dev() != device {
+            current = held_folder::open_folder(&current, part)?;
+            if held_folder::identity(&current)?.0 != device {
                 return Err(Code::FileBlocked.into());
             }
         }
@@ -250,13 +230,16 @@ fn open_directory(path: &Path) -> Result<File, Fault> {
     if !path.is_absolute() {
         return Err(Code::FileBlocked.into());
     }
-    let mut current = File::from(fs::open("/", DIRECTORY, Mode::empty())?);
-    for part in path.components() {
+    // `/`, or the drive or share of Windows.
+    let top = path.ancestors().last().unwrap_or(path);
+    let mut current = held_folder::open(top)?;
+    for part in path
+        .strip_prefix(top)
+        .map_err(|_| Code::FileBlocked)?
+        .components()
+    {
         match part {
-            Component::RootDir => (),
-            Component::Normal(name) => {
-                current = File::from(fs::openat(&current, name, DIRECTORY, Mode::empty())?);
-            }
+            Component::Normal(name) => current = held_folder::open_folder(&current, name)?,
             _ => return Err(Code::FileBlocked.into()),
         }
     }
@@ -275,26 +258,26 @@ pub fn list(root: Root<'_>, path: &str) -> Result<Listing, Fault> {
     let parent = directory(root, path)?;
     let mut entries = Vec::new();
     let mut limited = false;
-    for (index, item) in Dir::read_from(&parent)?.enumerate() {
+    for (index, item) in held_folder::names(&parent)?.enumerate() {
         if index >= 25_000 || entries.len() == MAX_ENTRIES {
             limited = true;
             break;
         }
         let item = item?;
-        let Ok(name) = item.file_name().to_str() else {
+        let Some(name) = item.to_str() else {
             continue;
         };
         if !allowed_name(name) {
             continue;
         }
-        let Ok(stat) = fs::statat(&parent, item.file_name(), AtFlags::SYMLINK_NOFOLLOW) else {
+        let Ok(stat) = held_folder::stat(&parent, name) else {
             continue;
         };
-        let directory = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
+        let directory = stat.kind == Kind::Folder;
         if directory
-            || (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-                && stat.st_nlink == 1
-                && stat.st_size <= preview::listing_limit(name) as i64)
+            || (stat.kind == Kind::File
+                && stat.links == 1
+                && stat.size <= preview::listing_limit(name) as u64)
         {
             entries.push(Entry {
                 name: name.into(),
@@ -333,95 +316,67 @@ fn line_separator(text: &str) -> Option<&'static str> {
     }
 }
 
-fn identity(metadata: &Metadata) -> (u64, u64) {
-    (metadata.dev(), metadata.ino())
-}
-
-fn entry_matches(parent: &File, name: &str, metadata: &Metadata) -> bool {
-    fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|live| {
-        identity(metadata) == (live.st_dev as u64, live.st_ino)
-            && live.st_nlink == 1
-            && live.st_size as u64 == metadata.len()
-            && (
-                live.st_ctime,
-                live.st_ctime_nsec as i64,
-                live.st_mtime,
-                live.st_mtime_nsec as i64,
-            ) == (
-                metadata.ctime(),
-                metadata.ctime_nsec(),
-                metadata.mtime(),
-                metadata.mtime_nsec(),
-            )
+fn entry_matches(parent: &File, name: &str, stat: &Stat) -> bool {
+    held_folder::stat(parent, name).is_ok_and(|live| {
+        live.identity == stat.identity
+            && live.links == 1
+            && live.size == stat.size
+            && (live.changed, live.modified) == (stat.changed, stat.modified)
     })
 }
 
-fn content_version(metadata: &Metadata, text: &str) -> String {
+fn content_version(stat: &Stat, text: &str) -> String {
     format!(
         "{}:{}:{}:{}:{}:{}:{}:{:02x?}",
-        metadata.dev(),
-        metadata.ino(),
-        metadata.mode(),
-        metadata.uid(),
-        metadata.gid(),
-        metadata.mtime(),
-        metadata.mtime_nsec(),
+        stat.identity.0,
+        stat.identity.1,
+        stat.mode,
+        stat.owner,
+        stat.group,
+        stat.modified.0,
+        stat.modified.1,
         Sha256::digest(text.as_bytes()).as_slice()
     )
 }
 
-fn version(metadata: &Metadata, content: &str) -> String {
-    format!("{}:{}:{content}", metadata.ctime(), metadata.ctime_nsec())
+fn version(stat: &Stat, content: &str) -> String {
+    format!("{}:{}:{content}", stat.changed.0, stat.changed.1)
 }
 
 struct Snapshot {
     file: File,
-    metadata: Metadata,
+    stat: Stat,
     content_version: String,
     document: Document,
 }
 
-fn snapshot(parent: &File, name: &str, access: OFlags) -> Result<Snapshot, Fault> {
+fn snapshot(parent: &File, name: &str) -> Result<Snapshot, Fault> {
     preview_entry(parent, name)?;
-    snapshot_open(open_regular(parent, name, access)?, 1)
-}
-
-fn open_regular(parent: &File, name: &str, access: OFlags) -> Result<File, Fault> {
-    open_regular_descriptor(parent, name, access).map_err(Fault::from)
-}
-
-fn open_regular_descriptor(parent: &File, name: &str, access: OFlags) -> rustix::io::Result<File> {
-    fs::openat(
-        parent,
-        name,
-        access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map(File::from)
+    snapshot_open(held_folder::open_file(parent, name)?, 1)
 }
 
 fn snapshot_open(mut file: File, links: u64) -> Result<Snapshot, Fault> {
-    let (metadata, text) = snapshot_text(&mut file, links, MAX_BYTES)?;
-    let content_version = content_version(&metadata, &text);
+    let (stat, text) = snapshot_text(&mut file, links, MAX_BYTES)?;
+    let content_version = content_version(&stat, &text);
     let document = Document {
         line_separator: line_separator(&text),
         text,
-        version: version(&metadata, &content_version),
+        version: version(&stat, &content_version),
     };
     Ok(Snapshot {
         file,
-        metadata,
+        stat,
         content_version,
         document,
     })
 }
 
-fn snapshot_text(file: &mut File, links: u64, limit: usize) -> Result<(Metadata, String), Fault> {
-    let before = file.metadata()?;
-    if !before.is_file() || before.nlink() != links {
+fn snapshot_text(file: &mut File, links: u64, limit: usize) -> Result<(Stat, String), Fault> {
+    let before = held_folder::stat_open(file)?;
+    if before.kind != Kind::File || before.links != links {
         return Err(Code::FileBlocked.into());
     }
-    if before.len() > limit as u64 {
+    if before.size > limit as u64 {
         return Err(Code::FileTooLarge.into());
     }
     let mut text = String::new();
@@ -436,53 +391,45 @@ fn snapshot_text(file: &mut File, links: u64, limit: usize) -> Result<(Metadata,
             }
         })?;
     validate_text(&text)?;
-    let metadata = file.metadata()?;
-    if metadata.nlink() != links
-        || metadata.len() != text.len() as u64
-        || (
-            before.mtime(),
-            before.mtime_nsec(),
-            before.ctime(),
-            before.ctime_nsec(),
-        ) != (
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-            metadata.ctime(),
-            metadata.ctime_nsec(),
-        )
+    let stat = held_folder::stat_open(file)?;
+    if stat.links != links
+        || stat.size != text.len() as u64
+        || (before.modified, before.changed) != (stat.modified, stat.changed)
     {
         return Err(Code::FileChanged.into());
     }
-    Ok((metadata, text))
+    Ok((stat, text))
 }
 
 pub fn read(root: Root<'_>, path: &str) -> Result<Document, Fault> {
     let (parent, name) = file_target(root, path)?;
-    let opened = snapshot(&parent, name, OFlags::RDONLY)?;
-    verify_read_path(root, path, &opened.metadata)?;
+    let opened = snapshot(&parent, name)?;
+    verify_read_path(root, path, &opened.stat)?;
     Ok(opened.document)
 }
 
-fn verify_read_path(root: Root<'_>, path: &str, metadata: &Metadata) -> Result<(), Fault> {
+fn verify_read_path(root: Root<'_>, path: &str, stat: &Stat) -> Result<(), Fault> {
     let (parent, name) = file_target(root, path)?;
-    if !entry_matches(&parent, name, metadata) || metadata.dev() != parent.metadata()?.dev() {
+    if !entry_matches(&parent, name, stat) || stat.identity.0 != held_folder::identity(&parent)?.0 {
         return Err(Code::FileChanged.into());
     }
     Ok(())
 }
 
 pub(crate) fn replacement_version(root: Root<'_>, path: &str) -> Result<String, Fault> {
-    use rustix::io::Errno;
+    use std::io::ErrorKind;
     let (parent, name) = file_target(root, path)?;
     preview_entry(&parent, name)?;
     // Use the same file access as Save. Opening the descriptor does not write.
     let file =
-        open_regular_descriptor(&parent, name, OFlags::RDWR).map_err(|error| match error {
-            Errno::ACCESS | Errno::PERM | Errno::ROFS => Fault::from(Code::FileReadOnly),
+        held_folder::open_file_to_change(&parent, name).map_err(|error| match error.kind() {
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+                Fault::from(Code::FileReadOnly)
+            }
             _ => error.into(),
         })?;
     let opened = snapshot_open(file, 1)?;
-    if opened.metadata.permissions().readonly() {
+    if opened.stat.read_only {
         return Err(Code::FileReadOnly.into());
     }
     Ok(opened.document.version)
@@ -505,10 +452,10 @@ pub(crate) fn preview_text(bytes: Vec<u8>) -> Result<String, Fault> {
 pub(crate) fn read_preview(root: Root<'_>, path: &str, limit: usize) -> Result<String, Fault> {
     let (parent, name) = file_target(root, path)?;
     let entry = preview_entry(&parent, name)?;
-    if entry.st_size > limit as i64 {
+    if entry.size > limit as u64 {
         return Err(Code::FileTooLarge.into());
     }
-    let text = snapshot(&parent, name, OFlags::RDONLY)?.document.text;
+    let text = snapshot(&parent, name)?.document.text;
     if text.len() > limit {
         return Err(Code::FileTooLarge.into());
     }
@@ -516,17 +463,17 @@ pub(crate) fn read_preview(root: Root<'_>, path: &str, limit: usize) -> Result<S
 }
 
 pub(crate) fn preview_size(root: Root<'_>, path: &str) -> Result<u64, Fault> {
-    Ok(preview_stat(root, path)?.st_size as u64)
+    Ok(preview_stat(root, path)?.size)
 }
 
-pub(crate) fn preview_stat(root: Root<'_>, path: &str) -> Result<rustix::fs::Stat, Fault> {
+pub(crate) fn preview_stat(root: Root<'_>, path: &str) -> Result<Stat, Fault> {
     let (parent, name) = file_target(root, path)?;
     preview_entry(&parent, name)
 }
 
-fn preview_entry(parent: &File, name: &str) -> Result<rustix::fs::Stat, Fault> {
-    let entry = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    if FileType::from_raw_mode(entry.st_mode) != FileType::RegularFile || entry.st_nlink != 1 {
+fn preview_entry(parent: &File, name: &str) -> Result<Stat, Fault> {
+    let entry = held_folder::stat(parent, name)?;
+    if entry.kind != Kind::File || entry.links != 1 {
         return Err(Code::FileBlocked.into());
     }
     Ok(entry)
@@ -633,33 +580,12 @@ fn write_version(dir: &File, name: &str, original: &Snapshot, text: &str) -> Res
 }
 
 fn new_version(dir: &File, name: &str) -> Result<File, Fault> {
-    Ok(File::from(fs::openat(
-        dir,
-        name,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?))
+    Ok(held_folder::create_file(dir, name)?)
 }
 
 fn write_version_into(mut replacement: File, original: &Snapshot, text: &str) -> Result<(), Fault> {
     replacement.write_all(text.as_bytes())?;
-    #[cfg(target_os = "macos")]
-    {
-        // Preserve mode, ownership, ACL and extended attributes while the file is private.
-        if unsafe {
-            libc::fcopyfile(
-                original.file.as_raw_fd(),
-                replacement.as_raw_fd(),
-                std::ptr::null_mut(),
-                libc::COPYFILE_METADATA,
-            )
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
-    }
-    #[cfg(target_os = "linux")]
-    recovery::copy_metadata(&original.file, &replacement)?;
+    held_folder::copy_file_metadata(&original.file, &replacement)?;
     replacement.sync_all()?;
     Ok(())
 }
@@ -672,28 +598,12 @@ fn confirm_exchange(file: &File, parent: &File, stage: Option<&File>) -> bool {
     }
     // Both names changed in the exchange. Flush their directories before asking the
     // target volume to flush its write cache through the installed file descriptor.
-    if parent.sync_all().is_err() || stage.is_some_and(|stage| stage.sync_all().is_err()) {
+    if held_folder::sync(parent).is_err()
+        || stage.is_some_and(|stage| held_folder::sync(stage).is_err())
+    {
         return false;
     }
-    flush_volume(file)
-}
-
-#[cfg(target_os = "macos")]
-fn flush_volume(file: &File) -> bool {
-    loop {
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
-            return true;
-        }
-        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return false;
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn flush_volume(file: &File) -> bool {
-    // Linux fsync flushes file data and metadata, including the device write cache.
-    file.sync_all().is_ok()
+    held_folder::flush_volume(file)
 }
 
 struct Prepared {
@@ -723,18 +633,18 @@ impl Prepared {
         if let Some(step) = SAVE_TEST_STEP.get() {
             step("after-write");
         }
-        let file = snapshot(&staged.dir, "previous", OFlags::RDONLY)?;
+        let file = snapshot(&staged.dir, "previous")?;
         if file.document.text != text {
             return Err(Code::FileChanged.into());
         }
-        let id = identity(&file.metadata);
+        let id = file.stat.identity;
         let fingerprint = fingerprint(&file)?;
         staged.record(
             path,
             baseline.into(),
             id,
             fingerprint.clone(),
-            Some(identity(&original.metadata)),
+            Some(original.stat.identity),
             checkout,
         )?;
         Ok(Self {
@@ -757,19 +667,20 @@ fn save_inner(
 ) -> Result<SaveCommit, Fault> {
     validate_text(text)?;
     let (parent, name) = file_target(root, path)?;
-    let parent_identity = identity(&parent.metadata()?);
+    let parent_identity = held_folder::identity(&parent)?;
     let current_parent = || {
         file_target(root, path)
-            .and_then(|(directory, _)| Ok(directory.metadata()?))
-            .is_ok_and(|metadata| identity(&metadata) == parent_identity)
+            .and_then(|(directory, _)| Ok(held_folder::identity(&directory)?))
+            .is_ok_and(|identity| identity == parent_identity)
     };
-    let original = snapshot(&parent, name, OFlags::RDWR)?;
+    preview_entry(&parent, name)?;
+    let original = snapshot_open(held_folder::open_file_to_change(&parent, name)?, 1)?;
     if original.document.version != expected {
         return Err(Code::FileChanged.into());
     }
     if original.document.text == text {
         let saved = SaveCommit::confirm(original.document.version, &original.file, &parent, None);
-        return if current_parent() && entry_matches(&parent, name, &original.metadata) {
+        return if current_parent() && entry_matches(&parent, name, &original.stat) {
             Ok(saved)
         } else {
             Err(Code::FileChanged.into())
@@ -786,7 +697,7 @@ fn save_inner(
     let recovery_store = |fallback| Store::for_save(&Store::location(data, fallback), &folder);
     let prepare = |fallback| {
         let store = recovery_store(fallback)?;
-        let device = parent.metadata()?.dev();
+        let device = held_folder::identity(&parent)?.0;
         let same_volume = store.device()? == device;
         // A rollback can briefly leave both its same-volume stage and an archived copy.
         let protect = Store::can_protect(data, if same_volume { 1 } else { 2 });
@@ -830,39 +741,34 @@ fn save_inner(
         saved
     };
     let (validated_parent, _) = file_target(root, path)?;
-    if identity(&validated_parent.metadata()?) != parent_identity
-        || snapshot(&validated_parent, name, OFlags::RDONLY)?
-            .document
-            .version
-            != expected
+    if held_folder::identity(&validated_parent)? != parent_identity
+        || snapshot(&validated_parent, name)?.document.version != expected
     {
         return Err(Code::FileChanged.into());
     }
 
-    let name_c = CString::new(name).map_err(|_| Code::FileBlocked)?;
+    let entry = OsStr::new(name);
     before_swap();
     let exchanged = local.as_mut().unwrap_or(&mut backup);
-    exchanged.swap(&parent, &name_c)?;
+    exchanged.swap(&parent, entry)?;
     after_swap();
     let displaced_original = exchanged
         .previous_identity()
-        .map_err(|_| exchanged.unverified(&parent, &name_c, &original_path))?
-        == identity(&original.metadata);
+        .map_err(|_| exchanged.unverified(&parent, entry, &original_path))?
+        == original.stat.identity;
     let is_replacement = |file: &Snapshot| {
-        identity(&file.metadata) == id
+        file.stat.identity == id
             && fingerprint(file).is_ok_and(|value| value == replacement_fingerprint)
     };
     let parent_is_current = current_parent();
-    let still_installed = || {
-        current_parent()
-            && snapshot(&parent, name, OFlags::RDONLY).is_ok_and(|file| is_replacement(&file))
-    };
+    let still_installed =
+        || current_parent() && snapshot(&parent, name).is_ok_and(|file| is_replacement(&file));
     let rollback = |stage: &mut Stage, before_rollback| {
         if !still_installed() {
-            return Err(stage.unverified(&parent, &name_c, &original_path));
+            return Err(stage.unverified(&parent, entry, &original_path));
         }
         stage.rollback(
-            (&parent, &name_c, &original_path),
+            (&parent, entry, &original_path),
             id,
             current_parent,
             is_replacement,
@@ -871,22 +777,21 @@ fn save_inner(
     };
     // The installed snapshot was already checked byte for byte before the flush.
     // Recheck its directory entry and change times without reading the file a second time.
-    let still_verified =
-        |metadata: &Metadata| current_parent() && entry_matches(&parent, name, metadata);
+    let still_verified = |stat: &Stat| current_parent() && entry_matches(&parent, name, stat);
 
     if let Some(mut stage) = local {
-        let installed = snapshot(&parent, name, OFlags::RDONLY);
+        let installed = snapshot(&parent, name);
         let mut archive = |stage: &Stage, expected: Option<&str>, interrupted: bool| {
-            let displaced = snapshot(&stage.dir, "previous", OFlags::RDONLY)?;
+            let displaced = snapshot(&stage.dir, "previous")?;
             let baseline = fingerprint(&displaced)?;
             if expected.is_some_and(|expected| baseline != expected) {
                 return Err(Code::FileChanged.into());
             }
             let copy = |backup: &mut Stage| -> Result<(), Fault> {
                 let saved = copy_version(&backup.dir, &displaced, &baseline)?;
-                let copied = snapshot(&backup.dir, "previous", OFlags::RDONLY)?;
+                let copied = snapshot(&backup.dir, "previous")?;
                 let (installed_id, prepared) = if interrupted {
-                    (identity(&copied.metadata), saved.clone())
+                    (copied.stat.identity, saved.clone())
                 } else {
                     (id, replacement_fingerprint.clone())
                 };
@@ -943,7 +848,7 @@ fn save_inner(
                         if saved.durable && backup.flush_copy() {
                             stage.discard().map_err(|_| backup.recovery())?;
                         }
-                        if !still_verified(&installed.metadata) {
+                        if !still_verified(&installed.stat) {
                             return Err(backup.recovery());
                         }
                         return Ok(saved);
@@ -951,7 +856,7 @@ fn save_inner(
                     Err(error) => error,
                 };
                 rollback(&mut stage, before_rollback)?;
-                if parent.sync_all().is_err()
+                if held_folder::sync(&parent).is_err()
                     || archive(&stage, Some(&replacement_fingerprint), true).is_err()
                     || !backup.flush_copy()
                 {
@@ -963,10 +868,10 @@ fn save_inner(
         }
         // The checkout moved or the installed file was replaced. Preserve what was displaced.
         if !displaced_original {
-            return Err(stage.unverified(&parent, &name_c, &original_path));
+            return Err(stage.unverified(&parent, entry, &original_path));
         }
         if archive(&stage, None, false).is_ok() {
-            parent.sync_all().map_err(|_| stage.recovery())?;
+            held_folder::sync(&parent).map_err(|_| stage.recovery())?;
             if !backup.flush_copy() {
                 return Err(stage.recovery());
             }
@@ -976,16 +881,16 @@ fn save_inner(
         return Err(stage.recovery());
     }
 
-    if let Ok(installed) = snapshot(&parent, name, OFlags::RDONLY) {
+    if let Ok(installed) = snapshot(&parent, name) {
         if parent_is_current && is_replacement(&installed) {
             // A rename may change ctime. Compare inode, mtime, metadata and bytes here.
             if displaced_original
-                && snapshot(&backup.dir, "previous", OFlags::RDONLY)
+                && snapshot(&backup.dir, "previous")
                     .and_then(|displaced| fingerprint(&displaced))
                     .is_ok_and(|displaced| displaced == original_fingerprint)
             {
                 let saved = confirm(installed.document.version, &installed.file, &backup.dir);
-                return if still_verified(&installed.metadata) {
+                return if still_verified(&installed.stat) {
                     Ok(saved)
                 } else {
                     Err(backup.recovery())
@@ -996,7 +901,7 @@ fn save_inner(
         }
     }
     if !displaced_original {
-        return Err(backup.unverified(&parent, &name_c, &original_path));
+        return Err(backup.unverified(&parent, entry, &original_path));
     }
     Err(backup.recovery())
 }
@@ -1013,7 +918,7 @@ mod tests {
     use super::*;
     use std::{
         fs,
-        os::unix::fs::{symlink, PermissionsExt},
+        os::unix::fs::{symlink, MetadataExt, PermissionsExt},
         path::PathBuf,
         sync::{
             atomic::{AtomicU64, Ordering},

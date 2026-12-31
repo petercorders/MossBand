@@ -34,7 +34,7 @@
           </label>
           <button id="search-worktrees" class="icon-button" type="button" aria-haspopup="dialog"
             data-t-label="searchWorktrees" data-t-title="searchShortcut" disabled><span aria-hidden="true"></span><span id="hidden-sign-count" aria-hidden="true" hidden></span></button>
-          <button id="add-desk" type="button" data-t="addSpot" disabled></button>
+          <button id="add-desk" type="button" data-t="addSpot" disabled hidden></button>
         </div>
       </div>
       <div id="notice" class="notice" hidden>
@@ -67,13 +67,10 @@
         <div id="empty" class="empty" role="status" hidden></div>
         <section id="setup" class="setup" aria-labelledby="setup-title" hidden>
           <h3 id="setup-title" data-t="setupTitle"></h3>
+          <button id="setup-register" type="button" data-t="setupRegister"></button>
           <p id="setup-summary" role="status"></p>
+          <p id="setup-git" class="setup-note" data-t="setupGitOptional"></p>
           <ul data-t-label="setupTools">
-            <li id="setup-git">
-              <p><strong>Git</strong> <span class="setup-label"></span></p>
-              <p class="setup-text"></p>
-              <code hidden></code>
-            </li>
             <li id="setup-codex">
               <p><strong>Codex</strong> <span class="setup-label"></span></p>
               <p class="setup-text"></p>
@@ -88,7 +85,6 @@
           <p class="setup-note" data-t="setupSignIn"></p>
           <div class="setup-actions">
             <button id="setup-check" type="button" data-t="setupCheck"></button>
-            <button id="setup-register" type="button" data-t="setupRegister"></button>
           </div>
         </section>
         <div id="robot-bubble" class="robot-bubble" tabindex="-1" role="group" aria-labelledby="robot-title" hidden>
@@ -100,6 +96,7 @@
               <p id="robot-task" class="robot-task" hidden><span id="robot-task-label"></span><span id="robot-task-text"></span></p>
             </div>
             <div class="robot-actions">
+              <button id="robot-add" type="button" hidden></button>
               <button id="robot-open" type="button" aria-controls="terminal-panel"><span data-t="openSession"></span> <span aria-hidden="true">↗</span></button>
               <button id="robot-lower" type="button" hidden></button>
             </div>
@@ -140,13 +137,29 @@
           <p id="terminal-cwd"></p>
         </div>
         <div class="terminal-actions">
-          <button id="terminal-create" type="button" data-t="newWorktree" hidden></button>
+          <button id="terminal-create" type="button" data-t="addSpot" hidden></button>
           <button id="terminal-changes" type="button" data-t="changes" hidden></button>
           <button id="terminal-files" type="button" data-t="editFiles" hidden></button>
           <button id="terminal-remove" type="button" data-t="removeShort" data-t-label="removeOpen" data-t-title="removeOpen" hidden></button>
         </div>
         <button id="terminal-close" class="icon-button" type="button" data-t-label="closePanel">×</button>
       </header>
+      <div class="session-bar">
+        <div id="session-tabs" role="tablist" data-t-label="sessionTabs"></div>
+        <button id="session-add" type="button" data-t-label="sessionAdd" data-t-title="sessionAdd"
+          aria-controls="session-picker" aria-expanded="false">+</button>
+        <button id="session-end" type="button" data-t-label="sessionClose" data-t-title="sessionClose" hidden>×</button>
+      </div>
+      <div id="session-picker" hidden>
+        <label><span data-t="taskOptional"></span>
+          <textarea id="session-add-task" rows="2" spellcheck="false" autocomplete="off"></textarea>
+        </label>
+        <label><span data-t="sessionNewAgent"></span>
+          <select id="session-add-tool"></select>
+        </label>
+        <p id="session-shared" data-t="sessionShared" hidden></p>
+      </div>
+      <p id="terminal-git-help" data-t="folderGitOptional" hidden></p>
       <div id="terminal-task" hidden>
         <label for="terminal-instruction" data-t="taskOptional"></label>
         <textarea id="terminal-instruction" class="task-input" rows="2" spellcheck="false" autocomplete="off"
@@ -170,7 +183,7 @@
         <button id="terminal-path-open" type="button" aria-controls="terminal-path" data-t="terminalOpenPath" data-t-title="terminalPathShortcut" hidden></button>
         <button id="terminal-check" type="button" data-t="checkWorktree" hidden></button>
       </div>
-      <div class="terminal-content">
+      <div class="terminal-content" id="session-content" role="tabpanel">
         <div id="terminal-output" role="group" data-t-label="worktreeTerminal"></div>
         <div id="terminal-find" class="terminal-tools" role="search" data-t-label="terminalFind" hidden>
           <div class="terminal-tool-row">
@@ -672,23 +685,33 @@
     <dialog id="create-dialog" aria-labelledby="create-title">
       <form id="create-form">
         <h2 id="create-title" data-t="addSpot"></h2>
-        <p id="create-base"></p>
-        <label for="create-name" data-t="createName"></label>
-        <input id="create-name" type="text" maxlength="64" required
-          pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" autocomplete="off" spellcheck="false">
-        <label id="create-agent-choice" hidden><span data-t="sessionAgent"></span>
-          <select id="create-agent">
-            <option value="codex" data-t="codexName"></option>
-            <option value="claude-code" data-t="claudeName"></option>
-          </select>
-        </label>
-        <label id="create-instruction-label" for="create-instruction" data-t="taskOptional"></label>
-        <textarea id="create-instruction" class="task-input" rows="3" spellcheck="false" autocomplete="off"
-          aria-describedby="create-task-help create-error"></textarea>
-        <p id="create-task-help" class="task-detail"></p>
+        <div id="create-git-fields">
+          <label for="create-name" data-t="createName"></label>
+          <input id="create-name" type="text" maxlength="256" required autocomplete="off" spellcheck="false">
+          <label id="create-agent-choice" hidden><span data-t="sessionAgent"></span>
+            <select id="create-agent">
+              <option value="codex" data-t="codexName"></option>
+              <option value="claude-code" data-t="claudeName"></option>
+            </select>
+          </label>
+          <label id="create-instruction-label" for="create-instruction" data-t="taskOptional"></label>
+          <textarea id="create-instruction" class="task-input" rows="3" spellcheck="false" autocomplete="off"
+            aria-describedby="create-task-help create-error"></textarea>
+          <p id="create-task-help" class="task-detail"></p>
+          <details id="create-details" aria-labelledby="create-details-label">
+            <summary id="create-details-label" data-t="createDetails"></summary>
+            <label for="create-branch" data-t="createBranch"></label>
+            <input id="create-branch" type="text" maxlength="160" autocomplete="off" spellcheck="false"
+              data-t-placeholder="createAutomatic" aria-describedby="create-base create-technical">
+            <p id="create-base"></p>
+            <p id="create-technical" role="status"></p>
+          </details>
+        </div>
+        <p id="create-folder-help" data-t="createFolderHelp" hidden></p>
         <p id="create-error" role="status"></p>
         <div class="create-actions">
           <button id="create-cancel" type="button" data-t="cancel"></button>
+          <button id="create-pick-folder" type="button" data-t="chooseFolder" hidden></button>
           <button id="create-submit" type="submit" data-t="create"></button>
         </div>
       </form>
@@ -747,6 +770,14 @@
         <button id="restore-agree" type="button" data-t="restore"></button>
         <button id="restore-stay" type="button" data-t="cancel"></button>
       </div>
+    </dialog>
+    <dialog id="session-end-dialog" class="projects-dialog" aria-labelledby="session-end-title" aria-describedby="session-end-target">
+      <h2 id="session-end-title" data-t="sessionEndConfirm"></h2>
+      <p id="session-end-target"></p>
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="cancel" autofocus data-t="cancel"></button>
+        <button type="submit" value="end" data-t="sessionEnd"></button>
+      </form>
     </dialog>
     <dialog id="quit-dialog" role="alertdialog" aria-labelledby="quit-title" aria-describedby="quit-text">
       <form method="dialog">

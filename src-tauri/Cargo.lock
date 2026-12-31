@@ -10,9 +10,10 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-office"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2",
+ "gio",
  "libc",
  "objc2",
  "objc2-app-kit",
@@ -29,6 +30,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "wait-timeout",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1776,6 +1778,20 @@ checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
  "wasi",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mossband-layers"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "wait-timeout",
  "windows-sys 0.61.2",
 ]
 

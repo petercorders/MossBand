@@ -29,7 +29,7 @@
 +        let named = window.path().home_dir().ok().and_then(|home| std::fs::read_to_string(home.join("pick-folder")).ok());
 +        let named = named.map(|path| tauri_plugin_dialog::FilePath::Path(path.into()));
 +        let Some(folder) = named.or_else(|| dialog.blocking_pick_folder()) else {
-             return Ok(false);
+             return Ok(None);
          };
          let began = Instant::now();
 @@ -624,18 +640,22 @@
@@ -274,7 +274,7 @@
 @@ -2,7 +2,7 @@
    "$schema": "https://schema.tauri.app/config/2",
    "productName": "Mossband",
-   "version": "0.2.0",
+   "version": "0.3.0",
 -  "identifier": "io.github.petercorders.mossband",
 +  "identifier": "local.agentoffice.qa",
    "build": {
@@ -289,3 +289,22 @@
      "security": {
        "capabilities": ["office"],
        "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+--- a/src-tauri/src/workspace/removal/kept/trash.rs
++++ b/src-tauri/src/workspace/removal/kept/trash.rs
+@@ -6,12 +6,6 @@
+ pub(super) fn send(path: &Path) {
+-    use objc2::rc::autoreleasepool;
+-    use objc2_foundation::{NSFileManager, NSString, NSURL};
+-
+-    if let Some(path) = path.to_str() {
+-        autoreleasepool(|_| {
+-            let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
+-            let _ =
+-                NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None);
+-        });
+-    }
++    let Some(trash) = std::env::var_os("MOSSBAND_QA_TRASH") else { return };
++    let Some(name) = path.file_name() else { return };
++    let trash = std::path::PathBuf::from(trash);
++    let _ = crate::workspace::push::pull::move_exclusive(path, &trash.join(name));
+ }

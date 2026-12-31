@@ -109,7 +109,7 @@ export function pageContext(lang, page, metadata) {
     const residents = views("resident", t("residents"), residentStates.map(([photo, name, desc]) => [photo, name, desc, photo]),
       (key, name, desc, photo) => '<figure>' + img(photo, name) + '<figcaption class="card-copy">' + desc + '</figcaption></figure>');
     const tourBlock = views("tour", t("tourViews"), featureEntries(tour), (key, name, desc, photo) =>
-      '<figure class="tour-figure"><figcaption><h3>' + name + '</h3><p>' + desc + '</p></figcaption>' + img(photo, name) + '</figure>');
+      '<figure class="tour-figure"><figcaption><h3>' + name + '</h3><p>' + desc + '</p></figcaption>' + img(photo, key === "multi-session" ? t("multiSessionAlt") : name) + '</figure>');
     const featureCards = featureEntries(cards).map(([key, name, desc, photo]) =>
       '<article class="card">' + img(photo, "") + '<div class="card-copy"><h3>' + text(name) + '</h3><p>' + text(desc) + '</p>' +
       '<a data-photo-title="' + text(name) + '" aria-label="' + t("viewPhoto") + ' · ' + text(name) + '" href="' +
@@ -175,10 +175,10 @@ export function pageContext(lang, page, metadata) {
         "/blob/main/docs/readme/README.ko.md#시작-전-준비" : "/blob/main/README.md#before-you-start"), t("macSetup")) + '</p>' +
       '<p>' + t("firstUpdate") + '</p>' +
       '<div class="row download-nav">' + external(github + "/releases", t("allReleases"), 'class="button secondary"') +
-      '<a href="#mobile">' + t("jumpMobile") + '</a></div><div class="grid">' + tiles("mac-arm64", "mac-x64") +
+      '<a href="#mobile">' + t("jumpMobile") + '</a></div><div class="grid">' + tiles("mac-arm64", "mac-x64", "brew") +
       '</div><div class="grid download-row" id="windows">' + tiles("win-x64", "win-arm64") +
       '</div><div class="grid download-row" id="linux">' + tiles("linux", "linux-deb") +
-      '</div><div class="grid download-row">' + tiles("brew") + '</div></section>' +
+      '</div></section>' +
       '<section class="wrap download-section" id="mobile">' + head("mobilePlatforms", "mobileLead") + '<div class="grid">' +
       tiles("ios", "android") + '</div></section>');
   }

@@ -42,10 +42,9 @@ pub enum Code {
     WorktreeUnchecked,
     WorktreeRemoving,
     WorktreeRemovalChanged,
-    WorktreeNotRemoved,
-    WorktreePartlyRemoved,
-    WorktreeFolderLeft,
-    WorktreeRecordLeft,
+    WorktreeMoveFailed,
+    WorktreeFilesKept,
+    WorktreeRemovalRecovery,
     BranchExists,
     RepositoryMoved,
     RepositoryMissing,
@@ -55,12 +54,19 @@ pub enum Code {
     SeparatePrimaryUnknown,
     ProjectGone,
     ProjectUnregistered,
-    NotGitFolder,
+    FolderMissing,
+    FolderReplaced,
+    FolderUnreadable,
+    FolderTooBroad,
+    FolderOverlaps,
+    FolderGitOptional,
     NotTopFolder,
+    OutsideGone,
     NotInList,
     NotAbsolute,
     PathUnsupported,
     BadBranchName,
+    BadWorkspaceName,
     // Git.
     GitNotRun,
     GitTimeout,
@@ -127,6 +133,7 @@ pub enum Code {
     SessionOutOfReach,
     SessionElsewhere,
     SessionGone,
+    SessionLimit,
     Quitting,
     CodexMissing,
     ClaudeMissing,
@@ -163,7 +170,7 @@ pub enum Code {
     FileExchangeUnsupported,
     #[cfg(target_os = "linux")]
     FileIdentityUnsupported,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     FileMetadataUnsupported,
     Disk,
     RecoveryUnavailable,
@@ -238,5 +245,26 @@ impl From<Code> for Fault {
             detail: None,
             cause: None,
         }
+    }
+}
+
+impl From<std::io::Error> for Fault {
+    fn from(error: std::io::Error) -> Self {
+        use std::io::ErrorKind;
+        if crate::held_folder::is_blocked(&error) {
+            return Code::FileBlocked.into();
+        }
+        match error.kind() {
+            ErrorKind::NotFound => Code::FileMissing.into(),
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Code::DiskFull.into(),
+            _ => Self::said(Code::Disk, error),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl From<rustix::io::Errno> for Fault {
+    fn from(error: rustix::io::Errno) -> Self {
+        std::io::Error::from(error).into()
     }
 }

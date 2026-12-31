@@ -1,8 +1,8 @@
 {
   "inputs": {
     "LICENSE": "cf41a7420ae991d15a2ceb52f2920fec2ba5b1b186a422420dcf41941c51dd9f",
-    "package-lock.json": "8e117f29bc27677add62ee1330aa9ae16591297043406c64860433c2c8e30bed",
-    "package.json": "cc2e5be859485d57b7adf8b5bb3b4005617e3dc95c548ffed67fd0fe02c90669",
+    "package-lock.json": "b2e773eb3f38dd53261c71ccdeeaf8f5199e08eafebf69a068fd332b5c00f8bf",
+    "package.json": "3e8be041333e593a658d79e4c3531c8cbf2e81a6f35361c5d17c4d9cc5b7b2d8",
     "scripts/notice-sources/Apache-LICENSE-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "scripts/notice-sources/Mozilla-MPL-2.0.txt": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
     "scripts/notice-sources/SPDX-MIT.txt": "6d7c9e9d7d12c8d3753bdb24417b84819ba4d6c2f025c37948113d86dc81eef9",
@@ -11,15 +11,15 @@
     "scripts/notice-sources/objc2-LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
     "scripts/notices.mjs": "f3b8337d7e9bdef7865e58522cf89b1d98dd6e9f89e84202f3bbbe21cabe85c2",
     "scripts/release/email-addresses.mjs": "423880e69ffafcdc11b24ab2f17b6074c41447922be914c5d67da7cffe7c077e",
-    "src-tauri/Cargo.lock": "cd12b37c9995d770185e0f9a08a910a7afd1f314089be26c121156a1fe950e57",
-    "src-tauri/Cargo.toml": "73aa971e06143e926fc836ff8436d4fe03b3c921642c8748d4e535664745c4ff",
+    "src-tauri/Cargo.lock": "069f6e940e5d94b1d2d3290a6ed541209de83893e0caf7050e789df2f5e8c5a3",
+    "src-tauri/Cargo.toml": "a4a0dbfb6be6cb30860a582afc6de0d9f879153d734ee690f6204e8e3fca4e08",
     "src-tauri/icons/icon.icns": "82c48c55282df40217cfae8a53f225a5482cd67923de67dcf2b84ca931cb1946",
     "src-tauri/icons/icon.png": "6274b87854f7fa87895c0dcb8956819b9eb014fc2e39934b3a25c4d6369c395d",
     "src-tauri/icons/mossband.svg": "9de67b3ac68d45b7d0bd0bb25854e4ad9bf0bb203fea12713ef3722800eb3db1",
-    "src-tauri/tauri.conf.json": "9f9847f93b27ad54cd59d74b8ee2707b254f1bdd3c82d3c5bdc3dd5361a9b21e",
+    "src-tauri/tauri.conf.json": "7885a63ac178e592dfe91526c8edbf2a98cd4c1b9374a0be2c3985ecbf61b028",
     "vite.config.ts": "603b6bc7d19924388e1eb57d835f10c6a3e8ec054b2d4a80c2ce55198b19dc93"
   },
-  "outputSha256": "87b234fb5fe2c12dd7f85a0e17c4b7ac28693ff3f332fa09fe55b71b2d2bcda2",
+  "outputSha256": "4693b489945846ed9532619d2e7f556335a0161ed5a481fde89e335764e75577",
   "entries": [
     {
       "kind": "cargo",
@@ -5654,7 +5654,7 @@
     {
       "kind": "image",
       "name": "src-tauri/icons/icon.icns",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "license": "MIT",
       "selectedLicense": "MIT",
       "missing": [],
@@ -5671,7 +5671,7 @@
     {
       "kind": "image",
       "name": "src-tauri/icons/icon.png",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "license": "MIT",
       "selectedLicense": "MIT",
       "missing": [],

@@ -79,7 +79,7 @@ export async function removeWithKeyboard() {
   await p.ok("the next one", () => page.evaluate(() => document.activeElement.dataset.desk), "w4");
   assert.equal(await page.locator("#room-select").inputValue(), "w4");
   assert.equal(await page.locator("#room-select option[value=w3]").count(), 0);
-  assert.equal(await p.text("#notice-text"), ko.removed("고사리"));
+  assert.equal(await p.text("#notice-text"), ko.removedToTrash("고사리"));
   await p.ok("Git was asked", () => page.evaluate(() => fake.fresh.includes(true)));
   await p.shot("remove-done");
 }
@@ -99,7 +99,7 @@ export async function removeIsKept() {
   await p.ask(2);
   await p.ok("said", () => p.text("#remove-status"), ko.removeBlocked);
   assert.deepEqual(await p.reasons(), [
-    ko.faults.worktreeSession,
+    ko.faults.worktreeSession("1"),
     `${ko.faults.worktreeDrafts("1")} ${ko.details}: memo.md`,
     ko.faults.worktreeUnpushed("3"),
     `${ko.faults.worktreeUntracked("2")} ${ko.details}: ${names}`,
@@ -155,22 +155,24 @@ export async function removeNamesWhatGitIgnores() {
 export async function removeSaysWhatIsLeft() {
   const p = await start();
   const { page } = p;
-  // Git refused. The worktree is still there and can be looked at.
+  // A failed move leaves the worktree available for another review.
   await p.ask(2);
   await p.ok("ready", p.off, false);
-  await page.evaluate(() => { fake.removeErrors = [{ code: "worktreeNotRemoved", detail: "fatal: no" }]; });
+  await page.evaluate(() => { fake.removeErrors = [{ code: "worktreeMoveFailed" }]; });
   await page.click("#remove-agree");
-  await p.ok("said", () => p.text("#remove-error"), `${ko.faults.worktreeNotRemoved} ${ko.details}: fatal: no`);
+  await p.ok("said", () => p.text("#remove-error"), ko.faults.worktreeMoveFailed);
   await p.ok("again", p.off, false);
 
   // It stopped halfway, so it cannot be looked at any more. What is left is said outside as well.
   await page.evaluate(() => {
-    fake.removeErrors = [{ code: "worktreeFolderLeft", value: "/x/2" }];
+    const kept = { code: "worktreeFilesKept", value: "/x/2" };
+    fake.removeErrors = [kept];
+    fake.keptRemovals = [kept];
     fake.lookErrors = [{ code: "worktreeChanged" }];
     fake.missingRooms = ["w2"];
   });
   await page.click("#remove-agree");
-  const left = ko.faults.worktreeFolderLeft("/x/2");
+  const left = ko.faults.worktreeFilesKept("/x/2");
   await p.ok("said", () => p.text("#remove-error"), left);
   assert.equal(await p.off(), true);
   assert.equal(await p.visible("#remove-text"), false);
@@ -179,18 +181,19 @@ export async function removeSaysWhatIsLeft() {
   await p.ok("closed", () => p.visible("#remove-dialog"), false);
   assert.equal(await p.text("#notice-text"), left);
 
-  // The same when the question is closed before that look has ended.
+  // An unresolved removal is also reported when the question is closed before that look ends.
+  await page.evaluate(() => { fake.keptRemovals = []; });
   await page.click("#refresh");
   await p.ask(4);
   await p.ok("ready", p.off, false);
   await page.evaluate(() => {
-    fake.removeErrors = [{ code: "worktreeRecordLeft", value: "/x/4" }];
+    fake.removeErrors = [{ code: "worktreeRemovalRecovery", value: "/x/4" }];
     gate("look " + (fake.looks.length + 1));
   });
   await page.click("#remove-agree");
-  await p.ok("said", () => p.text("#remove-error"), ko.faults.worktreeRecordLeft("/x/4"));
+  await p.ok("said", () => p.text("#remove-error"), ko.faults.worktreeRemovalRecovery("/x/4"));
   await page.keyboard.press("Escape");
-  await p.ok("said outside", () => p.text("#notice-text"), ko.faults.worktreeRecordLeft("/x/4"));
+  await p.ok("said outside", () => p.text("#notice-text"), ko.faults.worktreeRemovalRecovery("/x/4"));
 }
 
 export async function removeReportsConversationLinks() {
@@ -226,7 +229,7 @@ export async function removeReportsConversationLinks() {
       await p.ok("closed after removal", () => p.visible("#remove-dialog"), false);
       await p.ok("worktree off the list", () => page.locator(`#room-select option[value=w${room}]`).count(), 0);
       const notice = await p.text("#notice-text");
-      const success = t.removed(worktree);
+      const success = t.removedToTrash(worktree);
       assert(notice.startsWith(success), notice);
       assert.deepEqual(notice.match(/(?:claude-)?conversations\.json/g) ?? [], records);
       if (records.length) {
@@ -381,4 +384,29 @@ export async function removeLostCommitsNeedsFreshConsent() {
   await page.check("#remove-commits-consent");
   await page.click("#remove-agree");
   await p.ok("removed after new consent", () => p.visible("#remove-dialog"), false);
+}
+
+export async function removeShowsKeptFilesOnStart() {
+  const target = "/work/.mossband-kept-removal-example";
+  for (const [language, locale] of [["ko", "ko-KR"], ["en", "en-US"]]) {
+    const p = helped(await open({ locale, keptRemovals: [{ code: "worktreeFilesKept", value: target }] }));
+    await p.ok("kept folder shown on start", () => p.text("#notice-text"), sentences[language].faults.worktreeFilesKept(target));
+    await p.shot(`remove-kept-start-${language}`);
+  }
+}
+
+export async function removeReportsTrashRefusal() {
+  const p = await start();
+  const { page } = p;
+  await p.ask(2);
+  const name = (await p.text("#remove-target")).split("\n")[0];
+  const target = "/work/.mossband-kept-after-refusal";
+  await page.evaluate((value) => {
+    fake.trashed = false;
+    fake.keptRemovals = [{ code: "worktreeFilesKept", value }];
+  }, target);
+  await page.click("#remove-agree");
+  await p.ok("closed", () => p.visible("#remove-dialog"), false);
+  await p.ok("says where the folder is", () => p.text("#notice-text"),
+    `${ko.removed(name)}\n${ko.faults.worktreeFilesKept(target)}`);
 }

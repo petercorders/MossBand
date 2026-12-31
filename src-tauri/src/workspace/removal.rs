@@ -1,9 +1,9 @@
-//! Removing a worktree that is finished. Git does it, and its own check is never skipped. But that
-//! check lets a lot go without a word: ignored files, a rebase under way, changes hidden from Git,
-//! a worktree inside an ignored folder, and new files where the settings leave them out. So all of
-//! that is looked for here first, and what cannot be checked counts as something to lose.
+//! Review the worktree before and after moving it away from its old path. Keep the moved
+//! directory, since another process can still write through an open file or directory.
 
 use super::*;
+mod kept;
+pub(super) use kept::recover;
 use std::{
     collections::BTreeSet,
     ffi::OsStr,
@@ -11,10 +11,6 @@ use std::{
 };
 
 const CHECKING: Duration = Duration::from_secs(30);
-/// Git is not stopped halfway unless it hangs, because it would leave half a folder.
-const REMOVING: Duration = Duration::from_secs(600);
-
-/// Git passes these on to the check it makes itself, right before it deletes.
 const CAREFUL: [&str; 9] = [
     "--no-optional-locks",
     "-c",
@@ -48,7 +44,7 @@ pub struct Removal {
     commit: String,
     /// Everything that keeps it from being removed.
     pub blocks: Vec<Fault>,
-    /// What Git ignores and would delete unasked. A folder ends in a slash.
+    /// What Git ignores. A folder ends in a slash.
     ignored: Vec<String>,
     commits: Vec<Commit>,
     /// Names the branch, the commit and every file above. The removal is refused when it is another
@@ -67,8 +63,6 @@ struct Commit {
 #[derive(Default)]
 struct Files {
     edited: Vec<String>,
-    /// One of the edited is not there.
-    missing: bool,
     untracked: Vec<String>,
     ignored: Vec<PathBuf>,
     nested: Option<PathBuf>,
@@ -77,7 +71,7 @@ struct Files {
 
 impl Workspace {
     pub fn removal(&self, tree: &Worktree) -> Result<Removal, Fault> {
-        tree.verify()?;
+        tree.verify_git()?;
         let listed = tree.project.worktrees()?;
         let entry = listed
             .iter()
@@ -108,14 +102,13 @@ impl Workspace {
                 reason => Fault::said(Code::WorktreeLocked, readable(reason.as_bytes())),
             }
         })));
-        note(tree.under_way());
+        note(tree.under_way(false));
         let nested = self.nested(tree, &listed);
         let found_nested = matches!(&nested, Ok(Some(_)));
         note(nested);
         note(tree.submodules());
         note(tree.only_here(entry.branch.is_none()));
         note(tree.hidden());
-        // Last, as Git would not notice an ignored file that comes after this.
         let files = tree.files().unwrap_or_else(|error| {
             note(Err(error));
             Files::default()
@@ -144,42 +137,20 @@ impl Workspace {
     }
 
     /// `expected` is the stamp the user was shown and agreed to.
-    pub fn remove(&self, tree: &Worktree, expected: &str) -> Result<(), Fault> {
-        let path = tree.path.to_str().ok_or(Code::PathUnsupported)?;
-        // No worktree is made from this one meanwhile.
+    pub fn remove(&self, tree: &Worktree, expected: &str) -> Result<bool, Fault> {
         let _lock = self.lock("worktrees.lock")?;
         let now = self.removal(tree)?;
         if now.stamp != expected {
             return Err(Code::WorktreeRemovalChanged.into());
         }
-        if let Some(reason) = now.blocks.into_iter().next() {
-            return Err(reason);
+        if let Some(reason) = now.blocks.first() {
+            return Err(reason.clone());
         }
-        tree.verify()?;
-        // Git takes this lock when it moves HEAD, including with a commit or a checkout.
-        // Hold it until Git has removed the log, so there is no new HEAD log entry after the check.
-        let _head = HeadLock::take(tree)?;
-        let files = tree.files().map_err(unchecked)?;
-        let head = careful(&tree.path, &["rev-parse", "HEAD"], CHECKING).map_err(unchecked)?;
-        if files.nested.is_some()
-            || files.stamp != now.files.stamp
-            || head.strip_suffix(b"\n") != Some(now.commit.as_bytes())
-        {
-            return Err(Code::WorktreeRemovalChanged.into());
-        }
-        if tree.lost_commits().map_err(unchecked)? != now.commits {
-            return Err(Code::WorktreeRemovalChanged.into());
-        }
-        // Not from within, because that folder goes away.
-        let done = careful(
-            &tree.project.git_dir,
-            &["worktree", "remove", "--", path],
-            REMOVING,
-        );
-        tree.outcome(&now.files, done.err())
+        tree.verify_git()?;
+        kept::remove(self, tree, &now)
     }
 
-    /// Git deletes a repository or worktree inside an ignored folder with everything in it.
+    /// Moving a folder can break another repository or worktree inside it.
     fn nested(&self, tree: &Worktree, listed: &[Listed]) -> Result<Option<Fault>, Fault> {
         let projects = self.projects()?;
         let known = projects
@@ -198,31 +169,6 @@ impl Workspace {
 
 fn unchecked(error: Fault) -> Fault {
     Fault::because(Code::WorktreeUnchecked, error)
-}
-
-struct HeadLock(PathBuf, File);
-
-impl HeadLock {
-    fn take(tree: &Worktree) -> Result<Self, Fault> {
-        let path = tree.admin.join("HEAD.lock");
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|error| unchecked(Fault::said(Code::GitFailed, error)))?;
-        Ok(Self(path, file))
-    }
-}
-
-impl Drop for HeadLock {
-    fn drop(&mut self) {
-        if self.1.metadata().is_ok_and(|owned| {
-            fs::symlink_metadata(&self.0)
-                .is_ok_and(|now| Identity::of(&owned) == Identity::of(&now))
-        }) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
 }
 
 impl Worktree {
@@ -346,9 +292,9 @@ impl Worktree {
         Ok(commits)
     }
 
-    fn under_way(&self) -> Result<Option<Fault>, Fault> {
+    fn under_way(&self, own_head_lock: bool) -> Result<Option<Fault>, Fault> {
         for (file, name) in UNDER_WAY {
-            if there(&self.admin.join(file))? {
+            if !(own_head_lock && file == "HEAD.lock") && there(&self.admin.join(file))? {
                 return Ok(Some(Fault::with(Code::WorktreeBusy, name)));
             }
         }
@@ -387,10 +333,7 @@ impl Worktree {
                     self.ignored_stamp(&name, &mut stamp)?;
                     files.ignored.push(name);
                 }
-                _ => {
-                    files.missing |= kind[1] == b'D';
-                    files.edited.push(readable(name));
-                }
+                _ => files.edited.push(readable(name)),
             }
         }
         if files
@@ -528,53 +471,6 @@ impl Worktree {
         }
         let unpushed = count(&["--remotes"])?;
         Ok((unpushed > 0).then(|| Fault::with(Code::WorktreeUnpushed, unpushed)))
-    }
-
-    /// What is left after Git was asked to remove it, seen on the disk and not taken from Git's word.
-    fn outcome(&self, before: &Files, error: Option<Fault>) -> Result<(), Fault> {
-        let remains = |path: &Path, identity: &Identity| match fs::symlink_metadata(path) {
-            Ok(metadata) => Some(Identity::of(&metadata) == *identity),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
-            Err(_) => None,
-        };
-        // Without the repository nothing can be said about the rest, as on a disk that is unplugged.
-        let left = self.project.verify().ok().and_then(|()| {
-            Some((
-                remains(&self.path, &self.identity)?,
-                remains(&self.admin, &self.admin_identity)?,
-            ))
-        });
-        let code = match left {
-            Some((false, false)) => return Ok(()),
-            Some((true, false)) => Code::WorktreeFolderLeft,
-            Some((false, true)) => Code::WorktreeRecordLeft,
-            _ if self.is_whole(before, error.as_ref()) => {
-                let mut fault = Fault::from(Code::WorktreeNotRemoved);
-                if let Some(error) = error {
-                    fault = Fault::because(fault.code, error);
-                }
-                return Err(fault);
-            }
-            _ => Code::WorktreePartlyRemoved,
-        };
-        let mut fault = match error {
-            Some(error) => Fault::because(code, error),
-            None => code.into(),
-        };
-        fault.value = Some(self.path.display().to_string());
-        Err(fault)
-    }
-
-    /// Git deletes nothing before its own check, and goes through with it afterwards. So when it
-    /// ended by itself and the worktree is still one, nothing is gone.
-    fn is_whole(&self, before: &Files, error: Option<&Fault>) -> bool {
-        error.is_some_and(|error| error.code == Code::GitFailed)
-            && self.verify().is_ok()
-            && self.files().is_ok_and(|now| !now.missing)
-            && before
-                .ignored
-                .iter()
-                .all(|name| there(&self.path.join(name)).unwrap_or(false))
     }
 }
 

@@ -3,7 +3,7 @@ use super::{
     install::Install,
     recover::{self, Journal},
 };
-use crate::{record_file, workspace::GIT};
+use crate::record_file;
 use std::os::{
     fd::{AsRawFd, FromRawFd},
     unix::process::CommandExt,
@@ -91,7 +91,7 @@ struct Files {
 impl Files {
     fn new(tree: &Worktree, data: &Path) -> Result<Self, Fault> {
         let folder = data.join("pull-attempts");
-        let key = tree.checkout()?;
+        let key = tree.place_checkout()?;
         Ok(Self {
             lock: folder.join(format!("{key}.lock")),
             receipt: folder.join(format!("{key}.json")),
@@ -165,7 +165,7 @@ pub(in crate::workspace::push) fn previous<G>(
     job: &Job,
     protect: impl FnOnce() -> Result<(Local, G), Fault>,
 ) -> Result<Recovery, Fault> {
-    tree.verify()?;
+    tree.verify_git()?;
     let files = Files::new(tree, data)?;
     let lease = CheckLease(files.acquire(false)?);
     let read = || {
@@ -246,7 +246,7 @@ fn reconcile<G>(
     };
     let repair_job = Job::default();
     let stable = || -> Result<bool, Fault> {
-        tree.verify()?;
+        tree.verify_git()?;
         Ok(
             branch(&repair_job, &tree.path)?.as_deref() == Some(&receipt.branch)
                 && head(&repair_job, &tree.path)?.as_deref() == Some(current.as_str()),
@@ -290,7 +290,7 @@ fn reconcile<G>(
     job.seal(|| Ok(()))?;
     let repair_job = Job::default();
     journal.repair(stage, tree, &refs, applied, || {
-        tree.verify()?;
+        tree.verify_git()?;
         Ok(
             branch(&repair_job, &tree.path)?.as_deref() == Some(&receipt.branch)
                 && head(&repair_job, &tree.path)?.as_deref() == Some(current.as_str()),
@@ -317,7 +317,7 @@ pub(in crate::workspace::push) fn acknowledge(
     job: &Job,
     attempt: &str,
 ) -> Result<(), Fault> {
-    tree.verify()?;
+    tree.verify_git()?;
     let files = Files::new(tree, data)?;
     let _lock = CheckLease(files.acquire(true)?);
     let mut record = record_file::read::<Receipt>(&files.receipt).map_err(|_| Code::PullUnknown)?;
@@ -374,7 +374,7 @@ pub(super) fn apply(
     plan: &Plan,
     tip: &str,
 ) -> Result<(), Fault> {
-    tree.verify()?;
+    tree.verify_git()?;
     let files = Files::new(tree, data)?;
     let lock = files.acquire(true)?;
     let prior = record_file::read::<Receipt>(&files.receipt).map_err(|_| Code::PullUnknown)?;
@@ -550,7 +550,7 @@ impl Reply {
 }
 
 pub(super) fn git(cwd: &Path) -> Command {
-    let mut command = Command::new(GIT);
+    let mut command = crate::git_binary::command();
     command
         .current_dir(cwd)
         .args([

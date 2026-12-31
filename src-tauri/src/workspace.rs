@@ -4,11 +4,12 @@ pub mod push;
 mod removal;
 
 use crate::{
+    child::MAX_OUTPUT,
     fault::{Code, Fault},
     record_file::{self, Record},
 };
 pub use removal::{counted, Removal};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(target_os = "macos")]
 use std::collections::HashSet;
@@ -16,9 +17,9 @@ use std::{
     collections::HashMap,
     fs::{self, File, Metadata, OpenOptions},
     io::Read,
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex, PoisonError,
@@ -26,11 +27,8 @@ use std::{
     thread,
     time::{Duration, UNIX_EPOCH},
 };
-use wait_timeout::ChildExt;
 
-const GIT: &str = "/usr/bin/git";
 const CHANGED: Code = Code::WorktreeChanged;
-const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 const MAX_POINTER: u64 = 8192;
 const MAX_CONFIG: u64 = 1024 * 1024;
 
@@ -55,6 +53,27 @@ impl Identity {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Folder {
+    id: String,
+    path: PathBuf,
+    identity: Identity,
+}
+
+impl Folder {
+    fn verify(&self) -> Result<(), Fault> {
+        if directory(&self.path).is_ok_and(|(path, id)| path == self.path && id == self.identity) {
+            return Ok(());
+        }
+        Err(match fs::symlink_metadata(&self.path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Code::FolderMissing,
+            Ok(_) => Code::FolderReplaced,
+            Err(_) => Code::FolderUnreadable,
+        }
+        .into())
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Project {
     id: String,
@@ -62,10 +81,33 @@ struct Project {
     git_dir: PathBuf,
     identity: Identity,
     separate_primary: Option<PathBuf>,
+    #[serde(skip)]
+    folder: Option<Folder>,
 }
 
 impl Project {
+    fn folder(folder: Folder) -> Self {
+        Self {
+            id: folder.id.clone(),
+            name: label(&folder.path),
+            git_dir: PathBuf::new(),
+            identity: folder.identity.clone(),
+            separate_primary: None,
+            folder: Some(folder),
+        }
+    }
+
     fn verify(&self) -> Result<(), Fault> {
+        match &self.folder {
+            Some(folder) => folder.verify(),
+            None => self.verify_repository(),
+        }
+    }
+
+    fn verify_repository(&self) -> Result<(), Fault> {
+        if self.git_dir.as_os_str().is_empty() {
+            return Err(Code::FolderGitOptional.into());
+        }
         if directory(&self.git_dir)
             .is_ok_and(|(path, id)| path == self.git_dir && id == self.identity)
         {
@@ -92,6 +134,9 @@ impl Project {
 
     /// The folder the user knows the repository by.
     fn path(&self) -> &Path {
+        if let Some(folder) = &self.folder {
+            return &folder.path;
+        }
         match (&self.separate_primary, self.git_dir.parent()) {
             (Some(root), _) => root,
             (None, Some(root)) if self.git_dir.ends_with(".git") => root,
@@ -192,7 +237,7 @@ impl Project {
     }
 
     fn worktrees(&self) -> Result<Vec<Listed>, Fault> {
-        self.verify()?;
+        self.verify_repository()?;
         let output = git(
             &self.git_dir,
             &["worktree", "list", "--porcelain", "-z"],
@@ -274,6 +319,7 @@ struct Entry {
 #[derive(Clone, Default)]
 pub struct Known {
     projects: Arc<Mutex<HashMap<String, Arc<Entry>>>>,
+    kept_removals: Arc<Mutex<HashMap<PathBuf, Vec<Fault>>>>,
     #[cfg(target_os = "macos")]
     sessions: Arc<Mutex<HashMap<String, Worktree>>>,
 }
@@ -319,6 +365,7 @@ impl GitPointer {
 #[derive(Clone)]
 pub struct Worktree {
     pub id: String,
+    session_checkout: Option<String>,
     pub path: PathBuf,
     /// Absent when no branch is checked out.
     pub branch: Option<String>,
@@ -329,7 +376,29 @@ pub struct Worktree {
     pointers: Vec<GitPointer>,
 }
 
+#[derive(Default, Deserialize, Serialize)]
+struct WorkspaceLabel {
+    name: String,
+}
+
 impl Worktree {
+    fn label_record(&self) -> PathBuf {
+        self.admin.join("mossband-workspace.json")
+    }
+
+    fn display_name(&self) -> String {
+        // This sidecar belongs to the linked checkout and travels with its Git metadata.
+        // Older Mossband versions ignore it and continue to use the folder name.
+        if self.has_git() && !self.is_main() {
+            if let Ok(record) = record_file::read::<WorkspaceLabel>(&self.label_record()) {
+                if validate_workspace_name(&record.content.name).is_ok() {
+                    return record.content.name;
+                }
+            }
+        }
+        label(&self.path)
+    }
+
     fn inspect(project: &Project, listed: Listed) -> Result<Self, Fault> {
         if !listed.available || listed.primary_unlocated {
             return Err(CHANGED.into());
@@ -340,6 +409,17 @@ impl Worktree {
             return Err(CHANGED.into());
         }
 
+        Self::with_repository(project, path, identity, admin, listed.branch)
+    }
+
+    fn with_repository(
+        project: &Project,
+        path: PathBuf,
+        identity: Identity,
+        admin: PathBuf,
+        branch: Option<String>,
+    ) -> Result<Self, Fault> {
+        let common = &project.git_dir;
         let (admin, admin_identity) = directory(&admin)?;
         let marker = path.join(".git");
         let mut pointers = Vec::new();
@@ -350,7 +430,7 @@ impl Worktree {
                 target: admin.clone(),
             });
         }
-        if admin != common {
+        if &admin != common {
             // Linked worktrees can store both absolute and relative Git pointers.
             pointers.push(GitPointer {
                 path: admin.join("gitdir"),
@@ -360,35 +440,105 @@ impl Worktree {
             pointers.push(GitPointer {
                 path: admin.join("commondir"),
                 prefix: b"",
-                target: common,
+                target: common.clone(),
             });
         }
-        let id = key(&(&project.id, &path, &identity, &admin, &admin_identity))?;
+        let id = match &project.folder {
+            Some(folder) if folder.path == path => {
+                if identity != folder.identity {
+                    return Err(CHANGED.into());
+                }
+                folder_room_id(project)?
+            }
+            _ => key(&(&project.id, &path, &identity, &admin, &admin_identity))?,
+        };
         let worktree = Self {
             id,
+            session_checkout: None,
             path,
-            branch: listed.branch,
+            branch,
             project: project.clone(),
             identity,
             admin,
             admin_identity,
             pointers,
         };
-        worktree.verify()?;
+        worktree.verify_checkout()?;
         Ok(worktree)
+    }
+
+    fn folder(project: &Project, folder: &Folder) -> Result<Self, Fault> {
+        Ok(Self {
+            id: folder_room_id(project)?,
+            session_checkout: None,
+            path: folder.path.clone(),
+            branch: None,
+            project: project.clone(),
+            identity: folder.identity.clone(),
+            admin: PathBuf::new(),
+            admin_identity: folder.identity.clone(),
+            pointers: vec![],
+        })
+    }
+
+    fn primary_folder(&self) -> Option<&Folder> {
+        self.project
+            .folder
+            .as_ref()
+            .filter(|folder| folder.path == self.path)
+    }
+
+    pub fn has_git(&self) -> bool {
+        !self.admin.as_os_str().is_empty() && crate::git_binary::path().is_some()
     }
 
     pub fn project_id(&self) -> &str {
         &self.project.id
     }
 
+    pub fn for_session(mut self, slot: &str) -> Result<Self, Fault> {
+        self.session_checkout = Some(key(&(self.checkout()?, slot))?);
+        self.id = format!("{}.{}", self.id, slot);
+        Ok(self)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn for_place(&self) -> Self {
+        let mut place = self.clone();
+        place.id = self.place_id().to_owned();
+        place.session_checkout = None;
+        place
+    }
+
+    pub fn place_id(&self) -> &str {
+        self.id.split_once('.').map_or(&self.id, |(place, _)| place)
+    }
+
+    pub fn is_secondary_session(&self) -> bool {
+        self.session_checkout.is_some()
+    }
+
     /// Names this very folder, also after it was moved. One made again at the same path has another.
     pub fn checkout(&self) -> Result<String, Fault> {
+        if let Some(checkout) = &self.session_checkout {
+            return Ok(checkout.clone());
+        }
+        self.place_checkout()
+    }
+
+    pub fn place_checkout(&self) -> Result<String, Fault> {
+        if self.primary_folder().is_some() {
+            return folder_room_id(&self.project);
+        }
         key(&(&self.project.id, &self.identity, &self.admin_identity))
     }
 
     pub fn same_checkout(&self, other: &Self) -> bool {
         self.identity == other.identity
+    }
+
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.same_checkout(other) && self.session_checkout == other.session_checkout
     }
 
     pub fn matches_root(&self, metadata: &Metadata) -> bool {
@@ -418,7 +568,24 @@ impl Worktree {
     }
 
     pub fn verify(&self) -> Result<(), Fault> {
-        self.project.verify()?;
+        match self.primary_folder() {
+            Some(folder) => folder.verify(),
+            None => self.verify_checkout(),
+        }
+    }
+
+    pub fn verify_git(&self) -> Result<(), Fault> {
+        if !self.has_git() {
+            return Err(Code::FolderGitOptional.into());
+        }
+        self.verify_checkout()
+    }
+
+    fn verify_checkout(&self) -> Result<(), Fault> {
+        if let Some(folder) = &self.project.folder {
+            folder.verify()?;
+        }
+        self.project.verify_repository()?;
         if !directory(&self.path).is_ok_and(|(path, id)| path == self.path && id == self.identity)
             || !directory(&self.admin)
                 .is_ok_and(|(path, id)| path == self.admin && id == self.admin_identity)
@@ -436,13 +603,15 @@ impl Worktree {
             id: self.id.clone(),
             checkout_key: self.checkout().ok(),
             project_id: self.project.id.clone(),
-            name: label(&self.path),
+            name: self.display_name(),
             project: self.project.name.clone(),
             branch: self.branch.clone(),
             path: self.path.clone(),
             main: self.is_main(),
+            git: self.has_git(),
             state: crate::terminal::Status::Idle,
             session_id: None,
+            live_sessions: 0,
             agent: None,
         }
     }
@@ -459,10 +628,13 @@ pub struct Room {
     /// Absent when no branch is checked out.
     pub branch: Option<String>,
     pub path: PathBuf,
-    /// It holds the repository, so it cannot be removed.
+    /// It is a folder or it holds the repository. Either way it cannot be removed as a worktree.
     pub main: bool,
+    /// Whether actions that use Git are available.
+    pub git: bool,
     pub state: crate::terminal::Status,
     pub session_id: Option<u32>,
+    pub live_sessions: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::agent::Agent>,
 }
@@ -513,6 +685,7 @@ pub struct Snapshot {
     pub projects: Vec<Registered>,
     pub project_count: usize,
     pub warnings: Vec<Warning>,
+    pub kept_removals: Vec<Fault>,
     pub recoveries: Vec<crate::editor::Recovery>,
     pub recovery_fault: Option<Fault>,
     pub draft_notice: bool,
@@ -546,9 +719,9 @@ pub struct Workspace {
     known: Known,
 }
 
-pub(crate) struct TryFileLock(File);
+pub(crate) struct FileLock(File);
 
-impl Drop for TryFileLock {
+impl Drop for FileLock {
     fn drop(&mut self) {
         // A child between fork and exec can still have a copy of this descriptor.
         let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
@@ -568,6 +741,58 @@ impl Workspace {
     /// cannot be told, or when `fresh` says so.
     fn listing(&self, project: &Project, fresh: bool) -> Result<Listing, Fault> {
         project.verify()?;
+        let Some(folder) = &project.folder else {
+            if crate::git_binary::path().is_some() {
+                return self.git_listing(project, fresh);
+            }
+            // An existing checkout can be used without Git when its primary path is known.
+            // Never infer the path of a bare repository or a missing separate checkout.
+            let mut listing = Listing::default();
+            if project.path() != project.git_dir {
+                let (path, identity) = directory(project.path())?;
+                if path == project.path() {
+                    listing.trees.push(Worktree::with_repository(
+                        project,
+                        path,
+                        identity,
+                        project.git_dir.clone(),
+                        None,
+                    )?);
+                }
+            }
+            return Ok(listing);
+        };
+
+        // Only an ordinary repository initialized in this folder is attached. A Git pointer
+        // can belong to another registered project and must not silently merge their places.
+        let marker = folder.path.join(".git");
+        if let Ok((git_dir, identity)) = directory(&marker) {
+            if git_dir == marker
+                && git_dir.join("HEAD").is_file()
+                && git_dir.join("objects").is_dir()
+                && git_dir.join("refs").is_dir()
+                && crate::git_binary::path().is_some()
+            {
+                let connected = Project {
+                    git_dir,
+                    identity,
+                    ..project.clone()
+                };
+                if let Ok(listing) = self.git_listing(&connected, fresh) {
+                    if listing.trees.iter().any(|tree| tree.path == folder.path) {
+                        return Ok(listing);
+                    }
+                }
+            }
+        }
+        Ok(Listing {
+            trees: vec![Worktree::folder(project, folder)?],
+            warnings: vec![],
+        })
+    }
+
+    fn git_listing(&self, project: &Project, fresh: bool) -> Result<Listing, Fault> {
+        project.verify_repository()?;
         let entry = {
             let mut known = self
                 .known
@@ -586,19 +811,36 @@ impl Workspace {
             }
         }
         let mark = project.mark().ok();
+        if mark.is_none() && project.folder.is_some() {
+            return Err(Code::FolderGitOptional.into());
+        }
         if let (false, Some(seen)) = (fresh, &*last) {
-            if let (true, Ok(listing)) = (mark.is_some() && seen.mark == mark, &seen.answer) {
-                if seen.project == *project
-                    && listing.trees.iter().all(|tree| tree.verify().is_ok())
-                {
-                    return Ok(listing.clone());
+            if mark.is_some() && seen.mark == mark && seen.project == *project {
+                match &seen.answer {
+                    Ok(listing)
+                        if listing
+                            .trees
+                            .iter()
+                            .all(|tree| tree.verify_checkout().is_ok()) =>
+                    {
+                        return Ok(listing.clone());
+                    }
+                    Err(_) if project.folder.is_some() => return seen.answer.clone(),
+                    _ => (),
                 }
             }
         }
         let look = entry.looks.fetch_add(1, Ordering::SeqCst) + 1;
         let (answer, settled) = match project.look() {
+            Ok((listing, _))
+                if project.folder.as_ref().is_some_and(|folder| {
+                    !listing.trees.iter().any(|tree| tree.path == folder.path)
+                }) =>
+            {
+                (Err(Code::FolderGitOptional.into()), true)
+            }
             Ok((listing, settled)) => (Ok(listing), settled),
-            Err(error) => (Err(error), false),
+            Err(error) => (Err(error), project.folder.is_some()),
         };
         // Something that changed meanwhile may be back as it was by the next request.
         let mark = mark.filter(|mark| settled && project.mark().is_ok_and(|now| now == *mark));
@@ -615,12 +857,23 @@ impl Workspace {
         self.data.join("projects.json")
     }
 
-    fn projects(&self) -> Result<Vec<Project>, Fault> {
-        Ok(self.record()?.content)
+    fn folders(&self) -> PathBuf {
+        self.data.join("folders.json")
     }
 
-    fn record(&self) -> Result<Record<Vec<Project>>, Fault> {
-        record_file::read(&self.registry()).map_err(|error| {
+    fn projects(&self) -> Result<Vec<Project>, Fault> {
+        let mut projects = Self::record::<Project>(&self.registry())?.content;
+        projects.extend(
+            Self::record::<Folder>(&self.folders())?
+                .content
+                .into_iter()
+                .map(Project::folder),
+        );
+        Ok(projects)
+    }
+
+    fn record<T: DeserializeOwned>(path: &Path) -> Result<Record<Vec<T>>, Fault> {
+        record_file::read(path).map_err(|error| {
             if record_file::is_newer(&error) {
                 return Code::ProjectsNewer.into();
             }
@@ -634,7 +887,23 @@ impl Workspace {
     }
 
     pub fn damage(&self) -> Result<Option<Damage>, Fault> {
-        let damage = record_file::damage::<Project>(&self.registry())
+        if let Some(damage) = Self::damage_at(&self.registry(), |project: &Project| BackedUp {
+            name: project.name.clone(),
+            path: project.path().to_owned(),
+        })? {
+            return Ok(Some(damage));
+        }
+        Self::damage_at(&self.folders(), |folder: &Folder| BackedUp {
+            name: label(&folder.path),
+            path: folder.path.clone(),
+        })
+    }
+
+    fn damage_at<T: DeserializeOwned>(
+        path: &Path,
+        describe: impl Fn(&T) -> BackedUp,
+    ) -> Result<Option<Damage>, Fault> {
+        let damage = record_file::damage::<T>(path)
             .map_err(|error| Fault::said(Code::ProjectsUnreadable, error))?;
         Ok(damage.map(|damage| Damage {
             missing: damage.bytes.is_none(),
@@ -645,14 +914,7 @@ impl Workspace {
                     .saved
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |age| age.as_millis() as u64),
-                projects: backup
-                    .entries
-                    .iter()
-                    .map(|project| BackedUp {
-                        name: project.name.clone(),
-                        path: project.path().to_owned(),
-                    })
-                    .collect(),
+                projects: backup.entries.iter().map(describe).collect(),
             }),
         }))
     }
@@ -660,34 +922,103 @@ impl Workspace {
     /// Puts the backup that `stamp` names back, optionally returning the preserved damaged file.
     pub fn restore(&self, stamp: &str) -> Result<Option<PathBuf>, Fault> {
         let _lock = self.lock("projects.lock")?;
-        record_file::restore::<Project>(&self.registry(), stamp)
-            .map_err(|error| Fault::said(Code::Storage, error))?
-            .map(|restored| match restored {
-                record_file::Restored::Missing => None,
-                record_file::Restored::Damaged(kept) => Some(kept),
-            })
-            .ok_or(Code::ProjectsChanged.into())
+        let restored = record_file::restore::<Project>(&self.registry(), stamp)
+            .map_err(|error| Fault::said(Code::Storage, error))?;
+        let restored = match restored {
+            Some(restored) => Some(restored),
+            None => record_file::restore::<Folder>(&self.folders(), stamp)
+                .map_err(|error| Fault::said(Code::Storage, error))?,
+        };
+        match restored {
+            Some(record_file::Restored::Missing) => Ok(None),
+            Some(record_file::Restored::Damaged(kept)) => Ok(Some(kept)),
+            None => Err(Code::ProjectsChanged.into()),
+        }
     }
 
     /// For a list that has no backup yet: an earlier version saved it, or the app was killed between
     /// the list and its backup. It only reads the list.
     pub fn back_up(&self) {
         if let Ok(_lock) = self.lock("projects.lock") {
-            self.keep();
+            let _ = record_file::keep::<Project>(&self.registry());
+            let _ = record_file::keep::<Folder>(&self.folders());
         }
-    }
-
-    /// The list is saved by now, and that is what the caller reports. Without this backup the ones
-    /// before it are still there, and the next save or start of the app makes up for it.
-    fn keep(&self) {
-        let _ = record_file::keep::<Project>(&self.registry());
     }
 
     /// Answers with the id the project has on the list.
     pub fn register(&self, selected: &Path) -> Result<String, Fault> {
-        let (selected, _) = directory(selected)?;
-        let (path, git_dir, admin) =
-            git_paths(&selected).map_err(|error| Fault::because(Code::NotGitFolder, error))?;
+        let (selected, identity) = directory(selected)?;
+        if !crate::editor::allowed_root(&selected)
+            || selected
+                .parent()
+                .and_then(|parent| fs::metadata(parent).ok())
+                .is_some_and(|parent| parent.dev() != identity.device)
+        {
+            return Err(Code::FolderTooBroad.into());
+        }
+        let _lock = self.lock("projects.lock")?;
+        let mut projects: Vec<Project> = record_file::read_for_update(&self.registry())
+            .map_err(|error| not_changed(Code::ProjectsUnreadable, error))?;
+        let mut folders: Vec<Folder> = record_file::read_for_update(&self.folders())
+            .map_err(|error| not_changed(Code::ProjectsUnreadable, error))?;
+        if let Some(entry) = folders
+            .iter()
+            .find(|folder| folder.identity == identity && folder.verify().is_ok())
+        {
+            return Ok(entry.id.clone());
+        }
+        if folders
+            .iter()
+            .any(|folder| folder.verify().is_ok() && overlaps(&selected, &folder.path))
+        {
+            return Err(Code::FolderOverlaps.into());
+        }
+        let marker = selected.join(".git");
+        let has_marker = fs::symlink_metadata(&marker).is_ok();
+        let repository = if has_marker && crate::git_binary::path().is_some() {
+            git_paths(&selected).ok()
+        } else {
+            None
+        };
+        let plain = repository.is_none();
+        if plain
+            && selected
+                .ancestors()
+                .skip(1)
+                .any(|path| fs::symlink_metadata(path.join(".git")).is_ok())
+        {
+            return Err(Code::NotTopFolder.into());
+        }
+        if plain {
+            if self
+                .data
+                .canonicalize()
+                .is_ok_and(|data| overlaps(&selected, &data))
+            {
+                return Err(Code::FolderTooBroad.into());
+            }
+            for entry in &projects {
+                if (entry.verify().is_ok() && overlaps(&selected, entry.path()))
+                    || self.listing(entry, false).is_ok_and(|listing| {
+                        listing
+                            .trees
+                            .iter()
+                            .any(|tree| overlaps(&selected, &tree.path))
+                    })
+                {
+                    return Err(Code::FolderOverlaps.into());
+                }
+            }
+            let id = key(&("folder", &selected, &identity))?;
+            folders.push(Folder {
+                id: id.clone(),
+                path: selected,
+                identity,
+            });
+            Self::store(&self.folders(), folders)?;
+            return Ok(id);
+        }
+        let (path, git_dir, admin) = repository.ok_or(Code::FolderGitOptional)?;
         if selected != path {
             return Err(Code::NotTopFolder.into());
         }
@@ -702,6 +1033,7 @@ impl Workspace {
             git_dir,
             identity,
             separate_primary,
+            folder: None,
         };
         let listed = project.worktrees()?;
         if let Some(main) = listed.first().filter(|entry| !entry.primary_unlocated) {
@@ -718,9 +1050,6 @@ impl Workspace {
         Worktree::inspect(&project, entry)?;
 
         let id = project.id.clone();
-        let _lock = self.lock("projects.lock")?;
-        let mut projects: Vec<Project> = record_file::read_for_update(&self.registry())
-            .map_err(|error| not_changed(Code::ProjectsUnreadable, error))?;
         if let Some(entry) = projects.iter_mut().find(|entry| entry.id == project.id) {
             if project.separate_primary.is_none()
                 && entry.git_dir == project.git_dir
@@ -738,7 +1067,7 @@ impl Workspace {
         } else {
             projects.push(project);
         }
-        self.store(projects)?;
+        Self::store(&self.registry(), projects)?;
         Ok(id)
     }
 
@@ -746,16 +1075,24 @@ impl Workspace {
     /// whose repository is where it was registered.
     pub fn unregister(&self, id: &str, broken_only: bool) -> Result<(), Fault> {
         let _lock = self.lock("projects.lock")?;
-        let mut projects = self.projects()?;
-        let index = projects
+        let mut projects = Self::record::<Project>(&self.registry())?.content;
+        if let Some(index) = projects.iter().position(|project| project.id == id) {
+            if broken_only && projects[index].verify().is_ok() {
+                return Err(Code::RepositoryStillThere.into());
+            }
+            projects.remove(index);
+            return Self::store(&self.registry(), projects);
+        }
+        let mut folders = Self::record::<Folder>(&self.folders())?.content;
+        let index = folders
             .iter()
-            .position(|project| project.id == id)
+            .position(|folder| folder.id == id)
             .ok_or(Code::ProjectGone)?;
-        if broken_only && projects[index].verify().is_ok() {
+        if broken_only && folders[index].verify().is_ok() {
             return Err(Code::RepositoryStillThere.into());
         }
-        projects.remove(index);
-        self.store(projects)
+        folders.remove(index);
+        Self::store(&self.folders(), folders)
     }
 
     /// A worktree found before its project was taken off the list must not get a session after it.
@@ -766,27 +1103,29 @@ impl Workspace {
         Err(Code::ProjectUnregistered.into())
     }
 
-    fn store(&self, projects: Vec<Project>) -> Result<(), Fault> {
+    fn store<T: DeserializeOwned + Serialize>(path: &Path, projects: Vec<T>) -> Result<(), Fault> {
         if projects.is_empty() {
-            return record_file::clear_list::<Project>(&self.registry())
+            return record_file::clear_list::<T>(path)
                 .map_err(|error| not_changed(Code::Storage, error));
         }
-        record_file::store(&self.registry(), &projects)
-            .map_err(|error| not_changed(Code::Storage, error))?;
-        self.keep();
+        record_file::store(path, &projects).map_err(|error| not_changed(Code::Storage, error))?;
+        let _ = record_file::keep::<T>(path);
         Ok(())
     }
 
-    pub(crate) fn lock(&self, name: &str) -> Result<File, Fault> {
+    pub(crate) fn lock(&self, name: &str) -> Result<FileLock, Fault> {
         self.lock_with(name, rustix::fs::FlockOperation::LockExclusive)
     }
 
-    pub(crate) fn try_lock(&self, name: &str) -> Result<TryFileLock, Fault> {
+    pub(crate) fn try_lock(&self, name: &str) -> Result<FileLock, Fault> {
         self.lock_with(name, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .map(TryFileLock)
     }
 
-    fn lock_with(&self, name: &str, operation: rustix::fs::FlockOperation) -> Result<File, Fault> {
+    fn lock_with(
+        &self,
+        name: &str,
+        operation: rustix::fs::FlockOperation,
+    ) -> Result<FileLock, Fault> {
         fs::create_dir_all(&self.data).map_err(storage_error)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -796,16 +1135,30 @@ impl Workspace {
             .open(self.data.join(name))
             .map_err(storage_error)?;
         rustix::fs::flock(&lock, operation).map_err(storage_error)?;
-        Ok(lock)
+        Ok(FileLock(lock))
     }
 
+    #[cfg(test)]
     pub fn snapshot(&self, fresh: bool) -> Result<Snapshot, Fault> {
-        let record = self.record()?;
-        if record.missing && self.damage()?.is_some() {
+        self.snapshot_with(fresh, |_| {})
+    }
+
+    pub fn snapshot_with(
+        &self,
+        fresh: bool,
+        mut observe: impl FnMut(&Worktree),
+    ) -> Result<Snapshot, Fault> {
+        let kept_removals = removal::recover(self);
+        let repos = Self::record::<Project>(&self.registry())?;
+        let folders = Self::record::<Folder>(&self.folders())?;
+        if Self::missing_list(&self.registry(), &repos)?
+            || Self::missing_list(&self.folders(), &folders)?
+        {
             return Err(Code::ProjectsMissing.into());
         }
-        let newer = record.newer().then(|| Code::ProjectsNewer.into());
-        let projects = record.content;
+        let newer = repos.newer() || folders.newer();
+        let mut projects = repos.content;
+        projects.extend(folders.content.into_iter().map(Project::folder));
         self.known
             .projects
             .lock()
@@ -813,7 +1166,11 @@ impl Workspace {
             .retain(|id, _| projects.iter().any(|project| &project.id == id));
         let mut snapshot = Snapshot {
             project_count: projects.len(),
-            warnings: newer.into_iter().collect(),
+            warnings: newer
+                .then(|| Code::ProjectsNewer.into())
+                .into_iter()
+                .collect(),
+            kept_removals,
             ..Snapshot::default()
         };
         for project in projects {
@@ -827,9 +1184,10 @@ impl Workspace {
             });
             match listed {
                 Ok(listing) => {
-                    snapshot
-                        .rooms
-                        .extend(listing.trees.iter().map(Worktree::room));
+                    for tree in &listing.trees {
+                        observe(tree);
+                        snapshot.rooms.push(tree.room());
+                    }
                     snapshot.warnings.extend(listing.warnings);
                 }
                 Err(error) => snapshot.warnings.push(project.warning(None, error)),
@@ -839,6 +1197,18 @@ impl Workspace {
             .rooms
             .sort_by(|a, b| (&a.project, &a.path).cmp(&(&b.project, &b.path)));
         Ok(snapshot)
+    }
+
+    fn missing_list<T: DeserializeOwned>(
+        path: &Path,
+        record: &Record<Vec<T>>,
+    ) -> Result<bool, Fault> {
+        if !record.missing {
+            return Ok(false);
+        }
+        record_file::damage::<T>(path)
+            .map(|damage| damage.is_some_and(|damage| damage.bytes.is_none()))
+            .map_err(|error| Fault::said(Code::ProjectsUnreadable, error))
     }
 
     pub fn resolve(&self, id: &str) -> Result<Worktree, Fault> {
@@ -886,7 +1256,15 @@ impl Workspace {
         };
         Ok(trees
             .into_iter()
-            .filter(|tree| projects.contains(&tree.project) && tree.verify().is_ok())
+            .filter(|tree| {
+                projects.iter().any(|project| {
+                    project.id == tree.project.id
+                        && match &project.folder {
+                            Some(folder) => tree.project.folder.as_ref() == Some(folder),
+                            None => *project == tree.project,
+                        }
+                }) && tree.verify().is_ok()
+            })
             .map(|tree| tree.id)
             .collect())
     }
@@ -912,14 +1290,14 @@ impl Workspace {
     }
 
     fn start_for(tree: &Worktree) -> Result<Start, Fault> {
-        tree.verify()?;
+        tree.verify_git()?;
         let listed = tree
             .project
             .worktrees()?
             .into_iter()
             .find(|entry| tree.is_listed_as(entry))
             .ok_or(CHANGED)?;
-        tree.verify()?;
+        tree.verify_git()?;
         let commit = listed
             .head
             .filter(|oid| {
@@ -946,31 +1324,39 @@ impl Workspace {
         name: &str,
         expected: &Start,
     ) -> Result<Room, Fault> {
-        Ok(self.create_spot(worktree_id, name, expected, None)?.room)
+        Ok(self
+            .create_spot(worktree_id, name, Some(name), expected, None)?
+            .room)
+    }
+
+    pub fn suggested_branch(&self, worktree_id: &str, name: &str) -> Result<String, Fault> {
+        validate_workspace_name(name)?;
+        let base = self.resolve(worktree_id)?;
+        base.verify_git()?;
+        let parent = self
+            .data
+            .canonicalize()
+            .map_err(storage_error)?
+            .join("worktrees")
+            .join(&base.project.id);
+        automatic_branch(&base, &parent, name)
     }
 
     pub fn create_spot(
         &self,
         worktree_id: &str,
         name: &str,
+        branch: Option<&str>,
         expected: &Start,
         agent: Option<crate::agent::Agent>,
     ) -> Result<CreatedSpot, Fault> {
-        if name.is_empty()
-            || name.len() > 64
-            || !name.as_bytes()[0].is_ascii_alphanumeric()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        {
-            return Err(Code::BadBranchName.into());
-        }
+        validate_workspace_name(name)?;
         let _lock = self.lock("worktrees.lock")?;
         let base = self.resolve(worktree_id)?;
-        let data = self.data.canonicalize().map_err(storage_error)?;
-        let mut parent = data;
-        for name in ["worktrees", &base.project.id] {
-            parent.push(name);
+        base.verify_git()?;
+        let mut parent = self.data.canonicalize().map_err(storage_error)?;
+        for component in ["worktrees", &base.project.id] {
+            parent.push(component);
             match fs::create_dir(&parent) {
                 Ok(()) => (),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -986,28 +1372,21 @@ impl Workspace {
         if parent.canonicalize().map_err(storage_error)? != parent {
             return Err(Code::WorktreeNotCreated.into());
         }
-        let path = parent.join(name);
-        if !matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        {
+        let branch = match branch {
+            Some(branch) => {
+                check_branch(&base, branch)?;
+                if branch_taken(&local_branches(&base)?, branch) {
+                    return Err(Fault::with(Code::BranchExists, branch));
+                }
+                branch.to_owned()
+            }
+            None => automatic_branch(&base, &parent, name)?,
+        };
+        let path = parent.join(branch_folder(&branch));
+        if folder_taken(&path)? {
             return Err(Code::WorktreeExists.into());
         }
         let path_string = path.to_str().ok_or(Code::PathUnsupported)?;
-        base.verify()?;
-        git(
-            &base.path,
-            &["check-ref-format", "--branch", name],
-            Duration::from_secs(5),
-        )
-        .map_err(|error| Fault::because(Code::BadBranchName, error))?;
-        if !git(
-            &base.path,
-            &["branch", "--list", "--", name],
-            Duration::from_secs(5),
-        )?
-        .is_empty()
-        {
-            return Err(Fault::with(Code::BranchExists, name));
-        }
         let current = Self::start_for(&base).map_err(|error| match error.code {
             Code::WorktreeNoCommit => Fault::from(Code::WorktreeBaseChanged),
             _ => error,
@@ -1053,12 +1432,20 @@ impl Workspace {
                     "core.hooksPath=/dev/null",
                     "switch",
                     "-c",
-                    name,
+                    &branch,
                     &current.commit,
                 ],
                 Duration::from_secs(30),
             )?;
-            Self::created_tree(&base.project, &path, Some(name), &current.commit)
+            let tree = Self::created_tree(&base.project, &path, Some(&branch), &current.commit)?;
+            record_file::store(
+                &tree.label_record(),
+                &WorkspaceLabel {
+                    name: name.to_owned(),
+                },
+            )
+            .map_err(storage_error)?;
+            Ok(tree)
         };
         let attached = finish().map_err(|error| Self::partial_create(&path, error))?;
         let agent_fault =
@@ -1093,6 +1480,135 @@ impl Workspace {
     }
 }
 
+pub(crate) fn validate_workspace_name(name: &str) -> Result<(), Fault> {
+    if name.trim().is_empty()
+        || name.encode_utf16().count() > 256
+        || name.chars().any(char::is_control)
+    {
+        return Err(Code::BadWorkspaceName.into());
+    }
+    Ok(())
+}
+
+fn branch_stem(name: &str) -> String {
+    let mut stem = String::new();
+    let mut separate = false;
+    for ch in name.chars() {
+        if !ch.is_alphanumeric() {
+            separate = !stem.is_empty();
+            continue;
+        }
+        if stem.len() + ch.len_utf8() + usize::from(separate) > 80 {
+            break;
+        }
+        if separate {
+            stem.push('-');
+            separate = false;
+        }
+        stem.push(ch);
+    }
+    if stem.is_empty() {
+        return "workspace".into();
+    }
+    if reserved_component(&stem) {
+        stem.insert_str(0, "workspace-");
+    }
+    stem
+}
+
+fn reserved_component(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "HEAD" | "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(
+            stem.strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT")),
+            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+        )
+}
+
+fn branch_folder(branch: &str) -> String {
+    // Paths are single components even when the branch is under a ref namespace.
+    let component = branch.replace(['/', '"', '<', '>', '|'], "-");
+    if reserved_component(&component) {
+        format!("workspace-{component}")
+    } else {
+        component
+    }
+}
+
+fn check_branch(base: &Worktree, branch: &str) -> Result<(), Fault> {
+    if branch.is_empty()
+        || branch.len() > 160
+        || branch.starts_with('-')
+        || branch.starts_with("@{")
+        || branch == "@"
+    {
+        return Err(Code::BadBranchName.into());
+    }
+    git(
+        &base.path,
+        &["check-ref-format", "--branch", branch],
+        Duration::from_secs(5),
+    )
+    .map_err(|error| Fault::because(Code::BadBranchName, error))?;
+    Ok(())
+}
+
+fn local_branches(base: &Worktree) -> Result<Vec<String>, Fault> {
+    let output = git(
+        &base.path,
+        &["for-each-ref", "--format=%(refname)", "refs/heads"],
+        Duration::from_secs(5),
+    )?;
+    Ok(String::from_utf8_lossy(&output)
+        .lines()
+        .filter_map(|line| line.strip_prefix("refs/heads/"))
+        .map(str::to_lowercase)
+        .collect())
+}
+
+fn branch_taken(branches: &[String], candidate: &str) -> bool {
+    let candidate = candidate.to_lowercase();
+    branches.iter().any(|branch| {
+        branch == &candidate
+            || branch
+                .strip_prefix(&candidate)
+                .is_some_and(|rest| rest.starts_with('/'))
+            || candidate
+                .strip_prefix(branch)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+fn folder_taken(path: &Path) -> Result<bool, Fault> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(storage_error(error)),
+    }
+}
+
+fn automatic_branch(base: &Worktree, parent: &Path, name: &str) -> Result<String, Fault> {
+    let stem = branch_stem(name);
+    let branches = local_branches(base)?;
+    for number in 1..=u32::MAX {
+        let candidate = if number == 1 {
+            stem.clone()
+        } else {
+            format!("{stem}-{number}")
+        };
+        if !branch_taken(&branches, &candidate) && !folder_taken(&parent.join(&candidate))? {
+            check_branch(base, &candidate)?;
+            return Ok(candidate);
+        }
+    }
+    Err(Code::WorktreeExists.into())
+}
+
 /// The window already says that the list is of a newer version, so this has to read as an answer.
 fn not_changed(code: Code, error: std::io::Error) -> Fault {
     if record_file::is_newer(&error) {
@@ -1118,6 +1634,23 @@ pub(super) fn key(value: &impl Serialize) -> Result<String, Fault> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+fn overlaps(one: &Path, other: &Path) -> bool {
+    fn contains(root: &Path, path: &Path) -> bool {
+        path.starts_with(root)
+            || fs::metadata(root).is_ok_and(|metadata| {
+                let identity = Identity::of(&metadata);
+                path.ancestors().any(|ancestor| {
+                    fs::metadata(ancestor).is_ok_and(|metadata| Identity::of(&metadata) == identity)
+                })
+            })
+    }
+    contains(one, other) || contains(other, one)
+}
+
+fn folder_room_id(project: &Project) -> Result<String, Fault> {
+    key(&("folder room", &project.id))
 }
 
 fn directory(path: &Path) -> Result<(PathBuf, Identity), Fault> {
@@ -1236,83 +1769,28 @@ fn run_git(
     accepts_difference: bool,
     configure: impl FnOnce(&mut Command),
 ) -> Result<Vec<u8>, Fault> {
-    let mut command = Command::new(GIT);
+    let mut command = crate::git_binary::command();
     command
         .current_dir(cwd)
-        .process_group(0)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("LC_ALL", "C");
     for (key, _) in std::env::vars_os().filter(|(key, _)| {
         key.to_string_lossy().starts_with("GIT_") && key != "GIT_TERMINAL_PROMPT"
     }) {
         command.env_remove(key);
     }
+    if let Some(parent) = cwd.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
     configure(&mut command);
     #[cfg(test)]
     tests::git_ran(args);
-    let mut child = command
-        .spawn()
-        .map_err(|error| Fault::said(Code::GitNotRun, error))?;
-    let read = |source: Box<dyn Read + Send>| {
-        let (send, receive) = std::sync::mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let result = source.take(MAX_OUTPUT + 1).read_to_end(&mut bytes);
-            let _ = send.send(result.map(|_| bytes));
-        });
-        receive
-    };
-    let sent = input.map(|input| {
-        let mut stdin = child.stdin.take().expect("piped Git stdin");
-        thread::spawn(move || std::io::Write::write_all(&mut stdin, &input))
-    });
-    let output = read(Box::new(child.stdout.take().expect("piped Git stdout")));
-    let error = read(Box::new(child.stderr.take().expect("piped Git stderr")));
-    let deadline = std::time::Instant::now() + timeout;
-    let status = match child.wait_timeout(timeout) {
-        Ok(Some(status)) => status,
-        _ => {
-            // SAFETY: this child is leader of a new process group and hasn't been reaped.
-            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Code::GitTimeout.into());
-        }
-    };
-    let receive = |receiver: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| {
-        receiver
-            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-            .ok()
-            .and_then(Result::ok)
-            .ok_or(Code::GitUnreadable)
-    };
-    let output = receive(output)?;
-    if output.len() as u64 > MAX_OUTPUT {
-        return Err(Code::GitListTooLarge.into());
-    }
-    let success = status.success() || (accepts_difference && status.code() == Some(1));
-    let bytes = if strict || !success {
-        receive(error)?
-    } else {
-        Vec::new()
-    };
-    if !success || !bytes.is_empty() {
-        let said = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
-        return Err(Fault::said(Code::GitFailed, said.trim()));
-    }
-    if sent.is_some_and(|sent| !matches!(sent.join(), Ok(Ok(())))) {
-        return Err(Code::GitUnreadable.into());
-    }
-    Ok(output)
+    crate::child::read(command, timeout, input, strict, accepts_difference)
 }
+
+#[cfg(test)]
+mod folder_tests;
 
 #[cfg(test)]
 pub mod tests {
@@ -1465,22 +1943,17 @@ pub mod tests {
                 change();
             }
         }
-        if args.windows(2).any(|pair| pair == ["worktree", "remove"]) {
-            if let Some(change) = BEFORE_REMOVAL.take() {
-                change();
-            }
-        }
     }
 
     /// How often Git ran for an operation.
-    fn runs<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+    pub(super) fn runs<T>(operation: impl FnOnce() -> T) -> (T, usize) {
         let before = RUNS.get();
         let result = operation();
         (result, RUNS.get() - before)
     }
 
     pub fn fixture_git(cwd: &Path, args: &[&str]) {
-        let result = Command::new(GIT)
+        let result = crate::git_binary::command()
             .current_dir(cwd)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -1512,7 +1985,7 @@ pub mod tests {
     }
 
     fn supports_option(command: &[&str], option: &str) -> bool {
-        let output = Command::new(GIT)
+        let output = crate::git_binary::command()
             .env("LC_ALL", "C")
             .args(command)
             .arg("-h")
@@ -1574,7 +2047,12 @@ pub mod tests {
         .concat();
         fixture_git(&f.repo, &args);
         let workspace = f.workspace();
-        assert!(workspace.register(f.repo.parent().unwrap()).is_err());
+        let child = f.repo.join("inside");
+        fs::create_dir(&child).unwrap();
+        assert_eq!(
+            workspace.register(&child).unwrap_err().code,
+            Code::NotTopFolder
+        );
         assert_eq!(workspace.snapshot(false).unwrap().project_count, 0);
         workspace.register(&sibling).unwrap();
         workspace.register(&f.repo).unwrap();
@@ -1800,6 +2278,137 @@ pub mod tests {
         assert_eq!(
             workspace.start(&detached.id).unwrap().commit,
             workspace.start(&main.id).unwrap().commit
+        );
+    }
+
+    #[test]
+    fn workspace_names_produce_valid_readable_branches() {
+        let f = Fixture::new(true);
+        let room = f.register();
+        let workspace = f.workspace();
+        for (name, expected) in [
+            ("  새 숲 🍃 기록  ", "새-숲-기록"),
+            ("Field notes", "Field-notes"),
+            ("🍄🪴", "workspace"),
+            ("-- ... @{} / ? *", "workspace"),
+            ("HEAD", "workspace-HEAD"),
+            ("con", "workspace-con"),
+        ] {
+            assert_eq!(
+                workspace.suggested_branch(&room.id, name).unwrap(),
+                expected
+            );
+        }
+        let korean = workspace
+            .create_spot(
+                &room.id,
+                "새 숲 🍃 기록",
+                None,
+                &workspace.start(&room.id).unwrap(),
+                None,
+            )
+            .unwrap()
+            .room;
+        assert_eq!(korean.name, "새 숲 🍃 기록");
+        assert_eq!(korean.branch.as_deref(), Some("새-숲-기록"));
+        assert_eq!(korean.path.file_name().unwrap(), "새-숲-기록");
+        let long = workspace
+            .suggested_branch(&room.id, &"한".repeat(256))
+            .unwrap();
+        assert_eq!(long, "한".repeat(26));
+        for invalid in ["", "  ", "with\ncontrol", &"a".repeat(257)] {
+            assert_eq!(
+                workspace
+                    .suggested_branch(&room.id, invalid)
+                    .unwrap_err()
+                    .code,
+                Code::BadWorkspaceName
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_creation_allocates_around_existing_folders_and_branches_concurrently() {
+        let f = Fixture::new(true);
+        let main = f.register();
+        let workspace = f.workspace();
+        let expected = workspace.start(&main.id).unwrap();
+        fixture_git(&f.repo, &["branch", "Field-notes/topic"]);
+        let parent = f.data.join("worktrees").join(&main.project_id);
+        let occupied = parent.join("Field-notes-2");
+        fs::create_dir_all(&occupied).unwrap();
+        assert_eq!(
+            workspace.suggested_branch(&main.id, "Field notes").unwrap(),
+            "Field-notes-3"
+        );
+
+        let barrier = Barrier::new(2);
+        let branches = thread::scope(|scope| {
+            let run = || {
+                let workspace = f.workspace();
+                barrier.wait();
+                let made = workspace
+                    .create_spot(&main.id, "Field notes", None, &expected, None)
+                    .unwrap()
+                    .room;
+                assert_eq!(made.name, "Field notes");
+                let branch = made.branch.unwrap();
+                assert_eq!(made.path.file_name().unwrap(), branch.as_str());
+                branch
+            };
+            let a = scope.spawn(run);
+            let b = scope.spawn(run);
+            let mut branches = [a.join().unwrap(), b.join().unwrap()];
+            branches.sort();
+            branches
+        });
+        assert_eq!(branches, ["Field-notes-3", "Field-notes-4"]);
+        assert!(occupied.is_dir());
+    }
+
+    #[test]
+    fn typed_workspace_label_survives_restart_and_older_checkouts_use_the_folder() {
+        let f = Fixture::new(true);
+        let main = f.register();
+        let workspace = f.workspace();
+        let legacy = f.repo.parent().unwrap().join("legacy-checkout");
+        fixture_git(
+            &f.repo,
+            &["worktree", "add", "-b", "old", legacy.to_str().unwrap()],
+        );
+        let expected = workspace.start(&main.id).unwrap();
+        let typed = "  한글 이름 🍃  ";
+        let created = workspace
+            .create_spot(&main.id, typed, Some("review/spring"), &expected, None)
+            .unwrap()
+            .room;
+        assert_eq!(created.name, typed);
+        assert_eq!(created.branch.as_deref(), Some("review/spring"));
+        drop(workspace);
+
+        let restarted = Workspace::new(f.data.clone(), Known::default());
+        let snapshot = restarted.snapshot(true).unwrap();
+        let label = |id: &str| {
+            snapshot
+                .rooms
+                .iter()
+                .find(|room| room.id == id)
+                .unwrap()
+                .name
+                .as_str()
+        };
+        assert_eq!(label(&created.id), typed);
+        assert_eq!(label(&main.id), main.name);
+        assert!(snapshot
+            .rooms
+            .iter()
+            .any(|room| room.name == "legacy-checkout"));
+
+        let tree = restarted.resolve(&created.id).unwrap();
+        fs::write(tree.label_record(), b"broken").unwrap();
+        assert_eq!(
+            f.workspace().resolve(&created.id).unwrap().room().name,
+            "review-spring"
         );
     }
 

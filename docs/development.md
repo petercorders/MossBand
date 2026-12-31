@@ -73,9 +73,13 @@ git --version
 
 ## Checks on GitHub
 
-The [pull request workflow](../.github/workflows/pr.yml) runs the type check, build and Node tests on Ubuntu 24.04. The workflow splits the Chromium scenarios across Ubuntu jobs with software rendering and Korean fonts. The Rust job on macOS 15 checks formatting, runs the suite with Apple Git, and repeats the remote tests with the runner’s bundled Git. **PR checks passed** collects these results and the linked-issue check. The scheduled Chromium job runs the full screen suite on macOS 15.
+The owner decides whether to approve a pull request. Each pull request runs one short check on Ubuntu 24.04 for types, Node tests, screen shard coverage and the build. It appears as **PR checks passed**. [Pull request workflow](../.github/workflows/pr.yml)
 
-[풀 리퀘스트 검사](../.github/workflows/pr.yml)에서 타입 확인, 웹 빌드와 Node 시험은 Ubuntu 24.04에서 실행합니다. Ubuntu의 Chromium 작업은 화면 시험을 나누어 실행하며 소프트웨어 렌더링과 한글 글꼴을 사용합니다. macOS 15의 Rust 작업은 서식을 확인하고 Apple Git으로 전체 Rust 시험을 실행한 뒤 러너의 Git으로 원격 시험을 다시 실행합니다. **PR checks passed**는 이 검사와 연결 이슈 결과를 모읍니다. 예약 화면 시험은 macOS 15에서 전체를 실행합니다.
+Before the daily release, maintainers push the commit to a `check/*` branch and review the full checks there. The workflow runs all Chromium shards and the Ubuntu package with Rust tests and a packaged-app smoke test. A Windows job tests only the code listed in `src-tauri/src/layers.rs`, with `cargo test --locked --manifest-path src-tauri/layers/Cargo.toml`. A push to a `check/windows-*` branch runs only that job. A run by hand from the Actions tab always runs everything. No pull request runs it. Maintainers also run the Rust tests and `cargo fmt --check` on a Mac, and the [release files workflow](../.github/workflows/release-files.yml) builds and checks the Intel macOS app. [Release checks workflow](../.github/workflows/full-checks.yml)
+
+PR 승인 여부는 소유자가 결정합니다. 각 PR에서 Ubuntu 24.04로 타입, Node 시험, 화면 시험 분배와 빌드를 확인하는 짧은 검사 하나를 실행합니다. GitHub에는 **PR checks passed**로 표시됩니다.
+
+하루 한 번 릴리스하기 전에 관리자가 커밋을 `check/*` 브랜치에 올리고 그 전체 검사 결과를 확인합니다. 전체 Chromium 화면 시험, Ubuntu 패키지와 Rust 시험 및 패키지 실행을 확인합니다. Windows 작업은 `src-tauri/src/layers.rs`에 적힌 코드만 `cargo test --locked --manifest-path src-tauri/layers/Cargo.toml`로 시험합니다. `check/windows-*` 브랜치에 올리면 이 작업만 실행합니다. Actions 탭에서 직접 실행하면 항상 전부 실행합니다. PR에서는 실행하지 않습니다. macOS의 Rust 시험과 `cargo fmt --check`는 관리자가 Mac에서 실행하고, Intel macOS 패키지는 릴리스 파일 워크플로에서 만들고 확인합니다.
 
 ## Screen tests
 
@@ -100,6 +104,12 @@ Pass exported function names from `tests/e2e/*.mjs` to select scenarios. The def
 On failure, look for `failed-<scenario>.png` and `failed-<scenario>.json` in `src-tauri/target/qa/e2e` or `MOSSBAND_SHOTS`. Capture requires a page that is still available. Review these files before sharing them.
 
 실패하면 페이지가 남아 있을 때 `src-tauri/target/qa/e2e` 또는 `MOSSBAND_SHOTS`에 화면과 상태를 저장하려고 합니다. 다시 실행하거나 파일을 공유하기 전에 내용을 확인합니다.
+
+## Workspace session records · 워크스페이스 세션 기록
+
+The first session still reads the checkout's existing tool preference, task drafts and conversation records. Additional sessions use stable UUIDs recorded by checkout in `workspace-sessions-v1/slots/`. Their conversation links and task drafts are kept in that versioned directory, keyed by the checkout and session UUID. Each slot records whether its tab is closed. An empty slot ID stores the original tab’s visibility. Closed terminal slots are removed immediately. Closed agent slots are pruned once their conversation and task drafts are known to be empty. Older Mossband versions read and update the original files and leave the additional sessions' directory alone. Process IDs and terminal output belong to the running app and are not saved across restarts.
+
+첫 번째 세션은 기존 폴더의 도구 설정, 작업 초안, 대화 기록을 읽습니다. 추가 세션의 UUID는 `workspace-sessions-v1/slots/` 아래 폴더별로 기록됩니다. 추가 세션의 대화 링크와 작업 초안도 이 버전 디렉터리에 폴더와 UUID로 구분해 저장합니다. 이전 버전은 원래 파일을 계속 사용하며 추가 세션 디렉터리는 건드리지 않습니다. 실행 중인 프로세스 ID와 터미널 출력은 앱을 다시 시작하면 이어지지 않습니다.
 
 ## Further checks · 추가 시험
 
@@ -178,5 +188,7 @@ scripts/release/macos.sh release x86_64 --prebuilt /path/to/Mossband-X.Y.Z-macos
 Use the original artifact filename. The signing script uses the workflow artifact as the source of the Intel bundle. It checks the archive’s checksum, the recorded commit against local HEAD, the app version and identifier, and the Intel slice and minimum macOS version. It runs the frontend performance checks on the release source and uses the local Rust target for signature verification. Intel builds can also use `release x86_64` directly with an Intel Rust target installed. For a single bundle containing both slices use `release universal` with both Rust targets. The script signs the update archive after Apple notarization and stapling. It signs the manifest entries with the same key, verifies both signatures against the app’s public key for each included architecture and assesses the extracted bundle with Gatekeeper.
 
 Upload the signed installer ZIPs, AppImage and deb and their `.sha256` files. Add the macOS `.app.tar.gz` updater archives and their `.sig` files, and one `latest.json`. Ubuntu users update through the releases link. If building the architectures separately, combine their manifests with `node scripts/release/update-manifest.mjs merge <new-latest.json> <arm64-latest.json> <x86_64-latest.json>`. Use the merged result as `latest.json`. The merge preserves both signed platform entries and requires matching release notes and versions. Add the files to a draft before making the release latest, so people see a complete set. The first release that includes the updater must still be installed manually by 0.1.0 users.
+
+After the release is public, download its two macOS ZIP `.sha256` files and run `node scripts/release/cask.mjs X.Y.Z <path-to-arm64.zip.sha256> <path-to-x86_64.zip.sha256>`. Commit the changed `Casks/mossband.rb` to `main`, which is what `brew tap` reads.
 
 Use throwaway updater keys and a separate app identifier for ad-hoc tests. Only the `update-test` Cargo feature with `io.github.petercorders.mossband.updatetest` permits an explicit localhost address, set at build time through `MOSSBAND_UPDATE_TEST_ENDPOINT`. The release script builds without that feature.

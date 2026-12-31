@@ -1,0 +1,108 @@
+name: Release checks
+
+on:
+  push:
+    branches: ["check/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screen-plan:
+    name: Screen test plan
+    # A check/windows-* branch gets a quick answer from the Windows job alone.
+    if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.ref, 'refs/heads/check/windows-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - id: plan
+        run: |
+          node tests/e2e/run.mjs --check-shards
+          shards=$(node tests/e2e/run.mjs --shard-matrix)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+  screen-shards:
+    name: Screen tests (${{ matrix.shard }})
+    needs: screen-plan
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.screen-plan.outputs.shards) }}
+    uses: ./.github/workflows/screen-shard.yml
+    with:
+      shard: ${{ matrix.shard }}
+
+  windows-layers:
+    name: Windows tool search and child processes
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tests start a script the way npm installs one.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: cargo test -j 4 --locked --manifest-path src-tauri/layers/Cargo.toml -- --show-output
+
+  linux-package:
+    name: Ubuntu package and Rust tests
+    if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.ref, 'refs/heads/check/windows-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install Tauri and desktop test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf file libfuse2t64 xdg-utils xvfb xauth xdotool dbus-x11 openbox at-spi2-core python3-pyatspi gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - run: npm ci
+        id: npm
+      - run: npm run build
+      - name: Test with system Git
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: 1
+          CODEX_HOME: ${{ runner.temp }}/mossband-codex
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/mossband-claude
+        run: |
+          /usr/bin/git --version
+          export MOSSBAND_TEST_REMOTE_GIT=/usr/bin/git
+          cargo test -j 4 --locked --manifest-path src-tauri/Cargo.toml -- --show-output
+      - name: Bundle AppImage and Debian package
+        if: ${{ !cancelled() && steps.npm.outcome == 'success' }}
+        id: bundle
+        run: npm run tauri -- build --ci --bundles appimage,deb -- --locked -j 4
+      - name: Start the packaged app under Xvfb
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: |
+          shopt -s failglob
+          set -- src-tauri/target/release/bundle/appimage/*.AppImage
+          test "$#" -eq 1
+          deb=(src-tauri/target/release/bundle/deb/*.deb)
+          dpkg-deb --info "${deb[0]}"
+          xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- bash -c '
+            openbox &
+            exec /usr/bin/python3 scripts/qa/linux-smoke.py "$1"
+          ' bash "$1"

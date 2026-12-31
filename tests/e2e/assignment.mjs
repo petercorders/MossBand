@@ -77,7 +77,7 @@ export async function createWithClaudeFromForest() {
   assert.match(await page.locator("#create-error").textContent(), /Claude Code/);
   const bang = "! 글의 첫 글자";
   await page.fill("#create-instruction", bang);
-  await p.ok("button identifies the approved tool", () => page.locator("#create-submit").textContent(), "자리 만들고 Claude Code에 일 맡기기");
+  await p.ok("create button", () => page.locator("#create-submit").textContent(), "만들기");
   await p.shot("create-claude-narrow");
   await page.evaluate(() => {
     gate("create");
@@ -130,7 +130,7 @@ export async function createIgnoresReadinessFromAClosedForm() {
   });
   await create(p, "second", task);
   await page.evaluate(() => window.releaseFirstReadiness());
-  assert.match(await page.locator("#create-submit").textContent(), /Claude Code/);
+  assert.equal(await page.locator("#create-submit").textContent(), "만들기");
   await page.click("#create-submit");
   await p.ok("late Codex check did not replace Claude", () => page.evaluate(() => fake.assignments[0]?.agent), "claude-code");
 }
@@ -146,7 +146,7 @@ export async function createWithClaudeKeepsTheDraftOnFailures() {
   await create(p, "already-a-branch", task);
   await tool.selectOption("claude-code");
   await page.click("#create-submit");
-  await p.ok("Git refusal names Claude", async () => (await page.locator("#create-error").textContent()).includes("Could not add a spot for Claude Code"));
+  await p.ok("Git refusal names Claude", async () => (await page.locator("#create-error").textContent()).includes("Could not add a workspace for Claude Code"));
   assert.equal(await tool.inputValue(), "claude-code");
   assert.equal(await page.inputValue("#create-instruction"), task);
   await page.fill("#create-name", "partly-created");

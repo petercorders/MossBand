@@ -120,7 +120,7 @@ export function alone(scenario) {
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
 // `damage` is what `projects_damage` says about a list that was damaged before the start.
 export async function open({ desktopPlatform, first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false, previewPolicy,
-  forestTime, forestSeed, initPage, controlledTime = false, updates, ...options } = {}) {
+  forestTime, forestSeed, initPage, controlledTime = false, updates, keptRemovals, residentSessions, outside, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
@@ -185,9 +185,11 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
     }, forestSeed);
   }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates]) => {
+  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals, residentSessions, outside]) => {
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
+    const residents = residentSessions && (JSON.parse(sessionStorage.getItem("fixture-resident-sessions")) ?? residentSessions);
     const fake = window.fake = {
+      slots: {},
       reduceTransparency,
       calls: 0, fail: false, states: states ?? names.map(() => "running"), reports: names.map(() => "test"), waits: names.map(() => null), waited: 0,
       log: [], hold: null,
@@ -207,7 +209,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
       recoveryDeletes: [], recoveryLoads: [], added: [], bases: {}, createErrors: [], creates: [],
       assignments: [], assignedWork: {}, createAgentFault: null, taskLaunchError: null, taskResponseLost: false, taskDrafts: [],
       // What removal.rs finds per worktree, and what the removal ends with.
-      removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], unclearedConversations: [],
+      keptRemovals, removals: {}, lookErrors: [], looks: [], removeErrors: [], removes: [], unclearedConversations: [],
       drafts: {}, draftWrites: [], draftTicket: 0, draftActive: {}, editorMissing: false, editorVersions: [], editorWebLinks: [],
       // What the page told the menu bar.
       menus: [],
@@ -218,7 +220,23 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
       projects: first ? 0 : 1, more: [], problem: null, blocked: null, pickedOther: false, keepsOld: false, registerErrors: [], registers: [], unregisters: [], unregisterErrors: [], checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
       readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" }, claudeCode: { state: "missing" } },
       agentChoices: {},
+      // Agents that other apps started. `minutes` is how long each has been running.
+      outside: [], outsideCalls: 0, outsideOpen: 0, outsideMost: 0, outsideRegisters: [],
     };
+    window.runOutside = (agents) => {
+      fake.outside = agents.map(({ minutes = 0, ...one }) => ({ ...one, started: fake.outside.find(({ id }) => id === one.id)?.started
+        ?? Date.now() - minutes * 60_000 - 5_000 }));
+    };
+    if (outside) runOutside(outside);
+    if (residents) {
+      fake.residentReports = Object.fromEntries(residents.map(({ key, report, waiting }) => [key, { report, waiting }]));
+      fake.slotNumber = residents.length;
+      for (const { key, agent } of residents) {
+        fake.sessions[key] = { id: ++fake.nextId, state: "running", agent, queue: ["SESSION " + key], input: "" };
+        if (key.includes(".")) fake.slots[key] = { key, checkout: key, agent };
+        fake.agentChoices[key] = agent;
+      }
+    }
     if (storageLost) {
       fake.lost = { code: "storage" };
       fake.drafts["w0/readme.txt"] = { id: "w0/readme.txt", original: "/x/0/readme.txt", worktreeId: "w0",
@@ -432,8 +450,15 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         }
         if (cmd === "project_register") {
           await fake.held["register"];
-          if (fake.pickCancels) return false;
+          if (fake.pickCancels) return null;
           if (fake.registerErrors.length) throw fake.registerErrors.shift();
+          if (args.fromFolder) {
+            fake.folderPicks = (fake.folderPicks ?? 0) + 1;
+            if (!fake.pickedFolder) throw { code: "folderGitOptional" };
+            const { name, path } = fake.pickedFolder;
+            fake.added.push({ id: "new-folder", projectId: "new-project", name, project: name, path, git: false, state: "idle" });
+            return "new-project";
+          }
           fake.projects = 1;
           fake.registered++;
           fake.registers.push(args.replacing ?? null);
@@ -444,7 +469,29 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
             if (!fake.keepsOld) fake.more = fake.more.filter(({ id }) => id !== args.replacing);
             fake.more.push({ id: "p9", name: "새집", path: "/new", problem: null, blocked: null });
           }
-          return true;
+          return fake.pickedOther ? "p9" : "p0";
+        }
+        // Like outside.rs: what runs outside is listed when it is asked, and a folder is found by its agent.
+        if (cmd === "outside_agents") {
+          const now = structuredClone(fake.outside);
+          const call = ++fake.outsideCalls;
+          fake.outsideOpen++;
+          fake.outsideMost = Math.max(fake.outsideMost, fake.outsideOpen);
+          await fake.held["outside"];
+          await fake.held["outside " + call];
+          fake.outsideOpen--;
+          return now;
+        }
+        if (cmd === "outside_register") {
+          fake.outsideRegisters.push(structuredClone(args));
+          await fake.held["outside register"];
+          if (fake.registerErrors.length) throw fake.registerErrors.shift();
+          const agent = fake.outside.find(({ id }) => id === args.id);
+          if (!agent) throw { code: "outsideGone" };
+          const name = agent.folder.split("/").at(-1);
+          if (!fake.projects) { fake.projects = 1; fake.missingRooms = names.map((_, i) => "w" + i); }
+          fake.added.push({ id: "new-folder", projectId: "new-project", name, project: name, path: agent.folder, git: false, state: "idle" });
+          return "new-project";
         }
         if (cmd === "project_unregister") {
           fake.unregisters.push(args.projectId);
@@ -493,8 +540,8 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           const breaks = [...new Set(text.match(/\r\n|\r|\n/g))];
           return { text, version: version(id, path), lineSeparator: breaks.length > 1 ? null : breaks[0] ?? "\n" };
         };
-        const room = (name, i) => ({ id: "w" + i, checkoutKey: fake.checkoutKeys?.[i], projectId: "p0", name, project, branch: "b" + i,
-          path: fake.roomPaths?.[`w${i}`] ?? `/x/${i}`, main: i === 0, state: fake.states[i] });
+        const room = (name, i) => ({ id: "w" + i, checkoutKey: fake.checkoutKeys?.[i], projectId: "p0", name, project,
+          git: !fake.plainPlace, branch: fake.plainPlace ? null : "b" + i, path: fake.roomPaths?.[`w${i}`] ?? `/x/${i}`, main: i === 0, state: fake.states[i] });
         const offer = ({ id, revision, original, expired, written }) => ({ id, revision, original, expired, written });
         const activeTabs = () => Object.values(fake.draftActive);
         const owned = (record) => activeTabs().some((active) => active.id === record.id && active.claimed === record.revision);
@@ -674,17 +721,30 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           const listed = [...(fake.projects ? [{ id: "p0", name: project, path: "/x", problem: fake.problem, blocked: fake.blocked }] : []), ...fake.more];
           return { projects: structuredClone(listed), projectCount: listed.length,
             retainedMissingSessions: fake.retainedMissingSessions,
+            keptRemovals: structuredClone(fake.keptRemovals ?? []),
             recoveries: structuredClone(fake.recoveries),
             recoveryFault: fake.recoveryFault,
             draftNotice: !!fake.draftCorrupt || Object.values(fake.drafts).some((record) => !owned(record)),
             warnings: [...(fake.projects ? fake.warnings : []), ...listed.filter(({ problem }) => problem).map(({ name, problem }) => ({ project: name, worktree: null, fault: problem }))],
             rooms: (!fake.projects || fake.problem ? [] : [...names.map(room), ...fake.added].filter((one) => !fake.missingRooms?.includes(one.id))).map((one, i) => {
-              const joined = fake.sessions[one.id];
+              const sessions = [one.id, ...Object.keys(fake.slots).filter((key) => key.startsWith(one.id + "."))]
+                .map((key) => fake.sessions[key]).filter(Boolean)
+                .sort((first, second) => (first.state === "exited") - (second.state === "exited") || second.id - first.id);
+              const joined = sessions[0];
+              const liveSessions = joined ? sessions.filter((session) => session.state !== "exited").length : undefined;
               const state = joined?.state ?? one.state;
               const agent = state === "idle" ? undefined : joined?.agent ?? "codex";
-              return { ...one, state, agent, sessionId: state === "idle" ? null : sessionId(one.id, i) };
+              return { ...one, state, agent, liveSessions, sessionId: state === "idle" ? null : joined?.id ?? sessionId(one.id, i) };
             }) };
         }
+        const suggestedBranch = (name) => {
+          const stem = name.match(/[\p{L}\p{N}]+/gu)?.join("-") || "workspace";
+          const taken = new Set([...names.map((_, i) => "b" + i), ...fake.added.map((room) => room.branch)]);
+          let branch = stem;
+          for (let n = 2; taken.has(branch); n++) branch = stem + "-" + n;
+          return branch;
+        };
+        if (cmd === "worktree_suggest_branch") return suggestedBranch(args.name);
         if (cmd === "worktree_start") {
           const index = Number(args.worktreeId.slice(1));
           return fake.bases[args.worktreeId] ?? { branch: "b" + index, commit: (index + 1).toString(16).slice(-1).repeat(40) };
@@ -702,7 +762,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
             fake.assignments.push({ name: args.name, agent, instruction: structuredClone(instruction) });
             fake.taskDrafts.push(draft);
           }
-          fake.creates.push({ worktreeId: args.worktreeId, name: args.name, expected: args.expected });
+          fake.creates.push({ worktreeId: args.worktreeId, name: args.name, branch: args.branch, expected: args.expected });
           await fake.held["create"];
           if (fake.createErrors.length) {
             const fault = fake.createErrors.shift();
@@ -711,7 +771,8 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           }
           const id = "w" + (names.length + fake.added.length);
           const checkoutKey = "added-" + id;
-          const added = { id, checkoutKey, projectId: "p0", name: args.name, project, branch: args.name, path: "/x/" + args.name, state: "idle" };
+          const branch = args.branch ?? suggestedBranch(args.name);
+          const added = { id, checkoutKey, projectId: "p0", name: args.name, project, branch, path: "/x/" + branch.replaceAll("/", "-"), state: "idle" };
           fake.added.push(added);
           const agentFault = fake.createAgentFault;
           fake.agentChoices[checkoutKey] = agentFault ? null : agent;
@@ -748,7 +809,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           if (now.blocks.length) throw now.blocks[0];
           fake.missingRooms = [...fake.missingRooms ?? [], args.worktreeId];
           delete fake.sessions[args.worktreeId];
-          return fake.unclearedConversations;
+          return { trashed: fake.trashed ?? true, uncleared: fake.unclearedConversations };
         }
         if (cmd === "terminal_activity") {
           fake.calls++;
@@ -762,6 +823,13 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
               waiting: wait && { number: wait[3], kind: wait[0], seconds: wait[2] === null
                 ? wait[1] : Math.floor(wait[1] + (performance.now() - wait[2]) / 1000) } }]];
           }));
+          if (residents) {
+            for (const [key, session] of Object.entries(fake.sessions)) {
+              const signal = fake.residentReports[key];
+              now["@" + key] = { sessionId: session.id, sessionKey: key, report: signal?.report ?? "working",
+                waiting: signal?.waiting ?? null };
+            }
+          }
           if (fake.hold) {
             fake.heldActivityCall = fake.calls;
             await fake.hold;
@@ -772,7 +840,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         const session = fake.sessions[id];
         if (cmd === "session_agent") {
           if (fake.agentChoiceError) throw fake.agentChoiceError;
-          const checkout = fake.added.find((room) => room.id === id)?.checkoutKey
+          const checkout = fake.slots[id]?.checkout ?? fake.added.find((room) => room.id === id)?.checkoutKey
             ?? fake.checkoutKeys?.[Number(id.slice(1))] ?? id;
           if (args.selected) fake.agentChoices[checkout] = args.selected;
           return {
@@ -782,10 +850,45 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         }
         // A page takes up what it finds running. `attach` only answers for a panel that is opened.
         if (cmd === "terminal_attach" && !session && !fake.found) return null;
-        if (cmd !== "conversation_offer") fake.log.push(cmd);
+        if (cmd !== "conversation_offer" && cmd !== "terminal_tabs") fake.log.push(cmd);
         // Like output.rs: what was written stays, and a page asks from a position. A scenario puts text
         // into `queue`. `sent` is what a page was given, and `start` where the kept output begins.
         const opened = (one) => ({ id: one.id, state: one.state, agent: one.agent, cols: one.cols ?? 80, rows: one.rows ?? 24, sent: one.sent ?? 0, failed: !!one.failed });
+        if (cmd === "terminal_tabs") {
+          return Object.values(fake.slots).filter(({ key }) => key === id || key.startsWith(id + ".")).map((slot) => ({
+            ...slot, opened: fake.sessions[slot.key] ? opened(fake.sessions[slot.key]) : null,
+          }));
+        }
+        if (cmd === "terminal_add") {
+          const key = id + "." + (fake.slotNumber = (fake.slotNumber ?? 0) + 1);
+          const added = fake.slots[key] = { key, checkout: key, agent: args.agent };
+          fake.agentChoices[key] = args.agent;
+          return { ...added, opened: null };
+        }
+        if (cmd === "terminal_end") {
+          if ((session?.id ?? null) !== args.id) throw { code: "sessionGone" };
+          if (session && session.state !== "exited" && !args.confirmed) return false;
+          if (fake.closeError) throw fake.closeError;
+          const agent = session?.agent ?? fake.agentChoices[id] ?? "codex";
+          if (agent === "claude-code") fake.claudeOffers[id] = "ready";
+          if (agent === "codex") fake.offers[id] = "ready";
+          if (agent === "shell") delete fake.slots[id];
+          else fake.slots[id] = { key: id, checkout: id, agent, closed: true, recoverable: true };
+          delete fake.sessions[id];
+          if (residents) {
+            const remaining = residents.filter(({ key }) => key !== id && fake.sessions[key]);
+            sessionStorage.setItem("fixture-resident-sessions", JSON.stringify(remaining));
+          }
+          fake.saveSlots?.();
+          return true;
+        }
+        if (cmd === "terminal_reopen") {
+          if (!fake.slots[id]?.closed) throw { code: "sessionGone" };
+          if (!id.includes(".")) delete fake.slots[id];
+          else fake.slots[id].closed = false;
+          fake.saveSlots?.();
+          return null;
+        }
         if (cmd === "terminal_attach") {
           // The answer is what was true when the request arrived, however late it leaves.
           const answer = session ? opened(session) : fake.attach;
@@ -814,7 +917,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
             if (args.resume && offer !== "ready" && !offer?.interrupted) throw { code: "conversationUnsure" };
             if (args.assignment) {
               const instruction = structuredClone(args.assignment);
-              const checkout = fake.added.find((room) => room.id === id)?.checkoutKey ?? fake.checkoutKeys?.[Number(id.slice(1))];
+              const checkout = fake.slots[id]?.checkout ?? fake.added.find((room) => room.id === id)?.checkoutKey ?? fake.checkoutKeys?.[Number(id.slice(1))];
               const replaced = fake.taskDrafts.find((draft) => draft.id === instruction.replaces);
               if (instruction.replaces && (!replaced || checkout !== replaced.checkout)) throw { code: "taskUnavailable" };
               fake.assignments.push({ worktreeId: id, resume: args.resume, instruction });
@@ -900,7 +1003,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         return null;
       },
     };
-  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates]);
+  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals, residentSessions, outside]);
   if (initPage) await page.addInitScript(initPage);
   // The selectors below define readiness. Navigation need only deliver the document.
   await page.goto(previewPolicy ? url + "?editor-preview-csp" : url, { waitUntil: "commit" });
@@ -926,6 +1029,8 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
   if (paused) await pauseClock(page, forestTime);
   const p = {
     page,
+    output: () => page.locator("#terminal-output").textContent(),
+    has: (what) => p.ok(`output has ${what}`, async () => (await p.output()).includes(what)),
     set: (i, r) => page.evaluate(([i, r]) => { fake.reports[i] = r; }, [i, r]),
     see: (i) => page.evaluate((i) => {
       const b = document.querySelector(`.resident[data-desk=w${i}]`);
@@ -1021,8 +1126,7 @@ export async function forest(options) {
     await page.click("#robot-open");
   };
   const title = () => page.locator("#terminal-title").textContent();
-  const output = () => page.locator("#terminal-output").textContent();
-  const has = (what) => p.ok(`output has ${what}`, async () => (await output()).includes(what));
+  const { has } = p;
   const inTerminal = () => page.evaluate(() => !!document.activeElement?.classList.contains("xterm-helper-textarea"));
   const type = async (entry) => {
     await p.ok("typing goes to the terminal", inTerminal);
@@ -1037,7 +1141,7 @@ export async function forest(options) {
   };
   const written = () => page.evaluate(() => fake.writes.map((one) => one.worktreeId + ":" + new TextDecoder().decode(Uint8Array.from(one.bytes))));
   const starts = () => page.evaluate(() => fake.starts.map((one) => one.worktreeId));
-  return Object.assign(p, { desk, look, show, run, title, output, has, type, inTerminal, written, starts });
+  return Object.assign(p, { desk, look, show, run, title, type, inTerminal, written, starts });
 }
 
 export async function close() {

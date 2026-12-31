@@ -825,7 +825,7 @@ def search_and_resume():
             lab.click("button", "글자 크게")
         lab.wait_for("글자 크게, Value: 1")
         lab.call("hotkey", "--key", "CmdOrCtrl+F")
-        label = "이름, 브랜치, 프로젝트"
+        label = "이름, 폴더, 브랜치"
         state = lab.wait_for(label, "검색 닫기")
         index = next(re.match(r"\s*(\d+)", row)[1] for row in state.splitlines() if label in row)
         lab.call("type-text", "--element-index", index, "--text", "fern")

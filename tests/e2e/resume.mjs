@@ -30,7 +30,7 @@ export async function resumeChoice() {
   // A worktree without a conversation says nothing of one.
   await p.show(1);
   await p.ok("one", p.choices, ["Codex 시작"]);
-  assert.equal(await p.status(), "이 워크트리에서 Codex를 시작할 수 있습니다.");
+  assert.equal(await p.status(), "이 폴더에서 Codex를 시작할 수 있습니다.");
   await p.show(0);
   await p.ok("both again", p.choices, [again, "새로 시작"]);
   await page.click("#terminal-resume");
@@ -79,7 +79,7 @@ export async function resumeUnsure() {
   await p.offers({ w0: "unsure" });
   await p.show(0);
   await p.ok("only a new one", p.choices, ["새로 시작"]);
-  assert.equal(await p.status(), "이 워크트리의 마지막 대화를 확인할 수 없어 이어가지 않습니다. 새로 시작할 수 있습니다.");
+  assert.equal(await p.status(), "이 워크스페이스의 마지막 대화를 확인할 수 없어 이어가지 않습니다. 새로 시작할 수 있습니다.");
   await p.shot("resume-unsure");
   // The question fails: a new one can start all the same.
   await p.page.evaluate(() => { fake.offerFails = true; fake.offers = { w1: "ready" }; });

@@ -30,18 +30,18 @@ async function start(options) {
 export async function languageEnglishFirstRun() {
   const p = await start({ first: true, ...english });
   const { page } = p;
-  await p.ok("ready", () => p.text("#setup-summary"), "All set. Add a Git project and its worktrees appear in the forest.");
+  await p.ok("ready", () => p.text("#setup-summary"), "Choose a folder, then start a session.");
   assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
   assert.deepEqual(await p.hangul(), []);
-  await page.evaluate(() => { fake.readiness = { git: { state: "missing" }, codex: { state: "broken", detail: { code: "toolTimeout" } } }; });
+  await page.evaluate(() => { Object.assign(fake.readiness, { git: { state: "missing" }, codex: { state: "broken", detail: { code: "toolTimeout" } } }); });
   await page.click("#setup-check");
-  await p.ok("needs Git", () => p.text("#setup-summary"), "Set up Git first. Then you can add a project.");
+  await p.ok("the folder is still available", () => p.text("#setup-summary"), "You can add a folder now. Set up Codex or Claude Code to start a session.");
   assert((await p.text("#setup-codex .setup-text")).endsWith("(It did not answer in time.)"));
   assert.deepEqual(await p.hangul(), []);
   await p.shot("english-setup");
   await page.click("#setup-register");
-  await p.ok("the forest", () => p.text("#counts"), "1 project · 12 worktrees · 12 sessions");
-  await p.ok("told", () => p.text("#notice-text"), "Git project added.");
+  await p.ok("the forest", () => p.text("#counts"), "1 project · 12 workspaces · 12 sessions");
+  await p.ok("told", () => p.text("#notice-text"), "Folder added.");
   assert.deepEqual(await p.hangul(), []);
 }
 
@@ -54,7 +54,7 @@ export async function languageEnglishDay() {
   await p.ok("called", p.count, "Needs you · 1");
   await p.ok("the row", p.rows, ["mossWaiting for approval · 1 min"]);
   await p.ok("the sign", () => page.locator(".worksite[data-desk=w0]").getAttribute("aria-label"),
-    "moss, b0, Codex, Process running, Needs approval, select spot");
+    "moss, b0, Codex, Process running, Needs approval, select workspace");
   await page.locator(".worksite[data-desk=w0]").click();
   await p.ok("the bubble", () => p.text("#robot-task"), "Needs you · 1 minWaiting for approval");
   assert.deepEqual(await p.hangul(), []);
@@ -80,11 +80,14 @@ export async function languageEnglishDay() {
   await page.click("#editor-discard");
   await page.evaluate(() => { fake.createErrors = [{ code: "worktreeExists" }]; });
   await page.click("#terminal-create");
+  assert.equal(await page.locator("#create-base").isVisible(), false);
+  await page.click("#create-details summary");
   await p.ok("the base", () => p.text("#create-base"), "From commit 111111111111 on b0 in moss");
   assert.equal(await page.locator("#create-base").getAttribute("title"), "1".repeat(40));
   await page.fill("#create-name", "b0");
   await page.click("#create-submit");
-  await p.ok("refused", () => p.text("#create-error"), "A worktree with this name already exists. Refresh the list or use another name.");
+  await p.ok("refused", () => p.text("#create-error"), "Could not create the workspace. See Details for the reason.");
+  assert.equal(await p.text("#create-technical"), "A folder with this name already exists. Enter another name under Details.");
   await page.click("#create-cancel");
   await page.evaluate(() => { fake.blocked = { code: "sessionsRunning", value: "2" }; });
   await page.click("#projects");
@@ -129,7 +132,7 @@ export async function languageKeepsWork() {
   await p.ok("Korean", () => p.text("#terminal-status"), sentences.ko.codexRunning);
   assert.equal(await kept(), true);
   assert.equal(await page.locator("#terminal-output textarea").getAttribute("aria-label"), "터미널 입력");
-  assert.equal(await page.locator(".worksite[data-desk=w0]").getAttribute("aria-label"), "moss, b0, Codex, 프로세스 실행 중, 숲 자리 선택");
+  assert.equal(await page.locator(".worksite[data-desk=w0]").getAttribute("aria-label"), "moss, b0, Codex, 프로세스 실행 중, 워크스페이스 선택");
   await page.keyboard.type("two");
   await p.ok("one line", () => page.evaluate(() => fake.sessions.w0.input), "onetwo");
   assert.deepEqual(await page.evaluate(() => [fake.starts.length, new Set(fake.writes.map(({ id }) => id)).size]), [0, 1]);
@@ -152,7 +155,7 @@ export async function languageKeepsWork() {
   // The list is written again, and the focus stays on its file.
   await page.locator(".editor-entry").focus();
   await p.choose("ko");
-  await p.ok("the list in Korean", () => p.text("#editor-folder"), "워크트리 루트");
+  await p.ok("the list in Korean", () => p.text("#editor-folder"), "워크스페이스 루트");
   assert.equal(await page.evaluate(() => document.activeElement.className), "editor-entry file");
   // A question that is open changes too, and keeps its answer.
   await page.click("#editor-close");
@@ -189,13 +192,13 @@ export async function languageChangesAll() {
   });
   const before = await lines();
   await p.choose("ko");
-  await p.ok("Korean", () => p.text("#counts"), "프로젝트 2개 · 워크트리 12개 · 연결 세션 11개");
+  await p.ok("Korean", () => p.text("#counts"), "프로젝트 2개 · 워크스페이스 12개 · 연결 세션 11개");
   assert.equal(await p.count(), "확인 필요 1");
   assert.equal(await p.text("#waiting-title"), "시작 전 1");
   assert.equal(await p.text("#robot-task-text"), "파일 수정 중");
   assert((await p.text("#notice-text")).startsWith("garden / old · 워크트리 폴더가 없습니다."));
   await p.choose("en");
-  await p.ok("English again", () => p.text("#counts"), "2 projects · 12 worktrees · 11 sessions");
+  await p.ok("English again", () => p.text("#counts"), "2 projects · 12 workspaces · 11 sessions");
   assert.deepEqual(await p.hangul(), []);
   assert.deepEqual(await lines(), before);
   await page.waitForTimeout(300);

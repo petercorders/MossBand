@@ -111,7 +111,7 @@ pub(super) fn finish(
     if !attempt.stage.pending() {
         return Ok(());
     }
-    tree.verify()?;
+    tree.verify_git()?;
     discard_swap(tree, record, attempt)?;
     if (attempt.stage.installed.is_some() || attempt.stage.unverified) && !published {
         let git = ReadGit::open(tree)?;
@@ -170,7 +170,7 @@ fn exchange(
     after: &[u8],
     review: Option<&Review>,
 ) -> Result<(), Fault> {
-    tree.verify()?;
+    tree.verify_git()?;
     let index = tree.admin.join("index");
     let lock = tree.admin.join("index.lock");
     let mut staged = tempfile::Builder::new()
@@ -215,7 +215,7 @@ fn exchange(
         .ok_or(Code::CommitUnknown)?
         .armed = true;
     store(record, attempt)?;
-    tree.verify()?;
+    tree.verify_git()?;
     let swap = attempt.stage.swap.as_ref().ok_or(Code::CommitUnknown)?;
     if index_version(&index_bytes(&index)?) != source
         || !same_file(&lock, &swap.index.identity)?

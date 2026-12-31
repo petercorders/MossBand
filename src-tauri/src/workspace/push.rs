@@ -239,6 +239,7 @@ impl Pushes {
         };
         let lease = Operation { pushes: self, id };
         let tree = workspace.resolve(id).map_err(|_| Code::WorktreeChanged)?;
+        tree.verify_git()?;
         let journal = Journal::new(workspace, &tree)?;
         let answer = match action {
             Action::Check { pending } => {
@@ -707,7 +708,7 @@ fn inspect(
     job: &Job,
     pending: &[Pending],
 ) -> Result<(View, Option<Snapshot>), Fault> {
-    tree.verify()?;
+    tree.verify_git()?;
     let cwd = &tree.path;
     let Some(local_branch) = branch(job, cwd)? else {
         let mut view = View::new(State::NoBranch, None, None);
@@ -811,7 +812,7 @@ fn inspect(
 }
 
 fn unchanged(tree: &Worktree, job: &Job, snapshot: &Snapshot) -> Result<(), Fault> {
-    tree.verify()?;
+    tree.verify_git()?;
     let cwd = &tree.path;
     if branch(job, cwd)?.as_deref() != Some(snapshot.local_branch.as_str())
         || head(job, cwd)?.as_deref() != Some(snapshot.head.as_str())

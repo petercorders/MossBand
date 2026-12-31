@@ -1,5 +1,5 @@
 import { mac } from "./platform";
-// The card of an empty forest: whether Git and the session CLIs answer, and what to do when one does not.
+// The card of an empty forest: choose a folder and see which session tools are available.
 import { invoke } from "@tauri-apps/api/core";
 import { onLanguage } from "./language";
 import { errorText, type Fault } from "./model";
@@ -13,13 +13,12 @@ export interface Readiness {
   claudeCode: Tool;
 }
 
-type Name = keyof Readiness;
+type Name = Exclude<keyof Readiness, "git">;
 
 // The version Mossband's waiting signals and activity sentences were checked with.
 const checked = "0.180.0";
 
 const commands: Record<Name, string> = {
-  git: "/usr/bin/git --version",
   codex: "npm install -g @openai/codex",
   claudeCode: mac ? "brew install --cask claude-code" : "",
 };
@@ -31,10 +30,9 @@ function describe(name: Name, tool: Tool) {
     return { label, text: other ? t.toolChecked(tool.detail, checked) : tool.detail, command: "" };
   }
   if (tool.state === "missing") {
-    return name === "git" ? { label, text: t.gitMissing, command: mac ? "xcode-select --install" : "sudo apt install git" }
-      : { label, text: name === "codex" ? t.codexMissing : t.claudeMissing, command: commands[name] };
+    return { label, text: name === "codex" ? t.codexMissing : t.claudeMissing, command: commands[name] };
   }
-  const help = name === "git" ? t.gitBroken : name === "codex" ? t.codexBroken : t.claudeBroken;
+  const help = name === "codex" ? t.codexBroken : t.claudeBroken;
   return { label, text: t.toolBroken(help, tool.detail.detail ?? errorText(tool.detail)), command: commands[name] };
 }
 
@@ -96,7 +94,7 @@ export class SetupCard {
 
   private render() {
     const readiness = this.found;
-    for (const name of ["git", "codex", "claudeCode"] as const) {
+    for (const name of ["codex", "claudeCode"] as const) {
       const row = document.getElementById(`setup-${name}`)!;
       const tool = readiness?.[name];
       const found = tool ? describe(name, tool) : { label: t.tool.unknown, text: "", command: "" };
@@ -111,7 +109,6 @@ export class SetupCard {
       command.hidden = !found.command;
     }
     this.summary.textContent = !readiness ? t.setupUnread
-      : readiness.git.state !== "ready" ? t.setupGitFirst
       : readiness.codex.state === "ready" || readiness.claudeCode?.state === "ready"
         ? t.setupReady : t.setupAgentNeeded;
   }

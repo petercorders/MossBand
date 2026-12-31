@@ -70,11 +70,11 @@ export async function accessMissingTerminalMessage() {
   await page.evaluate(() => { fake.problem = { code: "repositoryMissing" }; });
   await page.click("#refresh");
   const status = () => page.locator("#terminal-status").textContent();
-  await p.ok("the panel explains how to bring the worktree back", status,
-    "워크트리 경로 또는 Git 정보가 변경되었습니다. 워크트리를 복구한 뒤 다시 확인해 주세요.");
+  await p.ok("the panel explains how to bring the original folder back", status,
+    "폴더를 열 수 없습니다. 원래 폴더가 제자리에 있는지 다시 확인해 주세요.");
   await page.evaluate(() => chooseLanguage("en"));
   await p.ok("the English message gives the same steps", status,
-    "The worktree’s path or Git data has changed. Restore the worktree and check it again.");
+    "The folder is unavailable. Check that the original folder is back in place.");
 }
 
 async function start(options = {}) {
@@ -171,7 +171,7 @@ export async function accessNames() {
   await check("editor");
   await page.keyboard.press("Escape");
   await page.click("#add-desk");
-  await check("new worktree");
+  await check("new workspace");
   await page.keyboard.press("Escape");
   await page.click("#projects");
   await check("projects");
@@ -371,10 +371,10 @@ export async function accessNews() {
   // A warning is read as well, only the new line of it.
   await page.evaluate(() => { fake.warnings = [{ project: "숲", worktree: "옛가지", fault: { code: "worktreeChanged" } }]; });
   await p.refresh();
-  await p.ok("warned", async () => (await p.said()).at(-1), "숲 / 옛가지 · 워크트리 경로나 Git 정보가 변경되었습니다. 새로고침해 주세요.");
+  await p.ok("warned", async () => (await p.said()).at(-1), "숲 / 옛가지 · 워크스페이스 폴더나 연결 정보가 변경되었습니다. 새로고침해 주세요.");
   await page.evaluate(() => { fake.warnings = ["옛가지", "새가지"].map((worktree) => ({ project: "숲", worktree, fault: { code: "worktreeChanged" } })); });
   await p.refresh();
-  await p.ok("warned again", async () => (await p.said()).at(-1), "숲 / 새가지 · 워크트리 경로나 Git 정보가 변경되었습니다. 새로고침해 주세요.");
+  await p.ok("warned again", async () => (await p.said()).at(-1), "숲 / 새가지 · 워크스페이스 폴더나 연결 정보가 변경되었습니다. 새로고침해 주세요.");
   assert((await p.said()).every((one) => !one.endsWith("(hidden)")));
 }
 

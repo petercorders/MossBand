@@ -7,13 +7,15 @@ export const states = {
   exited: { color: "#9b640d" },
   unknown: { color: "#a14533" },
 };
+export const outsideColor = "#5b6f94";
 
 export type SessionState = keyof typeof states;
-export type Agent = "codex" | "claude-code";
+export type Agent = "codex" | "claude-code" | "shell";
 
 export function agentName(agent?: Agent) {
   if (agent === "codex") return t.codexName;
   if (agent === "claude-code") return t.claudeName;
+  if (agent === "shell") return t.shellName;
 }
 
 // A session stopped for input or confirmation.
@@ -25,6 +27,7 @@ export interface Desk {
   agent?: string;
   activityUnknown?: boolean;
   activityMessage?: string;
+  sessionId?: number | null;
   taskObservation?: { sessionId: number; unconfirmed: boolean };
   state: SessionState;
   // The process ended, or it runs on after its answer was finished.
@@ -45,18 +48,26 @@ export interface Room {
   path: string;
   // It holds the repository, so it cannot be removed.
   main?: boolean;
+  git: boolean;
   state: SessionState;
   sessionId: number | null;
+  liveSessions?: number;
   agent?: Agent;
+  // Another app started it. There is no session to open, and only that it runs is known.
+  outside?: { id: string; folder: string; started: number; registered: boolean };
 }
 
 export interface Section {
   room: Room;
   slot?: WorkSlot;
   desk: Desk;
+  place?: Room;
+  sessionKey?: string;
+  activityKey?: string;
+  signName?: string;
 }
 
-// A worktree gets a place in the forest once its PTY has started.
+// An open session has a seat. An inactive workspace waits at the edge of the forest.
 export type SeatedSection = Section & { slot: WorkSlot };
 
 export function isSeated(section: Section): section is SeatedSection {
@@ -123,6 +134,7 @@ export interface Snapshot {
   projects: Project[];
   projectCount: number;
   warnings: Warning[];
+  keptRemovals?: Fault[];
   recoveries?: Recovery[];
   recoveryFault?: Fault | null;
   draftNotice?: boolean;
@@ -133,8 +145,8 @@ export function sectionName({ room }: Section) {
   return room.name;
 }
 
-export function branchName({ branch }: Room) {
-  return branch ?? t.detached;
+export function branchName({ branch, git, name }: Room) {
+  return git === false ? name : branch ?? t.detached;
 }
 
 export function isFault(error: unknown): error is Fault {

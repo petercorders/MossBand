@@ -5,11 +5,15 @@
 use super::*;
 use std::{
     io::{self, BufRead, BufReader, Write},
-    os::fd::{AsRawFd, RawFd},
-    process::Child,
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::process::CommandExt,
+    },
+    process::{Child, Stdio},
     sync::mpsc,
     time::Instant,
 };
+use wait_timeout::ChildExt;
 
 const STAGED: &str = "mossband-commit-index-";
 const REF_TIME: Duration = Duration::from_secs(8);
@@ -111,7 +115,7 @@ pub(super) fn same_file(path: &Path, identity: &Identity) -> Result<bool, Fault>
 
 impl<'a> Journal<'a> {
     pub(super) fn lock(tree: &'a Worktree, data: &Path) -> Result<Self, Fault> {
-        tree.verify()?;
+        tree.verify_git()?;
         let folder = data.join("commit-attempts");
         fs::create_dir_all(&folder)?;
         let key = tree.checkout()?;
@@ -176,7 +180,7 @@ impl<'a> Journal<'a> {
     }
 
     fn remove_locks(&self, attempt: &Attempt) -> Result<(), Fault> {
-        self.tree.verify()?;
+        self.tree.verify_git()?;
         for name in ["index.lock", attempt.staged.as_str()] {
             let path = self.tree.admin.join(name);
             if same_file(&path, &attempt.lock_identity)? {
@@ -355,7 +359,7 @@ impl<'a> Journal<'a> {
         review: &Review,
         commit_sent: &mut bool,
     ) -> Result<(), Fault> {
-        self.tree.verify()?;
+        self.tree.verify_git()?;
         fs::hard_link(saved, self.tree.admin.join("index.lock")).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 Fault::from(Code::CommitLocked)
@@ -386,7 +390,7 @@ impl<'a> Journal<'a> {
             }
         });
         recheck(&ReadGit::open(self.tree)?, review, true)?;
-        self.tree.verify()?;
+        self.tree.verify_git()?;
         if index_version(&index_bytes(&self.tree.admin.join("index"))?) != attempt.index_before
             || !same_file(&self.tree.admin.join("index.lock"), &attempt.lock_identity)?
         {
@@ -594,7 +598,7 @@ impl RefUpdate {
     fn open(tree: &Worktree, journal: RawFd, attempt: &str) -> Result<Self, Fault> {
         // Updating via the real HEAD reserves both the symbolic HEAD and its branch at prepare,
         // and makes Git write the checkout and branch reflogs together.
-        let mut command = Command::new(GIT);
+        let mut command = crate::git_binary::command();
         command
             .current_dir(&tree.path)
             .process_group(0)

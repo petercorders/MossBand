@@ -6,10 +6,12 @@ import { terminalAppearance } from "./display";
 import "@xterm/xterm/css/xterm.css";
 import { recordOutput } from "./perf";
 import { onLanguage } from "./language";
-import { errorText, isFault, type Agent, type Desk, type Room, type Said, type SessionState } from "./model";
+import { agentName, errorText, isFault, type Agent, type Desk, type Room, type Said, type SessionState } from "./model";
 import { draftStage, instruction, outcomeUnknown, taskDrafts, taskIssue, taskUnknown, writingTask, type AssignmentDraft } from "./task";
 import { language, t } from "./text";
 import { reviewConnection } from "./terminal-review";
+import type { Condition } from "./activity";
+import { focusIfLost, openModal } from "./modal";
 import { TerminalFind } from "./terminal-find";
 import { TerminalLinks, type TerminalFile } from "./terminal-links";
 
@@ -36,6 +38,8 @@ const resumable = (offer?: Offer) => offer === "ready"
   || (typeof offer === "object" && "interrupted" in offer);
 
 interface Session extends Opened {
+  key: string;
+  condition?: Condition;
   roomId: string;
   projectId: string;
   terminal: Terminal;
@@ -64,12 +68,30 @@ interface AgentChoice {
   claudeAvailable: boolean;
 }
 
+interface SessionTab {
+  key: string;
+  agent: Agent;
+  checkout: string;
+  opened: Opened | null;
+  closed?: boolean;
+  recoverable?: boolean;
+  title?: string;
+}
+
+interface ResidentTab extends Pick<Room, "agent" | "state" | "sessionId"> {
+  key: string;
+  number: number;
+  checkout: string;
+}
+
 interface Selection {
+  key: string;
   room: Room;
   desk: Desk;
   checking: boolean;
   attachment?: object;
   openingFiles: boolean;
+  showGitHelp?: boolean;
   verified: boolean;
   // Absent until the answer is there. No session can be started meanwhile.
   offer?: Offer;
@@ -97,6 +119,7 @@ export class WorktreeTerminal {
   private readonly pathButton = byId<HTMLButtonElement>("terminal-path-open");
   private readonly closeButton = byId<HTMLButtonElement>("terminal-close");
   private readonly filesButton = byId<HTMLButtonElement>("terminal-files");
+  private readonly gitHelp = byId("terminal-git-help");
   private readonly changesButton = byId<HTMLButtonElement>("terminal-changes");
   private readonly createButton = byId<HTMLButtonElement>("terminal-create");
   private readonly removeButton = byId<HTMLButtonElement>("terminal-remove");
@@ -113,6 +136,25 @@ export class WorktreeTerminal {
     if (this.selection && !this.taskInput.value.trim()) this.selection.recoveredTask = undefined;
     this.render();
   });
+  private readonly tablist = byId("session-tabs");
+  private readonly addTab = byId<HTMLButtonElement>("session-add");
+  private readonly endTab = byId<HTMLButtonElement>("session-end");
+  private readonly picker = byId("session-picker");
+  private readonly addTool = byId<HTMLSelectElement>("session-add-tool");
+  private readonly addTask = byId<HTMLTextAreaElement>("session-add-task");
+  private readonly shared = byId("session-shared");
+  private readonly tabs = new Map<string, SessionTab[]>();
+  // An ended original tab keeps its resident. Read its output when the user opens it.
+  private readonly endedFirst = new Map<string, Opened>();
+  private readonly firstAgents = new Map<string, Agent | null>();
+  private readonly closed = new Set<string>();
+  private readonly tabReads = new Map<string, object>();
+  private readonly drafts = new Map<string, string>();
+  private readonly launchErrors = new Map<string, Said>();
+  private tabSignature = "";
+  private adding = false;
+  private ending = new Set<string>();
+  private warned = false;
   private readonly sessions = new Map<string, Session>();
   private readonly starts = new Map<string, Promise<void>>();
   private readonly choiceWrites = new Map<string, Promise<AgentChoice>>();
@@ -125,13 +167,14 @@ export class WorktreeTerminal {
   private asked = 0;
 
   constructor(
-    private readonly restoreFocus: (desk: Desk) => void,
+    private readonly restoreFocus: (desk: Desk, sessionKey: string) => void,
     openFiles: (room: Room, isCurrent: () => boolean) => Promise<void>,
     openCreate: (room: Room) => void,
     openRemove: (room: Room) => void,
     private readonly changed: (fresh?: boolean) => void,
     openChanges: (room: Room, isCurrent: () => boolean) => void,
     openFile: (room: Room, file: TerminalFile, isCurrent: () => boolean) => Promise<void>,
+    private readonly tabsChanged: () => void,
   ) {
     this.links = new TerminalLinks(openFile);
     this.findButton.setAttribute("aria-keyshortcuts", mac ? "Meta+F" : "Control+Shift+F");
@@ -151,6 +194,30 @@ export class WorktreeTerminal {
       if (find) this.findOutput();
       else this.openPath();
     }, true);
+    this.addTab.addEventListener("click", () => {
+      const selection = this.selection;
+      this.togglePicker(this.picker.hidden === true);
+      if (selection && !this.picker.hidden) void this.loadTabs(selection.room);
+    });
+    this.addTool.addEventListener("change", () => void this.addSession());
+    this.endTab.addEventListener("click", () => void this.closeSession());
+    this.tablist.addEventListener("keydown", (event) => {
+      if (event.key === "Delete") {
+        event.preventDefault();
+        if (!this.endTab.hidden && !this.endTab.disabled) void this.closeSession();
+        return;
+      }
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      const selection = this.selection;
+      if (!selection) return;
+      const buttons = [...this.tablist.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      if (index < 0) return;
+      const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+        : (index + buttons.length + (event.key === "ArrowLeft" ? -1 : 1)) % buttons.length;
+      event.preventDefault();
+      buttons[next]?.click();
+    });
     this.closeButton.addEventListener("click", () => this.close());
     this.panel.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || event.isComposing || this.composingTask()
@@ -207,8 +274,13 @@ export class WorktreeTerminal {
     this.changesButton.addEventListener("click", () => {
       const selection = this.selection;
       if (!selection?.verified) return;
+      if (selection.room.git === false) {
+        selection.showGitHelp = !selection.showGitHelp;
+        this.render();
+        return;
+      }
       this.changesButton.focus();
-      openChanges(selection.room, () => this.selection === selection && selection.verified);
+      openChanges(selection.room, () => this.selection === selection && selection.verified && selection.room.git !== false);
     });
     this.removeButton.addEventListener("click", () => {
       if (!this.selection?.verified) return;
@@ -226,13 +298,13 @@ export class WorktreeTerminal {
 
   review(room: Room) {
     const selection = this.selection;
-    const session = this.sessions.get(room.id);
-    if (session?.agent === "claude-code") return reviewConnection(undefined, "manual");
+    const session = selection?.room.id === room.id ? this.visibleSession() : undefined;
+    if (session?.agent === "claude-code" || session?.agent === "shell") return reviewConnection(undefined, "manual");
     if (!selection || selection.room !== room || !session) return reviewConnection();
     return reviewConnection({
-      worktreeId: room.id, id: session.id, terminal: session.terminal,
+      worktreeId: session.key, id: session.id, terminal: session.terminal,
       position: () => session.position,
-      current: () => this.selection === selection && this.sessions.get(room.id) === session
+      current: () => this.selection === selection && this.sessions.get(session.key) === session
         && selection.verified && session.state === "running" && !session.unavailable,
       // Rust also checks that the displayed output position matches the live PTY.
       settled: () => !session.writing && !session.pendingBytes && !session.resizing
@@ -298,6 +370,29 @@ export class WorktreeTerminal {
     return this.selection?.room.id;
   }
 
+  get sessionKey() {
+    return this.selection?.key;
+  }
+
+  residentTabs(place: string) {
+    const tabs = this.tabs.get(place);
+    if (!tabs) return undefined;
+    const attached = this.sessions.get(place);
+    const first = attached ?? this.endedFirst.get(place);
+    const extras = tabs.filter(({ key }) => key !== place);
+    const residents = extras.flatMap<ResidentTab>((tab, index) => {
+      if (this.closed.has(tab.key)) return [];
+      const session = this.sessions.get(tab.key) ?? tab.opened;
+      return [{ key: tab.key, number: index + 2, checkout: tab.checkout,
+        agent: session?.agent ?? tab.agent, state: session?.state ?? "idle", sessionId: session?.id ?? null }];
+    });
+    if (first && (attached?.condition || first.state === "exited" || extras.length) && !this.closed.has(place)) {
+      residents.unshift({ key: place, number: 1, checkout: "",
+        agent: first.agent, state: first.state, sessionId: first.id });
+    }
+    return { firstClosed: this.closed.has(place), residents };
+  }
+
   // Whether the panel says that this session ended. It may have stopped reading it before.
   showsEnd(roomId: string) {
     const session = this.visibleSession();
@@ -314,18 +409,304 @@ export class WorktreeTerminal {
     (this.filesButton.hidden ? this.closeButton : this.filesButton).focus();
   }
 
-  open(room: Room, desk: Desk) {
-    if (this.selection?.room.id === room.id) return this.focus();
-    const selection = { room, desk, checking: true, openingFiles: false, verified: false };
+  open(room: Room, desk: Desk, requested?: string) {
+    if (requested) {
+      if (this.selection?.key === requested) return this.focus();
+      this.select(room, desk, requested);
+      void this.loadTabs(room);
+      return;
+    }
+    const key = [...this.sessions.values()].find((session) => session.id === room.sessionId && session.roomId === room.id)?.key ?? room.id;
+    if (this.selection?.key === key) return this.focus();
+    const selected = this.select(room, desk, key);
+    void this.loadTabs(room).then(() => {
+      if (this.selection !== selected) return;
+      const target = [...this.sessions.values()].find((session) => session.id === room.sessionId && session.roomId === room.id);
+      const next = target?.key ?? (this.closed.has(key)
+        ? this.entries(selected).find((tab) => !this.closed.has(tab.key))?.key : undefined);
+      if (next && next !== key) this.select(room, desk, next);
+      else if (this.closed.has(key)) void this.attach(selected);
+    });
+  }
+
+  private select(room: Room, desk: Desk, key: string, focusTab = false, attach = true) {
+    if (this.selection && !this.closed.has(this.selection.key)) {
+      this.drafts.set(this.selection.key, this.taskInput.value);
+    }
+    const selection: Selection = { key, room, desk, checking: true, openingFiles: false, verified: false };
     this.resetTools();
+    this.togglePicker(false);
     this.selection = selection;
-    this.taskInput.value = "";
+    this.taskInput.value = this.drafts.get(key) ?? "";
     this.output.replaceChildren();
     this.title.textContent = this.title.title = room.name;
     this.cwd.textContent = this.cwd.title = room.path;
     this.panel.hidden = false;
-    this.closeButton.focus({ preventScroll: true });
-    void this.attach(selection);
+    this.render();
+    if (focusTab) this.tablist.querySelector<HTMLButtonElement>("[aria-selected=true]")?.focus();
+    else this.closeButton.focus({ preventScroll: true });
+    if (attach) void this.attach(selection);
+    return selection;
+  }
+
+  private async loadTabs(room: Room, background = false) {
+    const version = this.worktrees.get(room.id);
+    if (!version) return;
+    if (!background && !this.firstAgents.has(room.id)) {
+      void invoke<AgentChoice>("session_agent", { worktreeId: room.id }).then(({ agent }) => {
+        if (this.worktrees.get(room.id) !== version || this.firstAgents.has(room.id)) return;
+        this.firstAgents.set(room.id, agent);
+        if (this.selection?.room.id === room.id) this.render();
+      }).catch(() => undefined);
+    }
+    const read = {};
+    this.tabReads.set(room.id, read);
+    try {
+      const tabs = await invoke<SessionTab[]>("terminal_tabs", { worktreeId: room.id });
+      if (this.worktrees.get(room.id) !== version || this.tabReads.get(room.id) !== read) return;
+      const known = this.tabs.get(room.id) ?? [];
+      this.closed.delete(room.id);
+      for (const tab of known) this.closed.delete(tab.key);
+      for (const tab of tabs) {
+        const prior = known.find(({ key }) => key === tab.key);
+        tab.title = prior?.title;
+        if (tab.closed) this.closed.add(tab.key);
+        if (tab.opened && (!background || tab.opened.state !== "exited")
+            && !tab.closed && !this.sessions.has(tab.key) && !this.starts.has(tab.key)) {
+          this.accept(room, tab.opened, tab.key);
+        }
+      }
+      this.tabs.set(room.id, tabs);
+      if (tabs.length || known.length || this.sessions.get(room.id)?.condition) this.tabsChanged();
+      if (background && room.state === "exited" && tabs.some(({ key, closed }) => key !== room.id && !closed)) {
+        void this.follow(version);
+      }
+      if (this.selection?.room.id === room.id) {
+        if (this.closed.has(this.selection.key)) {
+          this.selection.offer = "none";
+          this.selection.savedTask = undefined;
+        }
+        if (!this.picker.hidden) this.fillPicker(this.selection);
+        this.render();
+      }
+    } catch (error) {
+      if (this.selection?.room.id === room.id && this.worktrees.get(room.id) === version) {
+        this.selection.error = () => errorText(error);
+        this.render();
+      }
+    }
+  }
+
+  private togglePicker(show: boolean) {
+    this.picker.hidden = !show;
+    this.addTab.ariaExpanded = String(show);
+    if (!show) {
+      this.addTask.value = "";
+      return;
+    }
+    const selection = this.selection;
+    if (!selection) return;
+    this.fillPicker(selection);
+    this.shared.hidden = this.warned || ![...this.sessions.values()].some((session) =>
+      session.roomId === selection.room.id && session.agent !== "shell" && session.state !== "exited");
+    if (!this.shared.hidden) this.warned = true;
+    this.addTool.focus();
+  }
+
+  private fillPicker(selection: Selection) {
+    const value = this.addTool.value;
+    const options = [new Option(t.chooseAgent, ""), ...(["codex", "claude-code", "shell"] as const)
+      .map((agent) => new Option(agentName(agent), agent))];
+    for (const entry of this.entries(selection)) {
+      if (this.tabs.get(selection.room.id)?.some((tab) => tab.key === entry.key && tab.closed && tab.recoverable)) options.push(new Option(entry.label, entry.key));
+    }
+    this.addTool.replaceChildren(...options);
+    if ([...this.addTool.options].some((option) => option.value === value)) this.addTool.value = value;
+  }
+
+  private async addSession() {
+    const selection = this.selection;
+    const choice = this.addTool.value;
+    if (!selection || !choice || this.adding) return;
+    // The same choice made again is then a change too.
+    this.addTool.value = "";
+    const { room, desk } = selection;
+    if (this.closed.has(choice)) {
+      this.adding = this.addTool.disabled = true;
+      try {
+        await invoke("terminal_reopen", { worktreeId: choice });
+        this.tabReads.delete(room.id);
+        this.closed.delete(choice);
+        const tab = this.tabs.get(room.id)?.find(({ key }) => key === choice);
+        if (tab) tab.closed = false;
+        this.tabsChanged();
+        if (this.selection === selection) this.select(room, desk, choice, true);
+      } catch (error) {
+        if (this.selection === selection) selection.error = () => errorText(error);
+      } finally {
+        this.adding = this.addTool.disabled = false;
+        this.render();
+      }
+      return;
+    }
+    const text = this.addTask.value;
+    const agent = choice as Agent;
+    const issue = agent === "shell" && text.trim() ? t.shellNoTask : taskIssue(text, agent);
+    if (issue) {
+      selection.error = () => issue;
+      this.render();
+      this.addTool.value = "";
+      this.addTask.focus();
+      return;
+    }
+    await this.createSession(selection, agent, text);
+  }
+
+  private async createSession(selection: Selection, agent: Agent, text: string) {
+    const { room, desk } = selection;
+    this.adding = this.addTool.disabled = this.addTab.disabled = true;
+    const version = this.worktrees.get(room.id);
+    if (!version) {
+      this.adding = this.addTool.disabled = this.addTab.disabled = false;
+      return;
+    }
+    try {
+      const tab = await invoke<SessionTab>("terminal_add", { worktreeId: room.id, agent });
+      if (this.worktrees.get(room.id) !== version) return;
+      this.tabReads.delete(room.id);
+      const tabs = this.tabs.get(room.id) ?? [];
+      if (!tabs.some(({ key }) => key === tab.key)) tabs.push(tab);
+      this.tabs.set(room.id, tabs);
+      this.tabsChanged();
+      this.drafts.set(tab.key, text);
+      const selected = this.selection === selection
+        ? this.select(room, desk, tab.key, false, false)
+        : { key: tab.key, room, desk, checking: false, verified: true, openingFiles: false };
+      selected.checking = false;
+      selected.verified = true;
+      selected.choice = { agent, claudeAvailable: true };
+      const task = text.trim() ? instruction(text) : undefined;
+      this.starts.set(tab.key, this.launch(selected, version, agent, false, task));
+      this.render();
+    } catch (error) {
+      if (this.selection === selection) {
+        selection.error = () => errorText(error);
+        this.render();
+      }
+    } finally {
+      this.adding = this.addTool.disabled = false;
+      this.render();
+    }
+  }
+
+  private entries(selection: Selection) {
+    const entries = [{ key: selection.room.id, agent: this.firstAgents.get(selection.room.id) }, ...(this.tabs.get(selection.room.id) ?? []).filter(({ key }) => key !== selection.room.id)];
+    return entries.map(({ key, agent }, index) => {
+      const session = this.sessions.get(key);
+      const tool = session?.agent ?? (key === selection.key ? selection.choice?.agent : undefined) ?? agent ?? undefined;
+      const title = this.tabs.get(selection.room.id)?.find((tab) => tab.key === key)?.title
+        ?? (index === 0 ? selection.room.name : String(index + 1));
+      const waiting = session?.condition?.waiting;
+      const state = session?.state === "running" && waiting ? t.waits[waiting.kind].reason
+        : session?.state === "running" && session.condition?.report === "done" ? t.activity.done
+        : t.states[session?.state ?? "idle"];
+      const heading = [agentName(tool) || t.sessionTabs, title].filter(Boolean).join(" · ");
+      return { key, heading, state, label: [heading, state].join(" · ") };
+    });
+  }
+
+  private renderTabs(selection: Selection) {
+    const entries = this.entries(selection).filter(({ key }) => !this.closed.has(key));
+    const signature = JSON.stringify([selection.key, entries]);
+    if (signature !== this.tabSignature) {
+      this.tabSignature = signature;
+      const focused = this.tablist.contains(document.activeElement);
+      this.tablist.replaceChildren(...entries.map(({ key, heading, state, label }, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.role = "tab";
+        button.id = `session-tab-${index}`;
+        button.setAttribute("aria-controls", "session-content");
+        if (key === selection.key) byId("session-content").setAttribute("aria-labelledby", button.id);
+        const name = document.createElement("span");
+        const status = document.createElement("small");
+        name.textContent = heading;
+        status.textContent = state;
+        button.append(name, status);
+        button.title = button.ariaLabel = label;
+        button.ariaSelected = String(key === selection.key);
+        button.tabIndex = key === selection.key ? 0 : -1;
+        button.addEventListener("click", () => {
+          if (this.selection?.key !== key) this.select(selection.room, this.selection?.desk ?? selection.desk, key, true);
+        });
+        return button;
+      }));
+      if (focused) this.tablist.querySelector<HTMLButtonElement>("[aria-selected=true]")?.focus();
+    }
+    this.addTab.disabled = this.adding || !selection.verified;
+    this.endTab.hidden = selection.key === selection.room.id && entries.length < 2
+      && !this.visibleSession() && !resumable(selection.offer);
+    this.endTab.disabled = this.starts.has(selection.key) || this.ending.has(selection.key);
+  }
+
+  private confirmEnd(selection: Selection) {
+    const dialog = byId<HTMLDialogElement>("session-end-dialog");
+    if (dialog.open || this.selection !== selection) return Promise.resolve(false);
+    byId("session-end-target").textContent = this.entries(selection).find(({ key }) => key === selection.key)?.label ?? "";
+    dialog.returnValue = "";
+    return new Promise<boolean>((resolve) => {
+      const controller = new AbortController();
+      const { signal } = controller;
+      dialog.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        dialog.close("cancel");
+      }, { signal });
+      dialog.addEventListener("close", () => {
+        controller.abort();
+        resolve(dialog.returnValue === "end");
+      }, { once: true });
+      openModal(dialog, "alertdialog");
+    });
+  }
+
+  private async closeSession() {
+    const selection = this.selection;
+    if (!selection || this.starts.has(selection.key) || this.ending.has(selection.key)) return;
+    const { key, room, desk } = selection;
+    const session = this.visibleSession();
+    this.ending.add(key);
+    this.render();
+    try {
+      const params = { worktreeId: key, id: session?.id ?? null };
+      const ended = await invoke<boolean>("terminal_end", { ...params, confirmed: false });
+      if (!ended && (!await this.confirmEnd(selection)
+          || !await invoke<boolean>("terminal_end", { ...params, confirmed: true }))) return;
+      if (this.sessions.get(key) !== session) return;
+      if (session) this.release(session);
+      if (key === room.id) this.endedFirst.delete(key);
+      this.tabReads.delete(room.id);
+      this.closed.add(key);
+      if (session?.agent === "shell") {
+        this.tabs.set(room.id, (this.tabs.get(room.id) ?? []).filter((tab) => tab.key !== key));
+      }
+      this.tabsChanged();
+      void this.loadTabs(room);
+      this.drafts.delete(key);
+      this.launchErrors.delete(key);
+      if (this.selection?.key === key) {
+        const remaining = this.entries(selection).find((entry) => !this.closed.has(entry.key));
+        if (remaining) this.select(room, desk, remaining.key, true);
+        else this.select(room, desk, room.id);
+      }
+      this.changed();
+    } catch (error) {
+      if (this.selection === selection) selection.error = () => errorText(error);
+    } finally {
+      this.ending.delete(key);
+      this.render();
+      if (this.selection === selection && !this.endTab.hidden) focusIfLost(this.endTab);
+    }
   }
 
   // Takes up the sessions that were there before this page, so that their output has a reader.
@@ -338,7 +719,11 @@ export class WorktreeTerminal {
       const opened = await invoke<Opened | null>("terminal_attach", { worktreeId });
       // The panel may have attached while this background request was waiting.
       if (opened && this.worktrees.get(worktreeId) === room && this.sessions.get(worktreeId) === previous
-          && (!previous || previous.unavailable) && !this.starts.has(worktreeId)) this.accept(room, opened);
+          && (!previous || previous.unavailable) && !this.starts.has(worktreeId)) {
+        if (opened.state === "exited" && !previous) this.endedFirst.set(worktreeId, opened);
+        else this.accept(room, opened);
+        if (opened.state === "exited" || this.tabs.get(worktreeId)?.length) this.tabsChanged();
+      }
     } catch (error) {
       this.retryAfterSnapshot(room, error);
     }
@@ -360,6 +745,17 @@ export class WorktreeTerminal {
       else if (previous.has(session.roomId)) this.suspend(session);
     }
     const selection = this.selection;
+    const current = selection && rooms.find(({ id }) => id === selection.room.id);
+    if (selection && current && current.git !== selection.room.git) {
+      selection.room.git = current.git;
+      selection.showGitHelp = false;
+      selection.room.main = current.main;
+      const focus = document.activeElement;
+      this.render();
+      if (focus === this.removeButton) {
+        if (current.git === false) this.filesButton.focus({ preventScroll: true });
+      }
+    }
     if (selection && previous.has(selection.room.id) && !this.worktrees.has(selection.room.id)) {
       selection.checking = false;
       selection.verified = false;
@@ -370,6 +766,7 @@ export class WorktreeTerminal {
     for (const room of rooms) {
       const version = previous.get(room.id);
       if (version && !this.retry.delete(version)) continue;
+      if (!version) void this.loadTabs(room, true);
       if (selection?.room.id === room.id) {
         if (document.activeElement === this.checkButton) this.closeButton.focus({ preventScroll: true });
         void this.attach(selection);
@@ -382,7 +779,10 @@ export class WorktreeTerminal {
   forgetProject(id: string) {
     if (this.selection?.room.projectId === id) this.close();
     for (const [worktreeId, room] of this.worktrees) {
-      if (room.projectId === id) this.worktrees.delete(worktreeId);
+      if (room.projectId === id) {
+        this.worktrees.delete(worktreeId);
+        this.endedFirst.delete(worktreeId);
+      }
     }
     for (const session of this.sessions.values()) {
       if (session.projectId === id) this.release(session);
@@ -392,23 +792,27 @@ export class WorktreeTerminal {
   forgetWorktree(id: string) {
     if (this.selection?.room.id === id) this.close();
     this.worktrees.delete(id);
-    const session = this.sessions.get(id);
-    if (session) this.release(session);
+    this.tabs.delete(id);
+    this.endedFirst.delete(id);
+    this.firstAgents.delete(id);
+    for (const session of this.sessions.values()) if (session.roomId === id) this.release(session);
   }
 
   close() {
     const selection = this.selection;
     if (!selection) return;
     this.resetTools();
+    if (!this.closed.has(selection.key)) this.drafts.set(selection.key, this.taskInput.value);
+    this.togglePicker(false);
     this.selection = undefined;
     this.taskInput.value = "";
     this.output.replaceChildren();
     this.panel.hidden = true;
-    this.restoreFocus(selection.desk);
+    this.restoreFocus(selection.desk, selection.key);
   }
 
   private visibleSession() {
-    return this.selection && this.sessions.get(this.selection.room.id);
+    return this.selection && this.sessions.get(this.selection.key);
   }
 
   private startable(selection: Selection) {
@@ -417,15 +821,34 @@ export class WorktreeTerminal {
   }
 
   private canChoose(selection: Selection) {
-    const session = this.sessions.get(selection.room.id);
-    return !selection.checking && !selection.choosing && !this.starts.has(selection.room.id) && selection.verified
+    const session = this.sessions.get(selection.key);
+    return !selection.checking && !selection.choosing && !this.starts.has(selection.key) && selection.verified && !this.adding
       && (!session || (session.state === "exited" && session.drained));
+  }
+
+  observeSessions(conditions: Record<string, Condition>) {
+    let changed = false;
+    let discovered = false;
+    for (const session of this.sessions.values()) {
+      const condition = conditions[`@${session.key}`];
+      if (condition?.sessionId !== session.id) continue;
+      const prior = session.condition;
+      discovered ||= !prior && session.key === session.roomId;
+      if (session.roomId === this.selection?.room.id) {
+        changed ||= prior?.report !== condition.report || prior?.waiting?.number !== condition.waiting?.number
+          || prior?.taskUnconfirmed !== condition.taskUnconfirmed;
+      }
+      session.condition = condition;
+      if (!session.drained) session.taskUnconfirmed = condition.taskUnconfirmed;
+    }
+    if (changed) this.render();
+    if (discovered) this.tabsChanged();
   }
 
   refreshActivity(desk?: Desk) {
     const selection = this.selection;
     const session = this.visibleSession();
-    if (!selection || !desk || desk.id !== selection.room.id || session?.agent !== "claude-code") return;
+    if (!selection || !desk || ![selection.room.id, selection.key].includes(desk.id) || session?.agent !== "claude-code") return;
     if (!session.drained && desk.taskObservation?.sessionId === session.id) {
       session.taskUnconfirmed = desk.taskObservation.unconfirmed;
     }
@@ -436,13 +859,24 @@ export class WorktreeTerminal {
   private render() {
     const selection = this.selection;
     if (!selection) return;
+    this.renderTabs(selection);
     const session = this.visibleSession();
-    const busy = selection.checking || selection.choosing || (selection.verified && this.starts.has(selection.room.id));
+    const busy = selection.checking || selection.choosing || (selection.verified && this.starts.has(selection.key));
     const toolsAvailable = !!session && this.terminalCurrent(session);
     if (!toolsAvailable && !this.findButton.hidden) this.resetTools();
     this.findButton.hidden = this.pathButton.hidden = !toolsAvailable;
-    this.filesButton.hidden = this.createButton.hidden = this.changesButton.hidden = !selection.verified;
-    this.removeButton.hidden = !selection.verified || !!selection.room.main;
+    const plain = selection.room.git === false;
+    this.filesButton.hidden = !selection.verified;
+    this.gitHelp.hidden = !selection.verified || !plain || !selection.showGitHelp;
+    if (plain) {
+      this.changesButton.setAttribute("aria-controls", this.gitHelp.id);
+      this.changesButton.setAttribute("aria-expanded", String(!this.gitHelp.hidden));
+    } else {
+      this.changesButton.removeAttribute("aria-expanded");
+      this.changesButton.removeAttribute("aria-controls");
+    }
+    this.createButton.hidden = this.changesButton.hidden = !selection.verified;
+    this.removeButton.hidden = !selection.verified || plain || !!selection.room.main;
     this.filesButton.ariaBusy = String(selection.openingFiles);
     const needsAgentCheck = !selection.choice && !!selection.error;
     this.checkButton.hidden = busy || (selection.verified && !needsAgentCheck && !session?.error && session?.state !== "unknown");
@@ -450,7 +884,8 @@ export class WorktreeTerminal {
     const confirming = offer === "checking";
     const startable = this.startable(selection);
     const claude = selection.choice?.agent === "claude-code";
-    const choiceVisible = !!selection.choice && (selection.choice.claudeAvailable || selection.choice.agent !== "codex");
+    const shell = selection.choice?.agent === "shell";
+    const choiceVisible = selection.key === selection.room.id && !!selection.choice && (selection.choice.claudeAvailable || selection.choice.agent !== "codex");
     const canChoose = this.canChoose(selection);
     this.choiceLabel.hidden = !choiceVisible || (!canChoose && !selection.choosing);
     this.choiceInput.disabled = !canChoose;
@@ -459,10 +894,10 @@ export class WorktreeTerminal {
     const known = !!offer && offer !== "none";
     const assigning = !!this.taskInput.value.trim();
     const issue = taskIssue(this.taskInput.value, selection.choice?.agent ?? undefined);
-    this.taskBox.hidden = !startable;
+    this.taskBox.hidden = !startable || shell;
     this.taskInput.readOnly = !!selection.taskUncertain;
     this.startButton.disabled = this.resumeButton.disabled = !!issue || !!selection.taskUncertain;
-    this.startButton.textContent = assigning ? (claude ? t.claudeTaskStart : t.taskStart)
+    this.startButton.textContent = shell ? t.shellName : assigning ? (claude ? t.claudeTaskStart : t.taskStart)
       : claude ? (known ? t.newCodex : t.startClaude)
       : known ? t.newCodex : session || selection.error ? t.restartCodex : t.startCodex;
     this.resumeButton.hidden = !startable || !resumable(offer);
@@ -479,12 +914,12 @@ export class WorktreeTerminal {
       : offer === "unwritten" ? t.faults.conversationNotSaved
       : offer === "newer" ? t.faults.conversationNewer : t.faults.conversationUnsure) : "";
     const state = session && (session.agent === "claude-code" ? {
-      running: selection.desk.activityMessage
+      running: selection.desk.sessionId === session.id && selection.desk.activityMessage
         ? `Claude Code · ${selection.desk.activityMessage}`
         : t.claudeRunning,
       exited: !session.drained ? t.claudeDraining : session.failed ? t.claudeResumeFailed : t.claudeExited,
       unknown: t.claudeUnknown,
-    }[session.state] : {
+    }[session.state] : session.agent === "shell" ? t.states[session.state] : {
       running: t.codexRunning,
       exited: !session.drained ? t.codexDraining : session.failed ? t.resumeFailed : t.codexExited,
       unknown: t.codexUnknown,
@@ -492,7 +927,7 @@ export class WorktreeTerminal {
     this.status.textContent = confirming ? t.faults.conversationChecking : busy
       ? (selection.checking || selection.choosing ? t.worktreeChecking : claude ? t.claudeStarting : t.codexStarting)
       : selection.taskUncertain ? taskUnknown(selection.choice?.agent ?? undefined)
-      : selection.error?.() || session?.error?.()
+      : selection.error?.() || session?.error?.() || this.launchErrors.get(selection.key)?.()
         || state && [state, session.taskUnconfirmed && (session.state === "exited" ? t.claudeTaskUnknown : t.claudeTaskStillUnconfirmed), session.skipped && t.outputSkipped, !session.failed && choice].filter(Boolean).join(" ")
         || (selection.choice?.pendingAgent
           ? t.agentCreationPending(selection.choice.pendingAgent === "claude-code" ? t.claudeName : t.codexName)
@@ -512,7 +947,12 @@ export class WorktreeTerminal {
 
   private async choose(selection: Selection, agent: Agent) {
     if (!this.canChoose(selection)) return;
-    const worktreeId = selection.room.id;
+    const worktreeId = selection.key;
+    if (this.closed.has(worktreeId)) {
+      selection.choice = { ...selection.choice!, agent };
+      this.render();
+      return;
+    }
     const focused = document.activeElement === this.choiceInput;
     selection.choosing = true;
     selection.error = undefined;
@@ -524,6 +964,7 @@ export class WorktreeTerminal {
       const choice = await write;
       if (this.selection !== selection || !selection.verified) return;
       selection.choice = choice;
+      this.firstAgents.set(worktreeId, choice.agent);
       if (selection.recoveredTask && (selection.recoveredTask.agent ?? "codex") !== choice.agent) {
         this.taskInput.value = "";
         selection.recoveredTask = undefined;
@@ -558,13 +999,14 @@ export class WorktreeTerminal {
     const agent = selection.choice?.agent;
     const current = () => this.selection === selection && this.worktrees.get(selection.room.id) === room
       && selection.choice?.agent === agent && asked === this.asked;
-    selection.offer = agent ? undefined : "none";
+    const hidden = this.closed.has(selection.key);
+    selection.offer = agent && !hidden ? undefined : "none";
     this.render();
-    if (!agent) return;
+    if (!agent || hidden) return;
     while (current()) {
       let offer: Offer = "none";
       try {
-        offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.room.id, expectedAgent: agent });
+        offer = await invoke<Offer>("conversation_offer", { worktreeId: selection.key, expectedAgent: agent });
       } catch (error) {
         if (!current()) return;
         if (this.retryAfterSnapshot(room, error)) {
@@ -583,8 +1025,8 @@ export class WorktreeTerminal {
   }
 
   private async attach(selection: Selection) {
-    const worktreeId = selection.room.id;
-    const room = this.worktrees.get(worktreeId);
+    const worktreeId = selection.key;
+    const room = this.worktrees.get(selection.room.id);
     if (!room) {
       selection.checking = false;
       selection.error = () => t.worktreeGoneSession;
@@ -593,7 +1035,7 @@ export class WorktreeTerminal {
       return;
     }
     const attachment = selection.attachment = {};
-    const current = () => this.selection === selection && selection.attachment === attachment && this.worktrees.get(worktreeId) === room;
+    const current = () => this.selection === selection && selection.attachment === attachment && this.worktrees.get(selection.room.id) === room;
     selection.checking = true;
     selection.error = undefined;
     this.render();
@@ -604,12 +1046,13 @@ export class WorktreeTerminal {
       const opened = await invoke<Opened | null>("terminal_attach", { worktreeId });
       if (!current()) return;
       selection.verified = true;
-      if (opened) this.show(this.accept(room, opened));
+      if (opened) this.show(this.accept(room, opened, selection.key));
       if (!opened || opened.state === "exited") {
         const choice = await invoke<AgentChoice>("session_agent", { worktreeId });
         if (!current()) return;
         selection.choice = choice;
-        if (choice.agent) void this.loadTask(selection);
+        if (selection.key === selection.room.id) this.firstAgents.set(worktreeId, choice.agent);
+        if (choice.agent && !this.closed.has(worktreeId)) void this.loadTask(selection);
         await this.ask(selection);
       }
     } catch (error) {
@@ -622,16 +1065,18 @@ export class WorktreeTerminal {
       if (current()) {
         selection.checking = false;
         this.render();
-        this.focusAction();
+        if (!this.tablist.contains(document.activeElement)) this.focusAction();
       }
     }
   }
 
   private async loadTask(selection: Selection, attempted?: string) {
     const agent = selection.choice?.agent;
-    const drafts = await taskDrafts().catch(() => undefined);
-    if (this.selection !== selection || selection.choice?.agent !== agent || !drafts) return;
-    const tasks = drafts.filter((draft) => !!draft.checkout && draft.checkout === selection.room.checkoutKey &&
+    const drafts = await taskDrafts(selection.key !== selection.room.id).catch(() => undefined);
+    if (this.selection !== selection || this.closed.has(selection.key) || selection.choice?.agent !== agent || !drafts) return;
+    const checkout = this.tabs.get(selection.room.id)?.find(({ key }) => key === selection.key)?.checkout
+      ?? selection.room.checkoutKey;
+    const tasks = drafts.filter((draft) => !!draft.checkout && draft.checkout === checkout &&
       (draft.agent ?? "codex") === agent &&
       (draft.stage === "ready" || draft.stage === "failed" || draft.stage === "uncertain"));
     if (attempted) {
@@ -654,24 +1099,34 @@ export class WorktreeTerminal {
     if (!room) return;
     this.closeButton.focus({ preventScroll: true });
     const text = this.taskInput.value;
+    if (this.closed.has(selection.key)) {
+      if (!this.adding) void this.createSession(selection, agent, text);
+      return;
+    }
     const source = selection.recoveredTask?.id;
     const task = this.launch(selection, room, agent, resume, text.trim() ? instruction(text, source) : undefined);
-    this.starts.set(selection.room.id, task);
+    this.starts.set(selection.key, task);
     this.render();
   }
 
   private async launch(selection: Selection, room: Room, agent: Agent, resume: boolean, task?: ReturnType<typeof instruction>) {
-    const worktreeId = selection.room.id;
+    const worktreeId = selection.key;
     const previous = this.sessions.get(worktreeId);
     selection.error = undefined;
+    this.launchErrors.delete(worktreeId);
     try {
       const opened = await invoke<Opened>("terminal_start", {
         worktreeId, previousId: previous?.id ?? null, resume, expectedAgent: agent,
         cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
         ...(task ? { assignment: { kind: "new", ...task } } : {}),
       });
-      if (this.worktrees.get(worktreeId) !== room) return;
-      const session = this.accept(room, opened);
+      if (this.worktrees.get(selection.room.id) !== room || this.closed.has(worktreeId)) return;
+      const session = this.accept(room, opened, worktreeId);
+      const tab = this.tabs.get(room.id)?.find(({ key }) => key === worktreeId);
+      if (task) {
+        if (tab) tab.title = task.text.trim().split("\n", 1)[0].slice(0, 40);
+        this.drafts.delete(worktreeId);
+      }
       if (this.selection === selection && selection.verified) {
         if (task) {
           this.taskInput.value = "";
@@ -680,7 +1135,8 @@ export class WorktreeTerminal {
         this.show(session);
       }
     } catch (error) {
-      if (this.selection?.room.id === worktreeId && this.worktrees.get(worktreeId) === room) {
+      if (this.worktrees.get(room.id) !== room || this.closed.has(worktreeId)) return;
+      if (this.selection === selection) {
         const current = this.selection;
         current.taskUncertain = !!task && outcomeUnknown(error);
         current.error = current.taskUncertain ? () => taskUnknown(agent)
@@ -689,9 +1145,12 @@ export class WorktreeTerminal {
         if (isFault(error) && error.code === "agentSelection") {
           current.choice = undefined;
         } else await this.ask(current);
+      } else {
+        this.launchErrors.set(worktreeId, () => errorText(error));
       }
     } finally {
       this.starts.delete(worktreeId);
+      if (this.selection?.room.id === room.id) this.render();
       if (this.selection === selection) {
         this.render();
         this.focusAction();
@@ -702,9 +1161,10 @@ export class WorktreeTerminal {
     }
   }
 
-  private accept(room: Room, opened: Opened) {
-    const previous = this.sessions.get(room.id);
-    const session = previous?.id === opened.id ? previous : this.newSession(room, opened);
+  private accept(room: Room, opened: Opened, key = room.id) {
+    if (key === room.id) this.endedFirst.delete(key);
+    const previous = this.sessions.get(key);
+    const session = previous?.id === opened.id ? previous : this.newSession(room, opened, key);
     if (!session.drained) {
       session.state = opened.state;
       if (opened.state === "exited") session.taskUnconfirmed = opened.taskUnconfirmed;
@@ -719,9 +1179,9 @@ export class WorktreeTerminal {
     return session;
   }
 
-  private newSession(room: Room, opened: Opened): Session {
+  private newSession(room: Room, opened: Opened, key: string): Session {
     const roomId = room.id;
-    const previous = this.sessions.get(roomId);
+    const previous = this.sessions.get(key);
     if (previous) this.release(previous);
     const terminal = new Terminal({
       cols: opened.cols,
@@ -748,10 +1208,10 @@ export class WorktreeTerminal {
       return true;
     });
     const session: Session = {
-      ...opened, roomId, projectId: room.projectId, terminal, fit, host, reading: false, position: 0, skipped: false, incomplete: false, drained: false, unavailable: false,
+      ...opened, key, roomId, projectId: room.projectId, terminal, fit, host, reading: false, position: 0, skipped: false, incomplete: false, drained: false, unavailable: false,
       pending: [], pendingBytes: 0, writing: false, resizing: 0,
     };
-    this.sessions.set(roomId, session);
+    this.sessions.set(key, session);
     this.links.connect(terminal, room, () => this.terminalCurrent(session));
     terminal.onResize(({ cols, rows }) => this.sendSize(session, cols, rows));
     terminal.onData((data) => this.queue(session, new TextEncoder().encode(data)));
@@ -763,7 +1223,7 @@ export class WorktreeTerminal {
     if (session.state !== "running" || session.unavailable) return;
     const room = this.worktrees.get(session.roomId);
     session.resizing++;
-    void invoke("terminal_resize", { id: session.id, worktreeId: session.roomId, cols, rows }).catch((error: unknown) => {
+    void invoke("terminal_resize", { id: session.id, worktreeId: session.key, cols, rows }).catch((error: unknown) => {
       if (this.worktrees.get(session.roomId) === room) this.report(session, error);
     }).finally(() => { session.resizing--; });
   }
@@ -834,6 +1294,8 @@ export class WorktreeTerminal {
     const session = this.visibleSession();
     if (session?.state === "running" && !session.unavailable && session.host.parentElement === this.output) {
       session.terminal.focus();
+    } else if (this.selection?.room.git === false && !this.taskBox.hidden && !this.taskInput.readOnly) {
+      this.taskInput.focus({ preventScroll: true });
     } else if (!this.startButton.hidden && !this.startButton.disabled) {
       this.startButton.focus({ preventScroll: true });
     } else if (!this.choiceLabel.hidden && !this.choiceInput.disabled) {
@@ -853,13 +1315,13 @@ export class WorktreeTerminal {
 
   private async read(session: Session) {
     const room = this.worktrees.get(session.roomId);
-    const current = () => this.sessions.get(session.roomId) === session && this.worktrees.get(session.roomId) === room;
+    const current = () => this.sessions.get(session.key) === session && this.worktrees.get(session.roomId) === room;
     if (!room || session.unavailable || !current()) return;
     session.reading = true;
     let nextRead = document.hidden ? 200 : this.visibleSession() === session ? 40 : 120;
     try {
       const bytes = new Uint8Array(await invoke<ArrayBuffer>("terminal_read", {
-        id: session.id, worktreeId: session.roomId, from: session.position, hidden: document.hidden,
+        id: session.id, worktreeId: session.key, from: session.position, hidden: document.hidden,
       }));
       if (!current()) return;
       const next = Number(new DataView(bytes.buffer).getBigUint64(1, true));
@@ -930,7 +1392,7 @@ export class WorktreeTerminal {
     const other = rows > 2 ? rows - 1 : rows + 1;
     session.terminal.resize(cols, other);
     setTimeout(() => {
-      if (this.sessions.get(session.roomId) !== session || this.worktrees.get(session.roomId) !== room) return;
+      if (this.sessions.get(session.key) !== session || this.worktrees.get(session.roomId) !== room) return;
       if (session.terminal.cols === cols && session.terminal.rows === other) session.terminal.resize(cols, rows);
       this.fit(session);
     }, 100);
@@ -953,18 +1415,18 @@ export class WorktreeTerminal {
 
   private release(session: Session) {
     this.suspend(session);
-    this.sessions.delete(session.roomId);
+    this.sessions.delete(session.key);
     session.terminal.dispose();
   }
 
   private report(session: Session, error: unknown) {
-    if (this.sessions.get(session.roomId) !== session) return;
+    if (this.sessions.get(session.key) !== session) return;
     session.error = () => errorText(error);
     if (this.visibleSession() === session) this.render();
   }
 
   private queue(session: Session, bytes: Uint8Array) {
-    if (session.state !== "running" || session.unavailable || this.sessions.get(session.roomId) !== session) return;
+    if (session.state !== "running" || session.unavailable || this.sessions.get(session.key) !== session) return;
     if (session.pendingBytes + bytes.length > 128 * 1024) {
       this.report(session, { code: "inputTooLarge" });
       return;
@@ -981,7 +1443,7 @@ export class WorktreeTerminal {
       while (!session.unavailable && session.pending.length) {
         const bytes = session.pending[0];
         const written = await invoke<number>("terminal_write", {
-          id: session.id, worktreeId: session.roomId, bytes: Array.from(bytes.subarray(0, 8192)),
+          id: session.id, worktreeId: session.key, bytes: Array.from(bytes.subarray(0, 8192)),
         });
         if (session.pending[0] !== bytes) break;
         session.pendingBytes -= written;

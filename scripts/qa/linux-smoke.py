@@ -10,7 +10,11 @@ import sys
 import tempfile
 import time
 
+from gi.repository import GLib
 import pyatspi
+
+# A node that is redrawn while it is read raises either of these. A closed app is found by its process.
+GONE = (LookupError, GLib.GError)
 
 
 def walk(root):
@@ -22,7 +26,7 @@ def walk(root):
         yield node
         try:
             stack.extend(reversed(list(node)))
-        except LookupError:
+        except GONE:
             pass  # A window or accessibility object disappeared during navigation.
 
 
@@ -34,7 +38,7 @@ def accessible_text(node):
     try:
         text = node.queryText()
         return text.getText(0, text.characterCount)
-    except (LookupError, NotImplementedError):
+    except (*GONE, NotImplementedError):
         return ""
 
 
@@ -91,7 +95,7 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
                     try:
                         if showing(node) and match(node):
                             return node
-                    except LookupError:
+                    except GONE:
                         pass
                 time.sleep(0.1)
             raise TimeoutError(label)
@@ -104,12 +108,12 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
 
         try:
             if startup_only:
-                wait("Mossband desktop", lambda n: n.name == "Add a Git project"
+                wait("Mossband desktop", lambda n: n.name == "Choose folder…"
                      and n.getRole() == pyatspi.ROLE_PUSH_BUTTON)
                 return
-            press("Add a Git project")
+            press("Choose folder…")
             wait("GTK folder picker", lambda n: n.getRole() == pyatspi.ROLE_FILE_CHOOSER
-                 or n.name == "Choose a local Git folder")
+                 or n.name == "Choose a folder to work in")
             # GTK keeps Open disabled for a typed path while the picker shows recent files.
             key("key", "alt+Home")
             wait("home folder listing", lambda n: n.name == repo.name and n.getRole() == pyatspi.ROLE_TABLE_CELL)
@@ -119,15 +123,15 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
             key("type", str(repo))
             wait("typed folder", lambda n: accessible_text(n).rstrip("/") == str(repo))
             press("Open")
-            wait("registered sample", lambda n: n.name == "Find a resident or worktree"
+            wait("registered sample", lambda n: n.name == "Find a resident or workspace"
                  and n.getState().contains(pyatspi.STATE_SENSITIVE))
             record = data / "io.github.petercorders.mossband" / "projects.json"
             if not record.is_file() or str(repo) not in record.read_text():
                 raise RuntimeError("Registration did not write the sample repository to XDG app data")
             key("key", "ctrl+f")
             # WebKitGTK gives the focused state to the active option instead of the search field.
-            wait("worktree search", lambda n: n.getRole() == pyatspi.ROLE_COMBO_BOX
-                 and n.name == "Name, branch, or project")
+            wait("place search", lambda n: n.getRole() == pyatspi.ROLE_COMBO_BOX
+                 and n.name == "Name, folder, or branch")
             wait("search option", lambda n: n.getRole() == pyatspi.ROLE_LIST_ITEM and "Sample Checkout" in n.name)
             key("type", "Sample Checkout")
             wait("typed search", lambda n: n.getRole() == pyatspi.ROLE_COMBO_BOX
@@ -151,7 +155,7 @@ printf 'MOSSBAND PTY KEYS RECEIVED\\r\\n'
                     text = accessible_text(node)[:200]
                     if showing(node) and (node.name or text):
                         print(f"{node.getRoleName()} {node.name} {text!r}", file=sys.stderr)
-                except LookupError:
+                except GONE:
                     pass
             raise
         finally:

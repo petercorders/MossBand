@@ -3,6 +3,7 @@ mod agent;
 #[cfg(target_os = "macos")]
 mod appkit;
 mod attention;
+mod child;
 mod claude_activity;
 mod claude_conversation;
 mod codex;
@@ -12,20 +13,25 @@ mod display;
 mod editor;
 mod fault;
 mod forest_news;
+mod git_binary;
+mod held_folder;
 mod menu;
 #[cfg(target_os = "macos")]
 mod migration;
 #[cfg(target_os = "macos")]
 mod nudge;
 mod output;
+mod outside;
 #[cfg(target_os = "macos")]
 mod quit;
 mod record_file;
+mod session_slots;
 mod setup;
 mod single;
 mod stuck;
 mod task;
 mod terminal;
+mod tools;
 mod update;
 mod workspace;
 
@@ -33,7 +39,7 @@ use agent::Agent;
 use diagnostics::{Action, Diagnostics};
 use fault::{Code, Fault};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Mutex, MutexGuard, OnceLock,
@@ -63,6 +69,7 @@ struct Office {
     unsaved_files: Mutex<Option<UnsavedFiles>>,
     terminal: Mutex<Terminals>,
     assignments: std::sync::Arc<Mutex<task::Assignments>>,
+    outside: outside::Agents,
     known: Known,
     /// What the window calls things, once it has said so.
     words: Mutex<Option<menu::Words>>,
@@ -312,13 +319,14 @@ impl Office {
         expected_agent: Option<Agent>,
     ) -> Result<Opened, Fault> {
         #[cfg(target_os = "macos")]
-        let verified = tree.clone();
+        let verified = tree.for_place();
         let _pull = workspace::push::pull::share(&tree, workspace.data())?;
+        let data = session_slots::data(workspace.data(), tree.is_secondary_session());
         let start = {
             let mut terminals = self.terminal()?;
             // Unregister checks these same reservations before changing the project list.
             workspace.check_registered(&tree)?;
-            let chosen = agent::selected(workspace, &tree)?.ok_or(Code::AgentSelection)?;
+            let chosen = session_slots::selected(workspace, &tree)?;
             if expected_agent.is_some_and(|expected| expected != chosen) {
                 return Err(Code::AgentSelection.into());
             }
@@ -341,8 +349,8 @@ impl Office {
                 }
             }
         };
-        let mut prepared = start.prepare(workspace.data(), instruction, |draft| {
-            self.claude_receipt(workspace.data(), draft)
+        let mut prepared = start.prepare(&data, instruction, |draft| {
+            self.claude_receipt(&data, draft)
         });
         let mut terminals = self.terminal()?;
         let opened = terminals.finish_start(&start, &mut prepared)?;
@@ -426,21 +434,21 @@ impl Office {
     }
 
     /// Everything is looked at again, and `expected` names what the user agreed to lose. Answers
-    /// which tools' saved conversation links could not be cleared after removal.
+    /// where the folder went and which saved conversation links could not be cleared.
     fn remove_worktree(
         &self,
         workspace: &Workspace,
         id: &str,
         expected: &str,
-    ) -> Result<Vec<Agent>, Fault> {
+    ) -> Result<RemovedWorktree, Fault> {
         let tree = workspace.resolve(id)?;
         let _no_session = self.terminal()?.begin_removal(&tree)?;
         let _pull = workspace::push::pull::share(&tree, workspace.data())?;
         if let Some(reason) = self.edits(workspace, &tree).into_iter().next() {
             return Err(reason);
         }
-        workspace.remove(&tree, expected)?;
-        // The worktree is gone by now, whatever becomes of the rest.
+        let trashed = workspace.remove(&tree, expected)?;
+        // The worktree has left its old path and Git's list.
         #[cfg(target_os = "macos")]
         workspace.forget_session(&tree);
         let conversations = self
@@ -458,8 +466,14 @@ impl Office {
             })
             // Neither record could be checked if we couldn't get the stores or the key.
             .unwrap_or_else(|_| vec![Agent::Codex, Agent::ClaudeCode]);
-        Ok(uncleared)
+        Ok(RemovedWorktree { trashed, uncleared })
     }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct RemovedWorktree {
+    trashed: bool,
+    uncleared: Vec<Agent>,
 }
 
 #[tauri::command]
@@ -531,8 +545,8 @@ async fn office_snapshot(
 ) -> Result<workspace::Snapshot, Fault> {
     let snapshot = blocking(move || {
         let workspace = workspace(&app)?;
-        let mut snapshot = workspace.snapshot(fresh)?;
         let office = app.state::<Office>();
+        let mut snapshot = workspace.snapshot_with(fresh, |tree| office.find.refresh(tree))?;
         snapshot.draft_notice = office.drafts.waiting(workspace.data());
         match app
             .path()
@@ -594,7 +608,8 @@ async fn readiness() -> Result<setup::Readiness, Fault> {
 async fn project_register(
     window: tauri::WebviewWindow,
     replacing: Option<String>,
-) -> Result<bool, Fault> {
+    from_folder: Option<String>,
+) -> Result<Option<String>, Fault> {
     blocking(move || {
         let mut dialog = window
             .dialog()
@@ -605,22 +620,56 @@ async fn project_register(
             dialog = dialog.set_title(&words.pick_folder);
         }
         let Some(folder) = dialog.blocking_pick_folder() else {
-            return Ok(false);
+            return Ok(None);
         };
         let began = Instant::now();
-        let registered = (|| -> Result<bool, Fault> {
+        let registered = (|| -> Result<Option<String>, Fault> {
             let path = folder
                 .into_path()
                 .map_err(|error| Fault::said(Code::System, error))?;
             let workspace = workspace(window.app_handle())?;
             let id = workspace.register(&path)?;
+            if from_folder.as_deref() == Some(id.as_str()) {
+                return Err(Code::FolderGitOptional.into());
+            }
             if let Some(old) = replacing.filter(|old| *old != id) {
                 // The window shows what is left of it, with the reason.
                 let _ = window.state::<Office>().unregister(&workspace, &old, true);
             }
-            Ok(true)
+            Ok(Some(id))
         })();
         window.state::<Diagnostics>().record(
+            Action::ProjectRegister,
+            began,
+            registered.as_ref().err().map(|fault| fault.code),
+        );
+        registered
+    })
+    .await
+}
+
+/// Codex and Claude Code of this user that Mossband did not start.
+#[tauri::command]
+async fn outside_agents(app: tauri::AppHandle) -> Result<Vec<outside::Outside>, Fault> {
+    blocking(move || {
+        app.state::<Office>()
+            .outside
+            .list()
+            .map_err(|error| Fault::said(Code::System, error))
+    })
+    .await
+}
+
+/// Adds the folder where one of them runs. The window names the agent and never a path.
+#[tauri::command]
+async fn outside_register(app: tauri::AppHandle, id: String) -> Result<String, Fault> {
+    blocking(move || {
+        let began = Instant::now();
+        let folder = app.state::<Office>().outside.folder(&id);
+        let registered = folder
+            .ok_or(Fault::from(Code::OutsideGone))
+            .and_then(|folder| workspace(&app)?.register(&folder));
+        app.state::<Diagnostics>().record(
             Action::ProjectRegister,
             began,
             registered.as_ref().err().map(|fault| fault.code),
@@ -664,16 +713,27 @@ async fn worktree_start(
 }
 
 #[tauri::command]
+async fn worktree_suggest_branch(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    name: String,
+) -> Result<String, Fault> {
+    blocking(move || workspace(&app)?.suggested_branch(&worktree_id, &name)).await
+}
+
+#[tauri::command]
 async fn worktree_create(
     app: tauri::AppHandle,
     diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
     name: String,
+    branch: Option<String>,
     expected: workspace::Start,
     agent: Option<Agent>,
 ) -> Result<workspace::CreatedSpot, Fault> {
-    let created =
-        blocking(move || workspace(&app)?.create_spot(&worktree_id, &name, &expected, agent));
+    let created = blocking(move || {
+        workspace(&app)?.create_spot(&worktree_id, &name, branch.as_deref(), &expected, agent)
+    });
     diagnostics.measure(Action::WorktreeCreate, created).await
 }
 
@@ -728,6 +788,7 @@ async fn worktree_commit(
         if matches!(action, Action::Cancel { .. } | Action::Progress { .. }) {
             return commit::dispatch(&tree, workspace.data(), action);
         }
+        tree.verify_git()?;
         let _pull = workspace::push::pull::share(&tree, workspace.data())?;
         let unsaved = app.state::<Office>().has_project_edits(tree.project_id())?;
         if unsaved && !matches!(action, Action::Status) {
@@ -843,12 +904,227 @@ async fn worktree_remove(
     diagnostics: State<'_, Diagnostics>,
     worktree_id: String,
     expected: String,
-) -> Result<Vec<Agent>, Fault> {
+) -> Result<RemovedWorktree, Fault> {
     let removed = blocking(move || {
         app.state::<Office>()
             .remove_worktree(&workspace(&app)?, &worktree_id, &expected)
     });
     diagnostics.measure(Action::WorktreeRemove, removed).await
+}
+
+#[derive(serde::Serialize)]
+struct SessionTab {
+    key: String,
+    checkout: String,
+    agent: Agent,
+    opened: Option<Opened>,
+    closed: bool,
+    recoverable: bool,
+}
+
+#[tauri::command]
+async fn terminal_tabs(
+    app: tauri::AppHandle,
+    worktree_id: String,
+) -> Result<Vec<SessionTab>, Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
+        app.state::<Office>().session_tabs(&workspace, &tree)
+    })
+    .await
+}
+
+impl Office {
+    fn session_tabs(
+        &self,
+        workspace: &Workspace,
+        tree: &workspace::Worktree,
+    ) -> Result<Vec<SessionTab>, Fault> {
+        let mut terminals = self.terminal()?;
+        let mut slots = session_slots::list(workspace, tree)?;
+        let mut opened: HashMap<_, _> = terminals.attached_in(tree).into_iter().collect();
+        let mut tabs = Vec::new();
+        let mut removed = HashSet::new();
+        for slot in &slots {
+            let first = slot.id.is_empty();
+            let scoped = if first {
+                tree.clone()
+            } else {
+                tree.clone().for_session(&slot.id)?
+            };
+            let checkout = scoped.checkout()?;
+            let recoverable = if slot.closed {
+                let data = session_slots::data(workspace.data(), !first);
+                let offer = match terminals.conversation_check(&scoped) {
+                    Err(offer) => offer,
+                    Ok(_) if slot.agent == Agent::Shell => conversation::Offer::None,
+                    Ok(_) if slot.agent == Agent::ClaudeCode => terminals
+                        .claude_records(&scoped)
+                        .record(&data, &scoped)?
+                        .offer(),
+                    Ok(conversations) => conversations.offer(&data, &checkout, None),
+                };
+                let saved = match offer {
+                    conversation::Offer::None => false,
+                    conversation::Offer::Unsure if slot.agent == Agent::Codex => {
+                        conversation::Conversations::has_saved_record(&data, &checkout)
+                    }
+                    _ => true,
+                };
+                let keep = saved
+                    || self
+                        .assignments()?
+                        .list(&data)?
+                        .iter()
+                        .any(|draft| draft.belongs_to(&checkout));
+                if !keep && !first {
+                    removed.insert(slot.id.clone());
+                    continue;
+                }
+                keep
+            } else {
+                false
+            };
+            tabs.push(SessionTab {
+                checkout,
+                opened: opened.remove(&scoped.id),
+                key: scoped.id,
+                agent: slot.agent,
+                closed: slot.closed,
+                recoverable,
+            });
+        }
+        if !removed.is_empty() {
+            slots.retain(|slot| !removed.contains(&slot.id));
+            session_slots::save(workspace, tree, &slots)?;
+        }
+        Ok(tabs)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn closed_slots_are_hidden_retained_or_pruned_after_reload() {
+    use crate::workspace::tests::Fixture;
+    let fixture = Fixture::new(true);
+    let room = fixture.register();
+    let workspace = fixture.workspace();
+    let tree = workspace.resolve(&room.id).unwrap();
+    let extra = |agent| {
+        let slot = session_slots::create(&workspace, &tree, agent).unwrap();
+        tree.clone().for_session(&slot.id).unwrap()
+    };
+    let saved = extra(Agent::ClaudeCode);
+    let empty = extra(Agent::Codex);
+    let shell = extra(Agent::Shell);
+    let with_draft = extra(Agent::Codex);
+    let data = session_slots::data(workspace.data(), true);
+    claude_conversation::Store::default()
+        .record(&data, &saved)
+        .unwrap()
+        .remember(claude_conversation::new_id().unwrap())
+        .unwrap();
+    let instruction = serde_json::from_value(serde_json::json!({
+        "id": claude_conversation::new_id().unwrap().to_string(), "text": "Save this draft"
+    }))
+    .unwrap();
+    let mut assignments = task::Assignments::default();
+    let draft = assignments
+        .create(&data, instruction, "fern".into(), Agent::Codex)
+        .unwrap();
+    assignments
+        .created(&data, draft, Ok(&with_draft.room()))
+        .unwrap();
+    for (tree, agent) in [
+        (&tree, Agent::Codex),
+        (&saved, Agent::ClaudeCode),
+        (&empty, Agent::Codex),
+        (&shell, Agent::Shell),
+        (&with_draft, Agent::Codex),
+    ] {
+        session_slots::set_closed(&workspace, tree, agent, true).unwrap();
+    }
+
+    let reopened = fixture.workspace();
+    let tabs = Office::default().session_tabs(&reopened, &tree).unwrap();
+    assert_eq!(tabs.len(), 3);
+    assert!(tabs[0].closed && !tabs[0].recoverable && tabs[0].key == tree.id);
+    assert!(tabs[1].closed && tabs[1].recoverable && tabs[1].key == saved.id);
+    assert!(tabs[2].closed && tabs[2].recoverable && tabs[2].key == with_draft.id);
+    assert!(session_slots::resolve(&reopened, &empty.id).is_err());
+    assert!(session_slots::resolve(&reopened, &shell.id).is_err());
+    session_slots::set_closed(&reopened, &saved, Agent::ClaudeCode, false).unwrap();
+    let tabs = Office::default()
+        .session_tabs(&fixture.workspace(), &tree)
+        .unwrap();
+    assert!(!tabs[1].closed);
+}
+
+#[tauri::command]
+async fn terminal_add(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    agent: Agent,
+) -> Result<SessionTab, Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let tree = workspace.resolve(&worktree_id)?;
+        let office = app.state::<Office>();
+        let mut terminals = office.terminal()?;
+        workspace.check_registered(&tree)?;
+        terminals.check_start_allowed(&tree)?;
+        tree.verify()?;
+        let slot = session_slots::create(&workspace, &tree, agent)?;
+        let scoped = tree.for_session(&slot.id)?;
+        Ok(SessionTab {
+            checkout: scoped.checkout()?,
+            key: scoped.id,
+            agent,
+            opened: None,
+            closed: false,
+            recoverable: false,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn terminal_end(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    id: Option<u32>,
+    confirmed: bool,
+) -> Result<bool, Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let (tree, agent) = session_slots::resolve(&workspace, &worktree_id)?;
+        let office = app.state::<Office>();
+        let mut terminals = office.terminal()?;
+        workspace.check_registered(&tree)?;
+        terminals.close(&tree, id, confirmed, |running| {
+            let agent = match running.or(agent) {
+                Some(agent) => agent,
+                None => agent::selected(&workspace, &tree)?.unwrap_or_default(),
+            };
+            session_slots::set_closed(&workspace, &tree, agent, true)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn terminal_reopen(app: tauri::AppHandle, worktree_id: String) -> Result<(), Fault> {
+    blocking(move || {
+        let workspace = workspace(&app)?;
+        let (tree, selected) = session_slots::resolve(&workspace, &worktree_id)?;
+        let office = app.state::<Office>();
+        let mut terminals = office.terminal()?;
+        workspace.check_registered(&tree)?;
+        terminals.check_start_allowed(&tree)?;
+        session_slots::set_closed(&workspace, &tree, selected.unwrap_or_default(), false)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -857,7 +1133,7 @@ async fn terminal_attach(
     worktree_id: String,
 ) -> Result<Option<Opened>, Fault> {
     blocking(move || {
-        let tree = workspace(&app)?.resolve(&worktree_id)?;
+        let (tree, _) = session_slots::resolve(&workspace(&app)?, &worktree_id)?;
         app.state::<Office>().terminal()?.attach(&tree)
     })
     .await
@@ -871,8 +1147,17 @@ async fn session_agent(
 ) -> Result<agent::Choice, Fault> {
     blocking(move || {
         let workspace = workspace(&app)?;
-        let tree = workspace.resolve(&worktree_id)?;
+        let (tree, agent) = session_slots::resolve(&workspace, &worktree_id)?;
+        if let Some(agent) = agent {
+            if selected.is_some_and(|selected| selected != agent) {
+                return Err(Code::AgentSelection.into());
+            }
+            return Ok(agent::Choice::fixed(agent));
+        }
         if let Some(selected) = selected {
+            if selected == Agent::Shell {
+                return Err(Code::AgentSelection.into());
+            }
             let office = app.state::<Office>();
             let mut terminals = office.terminal()?;
             workspace.check_registered(&tree)?;
@@ -902,7 +1187,7 @@ async fn terminal_start(
     let worker = app.clone();
     let started = blocking(move || {
         let workspace = workspace(&worker)?;
-        let tree = workspace.resolve(&worktree_id)?;
+        let (tree, _) = session_slots::resolve(&workspace, &worktree_id)?;
         let office = worker.state::<Office>();
         match assignment {
             Some(assignment) => office.start_assignment(
@@ -941,20 +1226,27 @@ async fn conversation_offer(
     let began = Instant::now();
     let offer = blocking(move || {
         let workspace = workspace(&app)?;
-        let tree = workspace.resolve(&worktree_id)?;
+        let (tree, agent) = session_slots::resolve(&workspace, &worktree_id)?;
         let office = app.state::<Office>();
         let mut terminals = office.terminal()?;
-        let chosen = agent::selected(&workspace, &tree)?.ok_or(Code::AgentSelection)?;
+        let chosen = match agent {
+            Some(agent) => agent,
+            None => agent::selected(&workspace, &tree)?.ok_or(Code::AgentSelection)?,
+        };
         if expected_agent.is_some_and(|expected| expected != chosen) {
             return Err(Code::AgentSelection.into());
         }
+        if chosen == Agent::Shell {
+            return Ok(conversation::Offer::None);
+        }
+        let data = session_slots::data(workspace.data(), tree.is_secondary_session());
         let check = terminals.conversation_check(&tree);
-        let claude = terminals.claude_records();
+        let claude = terminals.claude_records(&tree);
         drop(terminals);
         Ok(match check {
-            Ok(_) if chosen == Agent::ClaudeCode => claude.record(workspace.data(), &tree)?.offer(),
+            Ok(_) if chosen == Agent::ClaudeCode => claude.record(&data, &tree)?.offer(),
             Ok(conversations) => conversations.offer(
-                workspace.data(),
+                &data,
                 &tree.checkout()?,
                 codex::home().as_deref().map(|home| conversation::Recovery {
                     home,
@@ -1000,23 +1292,30 @@ fn terminal_read(
 fn terminal_activity(
     app: tauri::AppHandle,
     office: State<Office>,
+    all: Option<bool>,
 ) -> Result<HashMap<String, Condition>, Fault> {
     let (conditions, accepted) = {
         let mut terminals = office.terminal()?;
-        (terminals.activity(), terminals.take_accepted_tasks())
+        let conditions = if all.unwrap_or(false) {
+            terminals.activity_by_session()
+        } else {
+            terminals.activity()
+        };
+        (conditions, terminals.take_accepted_tasks())
     };
     save_task_receipts(app, accepted);
     Ok(conditions)
 }
 
-fn save_task_receipts(app: tauri::AppHandle, accepted: Vec<String>) {
+fn save_task_receipts(app: tauri::AppHandle, accepted: Vec<(bool, String)>) {
     if !accepted.is_empty() {
         tauri::async_runtime::spawn_blocking(move || -> Result<(), Fault> {
             let workspace = workspace(&app)?;
             let office = app.state::<Office>();
             let mut assignments = office.assignments()?;
-            for id in accepted {
-                let _ = assignments.accepted(workspace.data(), &id);
+            for (secondary, id) in accepted {
+                let _ =
+                    assignments.accepted(&session_slots::data(workspace.data(), secondary), &id);
             }
             Ok(())
         });
@@ -1649,10 +1948,13 @@ fn main() {
             office_snapshot,
             project_register,
             project_unregister,
+            outside_agents,
+            outside_register,
             projects_damage,
             projects_restore,
             readiness,
             worktree_create,
+            worktree_suggest_branch,
             task::task_create,
             task::task_drafts,
             task::task_discard,
@@ -1677,6 +1979,10 @@ fn main() {
             editor_recovery_preview,
             editor_recovery_open,
             terminal_attach,
+            terminal_tabs,
+            terminal_add,
+            terminal_end,
+            terminal_reopen,
             session_agent,
             terminal_start,
             conversation_offer,

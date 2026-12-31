@@ -3,6 +3,7 @@
 use crate::{
     fault::{Code, Fault},
     record_file, setup,
+    tools::{self, executable},
     workspace::{Workspace, Worktree},
 };
 use portable_pty::CommandBuilder;
@@ -10,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -22,6 +22,7 @@ pub enum Agent {
     #[default]
     Codex,
     ClaudeCode,
+    Shell,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -43,6 +44,14 @@ pub struct Choice {
 }
 
 impl Choice {
+    pub fn fixed(agent: Agent) -> Self {
+        Self {
+            agent: Some(agent),
+            pending_agent: None,
+            claude_available: true,
+        }
+    }
+
     pub fn read(workspace: &Workspace, tree: &Worktree) -> Result<Self, Fault> {
         let (agent, pending_agent) = choice(workspace, tree)?;
         Ok(Self {
@@ -154,34 +163,7 @@ pub(crate) fn paths(agent: Agent) -> Vec<PathBuf> {
     if let Some(paths) = TEST_PATHS.with_borrow(Clone::clone) {
         return paths;
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut paths: Vec<_> = std::env::var_os("PATH")
-        .iter()
-        .flat_map(std::env::split_paths)
-        .filter(|path| path.is_absolute())
-        .collect();
-    if let Some(home) = home {
-        paths.push(home.join(".local/bin"));
-        if agent == Agent::Codex {
-            paths.push(home.join(".codex/bin"));
-        }
-        paths.push(home.join(".volta/bin"));
-    }
-    #[cfg(target_os = "macos")]
-    paths.push(PathBuf::from("/opt/homebrew/bin"));
-    paths.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-    paths
-}
-
-pub(crate) fn executable(paths: &[PathBuf], name: &str) -> Option<PathBuf> {
-    paths
-        .iter()
-        .filter(|path| path.is_absolute())
-        .find_map(|path| {
-            let executable = path.join(name);
-            let metadata = executable.metadata().ok()?;
-            (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(executable)
-        })
+    tools::paths(agent == Agent::Codex)
 }
 
 pub fn claude_readiness() -> setup::Tool {
@@ -190,8 +172,9 @@ pub fn claude_readiness() -> setup::Tool {
 }
 
 pub fn claude_command(paths: &[PathBuf]) -> Result<CommandBuilder, Fault> {
-    let executable = executable(paths, "claude").ok_or(Code::ClaudeMissing)?;
-    let mut command = CommandBuilder::new(executable);
+    let program = executable(paths, "claude").ok_or(Code::ClaudeMissing)?;
+    let mut command = CommandBuilder::new(program.file);
+    command.args(program.first);
     command.env(
         "PATH",
         std::env::join_paths(paths).map_err(|error| Fault::said(Code::Terminal, error))?,
@@ -215,7 +198,7 @@ mod tests {
         let workspace = fixture.workspace();
         let expected = workspace.start(&main.id).unwrap();
         let created = workspace
-            .create_spot(&main.id, "fern", &expected, Some(Agent::ClaudeCode))
+            .create_spot(&main.id, "fern", None, &expected, Some(Agent::ClaudeCode))
             .unwrap();
         assert!(created.agent_fault.is_none());
         let reopened = fixture.workspace();

@@ -31,10 +31,13 @@ pub use review::{ReviewAction, ReviewReply, ReviewStart};
 const HOOK_TAKES: Duration = Duration::from_secs(5);
 const MISSING_ENDED_AGE: Duration = Duration::from_secs(30);
 const MISSING_ENDED_LIMIT: usize = 16;
+const MAX_LIVE_SESSIONS: usize = 32;
 
 #[derive(Default)]
 pub struct Terminals {
     conversations: Conversations,
+    secondary_conversations: Conversations,
+    secondary_claude_records: claude_conversation::Store,
     claude_claims: claude_conversation::Claims,
     claude_records: claude_conversation::Store,
     next_id: u32,
@@ -43,7 +46,7 @@ pub struct Terminals {
     starting: HashMap<u32, (Worktree, mpsc::Receiver<()>)>,
     removing: Vec<(Worktree, mpsc::Receiver<()>)>,
     shutting_down: bool,
-    accepted_tasks: Vec<String>,
+    accepted_tasks: Vec<(bool, String)>,
 }
 
 struct Session {
@@ -91,10 +94,13 @@ pub struct Opened {
 }
 
 /// What the window may know about a session: fixed names and a number of seconds.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Condition {
     session_id: u32,
+    session_key: String,
+    #[serde(skip)]
+    rank: u8,
     /// Absent where no signal can arrive.
     report: Option<Report>,
     waiting: Option<Waiting>,
@@ -156,6 +162,22 @@ impl Start {
                 &agent::paths(self.agent),
                 instruction.map(|draft| (draft, receipt(draft))),
             );
+        }
+        if self.agent == Agent::Shell {
+            if instruction.is_some() || self.resume {
+                return Err(Code::TaskUnavailable.into());
+            }
+            let mut command =
+                CommandBuilder::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
+            command.arg("-i");
+            return Ok(Prepared {
+                command: Some(command),
+                assignment: None,
+                activity: None,
+                claude_activity: None,
+                follower: None,
+                thread: None,
+            });
         }
         let home = codex::home();
         let mut prepared = self.prepare_with(Some(data), home.as_deref(), |cwd, thread| {
@@ -341,6 +363,7 @@ impl Session {
             failed: failed
                 && self.resumed
                 && match self.agent {
+                    Agent::Shell => false,
                     Agent::Codex => !self.pty.output.progress().0,
                     Agent::ClaudeCode => !self
                         .claude_activity
@@ -348,6 +371,21 @@ impl Session {
                         .is_some_and(claude_activity::Activity::started),
                 },
             task_unconfirmed: self.claude_task_unconfirmed(&self.claude_task_status(), state),
+        }
+    }
+
+    fn signals(&self) -> (Option<Report>, Option<Waiting>, Option<u64>) {
+        if self.agent == Agent::ClaudeCode {
+            self.claude_activity
+                .as_ref()
+                .map_or((None, None, None), claude_activity::Activity::snapshot)
+        } else {
+            let (waiting, ended) = self.pty.output.wait_status();
+            (
+                self.activity.as_ref().and_then(Activity::report),
+                waiting,
+                ended,
+            )
         }
     }
 
@@ -426,7 +464,8 @@ impl Terminals {
 
     fn retire(&mut self, mut session: Session) {
         self.retired.retain(|(_, worker)| !worker.is_finished());
-        let tree = (session.activity.is_some()
+        let tree = (!matches!(session.opened().state, Status::Exited)
+            || session.activity.is_some()
             || (session.claude_activity.is_some() && session.finishing.is_none())
             || session.follower.is_some()
             || session
@@ -448,18 +487,23 @@ impl Terminals {
     }
 
     fn hooks_finishing(&mut self, tree: &Worktree) -> bool {
+        self.hooks_finishing_for(tree, false)
+    }
+
+    fn hooks_finishing_for(&mut self, tree: &Worktree, same_session: bool) -> bool {
+        let matches =
+            |prior: &Worktree| tree.same_checkout(prior) && (!same_session || tree.id == prior.id);
         self.retired.retain(|(_, worker)| !worker.is_finished());
-        self.retired.iter().any(|(prior, _)| {
-            prior
-                .as_ref()
-                .is_some_and(|prior| tree.same_checkout(prior))
-        }) || self.sessions.values().any(|session| {
-            tree.same_checkout(&session.tree)
-                && session
-                    .finishing
-                    .as_ref()
-                    .is_some_and(|hooks| !hooks.is_finished())
-        })
+        self.retired
+            .iter()
+            .any(|(prior, _)| prior.as_ref().is_some_and(matches))
+            || self.sessions.values().any(|session| {
+                matches(&session.tree)
+                    && session
+                        .finishing
+                        .as_ref()
+                        .is_some_and(|hooks| !hooks.is_finished())
+            })
     }
 
     fn removing(&mut self, tree: &Worktree) -> bool {
@@ -471,11 +515,18 @@ impl Terminals {
     /// Why a worktree cannot be removed now, as far as its sessions go. One whose process could not
     /// be checked counts as running.
     pub fn keeps(&mut self, tree: &Worktree) -> Option<Fault> {
-        let live = self.sessions.values_mut().any(|session| {
-            tree.same_checkout(&session.tree) && !matches!(session.opened().state, Status::Exited)
-        });
-        if live || self.starting(|one| tree.same_checkout(one)) != 0 {
-            return Some(Code::WorktreeSession.into());
+        let starting = self.starting(|one| tree.same_checkout(one));
+        let running = self
+            .sessions
+            .values_mut()
+            .filter_map(|session| {
+                (tree.same_checkout(&session.tree)
+                    && !matches!(session.opened().state, Status::Exited))
+                .then_some(())
+            })
+            .count();
+        if starting + running > 0 {
+            return Some(Fault::with(Code::WorktreeSession, starting + running));
         }
         if self.hooks_finishing(tree) {
             return Some(Code::ConversationChecking.into());
@@ -512,18 +563,43 @@ impl Terminals {
         for id in ids {
             self.remove(&id);
         }
-        (self.conversations.clone(), self.claude_records())
+        (self.conversations(tree), self.claude_records(tree))
     }
 
-    pub fn claude_records(&self) -> claude_conversation::Store {
-        self.claude_records.clone()
+    pub fn claude_records(&self, tree: &Worktree) -> claude_conversation::Store {
+        if tree.is_secondary_session() {
+            self.secondary_claude_records.clone()
+        } else {
+            self.claude_records.clone()
+        }
+    }
+
+    fn conversations(&self, tree: &Worktree) -> Conversations {
+        if tree.is_secondary_session() {
+            self.secondary_conversations.clone()
+        } else {
+            self.conversations.clone()
+        }
     }
 
     pub fn check_room(&mut self, room: &mut crate::workspace::Room) {
-        if let Some(session) = self.sessions.get_mut(&room.id) {
-            room.session_id = Some(session.id);
-            room.agent = Some(session.agent);
-            room.state = session.opened().state;
+        let mut live = 0;
+        let chosen = self
+            .sessions
+            .values_mut()
+            .filter(|one| one.tree.place_id() == room.id)
+            .map(|session| {
+                let opened = session.opened();
+                live += usize::from(!matches!(opened.state, Status::Exited));
+                let (report, waiting, _) = session.signals();
+                (priority(opened.state, report, &waiting), opened.id, opened)
+            })
+            .max_by_key(|(rank, id, _)| (*rank, *id));
+        room.live_sessions = live;
+        if let Some((_, _, opened)) = chosen {
+            room.session_id = Some(opened.id);
+            room.agent = Some(opened.agent);
+            room.state = opened.state;
         }
     }
 
@@ -544,7 +620,7 @@ impl Terminals {
         let mut ended = Vec::new();
         let mut expired = Vec::new();
         for (id, session) in &mut self.sessions {
-            if present.contains(id.as_str()) {
+            if present.contains(session.tree.place_id()) {
                 session.missing_since = None;
                 continue;
             }
@@ -607,6 +683,40 @@ impl Terminals {
         Ok(self.sessions.get_mut(&tree.id).map(Session::opened))
     }
 
+    pub fn close(
+        &mut self,
+        tree: &Worktree,
+        id: Option<u32>,
+        confirmed: bool,
+        save: impl FnOnce(Option<Agent>) -> Result<(), Fault>,
+    ) -> Result<bool, Fault> {
+        if self.starting(|prior| tree.same_session(prior)) != 0 {
+            return Err(Code::ConversationChecking.into());
+        }
+        let agent = match (self.sessions.get_mut(&tree.id), id) {
+            (Some(session), Some(id)) if session.id == id => {
+                if !confirmed && !matches!(session.opened().state, Status::Exited) {
+                    return Ok(false);
+                }
+                Some(session.agent)
+            }
+            (None, None) => None,
+            _ => return Err(Code::SessionGone.into()),
+        };
+        save(agent)?;
+        self.remove(&tree.id);
+        Ok(true)
+    }
+
+    pub fn attached_in(&mut self, tree: &Worktree) -> Vec<(String, Opened)> {
+        self.sessions
+            .iter_mut()
+            .filter_map(|(key, session)| {
+                (tree.id == session.tree.place_id()).then(|| (key.clone(), session.opened()))
+            })
+            .collect()
+    }
+
     pub fn check_agent_change(&mut self, tree: &Worktree) -> Result<(), Fault> {
         if self.shutting_down {
             return Err(Code::Quitting.into());
@@ -623,14 +733,16 @@ impl Terminals {
     /// A conversation lookup can touch disk, so the caller releases the terminal lock first.
     pub fn conversation_check(&mut self, tree: &Worktree) -> Result<Conversations, Offer> {
         if self.sessions.values_mut().any(|session| {
-            tree.same_checkout(&session.tree) && !matches!(session.opened().state, Status::Exited)
+            tree.same_session(&session.tree) && !matches!(session.opened().state, Status::Exited)
         }) {
             return Err(Offer::None);
         }
-        if self.hooks_finishing(tree) || self.starting(|prior| tree.same_checkout(prior)) != 0 {
+        if self.hooks_finishing_for(tree, true)
+            || self.starting(|prior| tree.same_session(prior)) != 0
+        {
             return Err(Offer::Checking);
         }
-        Ok(self.conversations.clone())
+        Ok(self.conversations(tree))
     }
 
     #[cfg(test)]
@@ -677,6 +789,16 @@ impl Terminals {
         }
     }
 
+    pub fn check_start_allowed(&mut self, tree: &Worktree) -> Result<(), Fault> {
+        if self.shutting_down {
+            return Err(Code::Quitting.into());
+        }
+        if self.removing(tree) {
+            return Err(Code::WorktreeRemoving.into());
+        }
+        Ok(())
+    }
+
     pub fn begin_start(
         &mut self,
         tree: Worktree,
@@ -686,13 +808,7 @@ impl Terminals {
         rows: u16,
         agent: Agent,
     ) -> Result<StartCheck, Fault> {
-        if self.shutting_down {
-            return Err(Code::Quitting.into());
-        }
-        // A removal that ends after this look leaves no folder for the next one.
-        if self.removing(&tree) {
-            return Err(Code::WorktreeRemoving.into());
-        }
+        self.check_start_allowed(&tree)?;
         tree.verify()?;
         if let Some(session) = self.sessions.get_mut(&tree.id) {
             let opened = session.opened();
@@ -703,15 +819,26 @@ impl Terminals {
                 return Ok(StartCheck::Existing(opened));
             }
         }
-        if self.sessions.iter_mut().any(|(id, session)| {
-            id != &tree.id
+        if self.sessions.iter_mut().any(|(_, session)| {
+            session.tree.place_id() != tree.place_id()
                 && tree.same_checkout(&session.tree)
                 && !matches!(session.opened().state, Status::Exited)
         }) {
             return Err(Code::SessionElsewhere.into());
         }
-        if self.hooks_finishing(&tree) || self.starting(|prior| tree.same_checkout(prior)) != 0 {
+        if self.hooks_finishing_for(&tree, true)
+            || self.starting(|prior| tree.same_session(prior)) != 0
+        {
             return Err(Code::ConversationChecking.into());
+        }
+        let starting = self.starting(|_| true);
+        let live = self
+            .sessions
+            .values_mut()
+            .filter_map(|session| (!matches!(session.opened().state, Status::Exited)).then_some(()))
+            .count();
+        if live + starting >= MAX_LIVE_SESSIONS {
+            return Err(Fault::with(Code::SessionLimit, MAX_LIVE_SESSIONS));
         }
         let size = grid(cols, rows)?;
         self.next_id = self.next_id.checked_add(1).ok_or(Code::Terminal)?;
@@ -721,12 +848,12 @@ impl Terminals {
             id: self.next_id,
             agent,
             news: None,
+            conversations: self.conversations(&tree),
+            claude_records: self.claude_records(&tree),
             tree,
             size,
             resume,
-            conversations: self.conversations.clone(),
             claude_claims: self.claude_claims.clone(),
-            claude_records: self.claude_records(),
             _done: send,
         })))
     }
@@ -780,7 +907,7 @@ impl Terminals {
         Ok(opened)
     }
 
-    pub fn activity(&mut self) -> HashMap<String, Condition> {
+    pub fn activity_by_session(&mut self) -> HashMap<String, Condition> {
         self.sessions
             .iter_mut()
             .map(|(id, session)| {
@@ -796,7 +923,8 @@ impl Terminals {
                         if let Some(accepted) =
                             assignment.observe(&session.tree.path, target, report)
                         {
-                            self.accepted_tasks.push(accepted);
+                            self.accepted_tasks
+                                .push((session.tree.is_secondary_session(), accepted));
                         }
                     }
                     assignment.summary().map(str::to_owned)
@@ -804,21 +932,11 @@ impl Terminals {
                 // Codex cannot take back its last status when it is killed.
                 let state = session.opened().state;
                 let running = matches!(state, Status::Running);
-                let (report, waiting, ended_wait) = if session.agent == Agent::ClaudeCode {
-                    session
-                        .claude_activity
-                        .as_ref()
-                        .map_or((None, None, None), claude_activity::Activity::snapshot)
-                } else {
-                    let (waiting, ended_wait) = session.pty.output.wait_status();
-                    (
-                        session.activity.as_ref().and_then(Activity::report),
-                        waiting,
-                        ended_wait,
-                    )
-                };
+                let (report, waiting, ended_wait) = session.signals();
                 let condition = Condition {
                     session_id: session.id,
+                    session_key: id.clone(),
+                    rank: priority(state, report, &waiting),
                     report: report.filter(|_| running || session.agent == Agent::Codex),
                     waiting: waiting.filter(|_| running),
                     ended_wait,
@@ -833,7 +951,22 @@ impl Terminals {
             .collect()
     }
 
-    pub fn take_accepted_tasks(&mut self) -> Vec<String> {
+    pub fn activity(&mut self) -> HashMap<String, Condition> {
+        let mut visible: HashMap<String, Condition> = HashMap::new();
+        for (key, state) in self.activity_by_session() {
+            let place = key.split_once('.').map_or(key.as_str(), |(place, _)| place);
+            let prior = visible
+                .entry(place.to_owned())
+                .or_insert_with(|| state.clone());
+            if (state.rank, state.session_id) > (prior.rank, prior.session_id) {
+                *prior = state.clone();
+            }
+            visible.insert(format!("@{key}"), state);
+        }
+        visible
+    }
+
+    pub fn take_accepted_tasks(&mut self) -> Vec<(bool, String)> {
         std::mem::take(&mut self.accepted_tasks)
     }
 
@@ -991,6 +1124,15 @@ impl Terminals {
             .ok_or(Code::SessionGone)?;
         session.tree.verify()?;
         Ok(session)
+    }
+}
+
+fn priority(state: Status, report: Option<Report>, waiting: &Option<Waiting>) -> u8 {
+    match state {
+        Status::Running if waiting.is_some() => 3,
+        Status::Running if report == Some(Report::Done) => 1,
+        Status::Running | Status::Unknown => 2,
+        _ => 0,
     }
 }
 
@@ -1613,6 +1755,40 @@ test "$CODEX_HOME" = fixture
     }
 
     #[test]
+    fn both_agents_open_a_pty_in_a_plain_place_without_git() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let folder = base.join("field notes");
+        std::fs::create_dir(&folder).unwrap();
+        crate::git_binary::TEST_PATH.with_borrow_mut(|path| *path = Some(base.join("missing")));
+        let workspace = Workspace::new(base.join("app data"), Default::default());
+        workspace.register(&folder).unwrap();
+        let room = workspace.snapshot(false).unwrap().rooms.remove(0);
+        assert!(!room.git);
+
+        for agent in [Agent::Codex, Agent::ClaudeCode] {
+            let mut terminals = Terminals::default();
+            let tree = workspace.resolve(&room.id).unwrap();
+            let StartCheck::New(start) = terminals
+                .begin_start(tree, None, false, 80, 24, agent)
+                .unwrap()
+            else {
+                panic!("a new terminal was expected");
+            };
+            let mut prepared = start.prepare_with(None, None, |cwd, _| {
+                assert_eq!(cwd, folder);
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args(["-c", "test -t 0 && test -t 1 && pwd -P"]);
+                Ok(command)
+            });
+            let opened = terminals.finish_start(&start, &mut prepared).unwrap();
+            assert_eq!(opened.agent, agent);
+            let session = terminals.sessions.get(&room.id).unwrap();
+            assert!(read_until(&session.pty, folder.to_str().unwrap()).contains("field notes"));
+        }
+    }
+
+    #[test]
     fn shell_is_interactive_respects_cwd_and_is_reaped_on_close() {
         #[cfg(target_os = "macos")]
         let mut shell = CommandBuilder::new("/bin/zsh");
@@ -1733,6 +1909,204 @@ test "$CODEX_HOME" = fixture
             if packet[0] & 1 == 1 {
                 return output;
             }
+        }
+    }
+
+    #[test]
+    fn concurrent_sessions_share_only_their_place() {
+        use crate::{session_slots, workspace::tests::Fixture};
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        let slot = session_slots::create(&workspace, &tree, Agent::Codex).unwrap();
+        let second = tree.clone().for_session(&slot.id).unwrap();
+        let mut terminals = Terminals::default();
+        let command = |_: &Path| {
+            Ok(shell(
+                r#"stty -echo; printf ready; read -r line; printf 'answer:%s' "$line""#,
+            ))
+        };
+        let first = terminals
+            .start_with(tree.clone(), None, 80, 24, command)
+            .unwrap();
+        let another = terminals
+            .start_with(second.clone(), None, 80, 24, command)
+            .unwrap();
+        assert_ne!(first.id, another.id);
+        let mut view = tree.room();
+        terminals.check_room(&mut view);
+        assert_eq!(view.live_sessions, 2);
+        assert_eq!(terminals.live_in(tree.project_id()), 2);
+        assert_eq!(
+            terminals.keeps(&tree),
+            Some(Fault::with(Code::WorktreeSession, 2))
+        );
+        assert_eq!(terminals.ending().len(), 2);
+        assert!(!terminals.approve_quit(&[first.id]));
+        assert!(terminals
+            .missing_sessions(&[room], Instant::now())
+            .0
+            .is_empty());
+        wait_for_packet(&mut terminals, &tree.id, first.id, Some("ready"));
+        wait_for_packet(&mut terminals, &second.id, another.id, Some("ready"));
+        assert_eq!(
+            terminals
+                .write(&tree.id, another.id, b"misdirected\r")
+                .unwrap_err()
+                .code,
+            Code::SessionGone
+        );
+        assert_eq!(
+            terminals
+                .read(&second.id, first.id, 0, false)
+                .err()
+                .unwrap()
+                .code,
+            Code::SessionGone
+        );
+        assert!(!terminals
+            .close(&second, Some(another.id), false, |_| Ok(()))
+            .unwrap());
+        let failed = terminals.close(&second, Some(another.id), true, |_| {
+            Err(Code::Storage.into())
+        });
+        assert_eq!(failed.unwrap_err().code, Code::Storage);
+        assert_eq!(terminals.live_in(tree.project_id()), 2);
+        terminals.write(&tree.id, first.id, b"one\r").unwrap();
+        let output = wait_for_packet(&mut terminals, &tree.id, first.id, None);
+        assert!(output.contains("answer:one"));
+        assert_eq!(terminals.live_in(tree.project_id()), 1);
+        assert_eq!(
+            terminals.keeps(&tree),
+            Some(Fault::with(Code::WorktreeSession, 1))
+        );
+        assert!(terminals
+            .close(&second, Some(another.id), true, |_| Ok(()))
+            .unwrap());
+        assert_eq!(
+            terminals
+                .read(&second.id, another.id, 0, false)
+                .err()
+                .unwrap()
+                .code,
+            Code::SessionGone
+        );
+        assert_eq!(
+            terminals
+                .write(&second.id, another.id, b"late\r")
+                .unwrap_err()
+                .code,
+            Code::SessionGone
+        );
+        assert_eq!(terminals.live_in(tree.project_id()), 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminals.hooks_finishing_for(&second, true) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let restarted = terminals
+            .start_with(second.clone(), None, 80, 24, command)
+            .unwrap();
+        assert_ne!(restarted.id, another.id);
+        assert_eq!(
+            terminals
+                .write(&second.id, another.id, b"late\r")
+                .unwrap_err()
+                .code,
+            Code::SessionGone
+        );
+        assert!(terminals.approve_quit(&[restarted.id]));
+    }
+
+    #[test]
+    fn reopening_keeps_legacy_and_secondary_conversations_separate() {
+        use crate::{session_slots, workspace::tests::Fixture};
+
+        let fixture = Fixture::new(true);
+        let room = fixture.register();
+        let workspace = fixture.workspace();
+        let tree = workspace.resolve(&room.id).unwrap();
+        agent::select(&workspace, &tree, Agent::Codex).unwrap();
+        let extra = session_slots::create(&workspace, &tree, Agent::Codex).unwrap();
+        let claude = session_slots::create(&workspace, &tree, Agent::ClaudeCode).unwrap();
+        let extra = tree.clone().for_session(&extra.id).unwrap();
+        let claude = tree.clone().for_session(&claude.id).unwrap();
+        let legacy_thread = claude_conversation::new_id().unwrap();
+        let extra_thread = claude_conversation::new_id().unwrap();
+        let claude_thread = claude_conversation::new_id().unwrap();
+        let root = workspace.data();
+        let secondary = session_slots::data(root, true);
+        let records = Terminals::default();
+        let save = |data: &Path, tree: &Worktree, thread| {
+            let folder = conversation::number(tree.path.to_str().unwrap());
+            let follow = records.conversations(tree).follow(
+                data,
+                tree.checkout().unwrap(),
+                &tree.path,
+                None,
+            );
+            follow.resumed(thread);
+            follow.heard(conversation::Talk {
+                thread,
+                folder,
+                born: Some(folder),
+                parent: None,
+                side: false,
+            });
+        };
+        save(root, &tree, legacy_thread);
+        save(&secondary, &extra, extra_thread);
+        claude_conversation::Store::default()
+            .record(&secondary, &claude)
+            .unwrap()
+            .remember(claude_thread)
+            .unwrap();
+
+        // An app with only the original files may update them while the slot records stay intact.
+        let replacement = claude_conversation::new_id().unwrap();
+        save(root, &tree, replacement);
+        let reopened = fixture.workspace();
+        assert_eq!(session_slots::list(&reopened, &tree).unwrap().len(), 2);
+        assert_eq!(
+            agent::selected(&reopened, &tree).unwrap(),
+            Some(Agent::Codex)
+        );
+        assert_eq!(
+            session_slots::resolve(&reopened, &extra.id).unwrap().1,
+            Some(Agent::Codex)
+        );
+        assert_eq!(
+            session_slots::selected(&reopened, &extra).unwrap(),
+            Agent::Codex
+        );
+        assert_eq!(
+            claude_conversation::Store::default()
+                .record(&secondary, &claude)
+                .unwrap()
+                .last()
+                .unwrap(),
+            Some(claude_thread)
+        );
+        assert_eq!(
+            Conversations::default().of(root, &tree.checkout().unwrap()),
+            Ok(Some(replacement))
+        );
+        assert_eq!(
+            Conversations::default().of(root, &extra.checkout().unwrap()),
+            Ok(None)
+        );
+        for (data, key, expected) in [(root, tree, replacement), (&secondary, extra, extra_thread)]
+        {
+            let mut restarted = Terminals::default();
+            let opened = restarted
+                .start_in(Some(data), key.clone(), None, true, 80, 24, |_, thread| {
+                    assert_eq!(thread, Some(expected));
+                    Ok(shell("printf resumed"))
+                })
+                .unwrap();
+            assert!(wait_for_packet(&mut restarted, &key.id, opened.id, None).contains("resumed"));
         }
     }
 
@@ -2109,7 +2483,7 @@ test "$CODEX_HOME" = fixture
             self.office.removal(&self.workspace, &self.tree.id).unwrap()
         }
 
-        fn remove(&self) -> Result<Vec<Agent>, Fault> {
+        fn remove(&self) -> Result<crate::RemovedWorktree, Fault> {
             let stamp = self.look().stamp;
             self.office
                 .remove_worktree(&self.workspace, &self.tree.id, &stamp)
@@ -2134,7 +2508,7 @@ test "$CODEX_HOME" = fixture
         assert_eq!(lab.look().blocks, []);
 
         let id = lab.run(&lab.tree, "read -r line");
-        lab.keeps(Code::WorktreeSession);
+        lab.keeps(Fault::with(Code::WorktreeSession, 1));
         // Not knowing whether it runs is no permission.
         let swap = |child| {
             let mut terminals = lab.office.terminal().unwrap();
@@ -2142,7 +2516,7 @@ test "$CODEX_HOME" = fixture
             std::mem::replace(&mut session.pty.child, child)
         };
         let child = swap(Box::new(Unreadable));
-        lab.keeps(Code::WorktreeSession);
+        lab.keeps(Fault::with(Code::WorktreeSession, 1));
         swap(child);
         let mut terminals = lab.office.terminal().unwrap();
         terminals.write(&lab.tree.id, id, b"\r").unwrap();
@@ -2168,7 +2542,7 @@ test "$CODEX_HOME" = fixture
             panic!("expected a preparation reservation");
         };
         drop(terminals);
-        lab.keeps(Code::WorktreeSession);
+        lab.keeps(Fault::with(Code::WorktreeSession, 1));
         drop(start);
 
         let mut terminals = lab.office.terminal().unwrap();
@@ -2207,11 +2581,17 @@ test "$CODEX_HOME" = fixture
             assert!(BEFORE_REMOVAL.take().is_none());
             if late {
                 // It stayed, so it can be used again.
-                assert_eq!(removed.unwrap_err().code, Code::WorktreeNotRemoved);
+                assert_eq!(removed.unwrap_err().code, Code::WorktreeRemovalChanged);
                 assert_eq!(start(&office, &lab.tree), Ok(()));
                 std::fs::remove_file(lab.tree.path.join("late.txt")).unwrap();
             } else {
-                assert_eq!(removed, Ok(Vec::new()));
+                assert_eq!(
+                    removed,
+                    Ok(crate::RemovedWorktree {
+                        trashed: false,
+                        uncleared: Vec::new()
+                    })
+                );
                 assert!(start(&office, &lab.tree).is_err());
             }
         }
@@ -2309,7 +2689,10 @@ test "$CODEX_HOME" = fixture
             assert_eq!(left.contains(&own), fails);
             assert!(left.contains(&other));
         }
-        assert_eq!(serde_json::to_value(removed).unwrap(), json!(expected));
+        assert_eq!(
+            serde_json::to_value(removed.uncleared).unwrap(),
+            json!(expected)
+        );
     }
 
     #[test]

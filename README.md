@@ -5,7 +5,7 @@
 <h2 align="center">A forest for Codex and Claude Code sessions</h2>
 
 <p align="center">
-  Run Codex or Claude Code in separate Git worktrees. Each session has a resident that works, rests, or waits for you.
+  Run Codex, Claude Code, and terminals together in one workspace. Each session has a resident that works, rests, or waits for you.
 </p>
 
 <p align="center">
@@ -13,23 +13,30 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/en/hero.webp" alt="Codex residents at several worksites by a creek in daylight. One raises a hand beneath a Needs approval nameplate. Your own resident, in a straw hat, rests on a log bench." width="960" />
+  <img src="docs/assets/readme/en/hero.webp" alt="Mossband’s forest with residents at several worksites by a creek and one session waiting for approval." width="960" />
 </p>
 
 Mossband is an open-source desktop app available in English and Korean. The screenshots use sample projects.
 
-## New in 0.2.0
+## New in 0.3.0
 
-- **A small flower garden.** Plant, water and pick flowers beside the forest path.
-- **Updates inside the app on macOS.** Mossband tells you about a new version and installs it when you choose.
-- **From a push to a pull request.** Open the new pull request page on GitHub or the merge request page on GitLab with your branch chosen.
-- **Intel Macs and Ubuntu 24.04.** Both have their own files below.
+- **Workspaces by name.** Type a name and start. Mossband takes care of the branch and folder.
+- **Several sessions in one workspace.** Open Codex, Claude Code and terminals as tabs, each with its own resident in the forest.
+- **Any folder, with or without Git.** Git features appear when the folder has a repository.
+- **Agents outside Mossband.** Codex and Claude Code sessions in other terminals and apps show up in the forest too.
+- **Safer removal.** Removed worktrees go to the Trash, and a folder whose files change at the last moment is kept.
 
-**Coming from 0.1.0 on a Mac?** Download and install 0.2.0 by hand once. Your projects and records stay in place. See the [release notes](https://github.com/petercorders/MossBand/releases) for every version.
+**On a Mac with 0.2.0,** choose **Check for updates** in the Mossband menu. Version 0.1.0 has to be replaced by hand once. See the [release notes](https://github.com/petercorders/MossBand/releases) for every version.
 
 ## Before you start
 
 Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases). Pick the file for your system, or [build from source](#build-from-source).
+
+On a Mac you can install with [Homebrew](https://brew.sh) instead. Copy this command:
+
+```sh
+brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask petercorders/mossband/mossband
+```
 
 | Release file | System and installation |
 | --- | --- |
@@ -40,9 +47,9 @@ Find Mossband on the [download page](https://mossband.petercoders.com/download/)
 
 Each of these files has a corresponding `.sha256` checksum. If Ubuntu cannot mount the AppImage with FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
-Mossband targets macOS 14 or newer on Apple Silicon and Intel, and Ubuntu 24.04 x64. The PR checks include separate Intel and Ubuntu packaging jobs. Install Apple’s Command Line Tools (`xcode-select --install`) for Git. To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
+Mossband targets macOS 14 or newer on Apple Silicon and Intel, and Ubuntu 24.04 x64. The PR checks include separate Intel and Ubuntu packaging jobs. You can work in a folder without Git. To use Git on macOS, install Apple’s Command Line Tools (`xcode-select --install`). To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
 
-On Ubuntu, install Git and the CLI you want to use. Mossband uses system Git (`/usr/bin/git`) and requires the URL reset behavior from Git 2.46 for remote checks, pulls and pushes. Ubuntu 24.04 comes with an older Git, so those three need a newer one there. The forest uses Ctrl+F for search and Ctrl+1 through Ctrl+4 for navigation. The PTY keeps Ctrl keys while terminal input has focus. Linux keeps local records in `${XDG_DATA_HOME:-~/.local/share}/io.github.petercorders.mossband` and shows waits in the forest. Repository registration requires filesystem birth times. Editor replacement requires an atomic exchange on a local ext4 or XFS volume and refuses files with extended attributes or special inode policies. Mossband keeps old pull archives when it cannot verify that every file is closed.
+On Ubuntu, install the CLI you want to use. For Git features, install Git from your package manager. Mossband requires the URL reset behavior from Git 2.46 for remote checks, pulls and pushes. Ubuntu 24.04 comes with an older Git, so those three need a newer one there. The forest uses Ctrl+F for search and Ctrl+1 through Ctrl+4 for navigation. The PTY keeps Ctrl keys while terminal input has focus. Linux keeps local records in `${XDG_DATA_HOME:-~/.local/share}/io.github.petercorders.mossband` and shows waits in the forest. Folder registration requires filesystem birth times. Editor replacement requires an atomic exchange on a local ext4 or XFS volume and refuses files with extended attributes or special inode policies. Mossband keeps old pull archives when it cannot verify that every file is closed.
 
 If you used the earlier app with the identifier `local.agentoffice.desktop`, copy any outstanding task text and quit it first. On first launch, the release build imports supported records if the new data folder has no records and copies WebKit storage if its destination is absent. This skips saved tasks and Claude Code conversation IDs. Old worktrees stay in their original folder. Keep it while those worktrees are in use. macOS manages notification permission separately for the new app.
 
@@ -54,7 +61,9 @@ On macOS, Mossband updates itself from 0.2.0 on. Version 0.1.0 cannot, so instal
 
 ### One resident per session
 
-Start a session in a worktree and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, cook, tend mushroom logs, weave baskets, keep bees at the blossom hives or make pottery at the wood-fired kiln. When Mossband detects the end of a reply, the resident can sit or take a walk.
+Start a session in a workspace and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, cook, tend mushroom logs, weave baskets, keep bees at the blossom hives or make pottery at the wood-fired kiln. When Mossband detects the end of a reply, the resident can sit or take a walk.
+
+Codex and Claude Code sessions you started in other apps also appear in the forest, marked **Running elsewhere**. Mossband reads their tool, folder, and start time, but not their conversations, arguments, or activity, and it cannot control them.
 
 ### A forest that follows your clock
 
@@ -113,30 +122,38 @@ Three stone-edged beds lie beside the path. Click one, or press <kbd>↵</kbd> n
 
 ### Open a session
 
-Open a worktree’s session panel to start Codex. If Claude Code is installed, choose it under **Session tool**. Mossband remembers the choice per worktree.
+Open a workspace’s session panel to start Codex. If Claude Code is installed, choose it under **Session tool**. Mossband remembers the choice for that session.
 
-After Mossband sees a completed Claude Code response, **Resume conversation** opens a copy of that worktree's conversation. You can also choose **Start new**. Session hooks let the resident work, raise a hand for input, and rest after a response. If the hooks are disabled or their signals cannot be confirmed, activity is shown as unavailable. Claude Code was checked only with version 2.1.358 in an isolated setup, without a real account session.
+After Mossband sees a completed Claude Code response, **Resume conversation** opens a copy of that workspace's conversation. You can also choose **Start new**. Session hooks let the resident work, raise a hand for input, and rest after a response. If the hooks are disabled or their signals cannot be confirmed, activity is shown as unavailable. Claude Code was checked only with version 2.1.358 in an isolated setup, without a real account session.
 
 Review the first task in the session panel. Use **Assign to Claude Code** for a new conversation or **Resume and assign to Claude Code** for a copy of the saved one. Mossband keeps the task available for recovery until it confirms receipt. Process arguments can be visible to other processes of the same user. Send later requests and change notes through the terminal. Closing the panel leaves the session running.
 
-For Codex, if Mossband can identify the previous conversation for that worktree, choose **Resume conversation** or **Start new**. Resuming a long conversation can use more of your Codex plan.
+For Codex, if Mossband can identify the previous conversation for that workspace, choose **Resume conversation** or **Start new**. Resuming a long conversation can use more of your Codex plan.
 
 <p align="center">
   <img src="docs/assets/readme/en/resume.webp" alt="The session panel offers Resume conversation and Start new after Codex exits" width="560" />
 </p>
 
-### Find or create a worktree
+### Run several sessions in one workspace
 
-Press <kbd>⌘F</kbd> or click the magnifying glass to search by name, branch, or project. The results include worktrees where no session has started. To create one, choose **Add a spot** in the forest or **New worktree** in a session. Enter a branch name and confirm its starting branch and commit.
+A workspace is a folder. Git is optional. Choose **Add session** in the session panel to open another agent or terminal in the same folder. Switch between session tabs or select a resident in the forest. Each session has its own resident.
 
-When both Codex and Claude Code are ready, **Session tool** defaults to Codex and lets you choose Claude Code. With one ready tool, Mossband selects it for you. Mossband saves the choice for the new worktree even when you leave **Task** empty.
+<p align="center">
+  <img src="docs/assets/readme/en/multi-session.webp" alt="The Orchard map workspace shows Codex, Claude Code, and terminal tabs and three residents with signs Orchard map, Claude Code 2, and Terminal 3" width="960" />
+</p>
 
-Add a first task to open the selected tool as soon as the worktree and its choice are saved. If startup fails, open the new spot’s session panel to load the saved text for that tool. If Mossband cannot confirm creation or delivery, check the spots and **Saved tasks** in **About** before trying again.
+### Find or create a workspace
+
+Press <kbd>⌘F</kbd> or click the magnifying glass to find a workspace by name or project. The results include workspaces where no session has started. Choose **New workspace** in the forest or in a session panel. In a Git project, enter a name and choose **Create**. Mossband picks a unique branch and folder name. Open **Details** to change the branch name or review the starting commit. From a plain folder, choose another folder for the new workspace.
+
+When both Codex and Claude Code are ready, **Session tool** defaults to Codex and lets you choose Claude Code. With one ready tool, Mossband selects it for you. Mossband saves the choice for the new workspace even when you leave **Task** empty.
+
+Add a first task to open the selected tool as soon as the workspace and its choice are saved. If startup fails, open the new workspace’s session panel to load the saved text for that tool. If Mossband cannot confirm creation or delivery, check the workspaces and **Saved tasks** in **About** before trying again.
 
 In a crowded or narrow window, selected, focused, and waiting residents get priority for nameplates. Hover or use the keyboard to read a shortened name in full. The number beside the magnifying glass shows how many nameplates are hidden. Search still finds them by their full names.
 
 <p align="center">
-  <img src="docs/assets/readme/en/search.webp" alt="The worktree search in a narrow window includes a worktree marked Not started" width="640" />
+  <img src="docs/assets/readme/en/search.webp" alt="Workspace search in a narrow window includes a workspace marked Not started" width="640" />
 </p>
 
 ### Review changes, edit files, and recover drafts
@@ -151,7 +168,7 @@ Choose **Check remote** in Changes or **Push…** after a commit to see which co
 
 When the remote is ahead, review the incoming commits and files. **Pull reviewed commits** supports fast-forward updates. If the branches have diverged, review both histories before deciding how to reconcile them.
 
-Open **Edit files** for quick edits in a worktree. Mossband warns you if the file changes on disk while you’re editing.
+Open **Edit files** for quick edits in a workspace. Mossband warns you if the file changes on disk while you’re editing.
 
 The editor recognizes JavaScript, TypeScript, Rust, Python, Go, Java, Kotlin, Swift, C/C++, HTML, CSS, JSON, Markdown, YAML, TOML, shell scripts such as `setup.sh`, SQL, and files such as `Dockerfile`. Syntax colors, indentation, and bracket matching work offline. Text files with unrecognized names open as plain text.
 
@@ -204,13 +221,13 @@ Run the executable AppImage from `src-tauri/target/release/bundle/appimage`, or 
 
 ## Your first resident
 
-1. Click **Add a Git project** on the setup card or **Add project** at the top. Choose the top folder of a Git repository.
-2. Select a worktree under **Not started**, then choose **Open session**. Choose **Start Codex**, or select Claude Code under **Session tool** and choose **Start Claude Code**.
+1. Click **Choose folder…** on the setup card or **Add folder** at the top. Choose a folder you work in. Git is optional.
+2. In the session panel, enter a task if you have one, choose your tool and start. To open the panel from the forest, select a workspace under **Not started**, then choose **Open session**.
 3. If Codex shows **Hooks need review**, review the five Mossband hooks. They tell Mossband the kind of activity and which conversation is active without sending prompts, commands, or file names. You can run Codex without trusting the hooks. Work updates, resting between replies, and resuming that conversation rely on them.
 
 Press <kbd>⌘1</kbd> to go back to the forest or <kbd>⌘2</kbd> to open the selected resident’s session. The **Larger text** button (Aa) enlarges the interface, and **Pause motion** (❚❚) stops forest movement. Choose English or Korean from **Mossband › Language** in the menu bar.
 
-Before removing a finished worktree, review any commits found only in that worktree’s refs or reflogs. Create branches at the commits you want to keep. Removal requires a fresh confirmation if the list changes. If `projects.json` is missing and the latest usable backup contains projects, **Check backup…** offers to restore it. When a second Mossband process starts during a quit request, it waits for the decision. If the decision is still pending after 15 seconds, Mossband cancels that quit request and brings the existing window forward.
+Before removing a finished workspace, review any commits found only in that worktree’s refs or reflogs. Create branches at the commits you want to keep. Removal requires a fresh confirmation if the list changes. If `projects.json` is missing and the latest usable backup contains projects, **Check backup…** offers to restore it. When a second Mossband process starts during a quit request, it waits for the decision. If the decision is still pending after 15 seconds, Mossband cancels that quit request and brings the existing window forward.
 
 ## Development
 

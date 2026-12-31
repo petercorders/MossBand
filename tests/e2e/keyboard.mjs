@@ -47,12 +47,20 @@ export async function keyboardSeated() {
   // Two seated residents do not cover each other. Their names show only under the pointer or focus.
   const [a, b] = await Promise.all([0, 3].map((i) => p.resident(i).boundingBox()));
   assert(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y, JSON.stringify([a, b]));
+  const preview = page.locator("#sign-preview");
+  const outline = () => p.resident(0).evaluate((button) => getComputedStyle(button).outlineStyle);
+  await p.resident(0).hover();
+  await p.ok("pointer shows the name", () => preview.isVisible());
+  assert.equal(await preview.textContent(), "이끼");
+  assert.equal(await outline(), "none");
+  await page.mouse.move(0, 0);
   await page.focus(".worksite[data-desk=w0]");
   await page.keyboard.press("Tab");
   assert.deepEqual([await p.kind(), await p.desk()], ["resident", "w0"]);
+  await p.ok("keyboard focus shows the outline", outline, "solid");
   await page.keyboard.press("Enter");
   await p.ok("ended", async () => (await p.status()).includes("프로세스 종료"));
-  await page.keyboard.press("Enter");
+  await p.ok("resident opens its own session", () => page.locator("#terminal-panel").isVisible());
   await p.ok("kept output", async () => (await p.output()).includes("PTY w0"));
   await p.ok("offered", () => page.locator("#terminal-start").textContent(), "Codex 다시 시작");
   await page.click("#terminal-start");
@@ -268,7 +276,7 @@ export async function keyboardShortcutEmpty() {
     };
   });
   await page.click("#refresh");
-  await p.ok("empty", () => page.locator("#room-select option").first().textContent(), "워크트리 선택");
+  await p.ok("empty", () => page.locator("#room-select option").first().textContent(), "워크스페이스 선택");
   await page.keyboard.press("Meta+2");
   assert.equal(await page.locator("#terminal-panel").isVisible(), false);
   await page.keyboard.press("Meta+1");

@@ -141,7 +141,7 @@ export async function sessionAgentSettingsNeedAChoice() {
     fake.agentChoiceError = { code: "agentSettings" };
   });
   await p.show(0);
-  await p.ok("storage fault", () => page.locator("#terminal-status").textContent(), "워크트리의 세션 도구 설정을 읽거나 저장할 수 없습니다. 다시 확인해 주세요.");
+  await p.ok("storage fault", () => page.locator("#terminal-status").textContent(), "워크스페이스의 세션 도구 설정을 읽거나 저장할 수 없습니다. 다시 확인해 주세요.");
   await idleHasNoAgent(p);
   assert.equal(await page.locator("#terminal-start").isVisible(), false);
   await page.evaluate(() => { fake.agentChoiceError = null; });
@@ -284,7 +284,7 @@ export async function sessionLateAttach() {
   await p.show(0);
   await page.evaluate(() => gate("attach w1"));
   await p.show(1);
-  await p.ok("checking", async () => (await page.locator("#terminal-status").textContent()), "로컬 워크트리 확인 중…");
+  await p.ok("checking", async () => (await page.locator("#terminal-status").textContent()), "폴더 확인 중…");
   await p.show(0);
   await p.has("ECHO primary");
   await page.evaluate(() => fake.release["attach w1"]());
@@ -330,4 +330,158 @@ export async function sessionNewSite() {
   await page.click("#robot-open");
   await p.has("ECHO in-fern");
   assert.deepEqual(await p.starts(), ["w0", "w12"]);
+}
+
+// The tab and process identities survive switching, including two agents using the same tool.
+export async function sessionsShareOnePlace() {
+  const p = await forest({ reducedMotion: "reduce", viewport: { width: 1200, height: 840 } });
+  const { page } = p;
+  await p.run(0);
+  await p.type("first input");
+  await page.locator("#session-add").click();
+  await p.ok("shared file notice", () => page.locator("#session-shared").isVisible());
+  await page.locator("#session-add-task").fill("Review the new change");
+  await page.locator("#session-add-tool").selectOption("codex");
+  await p.has("SESSION w0.1");
+  // Choosing the same tool again must be a change, or the app hears nothing.
+  assert.equal(await page.locator("#session-add-tool").inputValue(), "");
+  await p.type("second input");
+  await p.ok("two tabs with the same tool", () => page.locator("#session-tabs [role=tab]").count(), 2);
+  const tab = (index) => page.locator("#session-tabs [role=tab]").nth(index);
+  if (process.env.MOSSBAND_CAPTURE_SESSION_TABS) await p.shot("session-tabs-ko");
+  assert.match(await tab(1).textContent(), /Codex.*Review the new change/);
+  await tab(1).focus();
+  await page.keyboard.press("ArrowLeft");
+  await p.ok("first tab selected", () => tab(0).getAttribute("aria-selected"), "true");
+  await p.has("ECHO first input");
+  assert.doesNotMatch(await p.output(), /second input/);
+  await page.keyboard.press("ArrowRight");
+  await p.has("ECHO second input");
+  assert.doesNotMatch(await p.output(), /first input/);
+
+  await page.evaluate(() => chooseLanguage("en"));
+  await p.ok("English controls", () => page.locator("#session-add").getAttribute("aria-label"), "Add session");
+  await page.locator("#session-add").click();
+  assert.equal(await page.locator("#session-shared").isVisible(), false);
+  await page.locator("#session-add-tool").selectOption("shell");
+  await p.has("SESSION w0.2");
+  assert.match(await tab(2).textContent(), /Terminal/);
+  await p.ok("all three running sessions are counted", async () => (await page.locator("#counts").textContent()).includes("3 sessions"));
+  assert.equal(await page.locator("#terminal-task").isVisible(), false);
+  if (process.env.MOSSBAND_CAPTURE_SESSION_TABS) await p.shot("session-tabs-en");
+
+  const confirmation = page.locator("#session-end-dialog");
+  await tab(1).click();
+  await p.has("ECHO second input");
+  await page.locator("#session-end").click();
+  await p.ok("running tab asks before closing", () => confirmation.isVisible());
+  await page.keyboard.press("Escape");
+  await p.ok("cancel keeps the tab", () => page.locator("#session-end").isEnabled());
+  assert.equal(await tab(1).getAttribute("aria-selected"), "true");
+  await page.evaluate(() => {
+    gate("read w0.1");
+    fake.sessions["w0.1"].queue.push("CLOSED TAB OUTPUT");
+  });
+  await p.ok("the closing tab has an output reply in flight", () => page.evaluate(() =>
+    !fake.sessions["w0.1"].queue.length));
+  await page.locator("#session-end").click();
+  await confirmation.getByRole("button", { name: "End session", exact: true }).click();
+  await p.ok("closed only the second Codex tab", () => page.locator("#session-tabs [role=tab]").count(), 2);
+  await page.evaluate(() => {
+    fake.release["read w0.1"]();
+    fake.sessions.w0.queue.push("FIRST TAB AFTER CLOSE");
+  });
+  await p.has("FIRST TAB AFTER CLOSE");
+  await p.has("ECHO first input");
+  assert.doesNotMatch(await p.output(), /CLOSED TAB OUTPUT/);
+  const running = await page.evaluate(() => Object.keys(fake.sessions).sort());
+  assert.deepEqual(running, ["w0", "w0.2"]);
+  await page.locator("#session-add").click();
+  await page.locator("#session-add-tool").selectOption("w0.1");
+  await p.ok("saved conversation can resume", () => page.locator("#terminal-resume").isVisible());
+  await page.locator("#terminal-resume").click();
+  await p.has("RESUMED w0.1");
+  assert.doesNotMatch(await p.output(), /CLOSED TAB OUTPUT/);
+  const tasks = await page.evaluate(() => fake.assignments.map(({ worktreeId, instruction }) => [worktreeId, instruction.text]));
+  assert.deepEqual(tasks, [["w0.1", "Review the new change"]]);
+}
+
+export async function sessionsResumeAfterRestart() {
+  const p = await forest({ reducedMotion: "reduce" });
+  const { page } = p;
+  // Disk records as seen by a fresh app with no PTYs.
+  await page.evaluate(() => {
+    fake.slots = {
+      "w0.1": { key: "w0.1", checkout: "w0.1", agent: "codex" },
+      "w0.2": { key: "w0.2", checkout: "w0.2", agent: "claude-code" },
+    };
+    fake.agentChoices["w0.1"] = "codex";
+    fake.agentChoices["w0.2"] = "claude-code";
+    fake.offers = { w0: "ready", "w0.1": "ready" };
+    fake.claudeOffers["w0.2"] = "ready";
+  });
+  await p.show(0);
+  const tabs = page.locator("#session-tabs [role=tab]");
+  await p.ok("the original and two saved tabs", () => tabs.count(), 3);
+  for (const [index, key] of ["w0", "w0.1", "w0.2"].entries()) {
+    await tabs.nth(index).click();
+    await p.ok("resume is available for " + key, () => page.locator("#terminal-resume").isVisible());
+    await page.locator("#terminal-resume").click();
+    await p.has("RESUMED " + key);
+  }
+  assert.deepEqual(await page.evaluate(() => fake.starts.map(({ worktreeId, resume }) => [worktreeId, resume])),
+    [["w0", true], ["w0.1", true], ["w0.2", true]]);
+}
+
+export async function closedTabsStayClosedAfterReload() {
+  const p = await forest({
+    reducedMotion: "reduce",
+    states: Array(12).fill("idle"),
+    initPage: () => {
+      fake.saveSlots = () => localStorage.setItem("test-session-slots", JSON.stringify({
+        slots: fake.slots, offers: fake.offers, agentChoices: fake.agentChoices,
+      }));
+      const saved = localStorage.getItem("test-session-slots");
+      if (saved) Object.assign(fake, JSON.parse(saved));
+      fake.states.fill("idle");
+      fake.attach = null;
+    },
+  });
+  const { page } = p;
+  await p.run(0);
+  const tabs = page.locator("#session-tabs [role=tab]");
+  const picker = page.locator("#session-add-tool");
+  const end = page.locator("#session-end");
+  const modal = page.locator("#session-end-dialog");
+  const doClose = async () => {
+    await end.click();
+    await modal.locator('button[value=end]').click();
+  };
+
+  await page.evaluate(() => { fake.closeError = { code: "storage" }; });
+  await doClose();
+  await p.ok("failed write leaves the original tab enabled", () => end.isEnabled());
+  await page.locator("#terminal-output .xterm-helper-textarea").focus();
+  await p.type("still running");
+  await page.evaluate(() => { fake.closeError = null; });
+  await doClose();
+  await p.ok("the normal start screen returns", () => page.locator("#terminal-start").isVisible());
+  await page.locator("#session-add").click();
+  await picker.selectOption("shell");
+  await p.has("SESSION w0.1");
+  await doClose();
+  await p.ok("the terminal tab disappears", () => tabs.count(), 0);
+
+  await page.reload({ waitUntil: "commit" });
+  await p.show(0);
+  await p.ok("normal start after reload", () => page.locator("#terminal-start").isVisible());
+  assert.equal(await tabs.count(), 0);
+  assert.equal(await page.locator("#terminal-resume").isVisible(), false);
+  await page.locator("#session-add").click();
+  await p.ok("closed agent available", () => picker.locator('option[value=w0]').count(), 1);
+  assert.equal(await picker.locator('option[value="w0.1"]').count(), 0);
+  await picker.selectOption("w0");
+  await p.ok("the saved thread is available", () => page.locator("#terminal-resume").isVisible());
+  await page.locator("#terminal-resume").click();
+  await p.has("RESUMED w0");
 }

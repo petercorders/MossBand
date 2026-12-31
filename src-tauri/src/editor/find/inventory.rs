@@ -1,7 +1,12 @@
-use crate::fault::{Code, Fault};
+use super::super::{allowed_name, preview};
+use crate::{
+    child::Unblocked,
+    fault::{Code, Fault},
+    held_folder::{self, Kind},
+};
 use std::{
+    fs::File,
     io::{self, Read},
-    os::fd::{AsFd, AsRawFd},
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -36,8 +41,98 @@ pub(super) fn paths(
     Ok((tracked, limited))
 }
 
+/// Without Git ignore rules, take only ordinary files from readable, same-volume directories.
+pub(super) fn folder_paths(
+    root: &File,
+    limit: usize,
+    deadline: Instant,
+    current: &dyn Fn() -> bool,
+) -> Result<(Vec<u8>, bool), Fault> {
+    let mut scan = FolderScan {
+        device: held_folder::identity(root)?.0,
+        remaining: 25_000,
+        bytes: Vec::new(),
+        limit,
+        limited: false,
+        running: &|| current() && Instant::now() < deadline,
+    };
+    scan.visit(root, "", 0)?;
+    Ok((scan.bytes, scan.limited))
+}
+
+struct FolderScan<'a> {
+    device: u64,
+    remaining: usize,
+    bytes: Vec<u8>,
+    limit: usize,
+    limited: bool,
+    running: &'a dyn Fn() -> bool,
+}
+
+impl FolderScan<'_> {
+    fn visit(&mut self, folder: &File, prefix: &str, depth: usize) -> Result<(), Fault> {
+        if depth == 32 {
+            self.limited = true;
+            return Ok(());
+        }
+        for entry in held_folder::names(folder)? {
+            if self.remaining == 0 || !(self.running)() {
+                self.limited = true;
+                break;
+            }
+            self.remaining -= 1;
+            let name = entry?;
+            let Some(text) = name.to_str() else { continue };
+            if !allowed_name(text) {
+                continue;
+            }
+            let Ok(stat) = held_folder::stat(folder, text) else {
+                continue;
+            };
+            if stat.identity.0 != self.device {
+                continue;
+            }
+            let path = format!("{prefix}{text}");
+            if path.len() > 4096 {
+                self.limited = true;
+                continue;
+            }
+            match stat.kind {
+                Kind::Folder
+                    if !text.eq_ignore_ascii_case("dist")
+                        && !text.eq_ignore_ascii_case("build") =>
+                {
+                    if let Ok(child) = held_folder::open_folder(folder, text) {
+                        if held_folder::identity(&child).is_ok_and(|child| child.0 == self.device)
+                            && held_folder::kind(&child, ".git")
+                                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                        {
+                            if self.visit(&child, &format!("{path}/"), depth + 1).is_err() {
+                                self.limited = true;
+                            }
+                        }
+                    }
+                }
+                Kind::File
+                    if stat.links == 1 && stat.size <= preview::listing_limit(text) as u64 =>
+                {
+                    if self.bytes.len() + path.len() + 1 > self.limit {
+                        self.remaining = 0;
+                        self.limited = true;
+                        break;
+                    }
+                    self.bytes.extend_from_slice(path.as_bytes());
+                    self.bytes.push(0);
+                }
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+}
+
 fn git_command(root: &Path, mode: &[&str]) -> Command {
-    let mut command = Command::new("/usr/bin/git");
+    let mut command = crate::git_binary::command();
     for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
     {
         command.env_remove(key);
@@ -75,10 +170,8 @@ fn collect(
     let mut git = Git(command
         .spawn()
         .map_err(|error| Fault::said(Code::GitNotRun, error))?);
-    let mut stdout = git.0.stdout.take().expect("piped stdout");
-    let mut stderr = git.0.stderr.take().expect("piped stderr");
-    nonblocking(&stdout)?;
-    nonblocking(&stderr)?;
+    let mut stdout = Unblocked::new(git.0.stdout.take().expect("piped stdout"))?;
+    let mut stderr = Unblocked::new(git.0.stderr.take().expect("piped stderr"))?;
     let mut output = Vec::new();
     let mut chunk = [0; 16 * 1024];
     let mut eof = false;
@@ -123,15 +216,6 @@ fn collect(
             .map_or(0, |last| last + 1),
     );
     Ok((output, true))
-}
-
-fn nonblocking(pipe: &impl AsFd) -> io::Result<()> {
-    let fd = pipe.as_fd().as_raw_fd();
-    // SAFETY: the borrowed pipe is open. This changes only the status flags on its read end.
-    if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 fn read(pipe: &mut impl Read, output: &mut [u8]) -> io::Result<Option<usize>> {

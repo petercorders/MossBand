@@ -14,7 +14,7 @@ import { AttentionList } from "./attention";
 import { watchDisplay } from "./display";
 import { onLanguage } from "./language";
 import {
-  agentName, branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState, type Damage,
+  agentName, branchName, errorText, isFault, isSeated, outsideColor, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState, type Damage,
   type Agent, type RecoveryHistory, type Snapshot,
 } from "./model";
 import { workSlot } from "./commons";
@@ -29,13 +29,16 @@ import "./information";
 import { Lowered } from "./lowered";
 import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
 import { openModal } from "./modal";
+import { folderName, OutsideNumbers, OutsideWatch, type OutsideAgent } from "./outside";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
 import { finishUpdateQuit, installUpdate, showUpdates, stopUpdateDownload, updateQuitAction, updateQuitWarning, willInstallOnQuit } from "./update";
 import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
-import { describeReservations, parseReservations, reserveSeats, type WorkKind } from "./seats";
+import {
+  describeReservations, isOutside, outsideSeat, parseReservations, reserveOutsideSeats, reserveSeats, reserveSessionSeats, type WorkKind,
+} from "./seats";
 import type { SignBox } from "./signs";
 import { edge, placeCard, widthBeside, type CardPlace, type Side } from "./bubble";
 import { instruction, outcomeUnknown, taskIssue, taskUnknown, writingTask } from "./task";
@@ -83,12 +86,20 @@ const robotTask = element("robot-task");
 const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
+const robotAdd = element<HTMLButtonElement>("robot-add");
 let robotLower = element<HTMLButtonElement>("robot-lower");
 const searchButton = element<HTMLButtonElement>("search-worktrees");
 const hiddenSigns = element("hidden-sign-count");
 const still = element<HTMLButtonElement>("still");
 const createDialog = element<HTMLDialogElement>("create-dialog");
 const createForm = element<HTMLFormElement>("create-form");
+const createGitFields = element("create-git-fields");
+const createFolderHelp = element("create-folder-help");
+const createPickFolder = element<HTMLButtonElement>("create-pick-folder");
+const createDetails = element<HTMLDetailsElement>("create-details");
+const createBranch = element<HTMLInputElement>("create-branch");
+const createTechnical = element("create-technical");
+const createStart = element("create-base");
 const createName = element<HTMLInputElement>("create-name");
 const createAgent = element<HTMLSelectElement>("create-agent");
 const createAgentChoice = element("create-agent-choice");
@@ -117,6 +128,8 @@ const lowered = new Lowered(savedWaits?.lowered);
 const told = new Map<string, number>(Array.isArray(savedWaits?.told) ? savedWaits.told : []);
 let sections: Section[] = [];
 let sectionsById = new Map<string, Section>();
+let roomsById = new Map<string, Room>();
+let residentRefresh = false;
 let snapshot: Snapshot | undefined;
 let recovery: RecoveryHistory = { entries: [] };
 let draftWaiting = false;
@@ -141,13 +154,16 @@ let queuedRefresh = false;
 // The next list has to come from Git itself.
 let fresh = false;
 let creating = false;
+let addingFolder = false;
 let createUnknown = false;
+let composingCreateField = false;
 interface WorktreeStart { branch: string | null; commit: string }
 interface CreateBase {
   room: Room;
   start?: WorktreeStart;
   agent?: Agent;
   chooseAgent?: boolean;
+  branchOverride?: string;
 }
 type CreatedSpot = Room & { agentFault?: unknown };
 let createBase: CreateBase | undefined;
@@ -155,6 +171,7 @@ let refreshTimer: number | undefined;
 let problem: Said | undefined;
 let eventMessage: Said | undefined;
 let createMessage: Said | undefined;
+let createFault: Said | undefined;
 let workspaceState: "checking" | "ready" | "partly" | "failed" = "checking";
 let gridFallback = false;
 let scene: OfficeScene | undefined;
@@ -184,7 +201,7 @@ function readSeats() {
 }
 
 function writeSeats() {
-  const { seats, notes, craftNotes, groveNotes } = describeReservations(reservations);
+  const { seats, notes, craftNotes, groveNotes } = describeReservations(reservations.filter(({ id }) => !isOutside(id)));
   const write = (storage: Storage) => {
     // A note without its seat means nothing, but a seat without its note would change its work.
     for (const [key, saved] of [[groveNotesKey, groveNotes], [craftNotesKey, craftNotes], [seatNotesKey, notes], [seatsKey, seats]]) {
@@ -248,6 +265,11 @@ const checkFocus = keepFocus((lost) => {
   else (picker.disabled ? register : picker).focus({ preventScroll: true });
 });
 
+// The card of somebody who runs elsewhere has no session to open.
+function focusCard() {
+  (robotOpen.hidden ? bubble : robotOpen).focus({ preventScroll: true });
+}
+
 function restoreDeskFocus(desk?: Desk, anchor?: HTMLButtonElement) {
   if (desk && selectedId === desk.id) {
     if (bubble.hidden) {
@@ -255,7 +277,7 @@ function restoreDeskFocus(desk?: Desk, anchor?: HTMLButtonElement) {
       renderSelection();
     }
     if (!bubble.hidden) {
-      robotOpen.focus({ preventScroll: true });
+      focusCard();
       return;
     }
   }
@@ -283,7 +305,7 @@ noticeRecovery.addEventListener("click", async () => {
   editor.openRecoveries();
 });
 
-const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) => {
+const terminal = new WorktreeTerminal((desk, key) => restoreDeskFocus(findSection(key)?.desk ?? desk), async (room, isCurrent) => {
   const editor = await getEditor();
   if (isCurrent()) {
     editor.showRecoveries(recovery.entries, recovery.fault);
@@ -298,6 +320,13 @@ const terminal = new WorktreeTerminal(restoreDeskFocus, async (room, isCurrent) 
     editor.showRecoveries(recovery.entries, recovery.fault);
     editor.open(room, path, line ? { line, column } : undefined);
   }
+}, () => {
+  if (residentRefresh) return;
+  residentRefresh = true;
+  queueMicrotask(() => {
+    residentRefresh = false;
+    if (snapshot) renderResidents(snapshot);
+  });
 });
 const changes = new WorktreeChanges(async (room, path, current) => {
   const editor = await getEditor();
@@ -378,8 +407,24 @@ if (isTauri()) {
 }
 
 const activity = new ActivityWatch(
-  () => invoke<Record<string, Condition>>("terminal_activity"),
+  async () => {
+    const conditions = await invoke<Record<string, Condition>>("terminal_activity");
+    terminal.observeSessions(conditions);
+    return conditions;
+  },
   renderActivity,
+  () => document.hidden,
+);
+
+const outsideNumbers = new OutsideNumbers();
+const outsideWatch = new OutsideWatch(
+  async () => {
+    const agents = await invoke<OutsideAgent[]>("outside_agents");
+    // The card says how long it has been running.
+    if (findSection(selectedId)?.room.outside) queueMicrotask(renderSelection);
+    return agents;
+  },
+  () => { if (snapshot) renderSnapshot(snapshot); },
   () => document.hidden,
 );
 
@@ -399,27 +444,45 @@ function newsResident({ id, checkoutKey, name, project }: Room): NewsResident | 
 async function visitForestNews(target: NewsTarget, current: () => boolean) {
   fresh = true;
   await update();
+  const [place, slot] = target.id.split(".");
   const resolve = () => {
-    const section = findSection(target.id);
-    return section?.room.checkoutKey === target.checkout ? section : undefined;
+    const section = findSection(target.id) ?? findSection(place);
+    const room = roomsById.get(place);
+    return section && room && (slot || room.checkoutKey === target.checkout) ? section : undefined;
   };
+  if (slot) {
+    const tabs = await invoke<{ key: string; checkout: string }[]>("terminal_tabs", { worktreeId: place })
+      .catch(() => []);
+    if (!tabs.some(({ key, checkout }) => key === target.id && checkout === target.checkout)) return "gone";
+  }
   if (!current() || workspaceState === "failed") return "cannotVisit";
   if (!resolve()) return "gone";
   if (target.wait !== undefined) await activity.refresh();
-  let hasChanges = target.kind === "committed" || target.kind === "pushed";
-  try {
-    const view = await invoke<{ files: unknown[] }>("worktree_changes", { worktreeId: target.id, scope: "pending", selected: null });
-    hasChanges ||= !!view?.files.length;
-  } catch (error) {
-    if (isFault(error) && ["worktreeChanged", "worktreeMissing"].includes(error.code)) return "gone";
+  let hasChanges = false;
+  const room = roomsById.get(place);
+  if (room && room.git !== false) {
+    hasChanges = target.kind === "committed" || target.kind === "pushed";
+    try {
+      const view = await invoke<{ files: unknown[] }>("worktree_changes", { worktreeId: place, scope: "pending", selected: null });
+      hasChanges ||= !!view?.files.length;
+    } catch (error) {
+      if (isFault(error) && ["worktreeChanged", "worktreeMissing"].includes(error.code)) return "gone";
+    }
   }
   const section = resolve();
   if (!section) return "gone";
-  if (target.wait !== undefined && activity.waiting(target.id)?.number !== target.wait) return "noLongerWaiting";
+  if (target.wait !== undefined) {
+    const waiting = slot ? await sessionWaiting(target.id) : activity.waiting(place);
+    if (waiting?.number !== target.wait) return "noLongerWaiting";
+  }
   return () => {
+    const room = section.place ?? section.room;
     findResident(section.room.id, false);
-    terminal.open(section.room, section.desk);
-    if (hasChanges) changes.open(section.room, () => !!resolve() && terminal.roomId === section.room.id);
+    terminal.open(room, section.desk, slot ? target.id : section.sessionKey);
+    if (hasChanges && room.git !== false) changes.open(room, () => {
+      const current = resolve();
+      return !!current && current.room.git !== false && terminal.roomId === room.id;
+    });
   };
 }
 
@@ -458,8 +521,13 @@ function findResident(id: string, fromAttention = true) {
   selectedFromList = fromAttention;
 }
 
-function selectDesk(id: string, anchor?: HTMLButtonElement) {
-  if (!findSection(id)) return;
+function openDesk({ room, place, desk, sessionKey }: Section) {
+  terminal.open(place ?? room, desk, sessionKey);
+}
+
+function selectDesk(id: string, anchor?: HTMLButtonElement, open = false) {
+  const section = findSection(id);
+  if (!section) return;
   if (selectedId !== id) robotDetails.scrollTop = 0;
   if (selectedId) findButton(selectedId)?.setAttribute("aria-expanded", "false");
   selectedResident?.setAttribute("aria-expanded", "false");
@@ -471,7 +539,9 @@ function selectDesk(id: string, anchor?: HTMLButtonElement) {
   renderNavigation();
   renderSelection();
   robotOpen.focus({ preventScroll: true });
-  if (scene?.meet(id)) announcer.say(() => t.nods(findSection(id)?.room.name ?? ""), "stop");
+  if (section.room.outside) focusCard();
+  if (open && section.sessionKey) openDesk(section);
+  else if (scene?.meet(id)) announcer.say(() => t.nods(findSection(id)?.room.name ?? ""), "stop");
 }
 
 function clearSelection(restoreFocus = false) {
@@ -497,7 +567,7 @@ function renderSelection() {
     searchFocus = undefined;
   } else if (!bubble.hidden) {
     searchFocus = undefined;
-    robotOpen.focus({ preventScroll: true });
+    focusCard();
   }
 }
 
@@ -541,29 +611,43 @@ function placeBubble(): SignBox | undefined {
     lastCard = undefined;
     return;
   }
-  const state = states[section.desk.state];
+  const { outside } = section.room;
   if (robotTitle.textContent !== section.room.name) {
     robotTitle.textContent = robotTitle.title = section.room.name;
   }
-  setText(robotPlace, `${section.room.project} · ${branchName(section.room)}`);
+  setText(robotPlace, outside ? outside.folder.split("/").filter(Boolean).slice(-2).join("/") || outside.folder
+    : section.room.git === false ? section.room.name : `${section.room.project} · ${branchName(section.room)}`);
   robotPlace.title = section.room.path;
-  const status = t.states[section.desk.state];
+  const status = outside ? t.outside.mark : t.states[section.desk.state];
   setText(robotStatus, section.desk.agent ? `${section.desk.agent} · ${status}` : status);
-  bubble.toggleAttribute("data-activity-unknown", !!section.desk.activityUnknown);
+  bubble.toggleAttribute("data-activity-unknown", !outside && !!section.desk.activityUnknown);
+  bubble.toggleAttribute("data-outside", !!outside);
   const started = section.desk.state !== "idle";
   const { activityUnknown } = section.desk;
   const work = activityUnknown
     ? { text: t.activityUnknown, hint: "" }
-    : describeActivity(activity.activity(section.room.id), section.desk.state);
-  const assigned = section.desk.state === "running" ? activity.assignedWork(section.room.id) : undefined;
+    : describeActivity(activity.activity(section.activityKey ?? section.room.id), section.desk.state);
+  const activityKey = section.activityKey ?? section.room.id;
+  const assigned = section.desk.state === "running" ? activity.assignedWork(activityKey) : undefined;
   robotTask.hidden = !started;
-  const waiting = activity.waiting(section.room.id);
+  const waiting = activity.waiting(activityKey);
   robotTask.toggleAttribute("data-waiting", !!waiting);
   robotTask.toggleAttribute("data-assigned", !waiting && !!assigned);
   setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds))
     : assigned ? t.taskAssigned : activityUnknown ? "" : t.doingNow);
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
   robotTask.title = waiting ? "" : work.hint;
+  if (outside) {
+    const minutes = Math.max(0, Math.floor((Date.now() - outside.started) / 60_000));
+    setText(robotTaskLabel, t.outside.running(Math.floor(minutes / 60), minutes % 60));
+    setText(robotTaskText, t.outside.note);
+  }
+  robotOpen.hidden = !!outside;
+  if (outside?.registered !== false && document.activeElement === robotAdd) bubble.focus({ preventScroll: true });
+  robotAdd.hidden = outside?.registered !== false;
+  robotAdd.parentElement!.hidden = robotOpen.hidden && robotAdd.hidden;
+  robotAdd.ariaDisabled = String(addingFolder);
+  setText(robotAdd, addingFolder ? t.outside.adding : t.outside.add);
   const again = !!waiting && lowered.returned(section.room.id, waiting);
   // Keep the button for this wait, including when it goes down. A different wait gets its
   // own button so releasing a mouse press or Space cannot activate the replacement.
@@ -578,7 +662,7 @@ function placeBubble(): SignBox | undefined {
   robotLower.ariaDisabled = String(!!section.desk.lowered);
   setText(robotLower, section.desk.lowered ? t.lowered : again ? t.lowerAgain : t.lower);
   robotLower.title = section.desk.lowered ? "" : again ? t.lowerAgainHint : t.lowerHint;
-  robotDot.style.backgroundColor = state.color;
+  robotDot.style.backgroundColor = outside ? outsideColor : states[section.desk.state].color;
   bubble.hidden = false;
   button.setAttribute("aria-expanded", "true");
 
@@ -619,7 +703,7 @@ function placeBubble(): SignBox | undefined {
 }
 
 // ⌘1 leaves a session for the resident it belongs to, or the seat after it when they are gone.
-function focusForest(target = terminal.roomId ?? locationId) {
+function focusForest(target = terminal.sessionKey ?? terminal.roomId ?? locationId) {
   let index = sections.findIndex(({ room }) => room.id === target);
   if (index < 0) {
     // The first worktree after theirs that is still here, else the last one.
@@ -646,8 +730,8 @@ function focusForest(target = terminal.roomId ?? locationId) {
 function focusSession() {
   const focused = document.activeElement as HTMLElement | null;
   const section = findSection(focused?.dataset.desk ?? (bubble.contains(focused) ? selectedId : undefined) ??
-    terminal.roomId ?? locationId);
-  if (section) terminal.open(section.room, section.desk);
+    terminal.sessionKey ?? terminal.roomId ?? locationId);
+  if (section && !section.room.outside) openDesk(section);
   else terminal.focus();
 }
 
@@ -679,19 +763,38 @@ window.addEventListener("keydown", (event) => {
 
 robotOpen.addEventListener("click", () => {
   const section = findSection(selectedId);
-  if (section) terminal.open(section.room, section.desk);
+  if (section && !section.room.outside) openDesk(section);
+});
+robotAdd.addEventListener("click", async () => {
+  const outside = findSection(selectedId)?.room.outside;
+  if (!outside || outside.registered || addingFolder) return;
+  addingFolder = true;
+  eventMessage = undefined;
+  renderSelection();
+  try {
+    await invoke<string>("outside_register", { id: outside.id });
+    eventMessage = () => t.registered;
+  } catch (error) {
+    eventMessage = () => errorText(error);
+  }
+  await update();
+  addingFolder = false;
+  renderSelection();
 });
 // Held down, it would take down the next question too, or go on into the session of whoever was talked to.
 bubble.addEventListener("keydown", (event) => {
-  if (event.repeat && (event.target === robotOpen || event.target === robotLower)) event.preventDefault();
+  if (event.repeat && (event.target === robotOpen || event.target === robotLower || event.target === robotAdd)) event.preventDefault();
 });
 bubble.addEventListener("click", (event) => {
   if (event.target !== robotLower || bubble.hidden) return;
   const id = selectedId;
-  const waiting = id && activity.waiting(id);
-  if (!id || !waiting || waiting.number !== lowerNumber || lowered.has(id, waiting)) return;
+  const section = findSection(id);
+  if (!id || !section) return;
+  const activityKey = section.activityKey ?? id;
+  const waiting = activity.waiting(activityKey);
+  if (!waiting || waiting.number !== lowerNumber || lowered.has(id, waiting)) return;
   lowered.lower(id, waiting);
-  lowerOutside(id, waiting.number);
+  lowerOutside(section.sessionKey ?? activity.sessionKey(activityKey), waiting.number);
   renderActivity();
 });
 document.addEventListener("keydown", (event) => {
@@ -712,7 +815,7 @@ watchWalkKeys((direction, key) => {
   scene?.steer(direction, key);
 }, () => {
   const met = scene?.greet();
-  if (met) selectDesk(met.id, met.button);
+  if (met) selectDesk(met.id, met.button, true);
   return !!met || !!scene?.settleHere();
 });
 // The sign of the user's resident offers Enter only where Enter is heard.
@@ -835,6 +938,9 @@ function renderNotice(news = true) {
     ...(problem ? [problem] : []), ...(damage ? [damage.backup ? () => t.restoreOffered : damageWithoutBackup(damage)] : []),
     ...(eventMessage ? [eventMessage] : []),
     ...(snapshot?.warnings ?? []).map((warning) => () => warningText(warning)),
+    ...(snapshot?.keptRemovals ?? [])
+      .filter((fault) => errorText(fault) !== eventMessage?.())
+      .map((fault) => () => errorText(fault)),
     ...recoveryAlerts
       .map(({ original, path, interrupted, removed }) => () => !original ? t.editorRecoveryUnknown
         : removed ? t.editorRecoveryRemoved(original)
@@ -877,7 +983,8 @@ function renderNavigation() {
     button?.setAttribute("aria-current", "location");
     locationButton = button;
   }
-  addDesk.disabled = index < 0;
+  addDesk.hidden = index < 0 || !!sections[index].room.outside;
+  addDesk.disabled = addDesk.hidden;
 }
 
 function renderMap() {
@@ -892,7 +999,7 @@ function renderMap() {
       if (!entry) {
         const group = document.createElement("section");
         const heading = document.createElement("h3");
-        const button = deskButton(id, selectDesk);
+        const button = deskButton(id, () => selectDesk(id, undefined, true));
         group.append(heading, button);
         entry = { group, button };
         fallbackDesks.set(id, entry);
@@ -921,7 +1028,7 @@ function renderWaiting() {
   const focused = waitingList.contains(document.activeElement);
   const buttons = idle.map((section) => {
     const { id } = section.room;
-    const button = waitingDesks.get(id) ?? deskButton(id, selectDesk);
+    const button = waitingDesks.get(id) ?? deskButton(id, () => selectDesk(id));
     waitingDesks.set(id, button);
     updateDeskButton(button, section, true);
     return button;
@@ -943,39 +1050,42 @@ function renderWaiting() {
 
 // The bubble and the forest read the same answer, so they never disagree about a session.
 function renderActivity() {
-  for (const { room, desk } of sections) Object.assign(desk, condition(room));
+  for (const { room, desk, activityKey } of sections) Object.assign(desk, condition(room, activityKey));
   renderMap();
   renderAttention();
   renderSelection();
 }
 
-function condition({ id, state, agent }: Room) {
-  const waiting = activity.waiting(id);
-  const report = activity.activity(id);
+function condition({ id, state, agent, sessionId, outside }: Room, key = id) {
+  // Residents whose activity is not known stand quietly at their place.
+  if (outside) return { sessionId, activityUnknown: true, resting: false };
+  const waiting = activity.waiting(key);
+  const report = activity.activity(key);
   const claude = state === "running" && agent === "claude-code";
   const known = report === "working" || report === "done" || report === "interrupted" || report === "error";
   const activityUnknown = claude && !waiting && !known;
   return {
+    sessionId,
     activityUnknown,
-    taskObservation: activity.taskObservation(id),
+    taskObservation: activity.taskObservation(key),
     activityMessage: claude
       ? waiting ? describeWait(waiting.kind).reason : known ? describeActivity(report, state).text : undefined
       : undefined,
-    resting: isResting(state, !activityUnknown && activity.answered(id), !!waiting),
+    resting: isResting(state, !activityUnknown && activity.answered(key), !!waiting),
     waiting: waiting?.kind,
     lowered: !!waiting && lowered.has(id, waiting),
   };
 }
 
 function renderAttention() {
-  terminal.refreshActivity(findSection(terminal.roomId)?.desk);
-  attention.show(longestFirst(sections.flatMap(({ room: { id, name } }) => {
-    const waiting = activity.waiting(id);
+  terminal.refreshActivity(findSection(terminal.sessionKey ?? terminal.roomId)?.desk);
+  attention.show(longestFirst(sections.flatMap(({ room: { id, name }, activityKey = id }) => {
+    const waiting = activity.waiting(activityKey);
     return waiting ? [{ id, name, ...waiting, lowered: lowered.has(id, waiting) }] : [];
   })));
-  forestNews.showWaiting(longestFirst(sections.flatMap(({ room, slot }) => {
+  forestNews.showWaiting(longestFirst(sections.flatMap(({ room, slot, activityKey = room.id }) => {
     const resident = newsResident(room);
-    const wait = activity.waiting(room.id);
+    const wait = activity.waiting(activityKey);
     return resident && wait ? [{ resident, waiting: wait, place: slot?.kind, seconds: wait.seconds }] : [];
   })));
   announceChanges();
@@ -983,17 +1093,18 @@ function renderAttention() {
 }
 
 function announceChanges() {
-  for (const { room: { id, name, state }, desk } of sections) {
+  for (const { room: { id, name, state, outside }, desk, activityKey = id } of sections) {
+    if (outside) continue;
     // Without an answer about the session, the next one is compared with the last known. So is that
     // of a worktree that was missing for a while.
-    if (state === "running" && ["checking", "failed"].includes(activity.activity(id) ?? "")) continue;
+    if (state === "running" && ["checking", "failed"].includes(activity.activity(activityKey) ?? "")) continue;
     const before = standings.get(id);
     const now = desk.activityUnknown ? "unknown" : standing(state, desk.resting, desk.waiting);
     // A wait that was not said yet counts as not told, in case the same one comes back.
     if (now !== before && announcer.forget(id)
       && (before === "permission" || before === "question" || before === "confirmation")) told.delete(id);
     const last = told.get(id) ?? 0;
-    const wait = activity.waiting(id)?.number ?? last;
+    const wait = activity.waiting(activityKey)?.number ?? last;
     const news = () => describeChange(before, now, wait > last);
     standings.set(id, now);
     if (wait) told.set(id, wait);
@@ -1021,25 +1132,26 @@ function renderConnection() {
 }
 
 function renderCreate() {
-  if (createBase) {
-    const { room, start } = createBase;
-    const label = element("create-base");
-    label.textContent = start ? t.createBase(room.name, start.branch ?? t.detached, start.commit.slice(0, 12))
-      : createMessage ? room.name : t.createBaseChecking(room.name);
-    label.title = start?.commit ?? "";
-  }
+  const plain = createBase?.room.git === false;
+  createFolderHelp.hidden = createPickFolder.hidden = !plain;
+  createGitFields.hidden = createSubmit.hidden = plain;
+  createPickFolder.disabled = creating;
+  createName.disabled = plain || creating;
+  createInstruction.disabled = createCancel.disabled = creating;
+  createBranch.disabled = creating || createUnknown;
+  setText(createStart, createBase?.start
+    ? t.createBase(createBase.room.name, createBase.start.branch ?? t.detached, createBase.start.commit.slice(0, 12))
+    : createBase && !createFault ? t.createBaseChecking(createBase.room.name) : "");
+  createStart.title = createBase?.start?.commit ?? "";
+  setText(createTechnical, createFault?.() ?? "");
   const agent = createBase?.agent;
-  const name = agentName(agent) ?? t.codexName;
-  const showsTool = !!createBase?.chooseAgent || agent === "claude-code";
   createAgentChoice.hidden = !createBase?.chooseAgent;
   createAgent.disabled = creating || createUnknown;
   if (agent) createAgent.value = agent;
-  createTaskHelp.textContent = createBase ? t.taskCreatePrivacy(name) : "";
+  createTaskHelp.textContent = agent ? t.taskCreatePrivacy(agentName(agent) ?? t.codexName) : "";
   const issue = agent ? taskIssue(createInstruction.value, agent) : "";
-  createSubmit.textContent = agent && createInstruction.value.trim() ? t.taskCreate(name)
-    : showsTool ? t.createFor(name) : t.create;
   createSubmit.disabled = creating || createUnknown || !createBase?.start || !agent || !!issue;
-  setText(createError, createMessage?.() || issue || (createBase && !agent ? t.setupChecking : ""));
+  setText(createError, createMessage?.() || issue || (createBase && !plain && !agent ? t.setupChecking : ""));
 }
 
 // Before the first answer about the workspace, or without one.
@@ -1056,53 +1168,103 @@ function renderSnapshot(data: Snapshot) {
   projectsButton.hidden = !data.projects.length;
   if (managing && projectsButton.hidden) register.focus({ preventScroll: true });
   projects.show(data.projects);
-  const incoming = new Map(data.rooms.map((room) => [room.id, room]));
-  if (sections.some(({ room }) => room.id === terminal.roomId)) sessionOrder = sections.map(({ room }) => room.id);
-  const wasSeated = !!findSection(locationId)?.slot;
-  activity.watch(data.rooms.filter(({ state }) => state === "running"));
-  reservations = reserveSeats(reservations, data.rooms, !data.warnings.length);
-  writeSeats();
-  const placed = reservations.flatMap((seat) => {
-    const room = incoming.get(seat.id);
-    return room && room.state !== "idle" ? [{ room, slot: workSlot(seat) }] : [];
-  });
-  const seated = new Set(placed.map(({ room }) => room.id));
-  const ordered: { room: Room; slot?: Section["slot"] }[] = [
-    ...placed,
-    ...data.rooms.filter(({ id }) => !seated.has(id)).map((room) => ({ room })),
-  ];
-  if (selectedId && !incoming.has(selectedId)) {
-    const hadFocus = bubble.contains(document.activeElement) ||
-      (document.activeElement as HTMLElement | null)?.dataset.desk === selectedId;
-    clearSelection();
-    if (hadFocus) (ordered.length ? picker : register).focus({ preventScroll: true });
+  const count = data.rooms.reduce((total, room) => total + (room.liveSessions
+    ?? Number(room.state === "running" || room.state === "unknown")), 0);
+  const elsewhere = outsideWatch.agents.length;
+  element("counts").textContent = [t.counts(data.projectCount, data.rooms.length, count),
+    ...(elsewhere ? [t.outside.count(elsewhere)] : [])].join(" · ");
+  element("setup").toggleAttribute("data-beside", elsewhere > 0);
+  empty.hidden = data.rooms.length > 0 || elsewhere > 0 || data.projectCount === 0;
+  empty.textContent = t.noWorktrees;
+  renderResidents(data);
+  // Move focus off the setup card after the updated forest controls are ready.
+  setup.show(data.projectCount === 0, () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
+}
+
+function renderResidents(data: Snapshot) {
+  if (findSection(terminal.sessionKey)) sessionOrder = sections.map(({ room }) => room.id);
+  const located = locationId;
+  const wasSeated = !!findSection(located)?.slot;
+  roomsById = new Map(data.rooms.map((room) => [room.id, room]));
+  const tabs = new Map(data.rooms.map(({ id }) => [id, terminal.residentTabs(id)]));
+  reservations = reserveSeats(reservations, data.rooms.map((room) =>
+    room.state === "idle" && tabs.get(room.id)?.residents.length ? { ...room, state: "exited" } : room
+  ), !data.warnings.length);
+  const displayed = new Map<string, Omit<Section, "slot" | "desk">>();
+  const withSessionSeats = new Set(reservations.flatMap(({ id }) => id.includes(".") ? [id.split(".", 1)[0]] : []));
+  for (const place of data.rooms) {
+    const { id } = place;
+    const open = tabs.get(id);
+    const residents = open?.residents ?? [];
+    const extraKeys = residents.flatMap(({ key }) => key === id ? [] : [key]);
+    if (open && (extraKeys.length || withSessionSeats.has(id))) reservations = reserveSessionSeats(reservations, id, extraKeys);
+    for (const { key, number, checkout, agent, state, sessionId } of residents) {
+      const signName = key === id ? undefined : `${agentName(agent) ?? t.sessionTabs} ${number}`;
+      const name = signName ? `${place.name} · ${signName}` : place.name;
+      const room = { ...place, id: key, name, state, agent, sessionId, checkoutKey: checkout || place.checkoutKey };
+      displayed.set(key, { room, place, sessionKey: key, activityKey: "@" + key, signName });
+    }
+    const primaryReported = place.sessionId !== null && !residents.some(({ sessionId }) => sessionId === place.sessionId);
+    if (!displayed.has(id) && !open?.firstClosed && (primaryReported || !residents.length)) {
+      displayed.set(id, { room: place, sessionKey: place.state === "exited" && !residents.length ? id : undefined });
+    }
+    if (!displayed.has(id) && !residents.length) displayed.set(id, { room: { ...place, state: "idle", sessionId: null } });
   }
-  sections = ordered.map(({ room, slot }) => ({
-    room,
-    slot,
-    desk: {
-      id: room.id, title: branchName(room), agent: room.state === "idle" ? undefined : agentName(room.agent),
-      state: room.state, ...condition(room),
-    },
-  }));
+  const outside = outsideNumbers.group(outsideWatch.agents, data.rooms);
+  reservations = reserveOutsideSeats(reservations, outside.map(({ key, agents }) => ({
+    key, ids: agents.map(({ agent }) => outsideSeat(agent.id)),
+  })));
+  for (const { place, agents } of outside) {
+    for (const { agent: { id, agent, folder, started }, number } of agents) {
+      const numbered = (name = "") => number > 1 ? `${name} ${number}` : name;
+      const signName = place && numbered(agentName(agent));
+      displayed.set(outsideSeat(id), { place, signName, room: {
+        id: outsideSeat(id), projectId: "", project: place?.project ?? "", branch: null, git: false, path: folder,
+        name: place ? `${place.name} · ${signName}` : numbered(folderName(folder)),
+        state: "running", sessionId: null, agent, outside: { id, folder, started, registered: !!place },
+      } });
+    }
+  }
+  writeSeats();
+  const ordered: Array<Omit<Section, "desk">> = [];
+  for (const seat of reservations) {
+    const section = displayed.get(seat.id);
+    if (!section || (section.room.state === "idle" && !section.sessionKey)) continue;
+    ordered.push({ ...section, slot: workSlot(seat) });
+    displayed.delete(seat.id);
+  }
+  ordered.push(...displayed.values());
+  activity.watch([
+    ...data.rooms.filter(({ state }) => state === "running"),
+    ...ordered.flatMap(({ room: { state, sessionId }, activityKey }) =>
+      activityKey && state === "running" ? [{ id: activityKey, sessionId }] : []),
+  ]);
+  sections = ordered.map((section) => {
+    const { room, activityKey } = section;
+    return { ...section, desk: {
+      id: room.id, title: branchName(section.place ?? room),
+      agent: room.state === "idle" && !section.sessionKey ? undefined : agentName(room.agent),
+      state: room.state, ...condition(room, activityKey),
+    } };
+  });
   sectionsById = new Map(sections.map((section) => [section.room.id, section]));
   const places: Record<string, WorkKind> = {};
-  for (const { room, slot } of sections) if (slot) places[room.id] = slot.kind;
+  for (const { room, slot } of sections) if (slot && !room.outside) places[room.id] = slot.kind;
   forestNews.showPlaces(places);
-  const located = locationId;
   if (!findSection(locationId)) locationId = sections[0]?.room.id;
   const options = sections.map((section) =>
-    [section.room.id, [section.room.project, sectionName(section), branchName(section.room)].join(" / ")],
+    [section.room.id, section.room.outside ? `${sectionName(section)} / ${t.outside.mark}` : section.room.git === false ? sectionName(section)
+      : [section.room.project, sectionName(section), branchName(section.place ?? section.room)].join(" / ")],
   );
   renderPicker(options.length ? options : [["", t.chooseWorktree]]);
   picker.disabled = sections.length === 0;
-  search.show(data.rooms);
-  const count = data.rooms.reduce((total, room) => total + Number(room.state === "running" || room.state === "unknown"), 0);
-  element("counts").textContent = t.counts(data.projectCount, data.rooms.length, count);
-  // A forest without a project shows what is needed to get one instead.
-  setup.show(data.projectCount === 0, () => (picker.disabled ? register : picker).focus({ preventScroll: true }));
-  empty.hidden = sections.length > 0 || data.projectCount === 0;
-  empty.textContent = t.noWorktrees;
+  if (selectedId && !findSection(selectedId)) {
+    const hadFocus = bubble.contains(document.activeElement) ||
+      (document.activeElement as HTMLElement | null)?.dataset.desk === selectedId;
+    clearSelection();
+    if (hadFocus) (sections.length ? picker : register).focus({ preventScroll: true });
+  }
+  search.show(sections.map(({ room }) => room));
   renderMap();
   renderAttention();
   // Follow the worktree in view from the waiting row to its new seat.
@@ -1177,16 +1339,81 @@ async function refreshWorkspace() {
 function openCreate(room: Room) {
   if (createDialog.open) return;
   const base = createBase = { room };
-  createName.value = "";
-  createInstruction.value = "";
+  createName.value = createBranch.value = createInstruction.value = "";
+  createDetails.open = false;
+  composingCreateField = false;
   createUnknown = false;
-  createMessage = undefined;
+  createMessage = createFault = undefined;
   renderCreate();
   openModal(createDialog);
+  if (room.git === false) {
+    createPickFolder.focus();
+    return;
+  }
   createName.focus();
   void readCreateStart(base);
   void readCreateTools(base);
 }
+
+async function readBranchSuggestion() {
+  const base = createBase;
+  const name = createName.value;
+  if (!base || !createDialog.open || !createDetails.open || base.branchOverride) return;
+  createBranch.value = "";
+  if (!name.trim()) return;
+  const branch = await invoke<string>("worktree_suggest_branch", { worktreeId: base.room.id, name }).catch(() => "");
+  if (createDialog.open && createBase === base && createName.value === name && !base.branchOverride) {
+    createBranch.value = branch;
+  }
+}
+
+createDetails.addEventListener("toggle", () => void readBranchSuggestion());
+for (const field of [createName, createBranch]) {
+  field.addEventListener("compositionstart", () => { composingCreateField = true; });
+  field.addEventListener("compositionend", () => { composingCreateField = false; });
+}
+createName.addEventListener("input", () => {
+  if (!createUnknown && createBase?.start) createMessage = createFault = undefined;
+  renderCreate();
+  void readBranchSuggestion();
+});
+createBranch.addEventListener("input", () => {
+  if (!createBase) return;
+  createBase.branchOverride = createBranch.value || undefined;
+  if (!createUnknown && createBase.start) createMessage = createFault = undefined;
+  renderCreate();
+});
+
+createPickFolder.addEventListener("click", async () => {
+  const base = createBase;
+  if (!base || creating) return;
+  creating = true;
+  createMessage = undefined;
+  renderCreate();
+  createDialog.focus();
+  try {
+    const projectId = await invoke<string | null>("project_register", { fromFolder: base.room.projectId });
+    if (!projectId) return;
+    eventMessage = () => t.registered;
+    await update();
+    createDialog.close();
+    terminal.close();
+    clearSelection();
+    const index = sections.findIndex(({ room }) => room.projectId === projectId);
+    if (index >= 0) {
+      goToRoom(index, true);
+      selectDesk(sections[index].room.id);
+    }
+  } catch (error) {
+    createMessage = () => errorText(error);
+    // The selected folder may have acquired repository metadata since the dialog opened.
+    void update();
+  } finally {
+    creating = false;
+    renderCreate();
+    if (createDialog.open) createPickFolder.focus();
+  }
+});
 
 async function readCreateTools(base: CreateBase) {
   const readiness = await invoke<Readiness>("readiness").catch(() => undefined);
@@ -1204,7 +1431,10 @@ async function readCreateStart(base: CreateBase) {
     const start = await invoke<WorktreeStart>("worktree_start", { worktreeId: base.room.id });
     if (current()) base.start = start;
   } catch (error) {
-    if (current()) createMessage = () => errorText(error);
+    if (current()) {
+      createFault = () => errorText(error);
+      createMessage = () => t.createStartUnavailable;
+    }
   } finally {
     if (current()) renderCreate();
   }
@@ -1212,12 +1442,12 @@ async function readCreateStart(base: CreateBase) {
 
 addDesk.addEventListener("click", () => {
   const section = findSection(locationId);
-  if (section) openCreate(section.room);
+  if (section) openCreate(section.place ?? section.room);
 });
 
 createCancel.addEventListener("click", () => createDialog.close());
 createDialog.addEventListener("cancel", (event) => {
-  if (creating || composingCreateTask()) event.preventDefault();
+  if (creating || composingCreateField || composingCreateTask()) event.preventDefault();
 });
 // A browser closes a dialog on a second Escape whatever its cancel listener says, and the reason of a
 // refusal would then be written where nobody sees it.
@@ -1231,13 +1461,13 @@ createDialog.addEventListener("close", () => {
   renderCreate();
 });
 const composingCreateTask = writingTask(createInstruction, () => {
-  if (!creating && !createUnknown && createBase?.start) createMessage = undefined;
+  if (!creating && !createUnknown && createBase?.start) createMessage = createFault = undefined;
   renderCreate();
 });
 createAgent.addEventListener("change", () => {
   if (!createBase?.chooseAgent || creating || createUnknown) return;
   createBase.agent = createAgent.value === "claude-code" ? "claude-code" : "codex";
-  createMessage = undefined;
+  createMessage = createFault = undefined;
   renderCreate();
 });
 createForm.addEventListener("submit", async (event) => {
@@ -1245,13 +1475,13 @@ createForm.addEventListener("submit", async (event) => {
   const base = createBase;
   const agent = base?.agent;
   const text = createInstruction.value;
-  if (!base?.start || !agent || creating || createUnknown || composingCreateTask() || taskIssue(text, agent)) return;
+  if (!base?.start || !agent || creating || createUnknown || composingCreateField || composingCreateTask() || taskIssue(text, agent)) return;
   const tool = agentName(agent) ?? t.codexName;
   const showsTool = base.chooseAgent || agent === "claude-code";
   const assign = !!text.trim();
-  const args = { worktreeId: base.room.id, name: createName.value.trim(), expected: base.start, agent };
+  const args = { worktreeId: base.room.id, name: createName.value, branch: base.branchOverride, expected: base.start, agent };
   creating = true;
-  createCancel.disabled = createName.disabled = createInstruction.disabled = createSubmit.disabled = true;
+  createFault = undefined;
   createMessage = () => assign ? t.taskCreating(tool) : showsTool ? t.creatingFor(tool) : t.creating;
   renderCreate();
   // The disabled controls drop the focus, and Escape would not reach the listener above.
@@ -1291,11 +1521,12 @@ createForm.addEventListener("submit", async (event) => {
     void update();
   } catch (error) {
     createUnknown = outcomeUnknown(error);
-    createMessage = createUnknown ? () => {
-      const message = assign ? t.taskCreateUnknown(tool) : t.createUnknown(tool);
-      return isFault(error) && error.code === "worktreePartlyCreated" ? `${message} ${errorText(error)}` : message;
-    }
-      : () => assign || showsTool ? t.createFailed(tool, errorText(error)) : errorText(error);
+    createFault = () => errorText(error);
+    createMessage = createUnknown
+      ? () => assign ? t.taskCreateUnknown(tool) : t.createUnknown(tool)
+      : () => isFault(error) && error.code === "badWorkspaceName" ? errorText(error)
+        : isFault(error) && error.code === "worktreeBaseChanged" ? t.createStartChanged
+        : assign || showsTool ? t.createFailed(tool, t.createReviewDetails) : t.createWorkspaceFailed;
     if (isFault(error) && error.code === "worktreeBaseChanged") {
       base.start = undefined;
       renderCreate();
@@ -1305,7 +1536,6 @@ createForm.addEventListener("submit", async (event) => {
     void update();
   } finally {
     creating = false;
-    createCancel.disabled = createName.disabled = createInstruction.disabled = false;
     renderCreate();
     if (createDialog.open) createName.focus();
   }
@@ -1316,17 +1546,28 @@ async function registerProject(button: HTMLButtonElement) {
   register.disabled = button.disabled = true;
   button.ariaBusy = "true";
   eventMessage = undefined;
+  let added = false;
+  const first = button.id === "setup-register" || snapshot?.projectCount === 0;
   try {
-    if (await invoke<boolean>("project_register")) eventMessage = () => t.registered;
+    added = !!await invoke<string | null>("project_register");
+    if (added) eventMessage = () => t.registered;
   } catch (error) {
     eventMessage = () => errorText(error);
   } finally {
     register.disabled = button.disabled = false;
     button.ariaBusy = null;
     await update();
+    const own = sections.filter(({ room }) => !room.outside);
+    const place = own.length === 1 ? own[0] : undefined;
+    const active = document.activeElement;
+    if (added && first && place?.room.git === false
+      && (active === document.body || active === picker || active === register)) {
+      terminal.open(place.room, place.desk);
+    }
     // Disabling dropped the focus. Give it back, or move on when the card is gone.
-    if (document.activeElement === document.body) {
-      (button.offsetParent ? button : picker.disabled ? register : picker).focus({ preventScroll: true });
+    if (document.activeElement === document.body ||
+        (added && first && document.activeElement === register && !picker.disabled)) {
+      (added && first && !picker.disabled ? picker : button.offsetParent ? button : register).focus({ preventScroll: true });
     }
   }
 }
@@ -1349,17 +1590,18 @@ for (const button of [projectsButton, noticeProjects]) {
 const conversationRecords: Record<Agent, string> = {
   codex: "conversations.json, conversations-in-progress",
   "claude-code": "claude-conversations.json",
+  shell: "",
 };
-const removal = new RemoveQuestion(update, (room, uncleared) => {
+const removal = new RemoveQuestion(update, (room, { trashed, uncleared }) => {
   if (snapshot) {
     snapshot = { ...snapshot, rooms: snapshot.rooms.filter(({ id }) => id !== room.id) };
     renderSnapshot(snapshot);
   }
   // Warnings about others keep the seats of what is missing, and this one is known to be gone.
-  reservations = reservations.filter(({ id }) => id !== room.id);
+  reservations = reservations.filter(({ id }) => id !== room.id && !id.startsWith(room.id + "."));
   writeSeats();
   eventMessage = () => {
-    const removed = t.removed(room.name);
+    const removed = trashed ? t.removedToTrash(room.name) : t.removed(room.name);
     if (!uncleared.length) return removed;
     const records = uncleared.map((agent) => `${agentName(agent)} (${conversationRecords[agent]})`);
     return `${removed} ${t.removedRemembered(new Intl.ListFormat(language).format(records))}`;
@@ -1428,6 +1670,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     const answer = activity.refresh();
     scene?.hold(answer);
+    outsideWatch.refresh();
     void update();
   }
 });
@@ -1443,11 +1686,21 @@ function relabel() {
 }
 
 onLanguage(relabel);
+async function sessionWaiting(key: string) {
+  const conditions = await invoke<Record<string, Condition>>("terminal_activity", { all: true }).catch(() => undefined);
+  return conditions?.[key]?.waiting;
+}
+
 watchNudges(async (target) => {
   await update();
   await activity.refresh();
   if (!canOpenNudge()) return false;
-  if (target && workspaceState !== "failed" && activity.waiting(target.id)?.number === target.number && findSection(target.id)) {
+  const section = target && workspaceState !== "failed"
+    ? findSection(target.session) ?? findSection(target.id) : undefined;
+  if (section && target?.session && (await sessionWaiting(target.session))?.number === target.number) {
+    findResident(section.room.id, false);
+    terminal.open(section.place ?? section.room, section.desk, target.session);
+  } else if (section && target && activity.waiting(section.activityKey ?? target.id)?.number === target.number) {
     findResident(target.id, false);
   } else {
     terminal.close();
@@ -1460,4 +1713,5 @@ renderConnection();
 renderWithoutSnapshot();
 renderMap();
 void update();
+outsideWatch.refresh();
 if (import.meta.env.VITE_MOSSBAND_PERF) void run();

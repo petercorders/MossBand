@@ -3,19 +3,18 @@
 mod inventory;
 
 use super::{
-    allows_path, content_version, descend, directory, entry_matches, identity, open_regular,
-    preview_entry, snapshot_text, version, Root, MAX_BYTES,
+    allows_path, content_version, descend, directory, entry_matches, preview_entry, snapshot_text,
+    version, Root, MAX_BYTES,
 };
 use crate::{
     fault::{Code, Fault},
+    held_folder,
     workspace::Worktree,
 };
-use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     fs::File,
-    os::unix::fs::MetadataExt,
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex,
@@ -45,6 +44,14 @@ impl Searches {
             checkouts.retain(|known| known.id != tree.id);
             checkouts.push_front(tree.clone());
             checkouts.truncate(4);
+        }
+    }
+
+    pub fn refresh(&self, tree: &Worktree) {
+        if let Ok(mut checkouts) = self.checkouts.lock() {
+            if let Some(known) = checkouts.iter_mut().find(|known| known.id == tree.id) {
+                *known = tree.clone();
+            }
         }
     }
 
@@ -173,10 +180,15 @@ fn search(
         });
     }
     let base = directory(root, "")?;
-    let before = base.metadata()?;
+    let before = held_folder::identity(&base)?;
     let git_deadline = (Instant::now() + INVENTORY_TIME).min(limits.deadline);
-    let (names, limited) =
-        inventory::paths(root.path, limits.inventory_bytes, git_deadline, current)?;
+    let (names, limited) = if root.worktree.is_some_and(|tree| tree.verify_git().is_err())
+        || (root.worktree.is_none() && !root.path.join(".git").exists())
+    {
+        inventory::folder_paths(&base, limits.inventory_bytes, git_deadline, current)?
+    } else {
+        inventory::paths(root.path, limits.inventory_bytes, git_deadline, current)?
+    };
     let mut results = Results {
         limited,
         ..Results::default()
@@ -217,7 +229,7 @@ fn search(
             results.limited = true;
             break;
         }
-        let (parent, name, size) = match target(&base, before.dev(), path) {
+        let (parent, name, size) = match target(&base, before.0, path) {
             Ok(target) => target,
             Err(fault) => {
                 // Deleted tracked files and blocked entries are not search candidates.
@@ -231,14 +243,14 @@ fn search(
         }
         // Reserve even for a file that later fails decoding or changes during the read.
         bytes_left -= size + 1;
-        let mut file = match open_regular(&parent, name, OFlags::RDONLY) {
+        let mut file = match held_folder::open_file(&parent, name).map_err(Fault::from) {
             Ok(file) => file,
             Err(fault) => {
                 results.unreadable |= !matches!(fault.code, Code::FileMissing | Code::FileBlocked);
                 continue;
             }
         };
-        let (metadata, text) = match snapshot_text(&mut file, 1, size) {
+        let (stat, text) = match snapshot_text(&mut file, 1, size) {
             Ok(snapshot) => snapshot,
             Err(fault) => {
                 results.unreadable |= !matches!(fault.code, Code::NotText | Code::FileBlocked);
@@ -258,11 +270,11 @@ fn search(
         }
         // Prove that opening this exact path still reaches the file we read.
         // A directory descriptor can outlive its name if a folder is moved.
-        let Ok((live, name, _)) = target(&base, before.dev(), path) else {
+        let Ok((live, name, _)) = target(&base, before.0, path) else {
             results.unreadable = true;
             continue;
         };
-        if !entry_matches(&live, name, &metadata) {
+        if !entry_matches(&live, name, &stat) {
             results.unreadable = true;
             continue;
         }
@@ -273,7 +285,7 @@ fn search(
         if remaining > 0 {
             results.files.push(FoundFile {
                 path: path.to_owned(),
-                version: version(&metadata, &content_version(&metadata, &text)),
+                version: version(&stat, &content_version(&stat, &text)),
                 lines: lines.into_iter().take(remaining).collect(),
             });
         }
@@ -282,7 +294,7 @@ fn search(
             break;
         }
     }
-    if current() && identity(&directory(root, "")?.metadata()?) != identity(&before) {
+    if current() && held_folder::identity(&directory(root, "")?)? != before {
         return Err(Code::WorktreeChanged.into());
     }
     Ok(results)
@@ -292,8 +304,8 @@ fn target<'a>(base: &File, device: u64, path: &'a str) -> Result<(File, &'a str,
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
     let parent = descend(base.try_clone()?, device, parent)?;
     let entry = preview_entry(&parent, name)?;
-    let size = entry.st_size as usize;
-    if entry.st_dev as u64 != device || size > MAX_BYTES {
+    let size = entry.size as usize;
+    if entry.identity.0 != device || size > MAX_BYTES {
         return Err(Code::FileBlocked.into());
     }
     Ok((parent, name, size))
