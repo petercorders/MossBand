@@ -3,17 +3,23 @@
 //! the index exchange or remove our locks without replaying the commit.
 
 use super::*;
+use crate::file_lock::{self, Lock};
+#[cfg(unix)]
+use std::os::{fd::AsRawFd, unix::process::CommandExt};
 use std::{
     io::{self, BufRead, BufReader, Write},
-    os::{
-        fd::{AsRawFd, RawFd},
-        unix::process::CommandExt,
-    },
     process::{Child, Stdio},
     sync::mpsc,
     time::Instant,
 };
 use wait_timeout::ChildExt;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::RefTree;
+#[cfg(test)]
+mod tests;
 
 const STAGED: &str = "mossband-commit-index-";
 const REF_TIME: Duration = Duration::from_secs(8);
@@ -63,24 +69,21 @@ struct RecordTag {
 pub(super) struct Journal<'a> {
     tree: &'a Worktree,
     record: PathBuf,
-    lock: File,
+    lock: Option<Lock>,
 }
 
 impl Drop for Journal<'_> {
     fn drop(&mut self) {
-        // On an ordinary return the Git child or helper has already finished. An
-        // explicit unlock also releases the flock if another thread just forked
-        // and still has a copy of the close-on-exec descriptor before its exec.
-        // If the app is killed, the helper keeps its inherited lock until cleanup.
-        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
+        // The Git child or helper has finished. On Unix, release also clears a
+        // flock from any other process just forked and about to exec.
+        if let Some(lock) = self.lock.take() {
+            lock.release();
+        }
     }
 }
 
 pub(super) fn regular(path: &Path) -> Result<File, Fault> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+    let file = open_git_file(path)?;
     if !file.metadata()?.is_file() {
         return Err(Code::CommitIndex.into());
     }
@@ -105,6 +108,15 @@ pub(super) fn index_version(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn file_identity(file: &File) -> Result<Identity, Fault> {
+    #[cfg(unix)]
+    let identity = Identity::of(&file.metadata()?);
+    #[cfg(windows)]
+    let identity = Identity::of_open(file)?;
+    Ok(identity)
+}
+
+#[cfg(unix)]
 pub(super) fn same_file(path: &Path, identity: &Identity) -> Result<bool, Fault> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(metadata.is_file() && Identity::of(&metadata) == *identity),
@@ -113,30 +125,41 @@ pub(super) fn same_file(path: &Path, identity: &Identity) -> Result<bool, Fault>
     }
 }
 
+#[cfg(windows)]
+pub(super) use windows::same_file;
+
+#[cfg(unix)]
+fn sync_folder(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+#[cfg(windows)]
+use crate::record_file::windows::sync_folder;
+
 impl<'a> Journal<'a> {
     pub(super) fn lock(tree: &'a Worktree, data: &Path) -> Result<Self, Fault> {
         tree.verify_git()?;
         let folder = data.join("commit-attempts");
         fs::create_dir_all(&folder)?;
         let key = tree.checkout()?;
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(folder.join(format!("{key}.lock")))?;
-        // SAFETY: the descriptor stays open until after all reconciliation, including Git's child.
-        if !lock.metadata()?.is_file()
-            || unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
-        {
-            return Err(Code::CommitBusy.into());
-        }
+        let lock =
+            file_lock::exclusive(&folder.join(format!("{key}.lock")), false).map_err(|error| {
+                match error.kind() {
+                    io::ErrorKind::WouldBlock | io::ErrorKind::InvalidInput => {
+                        Code::CommitBusy.into()
+                    }
+                    _ => Fault::from(error),
+                }
+            })?;
         Ok(Self {
             tree,
             record: folder.join(format!("{key}.json")),
-            lock,
+            lock: Some(lock),
         })
+    }
+
+    fn lease(&self) -> &Lock {
+        self.lock.as_ref().expect("live journal lock")
     }
 
     fn store(&self, attempt: &impl Serialize) -> Result<(), Fault> {
@@ -187,7 +210,7 @@ impl<'a> Journal<'a> {
                 fs::remove_file(path)?;
             }
         }
-        File::open(&self.tree.admin)?.sync_all()?;
+        sync_folder(&self.tree.admin)?;
         Ok(())
     }
 
@@ -223,8 +246,11 @@ impl<'a> Journal<'a> {
                         && git.head()?.as_ref() == Some(&attempt.new_head)
                         && index_version(&index_bytes(&lock)?) == attempt.index_after
                     {
+                        #[cfg(unix)]
                         fs::rename(lock, index)?;
-                        File::open(&self.tree.admin)?.sync_all()?;
+                        #[cfg(windows)]
+                        crate::record_file::windows::rename(lock, index)?;
+                        sync_folder(&self.tree.admin)?;
                         #[cfg(test)]
                         AFTER_INDEX.with(|callback| {
                             if let Some(callback) = callback.take() {
@@ -280,7 +306,10 @@ impl<'a> Journal<'a> {
         native::perform(
             self.tree,
             &self.record,
-            self.lock.as_raw_fd(),
+            #[cfg(unix)]
+            self.lease().as_raw_fd(),
+            #[cfg(windows)]
+            self.lease(),
             review,
             message,
             id,
@@ -311,7 +340,7 @@ impl<'a> Journal<'a> {
             .set_permissions(fs::metadata(&index)?.permissions())?;
         staged.write_all(after)?;
         staged.as_file().sync_all()?;
-        File::open(&tree.admin)?.sync_all()?;
+        sync_folder(&tree.admin)?;
         let name = staged
             .path()
             .file_name()
@@ -325,12 +354,16 @@ impl<'a> Journal<'a> {
             index_before: index_version(&source),
             index_after: index_version(after),
             staged: name.into(),
-            lock_identity: Identity::of(&staged.as_file().metadata()?),
+            lock_identity: file_identity(staged.as_file())?,
             outcome: Outcome::Preparing,
             index_warning: false,
         };
         self.store(&attempt)?;
-        let (_file, saved) = staged.keep().map_err(|error| error.error)?;
+        let (file, saved) = staged.keep().map_err(|error| error.error)?;
+        #[cfg(windows)]
+        drop(file);
+        #[cfg(unix)]
+        let _file = file;
         let mut commit_sent = false;
         let publish = self.publish(&saved, &mut attempt, review, &mut commit_sent);
         #[cfg(test)]
@@ -342,6 +375,12 @@ impl<'a> Journal<'a> {
         if !commit_sent {
             attempt.outcome = Outcome::Preparing;
         }
+        #[cfg(windows)]
+        let publish = match publish {
+            // A failed wait leaves the outcome pending until recovery can acquire the lock.
+            Err(error) if commit_sent && error.code == Code::CommitUnknown => return Err(error),
+            publish => publish,
+        };
         // A tool error or lost reply after "commit" can follow a successful ref write.
         // Always check HEAD before deciding what happened or offering another attempt.
         let checked = self.reconcile(attempt).map_err(uncertain)?;
@@ -360,18 +399,27 @@ impl<'a> Journal<'a> {
         commit_sent: &mut bool,
     ) -> Result<(), Fault> {
         self.tree.verify_git()?;
-        fs::hard_link(saved, self.tree.admin.join("index.lock")).map_err(|error| {
+        #[cfg(windows)]
+        use crate::record_file::windows::link as hard_link;
+        #[cfg(unix)]
+        use fs::hard_link;
+        hard_link(saved, self.tree.admin.join("index.lock")).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 Fault::from(Code::CommitLocked)
             } else {
                 error.into()
             }
         })?;
-        File::open(&self.tree.admin)?.sync_all()?;
+        sync_folder(&self.tree.admin)?;
         if index_version(&index_bytes(&self.tree.admin.join("index"))?) != attempt.index_before {
             return Err(Code::CommitIndex.into());
         }
-        let mut refs = RefUpdate::open(self.tree, self.lock.as_raw_fd(), &attempt.id)?;
+        let mut refs = RefUpdate::open(
+            &self.tree.path,
+            &self.record.with_extension("lock"),
+            self.lease(),
+            &attempt.id,
+        )?;
         refs.exchange(
             &format!(
                 "start\nupdate HEAD {} {}\nprepare\n",
@@ -397,7 +445,10 @@ impl<'a> Journal<'a> {
             return Err(Code::CommitIndex.into());
         }
         *commit_sent = true;
-        refs.exchange("commit\n", &["commit: ok"])
+        let written = refs.exchange("commit\n", &["commit: ok"]);
+        #[cfg(windows)]
+        refs.finish().map_err(|error| uncertain(error.into()))?;
+        written
     }
 }
 
@@ -406,8 +457,11 @@ pub(super) fn store(path: &Path, value: &impl Serialize) -> Result<(), Fault> {
     let mut file = tempfile::NamedTempFile::new_in(folder)?;
     serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
     file.as_file().sync_all()?;
+    #[cfg(unix)]
     file.persist(path).map_err(|error| error.error)?;
-    File::open(folder)?.sync_all()?;
+    #[cfg(windows)]
+    crate::record_file::windows::replace_with(file, path)?;
+    sync_folder(folder)?;
     Ok(())
 }
 
@@ -590,55 +644,82 @@ fn prepare_indexes(
 
 struct RefUpdate {
     child: Child,
+    tree: RefTree,
     output: mpsc::Receiver<io::Result<String>>,
     errors: mpsc::Receiver<Vec<u8>>,
 }
 
+fn ref_command(cwd: &Path, _lock_path: &Path, attempt: &str) -> Result<Command, Fault> {
+    #[cfg(unix)]
+    let (mut command, hooks) = (crate::git_binary::command(), "core.hooksPath=/dev/null");
+    #[cfg(windows)]
+    let (mut command, hooks) =
+        windows::git_command(_lock_path).map_err(|error| Fault::said(Code::GitNotRun, error))?;
+    // Updating via the real HEAD reserves both the symbolic HEAD and its branch at prepare,
+    // and makes Git write the checkout and branch reflogs together.
+    command
+        .current_dir(cwd)
+        .args(["--no-pager", "--no-replace-objects", "-c"])
+        .arg(hooks);
+    #[cfg(windows)]
+    command.args(["-c", "hook.reference-transaction.enabled=false"]);
+    command
+        .args([
+            "-c",
+            "core.logAllRefUpdates=true",
+            "update-ref",
+            "-m",
+            &reflog_message(attempt),
+            "--stdin",
+        ])
+        .env("LC_ALL", "C");
+    for (name, _) in std::env::vars_os() {
+        let name_text = name.to_string_lossy();
+        #[cfg(unix)]
+        let git = name_text.starts_with("GIT_");
+        #[cfg(windows)]
+        let git = name_text
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("GIT_"));
+        if git {
+            command.env_remove(name);
+        }
+    }
+    // Add these after clearing inherited overrides, including differently cased keys on Windows.
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+    Ok(command)
+}
+
+#[cfg(unix)]
+struct RefTree;
+
+#[cfg(unix)]
+impl RefTree {
+    fn spawn(mut command: Command, lock: &Lock) -> io::Result<(Child, Self)> {
+        command.process_group(0);
+        Ok((lock.spawn(command)?, Self))
+    }
+
+    fn stop(&self, child: &mut Child) {
+        // SAFETY: the child is the leader of a private process group and has not been reaped.
+        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    }
+}
+
 impl RefUpdate {
-    fn open(tree: &Worktree, journal: RawFd, attempt: &str) -> Result<Self, Fault> {
-        // Updating via the real HEAD reserves both the symbolic HEAD and its branch at prepare,
-        // and makes Git write the checkout and branch reflogs together.
-        let mut command = crate::git_binary::command();
+    fn open(cwd: &Path, lock_path: &Path, lock: &Lock, attempt: &str) -> Result<Self, Fault> {
+        let mut command = ref_command(cwd, lock_path, attempt)?;
         command
-            .current_dir(&tree.path)
-            .process_group(0)
-            .args([
-                "--no-pager",
-                "--no-replace-objects",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.logAllRefUpdates=true",
-                "update-ref",
-                "-m",
-                &reflog_message(attempt),
-                "--stdin",
-            ])
-            .env("LC_ALL", "C")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for (name, _) in
-            std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_"))
-        {
-            command.env_remove(name);
-        }
-        command
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "");
-        // SAFETY: the child performs only fcntl before exec. The flock remains live until Git
-        // exits even if the app is killed just as Git publishes the branch.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::fcntl(journal, libc::F_SETFD, 0) < 0 {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            });
-        }
-        let mut child = command.spawn()?;
+        let spawned = RefTree::spawn(command, lock);
+        #[cfg(windows)]
+        let spawned = spawned.map_err(|error| Fault::said(Code::GitNotRun, error));
+        let (mut child, tree) = spawned?;
         let (send, output) = mpsc::channel();
         let stdout = child.stdout.take().expect("piped ref output");
         thread::spawn(move || {
@@ -657,6 +738,7 @@ impl RefUpdate {
         });
         Ok(Self {
             child,
+            tree,
             output,
             errors,
         })
@@ -689,16 +771,20 @@ impl RefUpdate {
             .unwrap_or_default();
         Fault::said(Code::GitFailed, String::from_utf8_lossy(&bytes).trim())
     }
+
+    fn finish(&mut self) -> io::Result<()> {
+        // EOF aborts a prepared transaction and lets Git remove its own ref locks.
+        self.child.stdin.take();
+        if !matches!(self.child.wait_timeout(Duration::from_secs(2)), Ok(Some(_))) {
+            self.tree.stop(&mut self.child);
+            self.child.wait()?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for RefUpdate {
     fn drop(&mut self) {
-        // EOF aborts a prepared transaction and lets Git remove its own ref locks.
-        self.child.stdin.take();
-        if !matches!(self.child.wait_timeout(Duration::from_secs(2)), Ok(Some(_))) {
-            // SAFETY: the child is the leader of a private process group and has not been reaped.
-            unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) };
-            let _ = self.child.wait();
-        }
+        let _ = self.finish();
     }
 }

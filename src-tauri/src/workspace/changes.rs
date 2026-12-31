@@ -3,10 +3,9 @@
 
 use super::*;
 use crate::{editor, held_folder::Stat};
-use std::{
-    collections::{BTreeMap, HashSet},
-    os::unix::fs::OpenOptionsExt,
-};
+use std::collections::{BTreeMap, HashSet};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 pub mod commit;
 
@@ -512,12 +511,19 @@ impl<'a> ReadGit<'a> {
     }
 }
 
-fn copy_git_file(source: &Path, destination: &Path, remaining: &mut u64) -> Result<(), Fault> {
-    let mut input = match OpenOptions::new()
+#[cfg(unix)]
+fn open_git_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(source)
-    {
+        .open(path)
+}
+
+#[cfg(windows)]
+use crate::record_file::windows::open_record as open_git_file;
+
+fn copy_git_file(source: &Path, destination: &Path, remaining: &mut u64) -> Result<(), Fault> {
+    let mut input = match open_git_file(source) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),

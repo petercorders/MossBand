@@ -164,8 +164,16 @@ fn blocks_changes_while_the_ref_is_prepared_and_releases_its_own_locks() {
     let before = repo.index();
     let head = repo.git(&["rev-parse", "HEAD"]);
     let target = repo.tree.path.join("readme.txt");
+    let receipt = repo
+        .fixture
+        .data
+        .join("commit-attempts")
+        .join(format!("{}.json", repo.tree.checkout().unwrap()));
     transaction::BEFORE_FINAL_CHECK.with(|callback| {
         callback.replace(Some(Box::new(move || {
+            let record: serde_json::Value =
+                serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+            assert_eq!(record["outcome"], "Pending");
             fs::write(target, "late write\n").unwrap()
         })));
     });
