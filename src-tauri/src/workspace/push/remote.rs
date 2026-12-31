@@ -1,9 +1,10 @@
 use super::{local, local_optional, process::Output, Job, State, LOCAL};
 use crate::fault::{Code, Fault};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::{fs, os::unix::fs::MetadataExt};
 use std::{
-    fs,
-    os::unix::fs::MetadataExt,
+    io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -35,10 +36,13 @@ struct LocalEndpoint {
     configured: PathBuf,
     canonical: PathBuf,
     inode: (u64, u64),
+    #[cfg(windows)]
+    created: u128,
 }
 
 impl LocalEndpoint {
-    fn read(configured: PathBuf) -> std::io::Result<Self> {
+    #[cfg(unix)]
+    fn read(configured: PathBuf) -> io::Result<Self> {
         let canonical = configured.canonicalize()?;
         let metadata = fs::metadata(&canonical)?;
         let inode = (metadata.dev(), metadata.ino());
@@ -46,6 +50,29 @@ impl LocalEndpoint {
             configured,
             canonical,
             inode,
+        })
+    }
+
+    #[cfg(windows)]
+    fn read(configured: PathBuf) -> io::Result<Self> {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        };
+        let canonical = super::super::canonical(&configured)?;
+        let file = crate::record_file::windows::no_link(
+            OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&canonical)?,
+        )?;
+        let identity =
+            super::super::Identity::of_open(&file).map_err(|_| io::ErrorKind::Unsupported)?;
+        Ok(Self {
+            configured,
+            canonical,
+            inode: (identity.device, identity.inode),
+            created: identity.created.ok_or(io::ErrorKind::Unsupported)?,
         })
     }
 }
@@ -258,6 +285,8 @@ impl Config {
             hash.update(canonical);
             hash.update(local.inode.0.to_le_bytes());
             hash.update(local.inode.1.to_le_bytes());
+            #[cfg(windows)]
+            hash.update(local.created.to_le_bytes());
             pinned = if is_file_url {
                 let Ok(url) = Url::from_file_path(&local.canonical) else {
                     return unavailable();
@@ -365,11 +394,8 @@ fn pin(name: &str, url: &str) -> Result<(Overrides, Overrides), Fault> {
     // Git resets its URL list on an empty value and rewrites the resulting list once.
     // A private, exact rewrite freezes the destination, with the configured name still
     // passed to pre-push. Git config may otherwise change after our final local check.
-    // SAFETY: getentropy fills the initialized buffer of the specified length.
     let mut random = [0u8; 16];
-    if unsafe { libc::getentropy(random.as_mut_ptr().cast(), random.len()) } != 0 {
-        return Err(Code::System.into());
-    }
+    random_bytes(&mut random)?;
     let alias = format!("mossband-pin::{}", hex(&random));
     let push = format!("remote.{name}.pushurl");
     let mut push_config = vec![
@@ -403,12 +429,52 @@ fn pin(name: &str, url: &str) -> Result<(Overrides, Overrides), Fault> {
     Ok((read_config, push_config))
 }
 
+#[cfg(unix)]
+fn random_bytes(bytes: &mut [u8; 16]) -> Result<(), Fault> {
+    // SAFETY: the array is writable for the specified length.
+    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+        return Err(Code::System.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn random_bytes(bytes: &mut [u8; 16]) -> Result<(), Fault> {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            algorithm: *mut std::ffi::c_void,
+            buffer: *mut u8,
+            size: u32,
+            flags: u32,
+        ) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+    // SAFETY: this mode takes a null algorithm and fills the writable array.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            16,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        return Err(Code::System.into());
+    }
+    Ok(())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn split_scp(address: &str) -> Option<(&str, &str)> {
     if address.contains("://") {
+        return None;
+    }
+    #[cfg(windows)]
+    if matches!(address.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) {
         return None;
     }
     let colon = if let Some((at, _)) = address.split_once("]:") {

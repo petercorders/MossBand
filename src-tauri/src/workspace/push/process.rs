@@ -282,14 +282,7 @@ impl Job {
         command.args(["-c", "core.askPass="]);
         command.args(args);
         for (key, _) in std::env::vars_os() {
-            let name = key.to_string_lossy();
-            #[cfg(unix)]
-            let git = name.starts_with("GIT_");
-            #[cfg(windows)]
-            let git = name
-                .get(..4)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("GIT_"));
-            if git {
+            if git_env_key(&key) {
                 command.env_remove(key);
             }
         }
@@ -343,6 +336,38 @@ impl Job {
             }
         }
         self.run_command(command, timeout, input, trace)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn record_tracking(
+        &self,
+        cwd: &Path,
+        reference: &str,
+        tip: &str,
+        old: &str,
+    ) -> Result<(), Code> {
+        if !reference.starts_with("refs/remotes/") || !super::oid(tip) || !super::oid(old) {
+            return Err(Code::PushUnavailable);
+        }
+        let mut command = windows_ref_command(self, cwd)?;
+        command.args([
+            "-c",
+            "core.filesRefLockTimeout=1000",
+            "-c",
+            "core.packedRefsTimeout=1000",
+            "update-ref",
+            "--no-deref",
+            reference,
+            tip,
+            old,
+        ]);
+        // Git writes through its own ref lock and renames it atomically. Let it finish or
+        // abort even if the app closes, so it can remove the temporary lock in either case.
+        let mut child = self.seal(|| spawn_detached(command).map_err(|_| Code::GitNotRun))?;
+        if !child.wait().map_err(|_| Code::GitUnreadable)?.success() {
+            return Err(Code::PushUnavailable);
+        }
+        Ok(())
     }
 
     pub fn read_prepared(&self, command: Command, timeout: Duration) -> Result<Output, Code> {
@@ -504,6 +529,150 @@ impl Job {
     }
 }
 
+pub(super) fn git_env_key(key: &std::ffi::OsStr) -> bool {
+    let name = key.to_string_lossy();
+    #[cfg(windows)]
+    {
+        name.get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("GIT_"))
+    }
+    #[cfg(unix)]
+    {
+        name.starts_with("GIT_")
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn spawn_detached(mut command: Command) -> io::Result<std::process::Child> {
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use windows_sys::Win32::{
+        System::JobObjects::IsProcessInJob,
+        System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_SUSPENDED, DETACHED_PROCESS},
+    };
+    let flags = CREATE_SUSPENDED | DETACHED_PROCESS;
+    let mut child = match command
+        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+    {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            // A job that allows silent breakaway can also release a child without the flag.
+            command.creation_flags(flags).spawn()?
+        }
+        spawned => spawned?,
+    };
+    let mut in_job = 0;
+    // SAFETY: the child handle is live and the result is written into this stack slot.
+    let checked =
+        unsafe { IsProcessInJob(child.as_raw_handle(), std::ptr::null_mut(), &mut in_job) };
+    let result = if checked == 0 {
+        Err(io::Error::last_os_error())
+    } else if in_job != 0 {
+        Err(io::ErrorKind::PermissionDenied.into())
+    } else {
+        crate::child::resume(child.id())
+    };
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(child)
+}
+
+#[cfg(windows)]
+pub(super) fn windows_ref_command(job: &Job, cwd: &Path) -> Result<Command, Code> {
+    // Starting a Git for Windows wrapper would give the wrapper the pull lease instead
+    // of the process that holds the ref locks.
+    let git = crate::git_binary::path().ok_or(Code::GitNotRun)?;
+    let bin = git.parent().ok_or(Code::GitNotRun)?;
+    let root = bin.parent().ok_or(Code::GitNotRun)?;
+    let named = |path: &Path, name: &str| {
+        path.file_name()
+            .and_then(|part| part.to_str())
+            .is_some_and(|part| part.eq_ignore_ascii_case(name))
+    };
+    let layouts = ["mingw64", "clangarm64", "mingw32"];
+    let git = if named(bin, "bin") && layouts.iter().any(|name| named(root, name)) {
+        git
+    } else if named(bin, "cmd") || named(bin, "bin") {
+        layouts
+            .iter()
+            .map(|layout| root.join(layout).join("bin").join("git.exe"))
+            .find(|path| path.is_file())
+            .ok_or(Code::GitNotRun)?
+    } else {
+        return Err(Code::GitNotRun);
+    };
+    // The executable is a regular file, so Git cannot find any hook beneath it.
+    let mut hooks = std::ffi::OsString::from("core.hooksPath=");
+    hooks.push(std::path::absolute(&git).map_err(|_| Code::GitNotRun)?);
+    let prepared = || {
+        let mut command = Command::new(&git);
+        command
+            .current_dir(cwd)
+            .args(["--no-replace-objects", "-c"])
+            .arg(&hooks)
+            .args([
+                "-c",
+                "hook.reference-transaction.enabled=false",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.fsync=reference",
+                "-c",
+                "core.fsyncMethod=fsync",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (key, _) in std::env::vars_os().filter(|(key, _)| git_env_key(key)) {
+            command.env_remove(key);
+        }
+        command
+            .env("LC_ALL", "C")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+        #[cfg(test)]
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        command
+    };
+    let mut probe = prepared();
+    // Git introduced configured hooks before it added a switch to disable a whole event.
+    // Prove the override works before letting this Git update refs outside the app job.
+    probe.args([
+        "-c",
+        "hook.mossband-probe.event=",
+        "-c",
+        "hook.mossband-probe.event=reference-transaction",
+        "-c",
+        "hook.mossband-probe.command=false",
+        "-c",
+        "hook.mossband-probe.enabled=true",
+        "hook",
+        "list",
+        "-z",
+        "reference-transaction",
+    ]);
+    let output = job.read_prepared(probe, super::LOCAL)?;
+    let disabled = if output.status.success() {
+        output.stdout.strip_suffix(b"\0").is_some_and(|listed| {
+            listed
+                .split(|byte| *byte == 0)
+                .any(|hook| hook == b"event-disabled\tmossband-probe")
+        })
+    } else {
+        output.stdout.is_empty() && (output.status.code() == Some(1) || output.legacy_hook_list())
+    };
+    if !disabled {
+        return Err(Code::GitNotRun);
+    }
+    // Before `hook list` (usage status 129), Git could only run hooks from the directory.
+    Ok(prepared())
+}
+
 #[cfg(any(windows, test))]
 fn can_run_in_job(mut args: &[&str]) -> bool {
     // A standalone ref update needs a different launcher so it can finish if the app exits.
@@ -581,6 +750,13 @@ impl Output {
         }
         Ok(self.stdout)
     }
+
+    #[cfg(windows)]
+    pub(super) fn legacy_hook_list(&self) -> bool {
+        self.status.code() == Some(129)
+            && self.stdout.is_empty()
+            && self.stderr.starts_with(b"error: unknown subcommand: ")
+    }
 }
 
 #[cfg(test)]
@@ -594,6 +770,38 @@ mod tests {
         assert!(!can_run_in_job(&["-c", "core.hooksPath=off", "update-ref"]));
         assert!(can_run_in_job(&["-c", "push.pushOption=", "push"]));
         assert!(can_run_in_job(&["fetch", "--", "update-ref"]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_tracking_update_compares_the_old_value_and_refuses_other_namespaces() {
+        use crate::workspace::tests::{fixture_git, Fixture};
+        let fixture = Fixture::new(true);
+        let cwd = &fixture.repo;
+        let job = Job::default();
+        let reference = "refs/remotes/origin/main";
+        let old = super::super::head(&job, cwd).unwrap().unwrap();
+        let absent = "0".repeat(old.len());
+        job.record_tracking(cwd, reference, &old, &absent).unwrap();
+        fixture_git(
+            cwd,
+            &["commit", "--allow-empty", "-qm", "new", "--no-gpg-sign"],
+        );
+        let tip = super::super::head(&job, cwd).unwrap().unwrap();
+        assert_eq!(
+            job.record_tracking(cwd, reference, &tip, &absent),
+            Err(Code::PushUnavailable)
+        );
+        assert_eq!(
+            job.record_tracking(cwd, "refs/heads/main", &old, &tip),
+            Err(Code::PushUnavailable)
+        );
+        job.record_tracking(cwd, reference, &tip, &old).unwrap();
+        let tracked =
+            super::super::local_optional(&job, cwd, &["show-ref", "--verify", "--hash", reference])
+                .unwrap();
+        assert_eq!(tracked, Some(tip));
+        assert!(!cwd.join(".git/refs/remotes/origin/main.lock").exists());
     }
 
     #[test]
