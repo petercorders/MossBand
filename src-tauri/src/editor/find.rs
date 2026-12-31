@@ -132,6 +132,7 @@ struct FoundLine {
 
 struct Limits {
     deadline: Instant,
+    inventory_time: Duration,
     inventory_bytes: usize,
     results: usize,
     read_bytes: usize,
@@ -148,6 +149,7 @@ pub fn scan(
         query,
         Limits {
             deadline: started + SEARCH_TIME,
+            inventory_time: INVENTORY_TIME,
             inventory_bytes: INVENTORY_BYTES,
             results: MAX_RESULTS,
             read_bytes: SCAN_BYTES,
@@ -181,7 +183,7 @@ fn search(
     }
     let base = directory(root, "")?;
     let before = held_folder::identity(&base)?;
-    let git_deadline = (Instant::now() + INVENTORY_TIME).min(limits.deadline);
+    let git_deadline = (Instant::now() + limits.inventory_time).min(limits.deadline);
     let (names, limited) = if root.worktree.is_some_and(|tree| tree.verify_git().is_err())
         || (root.worktree.is_none() && !root.path.join(".git").exists())
     {

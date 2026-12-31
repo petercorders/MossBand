@@ -1187,7 +1187,7 @@ export class WorktreeTerminal {
     const terminal = new Terminal({
       cols: opened.cols,
       rows: opened.rows,
-      fontFamily: "Menlo, Monaco, monospace",
+      fontFamily: "Menlo, Monaco, 'Cascadia Mono', Consolas, monospace",
       ...terminalAppearance(),
       lineHeight: 1.2,
       cursorBlink: true,

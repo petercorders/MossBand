@@ -27,7 +27,7 @@
 .editor-heading h2, .editor-heading p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editor-heading h2 { margin: 0 0 4px; font-size: 1.1875rem; }
 .editor-heading p, .editor-footer p { margin: 0; font-size: 0.75rem; color: var(--muted); }
-.editor-heading p { font-family: Menlo, monospace; }
+.editor-heading p { font-family: Menlo, "Cascadia Mono", Consolas, monospace; }
 .editor-actions { display: flex; align-items: center; justify-content: end; gap: 8px; }
 .editor-header .editor-actions, .editor-footer button { flex: none; }
 .editor button, .editor-prompt button {
@@ -224,7 +224,7 @@
   border-inline-start: 3px solid var(--code-focus);
   background: var(--code-gutter);
 }
-.editor-reading code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; }
+.editor-reading code { font-family: ui-monospace, Menlo, "Cascadia Mono", Consolas, monospace; font-size: 0.9em; }
 .editor-reading :not(pre) > code { padding: 0.12em 0.32em; border-radius: 4px; background: var(--code-gutter); }
 .editor-reading pre {
   padding: 0.7em 0.85em;
@@ -301,7 +301,7 @@
 #editor-empty { margin: auto; padding: 16px; color: var(--code-gutter-ink); font-size: 0.875rem; }
 .editor .cm-editor { height: 100%; font-size: 0.8125rem; }
 .editor .cm-editor.cm-focused { outline: 2px solid var(--code-focus); outline-offset: -2px; }
-.editor .cm-scroller { font-family: Menlo, Monaco, "Apple SD Gothic Neo", monospace; line-height: 1.55; }
+.editor .cm-scroller { font-family: Menlo, Monaco, "Cascadia Mono", Consolas, "Apple SD Gothic Neo", "Malgun Gothic", monospace; line-height: 1.55; }
 .editor .cm-content { padding-block: 0; caret-color: var(--code-ink); }
 .editor .cm-line { padding-inline: 10px; }
 .editor .cm-gutters { color: var(--code-gutter-ink); background: var(--code-gutter); border-color: var(--code-line-gutter); }
@@ -560,7 +560,7 @@
 }
 .editor-draft-review { width: min(860px, calc(100vw - 52px)); }
 .editor-draft-review .editor-actions { flex-wrap: wrap; }
-.editor-draft-path { font-family: Menlo, monospace; }
+.editor-draft-path { font-family: Menlo, "Cascadia Mono", Consolas, monospace; }
 .editor-draft-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .editor-draft-compare label { display: block; min-width: 0; font-size: 0.8125rem; }
 .editor-draft-compare span { display: block; margin-bottom: 5px; }

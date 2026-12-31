@@ -865,6 +865,8 @@ fn credentials_are_hidden_and_http_authentication_returns_without_prompting() {
         scope.spawn(|| {
             while !done.load(Ordering::Relaxed) {
                 if let Ok((mut stream, _)) = server.accept() {
+                    // Windows hands the listener's non-blocking mode on to the connection.
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                     let mut request = BufReader::new(&stream);
                     let mut line = Vec::new();

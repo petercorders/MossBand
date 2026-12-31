@@ -1954,7 +1954,12 @@ fn main() {
             #[cfg(target_os = "macos")]
             display::watch(app.handle());
             let window = &app.config().app.windows[0];
-            WebviewWindowBuilder::from_config(app, window)?
+            let builder = WebviewWindowBuilder::from_config(app, window)?;
+            // Windows opens a window larger than the screen, or half under the taskbar. A laptop at
+            // 1920 by 1080 and 150% has no room for the height the window asks for.
+            #[cfg(windows)]
+            let builder = builder.prevent_overflow().center();
+            builder
                 .on_navigation(|url| may_show(url, cfg!(windows), cfg!(debug_assertions)))
                 .initialization_script(format!(
                     "window.__MOSSBAND_VERSION__ = {};",
