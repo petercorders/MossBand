@@ -1,12 +1,18 @@
-use super::Kind;
-use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
+use super::{Kind, Stat};
+use rustix::fs::{self, AtFlags, Dir, FileType, FlockOperation, Mode, OFlags};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
-    path::Path,
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
+    path::{Path, PathBuf},
 };
+
+#[cfg(target_os = "macos")]
+use std::ffi::{c_int, c_void, CStr};
 
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -40,11 +46,24 @@ pub fn create_folder(folder: &File, name: &OsStr) -> io::Result<()> {
 }
 
 pub fn kind(folder: &File, name: &OsStr) -> io::Result<Kind> {
+    Ok(stat(folder, name)?.kind)
+}
+
+#[allow(clippy::unnecessary_cast)] // The types differ between the systems.
+pub fn stat(folder: &File, name: &OsStr) -> io::Result<Stat> {
     let found = fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    Ok(match FileType::from_raw_mode(found.st_mode) {
-        FileType::RegularFile => Kind::File,
-        FileType::Directory => Kind::Folder,
-        _ => Kind::Other,
+    Ok(Stat {
+        kind: match FileType::from_raw_mode(found.st_mode) {
+            FileType::RegularFile => Kind::File,
+            FileType::Directory => Kind::Folder,
+            _ => Kind::Other,
+        },
+        identity: (found.st_dev as u64, found.st_ino),
+        links: found.st_nlink as u64,
+        size: found.st_size as u64,
+        allocated: (found.st_blocks as u64).saturating_mul(512),
+        modified: (found.st_mtime as i64, found.st_mtime_nsec as i64),
+        changed: (found.st_ctime as i64, found.st_ctime_nsec as i64),
     })
 }
 
@@ -76,4 +95,111 @@ pub fn identity(file: &File) -> io::Result<(u64, u64)> {
 
 pub fn links(file: &File) -> io::Result<u64> {
     Ok(file.metadata()?.nlink())
+}
+
+pub const LOCKS_A_FILE_INSIDE: bool = false;
+
+/// The folder once more, which shares the lock with the one it was made from.
+pub struct Lock(File);
+
+pub fn lock(folder: &File, wait: bool) -> io::Result<Lock> {
+    let folder = folder.try_clone()?;
+    let how = if wait {
+        FlockOperation::LockExclusive
+    } else {
+        FlockOperation::NonBlockingLockExclusive
+    };
+    fs::flock(&folder, how)?;
+    Ok(Lock(folder))
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
+pub fn remove_lock(_: &File) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn is_private(file: &File) -> io::Result<bool> {
+    let found = file.metadata()?;
+    // SAFETY: it takes nothing and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    Ok(found.mode() & 0o077 == 0 && found.uid() == user && !has_acl(file)?)
+}
+
+#[cfg(target_os = "macos")]
+pub fn path(folder: &File) -> Option<PathBuf> {
+    let mut path = [0; libc::PATH_MAX as usize];
+    (unsafe { libc::fcntl(folder.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } == 0).then(
+        || {
+            let path = unsafe { CStr::from_ptr(path.as_ptr()) }.to_bytes();
+            PathBuf::from(OsStr::from_bytes(path))
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub fn path(folder: &File) -> Option<PathBuf> {
+    let path = std::fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd())).ok()?;
+    let named = std::fs::metadata(&path).ok()?;
+    ((named.dev(), named.ino()) == identity(folder).ok()?).then_some(path)
+}
+
+pub fn attribute_names(file: &File) -> io::Result<Vec<u8>> {
+    let mut names = vec![0; fs::flistxattr_query(file)?];
+    let count = fs::flistxattr(file, &mut names[..])?;
+    if names.is_empty() && count != 0 {
+        return Err(io::Error::other("file attributes changed"));
+    }
+    names.truncate(count);
+    Ok(names)
+}
+
+#[cfg(target_os = "linux")]
+fn has_acl(file: &File) -> io::Result<bool> {
+    Ok(attribute_names(file)?
+        .split_inclusive(|byte| *byte == 0)
+        .any(|name| name.starts_with(b"system.")))
+}
+
+#[cfg(target_os = "macos")]
+fn has_acl(file: &File) -> io::Result<bool> {
+    Ok(acl(file)?.is_some())
+}
+
+// Darwin's ACL is separate from the POSIX mode and from the listed xattrs.
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn acl_get_fd(fd: c_int) -> *mut c_void;
+    fn acl_size(acl: *mut c_void) -> isize;
+    fn acl_copy_ext(buffer: *mut c_void, acl: *mut c_void, size: isize) -> isize;
+    fn acl_free(acl: *mut c_void) -> c_int;
+}
+
+#[cfg(target_os = "macos")]
+pub fn acl(file: &File) -> io::Result<Option<Vec<u8>>> {
+    let acl = unsafe { acl_get_fd(file.as_raw_fd()) };
+    if acl.is_null() {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTSUP) => Ok(None),
+            _ => Err(error),
+        };
+    }
+    let result = (|| {
+        let size = checked(unsafe { acl_size(acl) })?;
+        let mut bytes = vec![0; size];
+        checked(unsafe { acl_copy_ext(bytes.as_mut_ptr().cast(), acl, size as isize) })?;
+        Ok(Some(bytes))
+    })();
+    unsafe { acl_free(acl) };
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn checked(size: isize) -> io::Result<usize> {
+    usize::try_from(size).map_err(|_| io::Error::last_os_error())
 }

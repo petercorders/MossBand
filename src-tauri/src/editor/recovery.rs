@@ -1,19 +1,17 @@
 //! Keep a private history of the file displaced by an editor save.
 
-use super::{flush_volume, identity, open_directory, snapshot, Root, Snapshot, DIRECTORY};
+use super::{flush_volume, identity, open_directory, snapshot, Root, Snapshot};
 use crate::fault::{Code, Fault};
-use rustix::fs::{self, AtFlags, Dir, FileType, FlockOperation, Mode, OFlags};
+use crate::held_folder::{self, attribute_names, Kind, Locked, Stat};
+use rustix::fs::{self, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    ffi::{CStr, OsStr},
+    ffi::{CStr, OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
-    os::{
-        fd::{AsFd, BorrowedFd},
-        unix::{ffi::OsStrExt, fs::MetadataExt},
-    },
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -22,12 +20,15 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub(super) use linux::copy_metadata;
 #[cfg(target_os = "linux")]
-use linux::{directory_path, has_acl, metadata_policy};
+use linux::metadata_policy;
 
 const FOLDER: &str = "editor-recovery";
 const PREVIOUS: &str = "previous";
@@ -141,44 +142,6 @@ fn turn() -> MutexGuard<'static, ()> {
     TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A folder nobody else may use until this is dropped.
-///
-/// Closing the folder is not enough to let go of it. A process the app starts has a copy of every
-/// open file until its exec, and the lock would last until that copy is closed too.
-pub(super) struct Locked(File);
-
-impl Locked {
-    pub fn now(dir: File) -> rustix::io::Result<Self> {
-        fs::flock(&dir, FlockOperation::NonBlockingLockExclusive)?;
-        let locked = Self(dir);
-        #[cfg(test)]
-        if let Some(meanwhile) = tests::WHILE_LOCKED.take() {
-            meanwhile();
-        }
-        Ok(locked)
-    }
-}
-
-impl Drop for Locked {
-    fn drop(&mut self) {
-        let _ = fs::flock(&self.0, FlockOperation::Unlock);
-    }
-}
-
-impl std::ops::Deref for Locked {
-    type Target = File;
-
-    fn deref(&self) -> &File {
-        &self.0
-    }
-}
-
-impl AsFd for Locked {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
-    }
-}
-
 pub(super) struct Store {
     path: PathBuf,
     dir: File,
@@ -186,18 +149,13 @@ pub(super) struct Store {
 
 impl Store {
     fn open_at(path: PathBuf, base: &File, name: &OsStr) -> Result<Self, Fault> {
-        let dir = check_private(File::from(fs::openat(
-            base,
-            name,
-            DIRECTORY,
-            Mode::empty(),
-        )?))?;
+        let dir = check_private(held_folder::open_folder(base, name)?)?;
         Ok(Self { path, dir })
     }
 
     pub fn location(data: &Path, fallback: bool) -> PathBuf {
         if fallback {
-            let key = Sha256::digest(data.as_os_str().as_bytes());
+            let key = Sha256::digest(data.as_os_str().as_encoded_bytes());
             let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
             std::env::temp_dir().join(format!("mossband-editor-recovery-{key}"))
         } else {
@@ -211,7 +169,7 @@ impl Store {
             .parent()
             .ok_or(Code::RecoveryUnavailable)?
             .canonicalize()?;
-        let base = File::from(fs::open(&base_path, DIRECTORY, Mode::empty())?);
+        let base = held_folder::open(&base_path)?;
         if inside(&base, identity(&root.metadata()?))? || !outside_git(&base)? {
             return Err(Code::RecoveryUnavailable.into());
         }
@@ -224,16 +182,16 @@ impl Store {
     }
 
     fn create_at(path: PathBuf, base: &File, name: &OsStr) -> Result<Self, Fault> {
-        match fs::mkdirat(base, name, Mode::RWXU) {
-            Ok(()) => base.sync_all()?,
-            Err(rustix::io::Errno::EXIST) => (),
+        match held_folder::create_folder(base, name) {
+            Ok(()) => held_folder::sync(base)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
             Err(error) => return Err(error.into()),
         }
         Self::open_at(path, base, name)
     }
 
     pub fn device(&self) -> Result<u64, Fault> {
-        Ok(self.dir.metadata()?.dev())
+        Ok(held_folder::identity(&self.dir)?.0)
     }
 
     pub fn local(data: &Path, root: Root<'_>, device: u64, archive: &Self) -> Result<Self, Fault> {
@@ -289,7 +247,7 @@ impl Store {
     fn remember(&self, local: &Self) -> Result<(), Fault> {
         let location = Location {
             path: local.path.clone(),
-            identity: identity(&local.dir.metadata()?),
+            identity: held_folder::identity(&local.dir)?,
         };
         let bytes = serde_json::to_vec(&location)
             .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
@@ -305,16 +263,11 @@ impl Store {
             return Ok(());
         }
         let pending = Stage::create(self, "location-pending-", false)?;
-        let mut file = File::from(fs::openat(
-            &pending.dir,
-            "pending",
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?);
+        let mut file = held_folder::create_file(&pending.dir, "pending")?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        fs::renameat(&pending.dir, "pending", &self.dir, name.as_str())?;
-        self.dir.sync_all()?;
+        held_folder::rename(&pending.dir, "pending", &self.dir, &name)?;
+        held_folder::sync(&self.dir)?;
         Ok(())
     }
 
@@ -324,9 +277,9 @@ impl Store {
         history: &mut History,
         report: bool,
     ) -> Result<(), Fault> {
-        for entry in Dir::read_from(&self.dir)? {
+        for entry in held_folder::names(&self.dir)? {
             let entry = entry?;
-            let Ok(name) = entry.file_name().to_str() else {
+            let Some(name) = entry.to_str() else {
                 continue;
             };
             if !name.starts_with("local-") {
@@ -341,7 +294,7 @@ impl Store {
                     Err(error) if error.code == Code::FileMissing => return Ok(History::default()),
                     Err(error) => return Err(error),
                 };
-                if identity(&dir.metadata()?) != location.identity {
+                if held_folder::identity(&dir)? != location.identity {
                     return Err(Code::RecoveryUnavailable.into());
                 }
                 if !seen.insert(location.identity) {
@@ -382,7 +335,7 @@ impl Store {
                     .parent()
                     .ok_or(Code::RecoveryUnavailable)?
                     .canonicalize()?;
-                let base = File::from(fs::open(&base_path, DIRECTORY, Mode::empty())?);
+                let base = held_folder::open(&base_path)?;
                 Self::open_at(base_path.join(name), &base, name)
             })();
             match result {
@@ -438,9 +391,9 @@ impl Store {
             .ok_or(Code::FileChanged)?;
         let folder = path.parent().ok_or(Code::RecoveryUnavailable)?;
         let dir = Locked::now(check_private(open_directory(folder)?)?)?;
-        let stat = fs::statat(&dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)?;
+        let stat = held_folder::stat(&dir, PREVIOUS)?;
         let record = read_record(&dir).ok().flatten();
-        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        if stat.kind != Kind::File
             || protected_id(&dir, &stat)? != id
             || deleting
                 && record
@@ -455,10 +408,10 @@ impl Store {
     pub fn remove_protected(data: &Path, id: &str) -> Result<(), Fault> {
         Self::with_entry(data, id, true, |dir, record| {
             if record.is_some() {
-                fs::unlinkat(dir, RECORD, AtFlags::empty())?;
+                held_folder::remove_file(dir, RECORD)?;
             }
-            fs::unlinkat(dir, PREVIOUS, AtFlags::empty())?;
-            dir.sync_all()?;
+            held_folder::remove_file(dir, PREVIOUS)?;
+            held_folder::sync(dir)?;
             Ok(())
         })
     }
@@ -469,7 +422,7 @@ impl Store {
     ) -> Result<(super::Document, Option<Record>), Fault> {
         Self::with_entry(data, id, false, |dir, record| {
             let file = snapshot(dir, PREVIOUS, OFlags::RDONLY)?;
-            if protected_id(dir, &fs::statat(dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)?)? != id {
+            if protected_id(dir, &held_folder::stat(dir, PREVIOUS)?)? != id {
                 return Err(Code::FileChanged.into());
             }
             Ok((file.document, record))
@@ -489,21 +442,17 @@ impl Store {
         let _turn = turn();
         let mut entries = Vec::new();
         let mut notices = Vec::new();
-        for entry in Dir::read_from(&self.dir)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let removed = name.to_bytes().starts_with(b"pruned-")
-                || name.to_bytes().starts_with(UNKEPT.as_bytes());
-            if !removed
-                && !name.to_bytes().starts_with(SAVE.as_bytes())
-                && !name.to_bytes().starts_with(TRANSIENT.as_bytes())
-            {
+        for name in held_folder::names(&self.dir)? {
+            let name = name?;
+            let begins = |start: &str| name.as_encoded_bytes().starts_with(start.as_bytes());
+            let removed = begins("pruned-") || begins(UNKEPT);
+            if !removed && !begins(SAVE) && !begins(TRANSIENT) {
                 continue;
             }
-            let Ok(dir) = fs::openat(&self.dir, name, DIRECTORY, Mode::empty()) else {
+            let Ok(dir) = held_folder::open_folder(&self.dir, &name) else {
                 continue;
             };
-            let Ok(dir) = check_private(File::from(dir)) else {
+            let Ok(dir) = check_private(dir) else {
                 continue;
             };
             let Ok(dir) = Locked::now(dir) else {
@@ -511,13 +460,12 @@ impl Store {
             };
             let metadata = dir.metadata()?;
             if removed {
-                notices.push((metadata.modified()?, name.to_owned(), dir));
+                notices.push((metadata.modified()?, name, dir));
             } else {
-                entries.push((metadata.created()?, name.to_owned(), dir));
+                entries.push((metadata.created()?, name, dir));
             }
         }
-        let newest = |a: &(SystemTime, std::ffi::CString, Locked),
-                      b: &(SystemTime, std::ffi::CString, Locked)| {
+        let newest = |a: &(SystemTime, OsString, Locked), b: &(SystemTime, OsString, Locked)| {
             (&b.0, &b.1).cmp(&(&a.0, &a.1))
         };
         entries.sort_by(newest);
@@ -528,20 +476,18 @@ impl Store {
         let mut used = 0;
         let mut count = 0;
         let mut history = History::default();
-        for (created, name, dir) in entries {
+        for (created, name, mut dir) in entries {
             let created_at = created
                 .duration_since(UNIX_EPOCH)
                 .ok()
                 .map(|time| time.as_secs());
             let record = read_record(&dir);
-            let Ok(label) = name.to_str() else { continue };
+            let Some(label) = name.to_str() else { continue };
             let transient = label.starts_with(TRANSIENT);
             let path = self.path.join(label).join(PREVIOUS);
-            let stat = match fs::statat(&dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
-                    Some(stat)
-                }
-                Err(rustix::io::Errno::NOENT) => None,
+            let stat = match held_folder::stat(&dir, PREVIOUS) {
+                Ok(stat) if stat.kind == Kind::File => Some(stat),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 _ => continue,
             };
             let record_missing = matches!(record, Ok(None));
@@ -555,9 +501,8 @@ impl Store {
                     // The protection budget was already full when this save began. Its
                     // temporary replacement can be cleared without evicting protected text.
                     // Keep the notice across scans and restarts, like ordinary pruning notices.
-                    let retired =
-                        std::ffi::CString::new(format!("{UNKEPT}{label}")).expect("stage name");
-                    if fs::renameat(&self.dir, &name, &self.dir, &retired).is_ok() {
+                    let retired = OsString::from(format!("{UNKEPT}{label}"));
+                    if dir.rename(&self.dir, &name, &retired).is_ok() {
                         notices.push((now, retired, dir));
                         continue;
                     }
@@ -607,10 +552,9 @@ impl Store {
             };
             let bytes = payload_bytes(&stat);
             if too_old(created) || count == COUNT_LIMIT || bytes > BYTE_LIMIT - used {
-                let retired =
-                    std::ffi::CString::new(format!("pruned-{label}")).expect("stage name");
-                if fs::renameat(&self.dir, &name, &self.dir, &retired).is_ok() {
-                    let _ = fs::unlinkat(&dir, PREVIOUS, AtFlags::empty());
+                let retired = OsString::from(format!("pruned-{label}"));
+                if dir.rename(&self.dir, &name, &retired).is_ok() {
+                    let _ = held_folder::remove_file(&dir, PREVIOUS);
                     notices.push((now, retired, dir));
                     continue;
                 }
@@ -640,14 +584,14 @@ impl Store {
         for (index, (modified, name, dir)) in notices.into_iter().enumerate() {
             if index >= COUNT_LIMIT || too_old(modified) {
                 let _ = remove(&self.dir, &name, &dir);
-            } else if name.to_bytes().starts_with(UNKEPT.as_bytes()) {
-                match fs::unlinkat(&dir, PREVIOUS, AtFlags::empty()) {
-                    Ok(()) | Err(rustix::io::Errno::NOENT) => history.missed = true,
+            } else if name.as_encoded_bytes().starts_with(UNKEPT.as_bytes()) {
+                match remove_if_there(&dir, PREVIOUS) {
+                    Ok(()) => history.missed = true,
                     Err(error) => return Err(error.into()),
                 }
             } else if let Ok(Some(record)) = read_record(&dir) {
-                match fs::unlinkat(&dir, PREVIOUS, AtFlags::empty()) {
-                    Ok(()) | Err(rustix::io::Errno::NOENT) => {
+                match remove_if_there(&dir, PREVIOUS) {
+                    Ok(()) => {
                         if report {
                             let label = name.to_string_lossy();
                             let former = &label["pruned-".len()..];
@@ -680,19 +624,27 @@ impl History {
     }
 }
 
-fn prepared(record: &Record, stat: &fs::Stat) -> bool {
-    record.replacement == (stat.st_dev as u64, stat.st_ino)
+fn prepared(record: &Record, stat: &Stat) -> bool {
+    record.replacement == stat.identity
 }
 
-fn protected_id(dir: &File, stat: &fs::Stat) -> Result<String, Fault> {
-    let (device, inode) = identity(&dir.metadata()?);
+fn protected_id(dir: &File, stat: &Stat) -> Result<String, Fault> {
+    let (device, inode) = held_folder::identity(dir)?;
+    let (seconds, nanoseconds) = stat.changed;
     Ok(format!(
-        "{device:x}-{inode:x}-{:x}-{:x}-{:x}",
-        stat.st_ino, stat.st_ctime, stat.st_ctime_nsec
+        "{device:x}-{inode:x}-{:x}-{seconds:x}-{nanoseconds:x}",
+        stat.identity.1
     ))
 }
 
-fn remove(parent: &File, name: &CStr, dir: &File) -> Result<(), Fault> {
+fn remove_if_there(dir: &File, name: &str) -> io::Result<()> {
+    match held_folder::remove_file(dir, name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+fn remove(parent: &File, name: &OsStr, dir: &File) -> Result<(), Fault> {
     // Only remove entries this app creates, even in a malformed history folder.
     for entry in [
         PREVIOUS,
@@ -701,70 +653,48 @@ fn remove(parent: &File, name: &CStr, dir: &File) -> Result<(), Fault> {
         "pending",
         "record-pending",
     ] {
-        match fs::unlinkat(dir, entry, AtFlags::empty()) {
-            Ok(()) | Err(rustix::io::Errno::NOENT) => (),
-            Err(error) => return Err(error.into()),
-        }
+        remove_if_there(dir, entry)?;
     }
-    fs::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+    held_folder::remove_lock(dir)?;
+    held_folder::remove_folder(parent, name)?;
     Ok(())
 }
 
-fn payload_bytes(stat: &fs::Stat) -> u64 {
-    (stat.st_size as u64).max((stat.st_blocks as u64).saturating_mul(512))
+fn payload_bytes(stat: &Stat) -> u64 {
+    stat.size.max(stat.allocated)
 }
 
 fn outside_git(base: &File) -> Result<bool, Fault> {
-    let mut dir = base.try_clone()?;
-    for _ in 0..1024 {
-        match fs::statat(&dir, ".git", AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => return Ok(false),
-            Err(rustix::io::Errno::NOENT) => (),
-            Err(error) => return Err(error.into()),
-        }
-        let here = identity(&dir.metadata()?);
-        dir = File::from(fs::openat(&dir, "..", DIRECTORY, Mode::empty())?);
-        if here == identity(&dir.metadata()?) {
-            return Ok(true);
-        }
+    match held_folder::in_git(base)? {
+        Some(found) => Ok(!found),
+        None => Err(Code::RecoveryUnavailable.into()),
     }
-    Err(Code::RecoveryUnavailable.into())
 }
 
-pub(super) fn inside(dir: &File, root: (u64, u64)) -> Result<bool, Fault> {
-    let mut dir = dir.try_clone()?;
-    for _ in 0..1024 {
-        let here = identity(&dir.metadata()?);
-        if here == root {
-            return Ok(true);
-        }
-        dir = File::from(fs::openat(&dir, "..", DIRECTORY, Mode::empty())?);
-        if here == identity(&dir.metadata()?) {
-            return Ok(false);
-        }
-    }
-    Err(Code::RecoveryUnavailable.into())
+fn inside(dir: &File, root: (u64, u64)) -> Result<bool, Fault> {
+    held_folder::inside(dir, root)?.ok_or_else(|| Code::RecoveryUnavailable.into())
 }
 
 fn read_record(dir: &File) -> Result<Option<Record>, Fault> {
     let record: Option<Record> = read_json(dir, RECORD)?;
     if let Some(record) = &record {
         if let Some(original) = record.original_identity {
-            match entry_identity(dir, c"previous") {
+            match entry_identity(dir, PREVIOUS) {
                 Ok(previous) if previous != original && previous != record.replacement => {
                     // Preserve an outside writer's inode even if marking the exchange
                     // unverified on disk failed before the app could report its paths.
                     return Err(Code::RecoveryUnavailable.into());
                 }
-                Ok(_) | Err(rustix::io::Errno::NOENT) => (),
+                Ok(_) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                 Err(error) => return Err(error.into()),
             }
         }
     }
     if record.is_none()
         && !matches!(
-            fs::statat(dir, UNVERIFIED_RECORD, AtFlags::SYMLINK_NOFOLLOW),
-            Err(rustix::io::Errno::NOENT)
+            held_folder::kind(dir, UNVERIFIED_RECORD),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
         )
     {
         return Err(Code::RecoveryUnavailable.into());
@@ -773,18 +703,13 @@ fn read_record(dir: &File) -> Result<Option<Record>, Fault> {
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(dir: &File, name: &str) -> Result<Option<T>, Fault> {
-    let file = match fs::openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(file) => File::from(file),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
+    let file = match held_folder::open_file(dir, name) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > RECORD_LIMIT {
+    if !meta.is_file() || held_folder::links(&file)? != 1 || meta.len() > RECORD_LIMIT {
         return Err(Code::RecoveryUnavailable.into());
     }
     let mut bytes = Vec::new();
@@ -798,8 +723,10 @@ pub(super) struct Stage {
     parent: File,
     parent_path: PathBuf,
     history: bool,
-    name: std::ffi::CString,
+    name: OsString,
     pub dir: File,
+    /// Keeps the scans away from a save that is running.
+    lock: Option<Locked>,
     keep: bool,
 }
 
@@ -808,38 +735,42 @@ impl Stage {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = store.dir.try_clone()?;
         for _ in 0..64 {
-            let name = std::ffi::CString::new(format!(
+            let name = OsString::from(format!(
                 "{prefix}{}-{:020}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed),
-            ))
-            .expect("generated name");
-            match fs::mkdirat(&parent, &*name, Mode::RWXU) {
+            ));
+            match held_folder::create_folder(&parent, &name) {
                 Ok(()) => (),
-                Err(rustix::io::Errno::EXIST) => continue,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
             }
-            let dir = fs::openat(&parent, &*name, DIRECTORY, Mode::empty())
-                .map(File::from)
+            let dir = held_folder::open_folder(&parent, &name)
                 .map_err(Fault::from)
                 .and_then(check_private)
                 .and_then(|dir| {
-                    if history {
-                        fs::flock(&dir, FlockOperation::LockExclusive)?;
-                    }
-                    Ok(dir)
+                    let lock = if history {
+                        Some(Locked::wait(dir.try_clone()?)?)
+                    } else {
+                        None
+                    };
+                    Ok((dir, lock))
                 });
             return match dir {
-                Ok(dir) => Ok(Self {
+                Ok((dir, lock)) => Ok(Self {
                     parent,
                     parent_path: store.path.clone(),
                     history,
                     name,
                     dir,
+                    lock,
                     keep: false,
                 }),
                 Err(error) => {
-                    let _ = fs::unlinkat(&parent, &*name, AtFlags::REMOVEDIR);
+                    if let Ok(dir) = held_folder::open_folder(&parent, &name) {
+                        let _ = held_folder::remove_lock(&dir);
+                    }
+                    let _ = held_folder::remove_folder(&parent, &name);
                     Err(error)
                 }
             };
@@ -866,17 +797,12 @@ impl Stage {
         };
         let bytes = serde_json::to_vec(&record)
             .map_err(|error| Fault::said(Code::RecoveryUnavailable, error))?;
-        let mut file = File::from(fs::openat(
-            &self.dir,
-            "record-pending",
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?);
+        let mut file = held_folder::create_file(&self.dir, "record-pending")?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        fs::renameat(&self.dir, "record-pending", &self.dir, RECORD)?;
-        self.dir.sync_all()?;
-        self.parent.sync_all()?;
+        held_folder::rename(&self.dir, "record-pending", &self.dir, RECORD)?;
+        held_folder::sync(&self.dir)?;
+        held_folder::sync(&self.parent)?;
         Ok(())
     }
 
@@ -926,8 +852,8 @@ impl Stage {
         Ok(())
     }
 
-    pub fn previous_identity(&self) -> rustix::io::Result<(u64, u64)> {
-        entry_identity(&self.dir, c"previous")
+    pub fn previous_identity(&self) -> io::Result<(u64, u64)> {
+        entry_identity(&self.dir, PREVIOUS)
     }
 
     pub fn rollback(
@@ -938,14 +864,15 @@ impl Stage {
         is_replacement: impl Fn(&Snapshot) -> bool,
         mut before_swap: impl FnMut(usize),
     ) -> Result<(), Fault> {
+        let entry = OsStr::from_bytes(name.to_bytes());
         let mut expected_stamp = None;
         // Allow two corrections after the rollback. Every exchange can race a
         // rename, so verify the displaced inode even on the last attempt.
         for attempt in 0..3 {
-            let Ok(incoming) = entry_stamp(&self.dir, c"previous") else {
+            let Ok(incoming) = entry_stamp(&self.dir, PREVIOUS) else {
                 break;
             };
-            let Ok(live) = entry_stamp(parent, name) else {
+            let Ok(live) = entry_stamp(parent, entry) else {
                 break;
             };
             if !current_parent()
@@ -962,18 +889,18 @@ impl Stage {
             if let Some(step) = super::SAVE_TEST_STEP.get() {
                 step("after-rollback");
             }
-            let Ok(displaced) = entry_stamp(&self.dir, c"previous") else {
+            let Ok(displaced) = entry_stamp(&self.dir, PREVIOUS) else {
                 break;
             };
-            if !current_parent() || entry_stamp(parent, name).ok() != Some(incoming) {
+            if !current_parent() || entry_stamp(parent, entry).ok() != Some(incoming) {
                 break;
             }
             if displaced == live {
                 if attempt > 0 {
-                    if parent.sync_all().is_ok()
-                        && self.dir.sync_all().is_ok()
+                    if held_folder::sync(parent).is_ok()
+                        && held_folder::sync(&self.dir).is_ok()
                         && current_parent()
-                        && entry_stamp(parent, name).ok() == Some(incoming)
+                        && entry_stamp(parent, entry).ok() == Some(incoming)
                     {
                         return Err(self.recovery());
                     }
@@ -993,17 +920,14 @@ impl Stage {
 
     pub fn unverified(&self, parent: &File, name: &CStr, original: &Path) -> Fault {
         // Keep ambiguous contents out of the normal history pruning limits.
-        let _ = fs::renameat(&self.dir, RECORD, &self.dir, UNVERIFIED_RECORD);
-        let _ = self.dir.sync_all();
-        let _ = parent.sync_all();
-        let working = directory_path(parent)
+        let _ = held_folder::rename(&self.dir, RECORD, &self.dir, UNVERIFIED_RECORD);
+        let _ = held_folder::sync(&self.dir);
+        let _ = held_folder::sync(parent);
+        let working = held_folder::path(parent)
             .map(|path| path.join(OsStr::from_bytes(name.to_bytes())))
             .unwrap_or_else(|| original.to_owned());
-        let previous = directory_path(&self.dir)
-            .unwrap_or_else(|| {
-                self.parent_path
-                    .join(OsStr::from_bytes(self.name.to_bytes()))
-            })
+        let previous = held_folder::path(&self.dir)
+            .unwrap_or_else(|| self.parent_path.join(&self.name))
             .join(PREVIOUS);
         let mut fault = Fault::said(Code::SaveRecoveryUnverified, working.display());
         fault.value = Some(previous.display().to_string());
@@ -1011,44 +935,30 @@ impl Stage {
     }
 
     pub fn recovery(&self) -> Fault {
-        match fs::statat(&self.dir, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW) {
+        match held_folder::stat(&self.dir, PREVIOUS) {
             Ok(stat) if self.history && payload_bytes(&stat) > BYTE_LIMIT => {
                 return Code::RecoveryTooLarge.into();
             }
             Ok(_) => (),
             Err(_) => return Code::SaveUnknown.into(),
         }
-        directory_path(&self.dir).map_or_else(
+        held_folder::path(&self.dir).map_or_else(
             || Code::SaveUnknown.into(),
             |path| Fault::with(Code::SaveOverlapped, path.join(PREVIOUS).display()),
         )
     }
 }
 
-fn entry_identity(dir: &File, name: &CStr) -> rustix::io::Result<(u64, u64)> {
-    let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    Ok((stat.st_dev as u64, stat.st_ino))
+fn entry_identity(dir: &File, name: impl AsRef<OsStr>) -> io::Result<(u64, u64)> {
+    Ok(held_folder::stat(dir, name)?.identity)
 }
 
-type EntryStamp = ((u64, u64), (i64, i64), i64);
+type EntryStamp = ((u64, u64), (i64, i64), u64);
 
-fn entry_stamp(dir: &File, name: &CStr) -> rustix::io::Result<EntryStamp> {
-    let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+fn entry_stamp(dir: &File, name: impl AsRef<OsStr>) -> io::Result<EntryStamp> {
+    let stat = held_folder::stat(dir, name)?;
     // RENAME_SWAP can change ctime. A write to the inode also changes mtime or size.
-    Ok((
-        (stat.st_dev as u64, stat.st_ino),
-        (stat.st_mtime, stat.st_mtime_nsec as i64),
-        stat.st_size,
-    ))
-}
-
-#[cfg(target_os = "macos")]
-fn directory_path(dir: &File) -> Option<PathBuf> {
-    let mut path = [0; libc::PATH_MAX as usize];
-    (unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } == 0).then(|| {
-        let path = unsafe { CStr::from_ptr(path.as_ptr()) }.to_bytes();
-        PathBuf::from(OsStr::from_bytes(path))
-    })
+    Ok((stat.identity, stat.modified, stat.size))
 }
 
 impl Drop for Stage {
@@ -1057,7 +967,7 @@ impl Drop for Stage {
             let _ = self.discard();
         }
         if self.history {
-            let _ = fs::flock(&self.dir, FlockOperation::Unlock);
+            self.lock = None;
             if let Ok(dir) = self.parent.try_clone() {
                 let _ = Store {
                     path: self.parent_path.clone(),
@@ -1086,12 +996,12 @@ pub(super) fn copy_version(dir: &File, source: &Snapshot, baseline: &str) -> Res
         if fingerprint(&after)? != baseline {
             return Err(Code::FileChanged.into());
         }
-        fs::renameat(dir, "pending", dir, PREVIOUS)?;
-        dir.sync_all()?;
+        held_folder::rename(dir, "pending", dir, PREVIOUS)?;
+        held_folder::sync(dir)?;
         fingerprint(&snapshot(dir, PREVIOUS, OFlags::RDONLY)?)
     })();
     if result.is_err() {
-        let _ = fs::unlinkat(dir, "pending", AtFlags::empty());
+        let _ = held_folder::remove_file(dir, "pending");
     }
     result
 }
@@ -1131,9 +1041,7 @@ impl Watch {
     }
 
     fn refresh_locked(&mut self) -> bool {
-        if !fs::statat(&self.backup, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW)
-            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
-        {
+        if !held_folder::kind(&self.backup, PREVIOUS).is_ok_and(|kind| kind == Kind::File) {
             return false;
         }
         let _ = self.capture();
@@ -1157,13 +1065,13 @@ impl Watch {
             } else {
                 // Someone edited the recovery file. Keep that inode and archive the
                 // late write in another entry. The caller already holds the scan turn.
-                let parent = File::from(fs::openat(&self.backup, "..", DIRECTORY, Mode::empty())?);
+                let parent = held_folder::parent(&self.backup)?;
                 let store = Store {
-                    path: directory_path(&parent).ok_or(Code::RecoveryUnavailable)?,
+                    path: held_folder::path(&parent).ok_or(Code::RecoveryUnavailable)?,
                     dir: check_private(parent)?,
                 };
                 let mut stage = Stage::create(&store, SAVE, false)?;
-                fs::flock(&stage.dir, FlockOperation::LockExclusive)?;
+                stage.lock = Some(Locked::wait(stage.dir.try_clone()?)?);
                 let copied = copy_version(&stage.dir, &source, &current)?;
                 stage.record(
                     &record.original,
@@ -1175,7 +1083,7 @@ impl Watch {
                 )?;
                 let backup = stage.dir.try_clone()?;
                 stage.keep();
-                fs::flock(&stage.dir, FlockOperation::Unlock)?;
+                stage.lock = None;
                 self.backup = backup;
                 copied
             };
@@ -1187,67 +1095,11 @@ impl Watch {
     }
 }
 
-pub(super) fn check_private(dir: File) -> Result<File, Fault> {
-    let meta = dir.metadata()?;
-    if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } || has_acl(&dir)? {
+fn check_private(dir: File) -> Result<File, Fault> {
+    if !held_folder::is_private(&dir)? {
         return Err(Code::RecoveryUnavailable.into());
     }
     Ok(dir)
-}
-
-#[cfg(target_os = "macos")]
-use std::{
-    ffi::{c_int, c_void},
-    os::fd::AsRawFd,
-};
-
-#[cfg(target_os = "macos")]
-fn has_acl(file: &File) -> io::Result<bool> {
-    Ok(acl(file)?.is_some())
-}
-
-// Darwin's ACL is separate from the POSIX mode and from the listed xattrs.
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn acl_get_fd(fd: c_int) -> *mut c_void;
-    fn acl_size(acl: *mut c_void) -> isize;
-    fn acl_copy_ext(buffer: *mut c_void, acl: *mut c_void, size: isize) -> isize;
-    fn acl_free(acl: *mut c_void) -> c_int;
-}
-
-#[cfg(target_os = "macos")]
-fn acl(file: &File) -> io::Result<Option<Vec<u8>>> {
-    let acl = unsafe { acl_get_fd(file.as_raw_fd()) };
-    if acl.is_null() {
-        let error = io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTSUP) => Ok(None),
-            _ => Err(error),
-        };
-    }
-    let result = (|| {
-        let size = checked(unsafe { acl_size(acl) })?;
-        let mut bytes = vec![0; size];
-        checked(unsafe { acl_copy_ext(bytes.as_mut_ptr().cast(), acl, size as isize) })?;
-        Ok(Some(bytes))
-    })();
-    unsafe { acl_free(acl) };
-    result
-}
-
-#[cfg(target_os = "macos")]
-fn checked(size: isize) -> io::Result<usize> {
-    usize::try_from(size).map_err(|_| io::Error::last_os_error())
-}
-
-fn attribute_names(file: &File) -> io::Result<Vec<u8>> {
-    let mut names = vec![0; fs::flistxattr_query(file)?];
-    let count = fs::flistxattr(file, &mut names[..])?;
-    if names.is_empty() && count != 0 {
-        return Err(io::Error::other("file attributes changed"));
-    }
-    names.truncate(count);
-    Ok(names)
 }
 
 fn attribute(file: &File, name: &CStr) -> Result<Vec<u8>, Fault> {
@@ -1277,7 +1129,7 @@ fn attributes(file: &File) -> Result<Vec<u8>, Fault> {
     #[cfg(target_os = "macos")]
     {
         hash.update(fs::fstat(file)?.st_flags.to_le_bytes());
-        if let Some(bytes) = acl(file)? {
+        if let Some(bytes) = held_folder::acl(file)? {
             hash.update(bytes);
         }
     }
@@ -1304,13 +1156,8 @@ pub(super) fn fingerprint(file: &Snapshot) -> Result<String, Fault> {
 pub mod tests {
     use super::*;
     use crate::editor::{Editor, Root};
+    use crate::held_folder::WHILE_LOCKED;
     use std::{cell::RefCell, os::unix::process::CommandExt, process::Command, rc::Rc, thread};
-
-    thread_local! {
-        /// Runs once, right after this thread locks a folder.
-        pub static WHILE_LOCKED: RefCell<Option<Box<dyn FnOnce()>>> =
-            const { RefCell::new(None) };
-    }
 
     /// A process the app is starting, stopped between fork and exec.
     pub struct Starting {

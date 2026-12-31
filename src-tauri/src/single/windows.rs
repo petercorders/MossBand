@@ -22,8 +22,8 @@ use windows_sys::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
                 SDDL_REVISION_1,
             },
-            GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-            TOKEN_USER,
+            GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+            TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
             LockFileEx, FILE_FLAG_FIRST_PIPE_INSTANCE, LOCKFILE_EXCLUSIVE_LOCK,
@@ -199,10 +199,10 @@ pub fn pipe(data: &Path) -> io::Result<Pipe> {
 }
 
 /// Memory that Windows allocated and that is given back with `LocalFree`.
-pub(super) struct Descriptor(pub(super) PSECURITY_DESCRIPTOR);
+pub(crate) struct Descriptor(pub(crate) PSECURITY_DESCRIPTOR);
 
 impl Descriptor {
-    pub(super) fn new(text: &str) -> io::Result<Self> {
+    pub(crate) fn new(text: &str) -> io::Result<Self> {
         let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
         let mut descriptor = ptr::null_mut();
         // SAFETY: the text ends in zero, and descriptor is what the call fills.
@@ -226,7 +226,7 @@ impl Drop for Descriptor {
 }
 
 /// The security identifier of the user this process runs as, as text.
-pub(super) fn user() -> io::Result<String> {
+pub(crate) fn user() -> io::Result<String> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: token is what the call fills, and it is owned from here on.
     let token = unsafe {
@@ -252,15 +252,20 @@ pub(super) fn user() -> io::Result<String> {
     })?;
     // SAFETY: the call filled the buffer with this structure.
     let found = unsafe { &*bytes.as_ptr().cast::<TOKEN_USER>() };
+    sid_text(found.User.Sid)
+}
+
+/// An identifier as text. `sid` must point to one.
+pub(crate) fn sid_text(sid: PSID) -> io::Result<String> {
     let mut text: PWSTR = ptr::null_mut();
-    // SAFETY: the identifier is in the buffer, and text is what the call fills.
-    done(unsafe { ConvertSidToStringSidW(found.User.Sid, &mut text) })?;
+    // SAFETY: the identifier is valid, and text is what the call fills.
+    done(unsafe { ConvertSidToStringSidW(sid, &mut text) })?;
     // SAFETY: the text ends in zero and is given back once it is copied.
     unsafe {
         let length = (0..).take_while(|&at| *text.add(at) != 0).count();
-        let user = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
         LocalFree(text.cast());
-        Ok(user)
+        Ok(sid)
     }
 }
 
