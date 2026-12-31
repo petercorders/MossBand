@@ -224,7 +224,7 @@ console.log('env=' + process.env.MOSSBAND_PTY_TEST_VALUE);"#,
         "x\"y",
         "ends with \\",
         "%PATH% & | > <",
-        "한글",
+        "日本語",
     ];
     let mut command = CommandBuilder::new(program.file);
     command.args(program.first);
