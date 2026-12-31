@@ -34,7 +34,7 @@ Find Mossband on the [download page](https://mossband.petercoders.com/download/)
 On a Mac you can install with [Homebrew](https://brew.sh) instead. Copy this command:
 
 ```sh
-brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask mossband
+brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask petercorders/mossband/mossband
 ```
 
 | Release file | System and installation |

@@ -23,7 +23,7 @@ Mossband는 워크스페이스의 에이전트와 터미널을 한곳에 보여 
 Mac에서는 [Homebrew](https://brew.sh)로도 설치할 수 있습니다.
 
 ```sh
-brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask mossband
+brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask petercorders/mossband/mossband
 ```
 
 ### 작업할 폴더 고르기

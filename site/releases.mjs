@@ -70,6 +70,6 @@ export async function verifyDownloads(platforms, offline) {
     const cask = await readFile(new URL("../Casks/" + platform.cask + ".rb", import.meta.url), "utf8");
     if (!cask.startsWith('cask "' + platform.cask + '" do\n')) throw new Error("Homebrew cask could not be verified: " + platform.cask);
     return { ...platform, state: "available", command: "brew tap petercorders/mossband " + github +
-      " && brew install --cask " + platform.cask };
+      " && brew install --cask petercorders/mossband/" + platform.cask };
   }));
 }

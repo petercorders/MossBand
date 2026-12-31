@@ -34,7 +34,7 @@ On macOS, automatic checks read the public GitHub release listing shortly after 
    On a Mac you can install with [Homebrew](https://brew.sh) instead:
 
    ```sh
-   brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask mossband
+   brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask petercorders/mossband/mossband
    ```
 
 2. Install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup) to run a session. Sign in through your chosen tool. **Check again** on the first screen checks the installed tools. Coming back from Terminal also refreshes the card.

@@ -34,7 +34,7 @@ Mossband는 한국어와 영어를 지원하는 오픈소스 데스크톱 앱입
 Mac에서는 [Homebrew](https://brew.sh)로도 설치할 수 있습니다. 다음 명령을 복사해 실행하세요.
 
 ```sh
-brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask mossband
+brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask petercorders/mossband/mossband
 ```
 
 | 릴리스 파일 | 지원 환경과 설치 방법 |

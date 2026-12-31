@@ -103,7 +103,7 @@ if (links.length !== 1 || links[0].id !== "mac-arm64" || links[0].url !== asset.
   throw new Error("Release assets did not resolve as expected");
 }
 const brew = (await verifyDownloads(resolvePlatforms([]), false)).find(platform => platform.id === "brew");
-const brewCommand = "brew tap petercorders/mossband " + github + " && brew install --cask mossband";
+const brewCommand = "brew tap petercorders/mossband " + github + " && brew install --cask petercorders/mossband/mossband";
 assert.equal(brew.command, brewCommand);
 for (const lang of languages) {
   const html = pageContext(lang, "download", { stars: null }).download([brew]);
