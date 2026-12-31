@@ -1,4 +1,4 @@
-use super::{Output, CHUNK};
+use super::{queue, Drain, Output, OutputControl, OutputReceiver, CHUNK};
 use portable_pty::{CommandBuilder, ExitStatus, PtySize};
 use std::{
     ffi::{c_void, OsStr},
@@ -11,7 +11,7 @@ use std::{
     path::Path,
     ptr,
     sync::{
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        mpsc::{self, SyncSender, TrySendError},
         Arc, Mutex, TryLockError,
     },
     thread,
@@ -38,6 +38,8 @@ use windows_sys::Win32::{
 const QUEUED_WRITES: usize = 4;
 
 pub(crate) struct Pty {
+    output: OutputControl,
+    released: bool,
     session: Arc<Mutex<Option<Session>>>,
     process: Arc<OwnedHandle>,
 }
@@ -53,12 +55,12 @@ impl Pty {
     pub(crate) fn spawn(
         command: CommandBuilder,
         size: PtySize,
-    ) -> io::Result<(Self, Receiver<Output>)> {
+    ) -> io::Result<(Self, OutputReceiver)> {
         let mut launch = Launch::new(&command)?;
         let job = kill_on_close_job()?;
         let (console_input, mut write) = pipe()?;
         let (mut read, console_output) = pipe()?;
-        let (output, received) = mpsc::channel();
+        let (output, received) = queue::channel();
         let (input, queued) = mpsc::sync_channel::<Vec<u8>>(QUEUED_WRITES);
 
         // Start both workers before attaching a process. If setup fails, the host pipe ends
@@ -70,13 +72,9 @@ impl Pty {
                 let end = loop {
                     match read.read(&mut buffer) {
                         Ok(0) => break Output::Closed,
+                        // Read on when nobody takes it: ClosePseudoConsole waits for this.
                         Ok(count) => {
-                            if output
-                                .send(Output::Chunk(buffer[..count].to_vec()))
-                                .is_err()
-                            {
-                                return;
-                            }
+                            output.chunk(&buffer[..count]);
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
@@ -85,7 +83,7 @@ impl Pty {
                         Err(error) => break Output::Failed(error),
                     }
                 };
-                let _ = output.send(end);
+                output.finish(end);
             })?;
         thread::Builder::new()
             .name("pty writer".into())
@@ -116,7 +114,15 @@ impl Pty {
                 // ClosePseudoConsole can wait while the reader drains the last output.
                 drop(session);
             })?;
-        Ok((Self { session, process }, received))
+        Ok((
+            Self {
+                output: received.control(),
+                released: false,
+                session,
+                process,
+            },
+            received,
+        ))
     }
 
     /// Queues at most one chunk and returns immediately even if the input pipe is full.
@@ -150,6 +156,20 @@ impl Pty {
         Ok(())
     }
 
+    /// Output on its way from the console. Yes once the session no longer takes input.
+    pub(crate) fn output_pending(&self) -> bool {
+        self.released || self.output.pending()
+    }
+
+    pub(crate) fn size(&self) -> Option<PtySize> {
+        None
+    }
+
+    /// The close worker owns the console, so there is nothing to hold here.
+    pub(crate) fn release(&mut self) -> Option<Drain> {
+        (!std::mem::replace(&mut self.released, true)).then_some(Drain {})
+    }
+
     pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         let handle = self.process.as_raw_handle();
         // SAFETY: process owns handle. A zero timeout only checks its state.
@@ -169,6 +189,7 @@ impl Pty {
 
     /// Ends the job. The close worker will release ConPTY once the process has exited.
     pub(crate) fn stop(&mut self) -> io::Result<()> {
+        self.output.discard();
         let job = {
             let mut session = self.session.lock().map_err(|_| pty_state_error())?;
             session.as_mut().and_then(|session| {
