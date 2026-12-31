@@ -15,7 +15,7 @@ fn review_version_metadata_ignores_the_mount_device() {
     let tree = fixture.workspace().resolve(&fixture.register().id).unwrap();
     let stat = editor::preview_stat(editor::Root::worktree(&tree), "readme.txt").unwrap();
     let mut remounted = stat;
-    remounted.st_dev = remounted.st_dev.wrapping_add(1);
+    remounted.identity.0 = remounted.identity.0.wrapping_add(1);
     assert_eq!(
         key(&review_file_metadata(&stat)).unwrap(),
         key(&review_file_metadata(&remounted)).unwrap()

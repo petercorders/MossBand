@@ -2,7 +2,7 @@
 //! configuration. In particular, a filter named in .gitattributes has no command to run here.
 
 use super::*;
-use crate::editor;
+use crate::{editor, held_folder::Stat};
 use std::{
     collections::{BTreeMap, HashSet},
     os::unix::fs::OpenOptionsExt,
@@ -793,16 +793,16 @@ fn look(tree: &Worktree, scope: Scope, selected: Option<&str>) -> Result<View, F
     })
 }
 
-fn review_file_metadata(s: &rustix::fs::Stat) -> impl Serialize {
+fn review_file_metadata(s: &Stat) -> impl Serialize {
     // A remount can assign a different device number to the same file.
     (
-        s.st_ino,
-        s.st_mode,
-        s.st_size,
-        s.st_ctime,
-        s.st_ctime_nsec,
-        s.st_mtime,
-        s.st_mtime_nsec,
+        s.identity.1,
+        s.mode,
+        s.size,
+        s.changed.0,
+        s.changed.1,
+        s.modified.0,
+        s.modified.1,
     )
 }
 
@@ -855,7 +855,7 @@ fn count_lines(
         }
         let old = sizes.get(&item.old_object).copied().unwrap_or(0);
         let new = sizes.get(&item.new_object).copied().unwrap_or(0);
-        let working = entry.map_or(0, |s| s.st_size as u64);
+        let working = entry.map_or(0, |s| s.size);
         if old.max(new).max(working) > BLOB as u64 {
             item.notice = Some(Notice::BinaryOrLarge);
             continue;

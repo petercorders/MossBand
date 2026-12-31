@@ -3,8 +3,7 @@
 #[cfg(test)]
 use super::recovery;
 use super::{
-    directory, identity, line_separator, read, validate_text, Document, RecoveryVersion, Root,
-    MAX_BYTES,
+    directory, line_separator, read, validate_text, Document, RecoveryVersion, Root, MAX_BYTES,
 };
 use crate::fault::{Code, Fault};
 use crate::held_folder::{self, Kind, Locked};
@@ -39,8 +38,9 @@ struct Target {
 impl Target {
     fn for_file(root: Root<'_>, path: &str) -> Result<(Self, (u64, u64)), Fault> {
         let folder = directory(root, "")?;
+        #[cfg(test)]
         let metadata = folder.metadata()?;
-        let id = identity(&metadata);
+        let id = held_folder::identity(&folder)?;
         let checkout = match root.worktree {
             Some(tree) => tree.checkout()?,
             #[cfg(test)]

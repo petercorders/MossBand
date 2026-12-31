@@ -495,3 +495,118 @@ fn what_is_above_says_whether_a_folder_is_in_git_or_in_another() {
     create_folder(&held, ".git").unwrap();
     assert_eq!(in_git(&a).unwrap(), Some(true));
 }
+
+#[test]
+fn a_file_is_opened_to_be_read_and_changed() {
+    let (_dir, path, held) = lab();
+    write(&held, "file", "old");
+    let mut file = open_file_to_change(&held, "file").unwrap();
+    let mut read = String::new();
+    file.read_to_string(&mut read).unwrap();
+    file.write_all(b" and new").unwrap();
+    assert_eq!(
+        (read.as_str(), text(&held, "file")),
+        ("old", "old and new".into())
+    );
+
+    let missing = open_file_to_change(&held, "none").unwrap_err();
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
+    create_folder(&held, "folder").unwrap();
+    refused(open_file_to_change(&held, "folder"));
+    link_file(path.join("file"), path.join("link")).unwrap();
+    refused(open_file_to_change(&held, "link"));
+    assert_eq!(
+        open_file_to_change(&held, "../held").unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+
+    let mut permissions = fs::metadata(path.join("file")).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path.join("file"), permissions.clone()).unwrap();
+    assert!(stat(&held, "file").unwrap().read_only);
+    let changed = open_file_to_change(&held, "file").map(drop);
+    // Root may write it all the same on Unix.
+    #[cfg(unix)]
+    let changed = changed.and(Err::<(), _>(io::Error::from(ErrorKind::PermissionDenied)));
+    assert_eq!(changed.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    #[allow(clippy::permissions_set_readonly_false)] // Only to remove the folder of the test.
+    permissions.set_readonly(false);
+    fs::set_permissions(path.join("file"), permissions).unwrap();
+    assert!(!stat(&held, "file").unwrap().read_only);
+}
+
+#[test]
+fn an_open_file_tells_what_its_name_tells() {
+    let (_dir, _path, held) = lab();
+    write(&held, "file", "text");
+    let file = open_file(&held, "file").unwrap();
+    let all = |stat: Stat| {
+        (
+            (stat.kind, stat.identity, stat.links, stat.size),
+            (stat.modified, stat.changed),
+            (stat.mode, stat.owner, stat.group, stat.read_only),
+        )
+    };
+    assert_eq!(
+        all(stat_open(&file).unwrap()),
+        all(stat(&held, "file").unwrap())
+    );
+    assert_eq!(stat_open(&held).unwrap().kind, Kind::Folder);
+    // The open file stays the one it was.
+    write(&held, "pending", "longer");
+    rename(&held, "pending", &held, "file").unwrap();
+    assert_eq!(stat_open(&file).unwrap().size, 4);
+    assert_eq!(stat(&held, "file").unwrap().size, 6);
+}
+
+/// The editor builds the version of a document from these, and compares it with stored ones.
+#[cfg(unix)]
+#[test]
+fn an_open_file_tells_the_numbers_the_standard_library_tells() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (_dir, path, held) = lab();
+    write(&held, "file", "text");
+    fs::set_permissions(path.join("file"), fs::Permissions::from_mode(0o640)).unwrap();
+    let file = open_file(&held, "file").unwrap();
+    let (told, known) = (stat_open(&file).unwrap(), file.metadata().unwrap());
+    assert_eq!(told.identity, (known.dev(), known.ino()));
+    assert_eq!(
+        (told.mode, told.owner, told.group, told.size, told.links),
+        (
+            known.mode(),
+            known.uid(),
+            known.gid(),
+            known.len(),
+            known.nlink()
+        )
+    );
+    assert_eq!(told.modified, (known.mtime(), known.mtime_nsec()));
+    assert_eq!(told.changed, (known.ctime(), known.ctime_nsec()));
+}
+
+#[test]
+fn a_refused_link_or_a_file_for_a_folder_is_told_from_other_failures() {
+    let (_dir, path, held) = lab();
+    write(&held, "file", "");
+    create_folder(&held, "folder").unwrap();
+    link_file(path.join("file"), path.join("to-file")).unwrap();
+    link_folder(path.join("folder"), path.join("to-folder")).unwrap();
+    for error in [
+        open_file(&held, "to-file").unwrap_err(),
+        open_file_to_change(&held, "to-file").unwrap_err(),
+        open_folder(&held, "to-folder").unwrap_err(),
+        open_folder(&held, "file").unwrap_err(),
+        open(&path.join("file")).unwrap_err(),
+        open(&path.join("to-folder")).unwrap_err(),
+    ] {
+        assert!(is_blocked(&error), "{error:?}");
+    }
+    for error in [
+        open_file(&held, "none").unwrap_err(),
+        create_file(&held, "file").unwrap_err(),
+        open_file(&held, "a/b").unwrap_err(),
+        remove_folder(&held, "none").unwrap_err(),
+    ] {
+        assert!(!is_blocked(&error), "{error:?}");
+    }
+}

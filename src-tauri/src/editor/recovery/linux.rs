@@ -1,7 +1,7 @@
 //! Inspect and preserve Linux inode metadata before an atomic editor exchange.
 
-use super::attribute_names;
 use crate::fault::{Code, Fault};
+use crate::held_folder::attribute_names;
 use rustix::fs::{self, Mode};
 use std::{
     fs::File,
