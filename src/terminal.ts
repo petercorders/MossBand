@@ -1,4 +1,5 @@
-import { mac, primaryShortcut, shortcutModifier } from "./platform";
+import { mac, primaryShortcut, shortcutModifier, windows } from "./platform";
+import { clipboardKey } from "./terminal-keys";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -1205,7 +1206,11 @@ export class WorktreeTerminal {
       if (event.type === "keydown" && event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
         event.preventDefault();
       }
-      return true;
+      const clipboard = clipboardKey(event, windows, terminal.hasSelection());
+      // Cleared once the browser has copied, so that the next Ctrl+C interrupts again.
+      if (clipboard === "copy") setTimeout(() => terminal.clearSelection());
+      // A key xterm leaves alone does what the browser does with it: copy or paste.
+      return !clipboard;
     });
     const session: Session = {
       ...opened, key, roomId, projectId: room.projectId, terminal, fit, host, reading: false, position: 0, skipped: false, incomplete: false, drained: false, unavailable: false,

@@ -4,9 +4,12 @@
 
 mod child;
 mod fault;
+mod file_lock;
 mod git_binary;
 mod held_folder;
+mod pty;
 mod record_file;
 mod setup;
+mod signal_pipe;
 mod single;
 mod tools;

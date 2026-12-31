@@ -17,6 +17,8 @@ use std::{
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(windows, test))]
+mod swap;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -262,6 +264,70 @@ pub fn rename(
     new: impl AsRef<OsStr>,
 ) -> io::Result<()> {
     system::rename(from, one(name.as_ref())?, to, one(new.as_ref())?)
+}
+
+/// Like `rename`, but never replaces: with something at the new name it is `AlreadyExists`.
+pub fn rename_new(
+    from: &File,
+    name: impl AsRef<OsStr>,
+    to: &File,
+    new: impl AsRef<OsStr>,
+) -> io::Result<()> {
+    system::rename_new(from, one(name.as_ref())?, to, one(new.as_ref())?)
+}
+
+/// Swaps `staged` in the stage folder with what is at `name` in `parent`. Both folders are on one
+/// volume, and the stage has nothing named `DISPLACED`.
+///
+/// Unix does it in one step. Windows takes three, so a failure or a stop can leave the file from
+/// `name` in the stage as `DISPLACED`, which `settle_swap` then deals with.
+pub fn swap(
+    stage: &File,
+    staged: impl AsRef<OsStr>,
+    parent: &File,
+    name: impl AsRef<OsStr>,
+) -> Result<(), Fault> {
+    system::swap(stage, one(staged.as_ref())?, parent, one(name.as_ref())?)
+}
+
+/// Where the file from `name` is in the stage while the new one takes its place.
+pub const DISPLACED: &str = "displaced";
+
+/// Whether a swap has left its file in the stage. When that cannot be told, it has.
+pub fn holds_displaced(stage: &File) -> bool {
+    !matches!(stat(stage, DISPLACED), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+/// Finishes or takes back a swap that stopped, going by what is there. `staged`, `parent` and
+/// `name` are those of the swap. Without `DISPLACED` there is nothing to do.
+///
+/// When another file has taken the name, all three are left as they are, and the stage still
+/// holds `DISPLACED` afterwards.
+pub fn settle_swap(
+    stage: &File,
+    staged: impl AsRef<OsStr>,
+    parent: &File,
+    name: impl AsRef<OsStr>,
+) -> io::Result<()> {
+    match stat(stage, DISPLACED) {
+        Ok(_) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    match stat(stage, staged.as_ref()) {
+        // The new file never got to the name. The old one goes back, unless the name is taken.
+        Ok(_) => match rename_new(stage, DISPLACED, parent, name) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+            moved => moved?,
+        },
+        // The new file did get there. The old one takes the place it left.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            rename_new(stage, DISPLACED, stage, staged)?
+        }
+        Err(error) => return Err(error),
+    }
+    sync(parent)?;
+    sync(stage)
 }
 
 /// Removes a file, or a link and not what it leads to.
