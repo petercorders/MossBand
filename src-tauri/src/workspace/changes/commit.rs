@@ -2,6 +2,7 @@
 //! reconciliation. Paths are validated and blobs come from the exact bytes shown in the review.
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
 mod native;
@@ -234,6 +235,7 @@ fn repository_state(
         || !super::super::files_refs(|args| git.original(args))?
         || setting(git, "core.sparseCheckout")?.as_deref() == Some("true")
         || setting(git, "core.splitIndex")?.as_deref() == Some("true")
+        || cfg!(windows) && setting(git, "core.filemode")?.as_deref() == Some("true")
     {
         return Err(Code::CommitIndex.into());
     }
@@ -242,6 +244,8 @@ fn repository_state(
 
 fn execution(git: &ReadGit<'_>) -> Result<Execution, Fault> {
     let signing = if setting(git, "commit.gpgsign")?.as_deref() == Some("true") {
+        #[cfg(windows)]
+        native::require_unsigned(true)?;
         let format = unavailable(git.original(&["config", "--get", SIGN_FORMAT]))?;
         let format = format
             .as_deref()
@@ -283,12 +287,44 @@ fn execution(git: &ReadGit<'_>) -> Result<Execution, Fault> {
     {
         return Err(Fault::with(Code::CommitHook, FSMONITOR));
     }
+    #[cfg(windows)]
+    if let Some(keys) = unavailable(git.original(&[
+        "config",
+        "--name-only",
+        "--get-regexp",
+        r"^hook\..*\.command$",
+    ]))? {
+        let key = keys.split(|byte| *byte == b'\n').next().unwrap_or_default();
+        return Err(Fault::with(Code::CommitHook, display(key)));
+    }
+    let (hooks, identities) = commit_hooks(&directory)?;
+    let stamp = if !hooks.is_empty() || signing.is_some() {
+        let config = super::git(&git.tree.path, &["config", "--null", "--list"], TIME)?;
+        transaction::index_version(
+            &[
+                config,
+                serde_json::to_vec(&identities).map_err(std::io::Error::other)?,
+            ]
+            .concat(),
+        )
+    } else {
+        String::new()
+    };
+    Ok(Execution {
+        hooks,
+        signing,
+        stamp,
+    })
+}
+
+type HookStamp = (PathBuf, u64, u64, u32, i64, i64);
+const EXTRA_HOOKS: [&str; 2] = ["post-index-change", "reference-transaction"];
+
+#[cfg(unix)]
+fn commit_hooks(directory: &Path) -> Result<(Vec<String>, Vec<HookStamp>), Fault> {
     let mut hooks = Vec::new();
     let mut identities = Vec::new();
-    for name in COMMIT_HOOKS
-        .into_iter()
-        .chain(["post-index-change", "reference-transaction"])
-    {
+    for name in COMMIT_HOOKS.into_iter().chain(EXTRA_HOOKS) {
         let path = directory.join(name);
         match fs::metadata(&path) {
             Ok(meta) if meta.is_file() && meta.mode() & 0o111 != 0 => {
@@ -311,23 +347,47 @@ fn execution(git: &ReadGit<'_>) -> Result<Execution, Fault> {
             Err(error) => return Err(error.into()),
         }
     }
-    let stamp = if !hooks.is_empty() || signing.is_some() {
-        let config = super::git(&git.tree.path, &["config", "--null", "--list"], TIME)?;
-        transaction::index_version(
-            &[
-                config,
-                serde_json::to_vec(&identities).map_err(std::io::Error::other)?,
-            ]
-            .concat(),
-        )
-    } else {
-        String::new()
+    Ok((hooks, identities))
+}
+
+#[cfg(windows)]
+fn commit_hooks(directory: &Path) -> Result<(Vec<String>, Vec<HookStamp>), Fault> {
+    use crate::held_folder::{self, Kind};
+    use std::io::ErrorKind;
+    let folder = match held_folder::open(directory) {
+        Ok(folder) => folder,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        Err(error) => return Err(Fault::said(Code::CommitHook, error)),
     };
-    Ok(Execution {
-        hooks,
-        signing,
-        stamp,
-    })
+    let mut hooks = Vec::new();
+    let mut identities = Vec::new();
+    for name in COMMIT_HOOKS.into_iter().chain(EXTRA_HOOKS) {
+        let before = identities.len();
+        // Git for Windows ignores execute bits and also looks for the .exe suffix.
+        for filename in [name.to_owned(), format!("{name}.exe")] {
+            match held_folder::stat(&folder, &filename) {
+                Ok(stat) if stat.kind == Kind::File && COMMIT_HOOKS.contains(&name) => {
+                    identities.push((
+                        directory.join(filename),
+                        stat.identity.0,
+                        stat.identity.1,
+                        stat.mode,
+                        stat.changed.0,
+                        stat.changed.1,
+                    ));
+                }
+                Ok(_) => return Err(Fault::with(Code::CommitHook, filename)),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(Fault::because(Code::CommitHook, error.into())),
+            }
+        }
+        if identities.len() != before {
+            hooks.push(name.to_owned());
+        }
+    }
+    Ok((hooks, identities))
 }
 
 fn selections(files: &[Selection]) -> Result<Vec<&str>, Fault> {
@@ -432,6 +492,29 @@ fn attributes(git: &ReadGit<'_>, names: &[&str]) -> Result<BTreeMap<String, Conv
     Ok(attributes)
 }
 
+type FileStamp = ((u64, u64), u32, (i64, i64));
+
+#[cfg(unix)]
+fn work_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    let meta = fs::symlink_metadata(path)?;
+    Ok(meta.is_file().then(|| {
+        (
+            (meta.dev(), meta.ino()),
+            meta.mode(),
+            (meta.ctime(), meta.ctime_nsec()),
+        )
+    }))
+}
+
+#[cfg(windows)]
+fn work_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    use crate::held_folder::{self, Kind};
+    use std::io::ErrorKind::InvalidInput;
+    let parent = held_folder::open(path.parent().ok_or(InvalidInput)?)?;
+    let stat = held_folder::stat(&parent, path.file_name().ok_or(InvalidInput)?)?;
+    Ok((stat.kind == Kind::File).then_some((stat.identity, stat.mode, stat.changed)))
+}
+
 fn work_file(
     git: &ReadGit<'_>,
     name: &str,
@@ -441,9 +524,9 @@ fn work_file(
 ) -> Result<(Option<Entry>, String), Fault> {
     let root = editor::Root::worktree(git.tree);
     let target = git.tree.path.join(name);
-    let before = match fs::symlink_metadata(&target) {
-        Ok(meta) if meta.is_file() => meta,
-        Ok(_) => return Err(Fault::with(Code::CommitSpecial, name)),
+    let before = match work_stamp(&target) {
+        Ok(Some(stamp)) => stamp,
+        Ok(None) => return Err(Fault::with(Code::CommitSpecial, name)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // A symlinked or otherwise blocked parent is distinct from an absent file.
             return match editor::preview_size(root, name) {
@@ -455,13 +538,11 @@ fn work_file(
         Err(error) => return Err(error.into()),
     };
     let content = editor::read_preview(root, name, BLOB)?;
-    let after = fs::symlink_metadata(target)?;
-    let stamp = |m: &Metadata| (m.dev(), m.ino(), m.mode(), m.ctime(), m.ctime_nsec());
-    if stamp(&before) != stamp(&after) {
+    if work_stamp(&target)? != Some(before) {
         return Err(Fault::with(Code::CommitChanged, name));
     }
     let mode = if executable {
-        if after.mode() & 0o100 != 0 {
+        if before.1 & 0o100 != 0 {
             "100755"
         } else {
             "100644"
@@ -656,7 +737,7 @@ fn candidates(
         conversions: attributes(git, &names)?,
         autocrlf,
         intent_to_add,
-        executable: setting(git, "core.filemode")?.as_deref() != Some("false"),
+        executable: cfg!(unix) && setting(git, "core.filemode")?.as_deref() != Some("false"),
     };
     Ok(files
         .into_iter()
@@ -739,6 +820,14 @@ pub fn dispatch(tree: &Worktree, data: &Path, action: Action) -> Result<Answer, 
     if !tree.has_git() {
         return Err(Code::FolderGitOptional.into());
     }
+    #[cfg(windows)]
+    if matches!(action, Action::Prepare { .. } | Action::Commit { .. }) {
+        if let Action::Commit { review, .. } = &action {
+            native::require_unsigned(review.execution.signing.is_some())?;
+        }
+        tree.verify_git()?;
+        native::check_unsigned(&tree.path)?;
+    }
     match &action {
         Action::Cancel { attempt } | Action::Progress { attempt } => {
             if !valid_attempt(attempt) {
@@ -807,5 +896,5 @@ fn valid_attempt(id: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
