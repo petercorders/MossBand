@@ -3,7 +3,7 @@ use crate::workspace::tests::{fixture_git, Fixture};
 use std::{
     cell::Cell,
     fs as disk, io,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
 };
 
 thread_local! {

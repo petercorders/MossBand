@@ -14,6 +14,7 @@ mod editor;
 mod fault;
 mod forest_news;
 mod git_binary;
+mod held_folder;
 mod menu;
 #[cfg(target_os = "macos")]
 mod migration;

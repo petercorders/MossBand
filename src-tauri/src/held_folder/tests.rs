@@ -1,0 +1,337 @@
+use super::*;
+use std::{
+    fs,
+    io::{ErrorKind, Read, Write},
+    path::PathBuf,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    thread,
+};
+
+#[cfg(unix)]
+use std::os::unix::fs::{symlink as link_file, symlink as link_folder};
+#[cfg(windows)]
+use std::os::windows::fs::{symlink_dir as link_folder, symlink_file as link_file};
+
+/// A folder "held" that is open, in a folder of its own.
+fn lab() -> (tempfile::TempDir, PathBuf, File) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("held");
+    fs::create_dir(&path).unwrap();
+    let held = open(&path).unwrap();
+    (dir, path, held)
+}
+
+fn write(folder: &File, name: &str, text: &str) {
+    let mut file = create_file(folder, name).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    file.sync_all().unwrap();
+}
+
+fn text(folder: &File, name: &str) -> String {
+    let mut text = String::new();
+    open_file(folder, name)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
+fn listed(folder: &File) -> Vec<String> {
+    let mut all: Vec<_> = names(folder)
+        .unwrap()
+        .map(|name| name.unwrap().into_string().unwrap())
+        .collect();
+    all.sort();
+    all
+}
+
+fn refused<T>(result: io::Result<T>) {
+    let kind = result.err().expect("it is refused").kind();
+    assert!(!matches!(
+        kind,
+        ErrorKind::NotFound | ErrorKind::AlreadyExists
+    ));
+}
+
+/// Does everything in the held folder and checks that `elsewhere` sees none of it.
+fn everything_lands_in(held: &File, moved: &Path, elsewhere: &Path) {
+    let before = fs::read_dir(elsewhere).unwrap().count();
+    write(held, "new", "one");
+    assert_eq!(fs::read_to_string(moved.join("new")).unwrap(), "one");
+    create_folder(held, "sub").unwrap();
+    let sub = open_folder(held, "sub").unwrap();
+    rename(held, "new", &sub, "inner").unwrap();
+    assert_eq!(fs::read_to_string(moved.join("sub/inner")).unwrap(), "one");
+    rename(&sub, "inner", held, "back").unwrap();
+    assert_eq!(text(held, "back"), "one");
+    assert_eq!(kind(held, "back").unwrap(), Kind::File);
+    assert_eq!(listed(held), ["back", "sub"]);
+    sync(held).unwrap();
+    remove_file(held, "back").unwrap();
+    drop(sub);
+    remove_folder(held, "sub").unwrap();
+    assert_eq!(fs::read_dir(moved).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(elsewhere).unwrap().count(), before);
+}
+
+#[test]
+fn a_held_folder_that_is_replaced_by_another_still_gets_the_write() {
+    let (_dir, path, held) = lab();
+    let moved = path.with_file_name("moved");
+    fs::rename(&path, &moved).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("back"), "another").unwrap();
+    everything_lands_in(&held, &moved, &path);
+    assert_eq!(fs::read_to_string(path.join("back")).unwrap(), "another");
+}
+
+#[test]
+fn a_held_folder_that_is_replaced_by_a_link_still_gets_the_write() {
+    let (_dir, path, held) = lab();
+    let moved = path.with_file_name("moved");
+    let other = path.with_file_name("other");
+    fs::create_dir(&other).unwrap();
+    fs::rename(&path, &moved).unwrap();
+    link_folder(&other, &path).unwrap();
+    everything_lands_in(&held, &moved, &other);
+    refused(open(&path));
+}
+
+#[test]
+fn a_link_is_refused_and_only_removed_itself() {
+    let (_dir, path, held) = lab();
+    let outside = path.with_file_name("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("file"), "kept").unwrap();
+    link_file(outside.join("file"), path.join("to-file")).unwrap();
+    link_folder(&outside, path.join("to-folder")).unwrap();
+    link_file(path.join("nothing"), path.join("to-nothing")).unwrap();
+
+    refused(open_file(&held, "to-file"));
+    refused(open_file(&held, "to-nothing"));
+    refused(open_folder(&held, "to-folder"));
+    refused(open_folder(&held, "to-file"));
+    refused(remove_folder(&held, "to-folder"));
+    for name in ["to-file", "to-folder", "to-nothing"] {
+        assert_eq!(kind(&held, name).unwrap(), Kind::Other);
+        let taken = create_file(&held, name).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+        let taken = create_folder(&held, name).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+    }
+
+    // A move over a link replaces the link, and a moved link stays one.
+    write(&held, "new", "new");
+    rename(&held, "new", &held, "to-file").unwrap();
+    assert_eq!(text(&held, "to-file"), "new");
+    rename(&held, "to-nothing", &held, "moved").unwrap();
+    assert_eq!(kind(&held, "moved").unwrap(), Kind::Other);
+    remove_file(&held, "moved").unwrap();
+    assert!(!path.join("nothing").exists());
+    assert_eq!(fs::read_to_string(outside.join("file")).unwrap(), "kept");
+}
+
+#[test]
+fn creating_over_something_says_so_and_leaves_it() {
+    let (_dir, _, held) = lab();
+    write(&held, "file", "first");
+    create_folder(&held, "folder").unwrap();
+    for name in ["file", "folder"] {
+        let taken = create_file(&held, name).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+        let taken = create_folder(&held, name).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+    }
+    assert_eq!(text(&held, "file"), "first");
+    assert_eq!(kind(&held, "folder").unwrap(), Kind::Folder);
+}
+
+#[test]
+fn what_is_missing_is_told_apart_from_what_is_refused() {
+    let (_dir, path, held) = lab();
+    let missing = |error: io::Error| assert_eq!(error.kind(), ErrorKind::NotFound);
+    missing(open(&path.join("none")).unwrap_err());
+    missing(open_file(&held, "none").unwrap_err());
+    missing(open_folder(&held, "none").unwrap_err());
+    missing(kind(&held, "none").unwrap_err());
+    missing(rename(&held, "none", &held, "new").unwrap_err());
+    missing(remove_file(&held, "none").unwrap_err());
+    missing(remove_folder(&held, "none").unwrap_err());
+
+    write(&held, "file", "kept");
+    create_folder(&held, "folder").unwrap();
+    write(&open_folder(&held, "folder").unwrap(), "inner", "kept");
+    refused(open(&path.join("file")));
+    refused(open_folder(&held, "file"));
+    refused(remove_folder(&held, "file"));
+    refused(remove_file(&held, "folder"));
+    let inside = remove_folder(&held, "folder").unwrap_err();
+    assert_eq!(inside.kind(), ErrorKind::DirectoryNotEmpty);
+    assert_eq!(listed(&held), ["file", "folder"]);
+}
+
+#[test]
+fn a_name_never_leads_out_of_the_folder() {
+    let (_dir, path, held) = lab();
+    create_folder(&held, "sub").unwrap();
+    fs::write(path.join("sub/file"), "").unwrap();
+    fs::write(path.with_file_name("outside"), "").unwrap();
+    let mut names = vec!["", ".", "..", "../outside", "sub/file", "/"];
+    if cfg!(windows) {
+        names.extend(["..\\outside", "sub\\file", "sub:stream", "C:"]);
+    }
+    for name in names {
+        let error = open_file(&held, name).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{name:?}");
+        let error = rename(&held, "sub", &held, name).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{name:?}");
+    }
+}
+
+#[test]
+fn a_reader_sees_the_old_or_the_new_file_while_it_is_replaced() {
+    let (_dir, _, held) = lab();
+    let whole = |letter: &str| letter.repeat(100_000);
+    write(&held, "file", &whole("a"));
+    let reads = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let replacing = scope.spawn(|| {
+            let mut turn = 0;
+            while (turn < 300 || reads.load(Ordering::Relaxed) < 300)
+                && !failed.load(Ordering::Relaxed)
+            {
+                write(&held, "pending", &whole(["b", "c"][turn % 2]));
+                rename(&held, "pending", &held, "file").unwrap();
+                turn += 1;
+            }
+        });
+        while !replacing.is_finished() {
+            let mut now = String::new();
+            let read = open_file(&held, "file").and_then(|mut file| file.read_to_string(&mut now));
+            if read.is_err() || !["a", "b", "c"].iter().any(|letter| now == whole(letter)) {
+                failed.store(true, Ordering::Relaxed);
+                panic!("{read:?}, {} bytes", now.len());
+            }
+            reads.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+}
+
+#[test]
+fn a_file_that_is_open_can_be_replaced_and_removed() {
+    let (_dir, _, held) = lab();
+    write(&held, "file", "old");
+    let mut old = open_file(&held, "file").unwrap();
+    // The new one is still open too, as when a draft is saved.
+    let mut new = create_file(&held, "pending").unwrap();
+    new.write_all(b"new").unwrap();
+    rename(&held, "pending", &held, "file").unwrap();
+    assert_eq!(text(&held, "file"), "new");
+    remove_file(&held, "file").unwrap();
+    write(&held, "file", "newest");
+    assert_eq!(listed(&held), ["file"]);
+    let mut before = String::new();
+    old.read_to_string(&mut before).unwrap();
+    assert_eq!(before, "old");
+}
+
+#[test]
+fn the_folders_above_are_those_it_is_in_now() {
+    let (_dir, path, held) = lab();
+    let other = path.with_file_name("other");
+    fs::create_dir(&other).unwrap();
+    let moved = other.join("moved");
+    fs::rename(&path, &moved).unwrap();
+    fs::create_dir(&path).unwrap();
+
+    let mut folder = held;
+    for above in moved.ancestors() {
+        let there = open(above).unwrap();
+        assert_eq!(identity(&folder).unwrap(), identity(&there).unwrap());
+        folder = parent(&folder).unwrap();
+    }
+    let top = identity(&folder).unwrap();
+    assert_eq!(identity(&parent(&folder).unwrap()).unwrap(), top);
+}
+
+#[test]
+fn every_list_has_all_names() {
+    let (_dir, path, held) = lab();
+    assert!(listed(&held).is_empty());
+    // More than one call to the system returns.
+    let mut expected: Vec<_> = (0..2000)
+        .map(|number| format!("{number:04}-{}-é", "long".repeat(15)))
+        .collect();
+    for name in &expected {
+        fs::write(path.join(name), "").unwrap();
+    }
+    assert_eq!(names(&held).unwrap().take(3).count(), 3);
+    assert_eq!(listed(&held), expected);
+    remove_file(&held, &expected[0]).unwrap();
+    expected.remove(0);
+    assert_eq!(listed(&held), expected);
+}
+
+#[test]
+fn another_name_of_a_file_is_counted_and_has_its_identity() {
+    let (_dir, path, held) = lab();
+    write(&held, "one", "");
+    write(&held, "two", "");
+    let one = open_file(&held, "one").unwrap();
+    assert_eq!(links(&one).unwrap(), 1);
+    fs::hard_link(path.join("one"), path.join("same")).unwrap();
+    assert_eq!(links(&one).unwrap(), 2);
+    let of = |name| identity(&open_file(&held, name).unwrap()).unwrap();
+    assert_eq!(of("same"), of("one"));
+    assert_ne!(of("two"), of("one"));
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_made_is_for_this_user_alone_and_a_pipe_is_not_waited_for() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, path, held) = lab();
+    write(&held, "file", "");
+    create_folder(&held, "folder").unwrap();
+    let mode = |name| fs::metadata(path.join(name)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode("file"), mode("folder")), (0o600, 0o700));
+
+    let pipe = std::ffi::CString::new(path.join("pipe").into_os_string().into_encoded_bytes());
+    assert_eq!(unsafe { libc::mkfifo(pipe.unwrap().as_ptr(), 0o600) }, 0);
+    open_file(&held, "pipe").unwrap();
+    assert_eq!(kind(&held, "pipe").unwrap(), Kind::Other);
+}
+
+/// A virus scanner holds a file like this for a moment.
+#[cfg(windows)]
+#[test]
+fn a_file_that_another_program_holds_is_waited_for() {
+    use std::{os::windows::fs::OpenOptionsExt, time::Duration};
+    let (_dir, path, held) = lab();
+    let hold = |name| {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path.join(name))
+            .unwrap()
+    };
+    let released = |name, action: &(dyn Fn() + Sync)| {
+        let holder = hold(name);
+        thread::scope(|scope| {
+            scope.spawn(action);
+            thread::sleep(Duration::from_millis(200));
+            drop(holder);
+        });
+    };
+    write(&held, "file", "old");
+    released("file", &|| assert_eq!(text(&held, "file"), "old"));
+    write(&held, "pending", "new");
+    released("file", &|| rename(&held, "pending", &held, "file").unwrap());
+    assert_eq!(text(&held, "file"), "new");
+    released("file", &|| remove_file(&held, "file").unwrap());
+
+    write(&held, "file", "held");
+    let _holder = hold("file");
+    refused(open_file(&held, "file"));
+}
