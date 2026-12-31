@@ -4,11 +4,7 @@
 use super::*;
 mod kept;
 pub(super) use kept::recover;
-use std::{
-    collections::BTreeSet,
-    ffi::OsStr,
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-};
+use std::collections::BTreeSet;
 
 const CHECKING: Duration = Duration::from_secs(30);
 const CAREFUL: [&str; 9] = [
@@ -117,7 +113,10 @@ impl Workspace {
         note(Ok(counted(Code::WorktreeUntracked, &files.untracked)));
         if !found_nested {
             note(Ok(files.nested.as_ref().map(|path| {
-                Fault::with(Code::WorktreeNested, readable(path.as_os_str().as_bytes()))
+                Fault::with(
+                    Code::WorktreeNested,
+                    readable(path.as_os_str().as_encoded_bytes()),
+                )
             })));
         }
         let commits = tree.lost_commits().unwrap_or_else(|error| {
@@ -127,7 +126,7 @@ impl Workspace {
         removal.ignored = files
             .ignored
             .iter()
-            .map(|name| readable(name.as_os_str().as_bytes()))
+            .map(|name| readable(name.as_os_str().as_encoded_bytes()))
             .collect();
         removal.ignored.sort_by_key(|name| name.ends_with('/'));
         removal.stamp = key(&(&tree.id, &entry.branch, &entry.head, &files.stamp, &commits))?;
@@ -160,7 +159,8 @@ impl Workspace {
             .iter()
             .map(|entry| entry.path.as_path())
             .chain(known)
-            .filter_map(|path| fs::canonicalize(path).ok())
+            // The same form as the worktree's own path, or nothing is found inside it on Windows.
+            .filter_map(|path| canonical(path).ok())
             .find(|path| path.starts_with(&tree.path) && *path != tree.path)
             .map(|path| Fault::with(Code::WorktreeNested, path.display()));
         Ok(inside)
@@ -178,11 +178,7 @@ impl Worktree {
             return Err(Code::GitUnreadable.into());
         }
         let log = self.admin.join("logs/HEAD");
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&log)
-        {
+        let file = match open_log(&log) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(BTreeSet::new())
@@ -246,7 +242,7 @@ impl Worktree {
         for admin in fs::read_dir(git_dir.join("worktrees")).map_err(storage_error)? {
             let admin = admin.map_err(storage_error)?;
             if admin.file_type().map_err(storage_error)?.is_dir() {
-                let path = fs::canonicalize(admin.path()).map_err(storage_error)?;
+                let path = canonical(&admin.path()).map_err(storage_error)?;
                 if path != self.admin {
                     kept.extend(roots(&path)?);
                 }
@@ -326,7 +322,7 @@ impl Worktree {
             match kind {
                 b"?? " => files.untracked.push(readable(name)),
                 b"!! " => {
-                    let name = PathBuf::from(OsStr::from_bytes(name));
+                    let name = git_name(name)?.to_owned();
                     if files.nested.is_none() {
                         files.nested = self.ignored_repository(&name)?;
                     }
@@ -339,7 +335,7 @@ impl Worktree {
         if files
             .ignored
             .iter()
-            .any(|name| name.as_os_str().as_bytes().ends_with(b"/"))
+            .any(|name| name.as_os_str().as_encoded_bytes().ends_with(b"/"))
         {
             // Status groups ignored files for display. An in-place edit to a file
             // in a grouped directory does not change the directory's timestamps.
@@ -359,7 +355,7 @@ impl Worktree {
                 .split(|byte| *byte == 0)
                 .filter(|name| !name.is_empty())
             {
-                let name = Path::new(OsStr::from_bytes(name));
+                let name = git_name(name)?;
                 if files.nested.is_none() {
                     files.nested = self.ignored_repository(name)?;
                 }
@@ -371,7 +367,7 @@ impl Worktree {
     }
 
     fn ignored_repository(&self, name: &Path) -> Result<Option<PathBuf>, Fault> {
-        if name.as_os_str().as_bytes().ends_with(b"/") {
+        if name.as_os_str().as_encoded_bytes().ends_with(b"/") {
             // Git lists a nested checkout as a directory entry and skips its contents.
             let directory = self.path.join(name.components().collect::<PathBuf>());
             return Ok(there(&directory.join(".git"))?.then_some(directory));
@@ -380,7 +376,7 @@ impl Worktree {
         let parent = name.parent().filter(|path| !path.as_os_str().is_empty());
         if let Some(parent) = parent.filter(|_| {
             name.file_name()
-                .is_some_and(|file| file.as_bytes().eq_ignore_ascii_case(b"HEAD"))
+                .is_some_and(|file| file.eq_ignore_ascii_case("HEAD"))
         }) {
             let directory = self.path.join(parent);
             if there(&directory.join("HEAD"))?
@@ -396,27 +392,14 @@ impl Worktree {
 
     fn ignored_stamp(&self, name: &Path, stamp: &mut Sha256) -> Result<(), Fault> {
         let name: PathBuf = name.components().collect();
-        let entry = match fs::symlink_metadata(self.path.join(name)) {
-            Ok(entry) => entry,
+        // Another file of the same name is another one to lose.
+        match entry_stamp(&self.path.join(name)) {
+            Ok(entry) => stamp.update(entry),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 stamp.update(b"missing");
-                return Ok(());
             }
             Err(error) => return Err(storage_error(error)),
-        };
-        // Another file of the same name is another one to lose.
-        stamp.update(format!(
-            "{:?}",
-            (
-                entry.dev(),
-                entry.ino(),
-                entry.len(),
-                entry.mtime(),
-                entry.mtime_nsec(),
-                entry.ctime(),
-                entry.ctime_nsec(),
-            )
-        ));
+        }
         Ok(())
     }
 
@@ -431,7 +414,7 @@ impl Worktree {
             let (tag, name) = entry.split_at_checked(2).ok_or(Code::GitUnreadable)?;
             // A sparse checkout leaves files out the same way.
             if (tag[0].is_ascii_lowercase() || tag[0] == b'S')
-                && there(&self.path.join(OsStr::from_bytes(name)))?
+                && there(&self.path.join(git_name(name)?))?
             {
                 names.push(readable(name));
             }
@@ -472,6 +455,71 @@ impl Worktree {
         let unpushed = count(&["--remotes"])?;
         Ok((unpushed > 0).then(|| Fault::with(Code::WorktreeUnpushed, unpushed)))
     }
+}
+
+/// A file name as Git prints it.
+#[cfg(unix)]
+fn git_name(name: &[u8]) -> Result<&Path, Fault> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(Path::new(std::ffi::OsStr::from_bytes(name)))
+}
+
+#[cfg(windows)]
+fn git_name(name: &[u8]) -> Result<&Path, Fault> {
+    std::str::from_utf8(name)
+        .map(Path::new)
+        .map_err(|_| Code::PathUnsupported.into())
+}
+
+/// Neither follows a link nor waits for a pipe.
+#[cfg(unix)]
+fn open_log(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn open_log(path: &Path) -> std::io::Result<File> {
+    record_file::windows::open_record(path)
+}
+
+/// Which file is at the path, and when it was last changed. A link is not followed.
+#[cfg(unix)]
+fn entry_stamp(path: &Path) -> std::io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let entry = fs::symlink_metadata(path)?;
+    Ok(format!(
+        "{:?}",
+        (
+            entry.dev(),
+            entry.ino(),
+            entry.len(),
+            entry.mtime(),
+            entry.mtime_nsec(),
+            entry.ctime(),
+            entry.ctime_nsec(),
+        )
+    ))
+}
+
+#[cfg(windows)]
+fn entry_stamp(path: &Path) -> std::io::Result<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    let entry = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let found = held_folder::stat_open(&entry)?;
+    Ok(format!(
+        "{:?}",
+        (found.identity, found.size, found.modified, found.changed)
+    ))
 }
 
 fn commit_hash(text: &str) -> Result<&str, Fault> {
@@ -535,5 +583,6 @@ fn readable(name: &[u8]) -> String {
     text
 }
 
-#[cfg(test)]
+// These set up links and permissions as Unix has them.
+#[cfg(all(test, unix))]
 mod tests;
