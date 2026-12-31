@@ -528,6 +528,8 @@ export class WorktreeTerminal {
     const selection = this.selection;
     const choice = this.addTool.value;
     if (!selection || !choice || this.adding) return;
+    // The same choice made again is then a change too.
+    this.addTool.value = "";
     const { room, desk } = selection;
     if (this.closed.has(choice)) {
       this.adding = this.addTool.disabled = true;

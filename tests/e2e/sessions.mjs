@@ -343,6 +343,8 @@ export async function sessionsShareOnePlace() {
   await page.locator("#session-add-task").fill("Review the new change");
   await page.locator("#session-add-tool").selectOption("codex");
   await p.has("SESSION w0.1");
+  // Choosing the same tool again must be a change, or the app hears nothing.
+  assert.equal(await page.locator("#session-add-tool").inputValue(), "");
   await p.type("second input");
   await p.ok("two tabs with the same tool", () => page.locator("#session-tabs [role=tab]").count(), 2);
   const tab = (index) => page.locator("#session-tabs [role=tab]").nth(index);
