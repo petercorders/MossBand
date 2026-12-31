@@ -31,6 +31,12 @@ Mossband is an open-source desktop app available in English and Korean. The scre
 
 Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases). Pick the file for your system, or [build from source](#build-from-source).
 
+On a Mac you can install with [Homebrew](https://brew.sh) instead. Copy this command:
+
+```sh
+brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask mossband
+```
+
 | Release file | System and installation |
 | --- | --- |
 | `Mossband-X.Y.Z-macos-arm64.zip` | Apple Silicon, macOS 14 or later. Unzip and move **Mossband.app** to **Applications**. |

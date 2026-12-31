@@ -175,10 +175,10 @@ export function pageContext(lang, page, metadata) {
         "/blob/main/docs/readme/README.ko.md#시작-전-준비" : "/blob/main/README.md#before-you-start"), t("macSetup")) + '</p>' +
       '<p>' + t("firstUpdate") + '</p>' +
       '<div class="row download-nav">' + external(github + "/releases", t("allReleases"), 'class="button secondary"') +
-      '<a href="#mobile">' + t("jumpMobile") + '</a></div><div class="grid">' + tiles("mac-arm64", "mac-x64") +
+      '<a href="#mobile">' + t("jumpMobile") + '</a></div><div class="grid">' + tiles("mac-arm64", "mac-x64", "brew") +
       '</div><div class="grid download-row" id="windows">' + tiles("win-x64", "win-arm64") +
       '</div><div class="grid download-row" id="linux">' + tiles("linux", "linux-deb") +
-      '</div><div class="grid download-row">' + tiles("brew") + '</div></section>' +
+      '</div></section>' +
       '<section class="wrap download-section" id="mobile">' + head("mobilePlatforms", "mobileLead") + '<div class="grid">' +
       tiles("ios", "android") + '</div></section>');
   }

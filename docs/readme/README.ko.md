@@ -31,6 +31,12 @@ Mossband는 한국어와 영어를 지원하는 오픈소스 데스크톱 앱입
 
 [다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하세요. 아래에서 환경에 맞는 파일을 고르거나 [소스에서 직접 빌드](#소스에서-빌드하기)하세요.
 
+Mac에서는 [Homebrew](https://brew.sh)로도 설치할 수 있습니다. 다음 명령을 복사해 실행하세요.
+
+```sh
+brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew install --cask mossband
+```
+
 | 릴리스 파일 | 지원 환경과 설치 방법 |
 | --- | --- |
 | `Mossband-X.Y.Z-macos-arm64.zip` | macOS 14 이상 Apple Silicon Mac. 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮깁니다. |
