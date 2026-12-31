@@ -2053,6 +2053,8 @@ pub mod tests {
             let repo = canonical(&repo).unwrap();
             let data = repo.parent().unwrap().join("app data");
             fixture_git(&repo, &["init", "-q", "-b", "main", "--template="]);
+            // Git for Windows turns this on for every repository of the system.
+            fixture_git(&repo, &["config", "core.autocrlf", "false"]);
             if commit {
                 Self::commit(&repo);
             }
@@ -2168,11 +2170,21 @@ pub mod tests {
             fs::write(&old_git, b"case \"$1\" in rev-parse) printf '%s\\n' \"$2\" ;; config) cat legacy-config ;; *) exit 1 ;; esac\n").unwrap();
             fs::write(fixture.repo.join("legacy-config"), config).unwrap();
             let can_use_files = files_refs(|args| {
-                let output = Command::new("/bin/sh")
-                    .arg(&old_git)
-                    .args(args)
-                    .current_dir(&fixture.repo)
-                    .output()?;
+                // Git for Windows has its `sh` for aliases, and it is not on the search path.
+                #[cfg(windows)]
+                let mut shell = {
+                    let mut git = crate::git_binary::command();
+                    let script = crate::test_support::sh_path(&old_git);
+                    git.args(["-c", &format!("alias.legacy=!sh '{script}'"), "legacy"]);
+                    git
+                };
+                #[cfg(unix)]
+                let mut shell = {
+                    let mut shell = Command::new("/bin/sh");
+                    shell.arg(&old_git);
+                    shell
+                };
+                let output = shell.args(args).current_dir(&fixture.repo).output()?;
                 assert!(output.status.success());
                 Ok(output.stdout)
             });
@@ -2241,7 +2253,7 @@ pub mod tests {
         let admin = dir.path().join("metadata");
         let linked = dir.path().join("linked");
         fs::create_dir(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = canonical(&root).unwrap();
         fixture_git(
             &root,
             &[
@@ -2266,7 +2278,7 @@ pub mod tests {
                 linked.to_str().unwrap(),
             ],
         );
-        let linked = linked.canonicalize().unwrap();
+        let linked = canonical(&linked).unwrap();
         let workspace = Workspace::new(dir.path().join("app"), Known::default());
         let id = workspace.register(&linked).unwrap();
         let snapshot = workspace.snapshot(false).unwrap();
@@ -2286,7 +2298,7 @@ pub mod tests {
         let root = dir.path().join("checkout");
         let admin = dir.path().join("separate metadata");
         fs::create_dir(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = canonical(&root).unwrap();
         fixture_git(
             &root,
             &[
@@ -2790,8 +2802,7 @@ pub mod tests {
         // As the version before this one left it, a while ago.
         fs::remove_file(fixture.data.join("projects-saved-1.json")).unwrap();
         let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let file = fs::File::open(&registry).unwrap();
-        file.set_modified(time).unwrap();
+        crate::test_support::set_modified(&registry, time);
         let list = fs::read(&registry).unwrap();
 
         for _ in 0..2 {
@@ -3113,8 +3124,10 @@ pub mod tests {
         assert_ne!(workspace.snapshot(false).unwrap().rooms[0].id, main.id);
     }
 
+    type Seen = (PathBuf, (u64, u64), (i64, i64), u32, Vec<u8>);
+
     /// Every file and folder below `dir` with what a change to it would show.
-    fn on_disk(dir: &Path) -> Vec<(PathBuf, u64, i64, i64, u32, Vec<u8>)> {
+    fn on_disk(dir: &Path) -> Vec<Seen> {
         let mut found = Vec::new();
         let mut left = vec![dir.to_owned()];
         while let Some(path) = left.pop() {
@@ -3127,14 +3140,8 @@ pub mod tests {
             if metadata.is_dir() {
                 left.extend(fs::read_dir(&path).unwrap().map(|one| one.unwrap().path()));
             }
-            found.push((
-                path,
-                metadata.ino(),
-                metadata.mtime(),
-                metadata.mtime_nsec(),
-                metadata.mode(),
-                bytes,
-            ));
+            let seen = crate::test_support::seen(&path);
+            found.push((path, seen.identity, seen.modified, seen.mode, bytes));
         }
         found.sort();
         found
@@ -3398,7 +3405,7 @@ pub mod tests {
         );
         Fixture::commit(&repo);
         let workspace = f.workspace();
-        workspace.register(&repo.canonicalize().unwrap()).unwrap();
+        workspace.register(&canonical(&repo).unwrap()).unwrap();
         let branch = || {
             workspace
                 .snapshot(false)

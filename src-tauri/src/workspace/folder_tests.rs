@@ -2,12 +2,12 @@ use super::{
     tests::{fixture_git, runs, Fixture},
     *,
 };
+use crate::test_support::symlink;
 use crate::{
     agent::{self, Agent},
     editor::{self, Root},
     record_file::published,
 };
-use std::os::unix::fs::symlink;
 
 struct Lab {
     _tmp: tempfile::TempDir,
@@ -18,7 +18,7 @@ struct Lab {
 impl Lab {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = canonical(tmp.path()).unwrap();
         let root = base.join("writing");
         fs::create_dir(&root).unwrap();
         Self {
@@ -292,7 +292,10 @@ fn missing_or_replaced_folder_does_not_take_the_old_place() {
 fn refuses_disk_root_and_home() {
     let lab = Lab::new();
     assert_eq!(
-        lab.workspace.register(Path::new("/")).unwrap_err().code,
+        lab.workspace
+            .register(lab.root.ancestors().last().unwrap())
+            .unwrap_err()
+            .code,
         Code::FolderTooBroad
     );
     if let Some(home) = std::env::var_os("HOME") {

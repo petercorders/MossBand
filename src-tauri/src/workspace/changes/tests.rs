@@ -1,6 +1,6 @@
 use super::*;
+use crate::test_support::{self, symlink};
 use crate::workspace::tests::{fixture_git, Fixture};
-use std::os::unix::fs::{symlink, PermissionsExt};
 
 fn row<'a>(view: &'a View, name: &str) -> &'a ChangedFile {
     view.files
@@ -61,7 +61,15 @@ fn shows_pending_and_the_branch_creation_base() {
     fixture_git(&tree.path, &["commit", "-qm", "topic change"]);
     write("readme.txt", "working\nnew\n");
     let words = String::from_utf8(vec![237, 149, 156, 234, 184, 128]).unwrap();
-    let unusual = format!("{words}\tname\n.txt");
+    // A name on Windows cannot hold a tab or a line break.
+    let (unusual, shown) = if cfg!(windows) {
+        (format!("{words} name.txt"), format!("{words} name.txt"))
+    } else {
+        (
+            format!("{words}\tname\n.txt"),
+            format!("{words}\\tname\\n.txt"),
+        )
+    };
     write(&unusual, "untracked\n");
     let pending = look(&tree, Scope::Pending, Some("readme.txt")).unwrap();
     assert_eq!(row(&pending, "readme.txt").added, Some(2));
@@ -70,10 +78,7 @@ fn shows_pending_and_the_branch_creation_base() {
     assert_eq!(preview.editor_path.as_deref(), Some("readme.txt"));
     assert!(preview.patch.contains("-original\n+working\n+new\n"));
     assert!(pending.files.iter().all(|file| file.path != "saved.txt"));
-    assert_eq!(
-        row(&pending, &format!("{words}\\tname\\n.txt")).status,
-        Status::Untracked
-    );
+    assert_eq!(row(&pending, &shown).status, Status::Untracked);
     let all = look(&tree, Scope::All, Some("saved.txt")).unwrap();
     let start = workspace.start(&main.id).unwrap().commit;
     assert_eq!(all.base.as_ref().unwrap().commit, start);
@@ -194,12 +199,12 @@ fn reads_a_split_index_without_running_repository_programs_or_updating_it() {
         &script,
         format!(
             "#!/bin/sh\nprintf '%s\\n' invoked >> '{}'\ncat\n",
-            marker.display()
+            test_support::sh_path(&marker)
         ),
     )
     .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let script = script.to_str().unwrap();
+    test_support::make_executable(&script);
+    let script = &test_support::sh_path(&script);
     let quoted = format!("'{script}'");
     for setting in [
         "diff.external",
@@ -235,7 +240,7 @@ fn reads_a_split_index_without_running_repository_programs_or_updating_it() {
     assert!(!shared.is_empty());
     let old = UNIX_EPOCH + Duration::from_secs(946_684_800);
     for path in &shared {
-        File::open(path).unwrap().set_modified(old).unwrap();
+        test_support::set_modified(path, old);
     }
     let view = look(&tree, Scope::Pending, Some("readme.txt")).unwrap();
     assert!(view.preview.unwrap().patch.contains("+new\n"));
@@ -275,13 +280,13 @@ fn preserves_ignore_rules_and_gitlinks_without_entering_a_submodule() {
     let marker = child.join(".git/invoked");
     fs::write(
         &script,
-        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        format!("#!/bin/sh\ntouch '{}'\n", test_support::sh_path(&marker)),
     )
     .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    test_support::make_executable(&script);
     fixture_git(
         &child,
-        &["config", "core.fsmonitor", script.to_str().unwrap()],
+        &["config", "core.fsmonitor", &test_support::sh_path(&script)],
     );
     fs::write(child.join("dirty.txt"), "nested untracked\n").unwrap();
     let view = look(&tree, Scope::Pending, None).unwrap();
@@ -365,13 +370,16 @@ fn reflog_reads_never_invoke_the_signature_verifier() {
     let marker = tree.admin.join("ran-verifier");
     fs::write(
         &script,
-        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+        format!(
+            "#!/bin/sh\ntouch '{}'\nexit 1\n",
+            test_support::sh_path(&marker)
+        ),
     )
     .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    test_support::make_executable(&script);
     fixture_git(
         &tree.path,
-        &["config", "gpg.program", script.to_str().unwrap()],
+        &["config", "gpg.program", &test_support::sh_path(&script)],
     );
     fixture_git(&tree.path, &["config", "log.showSignature", "true"]);
     assert!(look(&tree, Scope::All, None).unwrap().base.is_some());

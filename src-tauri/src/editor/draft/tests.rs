@@ -1,10 +1,7 @@
 use super::*;
+use crate::test_support;
 use crate::workspace::tests::{fixture_git, Fixture};
-use std::{
-    cell::Cell,
-    fs as disk, io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-};
+use std::{cell::Cell, fs as disk, io};
 
 thread_local! {
     pub(super) static FAIL_CLEAR_SYNC: Cell<bool> = const { Cell::new(false) };
@@ -19,9 +16,9 @@ fn a_failed_discard_after_destroy_is_listed_on_the_next_launch() {
         .schedule_close(&lab.data, &[stamp(&opened, 2)])
         .unwrap();
     let folder = lab.data.join(FOLDER);
-    disk::set_permissions(&folder, disk::Permissions::from_mode(0o500)).unwrap();
+    let denied = test_support::deny_changes(&folder);
     lab.drafts.window_closed(&lab.data);
-    disk::set_permissions(&folder, disk::Permissions::from_mode(0o700)).unwrap();
+    drop(denied);
     let reopened = Drafts::default();
     let offers = reopened.list(&lab.data, true).unwrap();
     assert!(offers.discard_incomplete);
@@ -34,6 +31,8 @@ fn a_failed_discard_after_destroy_is_listed_on_the_next_launch() {
     assert!(!reopened.waiting(&lab.data));
 }
 
+// Windows has no fork: a process being started never holds what the app has locked.
+#[cfg(unix)]
 #[test]
 fn drafts_stay_within_reach_while_the_app_starts_a_process() {
     let lab = Lab::new();
@@ -75,9 +74,9 @@ fn resolving_a_failed_discard_keeps_the_other_draft() {
     assert!(!lab.drafts.list(&lab.data, true).unwrap().discard_incomplete);
 
     let folder = lab.data.join(FOLDER);
-    disk::set_permissions(&folder, disk::Permissions::from_mode(0o500)).unwrap();
+    let denied = test_support::deny_changes(&folder);
     lab.drafts.window_closed(&lab.data);
-    disk::set_permissions(&folder, disk::Permissions::from_mode(0o700)).unwrap();
+    drop(denied);
 
     let reopened = Drafts::default();
     let offers = reopened.list(&lab.data, true).unwrap();
@@ -115,9 +114,9 @@ fn a_later_close_does_not_clear_an_unresolved_discard() {
         .schedule_close(&lab.data, &[stamp(&first, 2)])
         .unwrap();
     let folder = lab.data.join(FOLDER);
-    disk::set_permissions(&folder, disk::Permissions::from_mode(0o500)).unwrap();
+    let denied = test_support::deny_changes(&folder);
     lab.drafts.window_closed(&lab.data);
-    disk::set_permissions(&folder, disk::Permissions::from_mode(0o700)).unwrap();
+    drop(denied);
 
     let reopened = Drafts::default();
     disk::write(lab.root.join("second.txt"), "original").unwrap();
@@ -153,11 +152,11 @@ fn a_saved_draft_with_failed_cleanup_is_visible_and_can_be_removed() {
     let opened = lab.open();
     lab.write(&opened, 1, "now saved").unwrap();
     let folder = lab.data.join(FOLDER);
-    disk::set_permissions(&folder, disk::Permissions::from_mode(0o500)).unwrap();
+    let denied = test_support::deny_changes(&folder);
     let result = lab
         .drafts
         .saved(&lab.data, stamp(&opened, 2), &opened.disk.version, "saved");
-    disk::set_permissions(&folder, disk::Permissions::from_mode(0o700)).unwrap();
+    drop(denied);
     assert!(result.is_err());
     assert!(lab.drafts.waiting(&lab.data));
     let offer = lab.drafts.list(&lab.data, true).unwrap().entries.remove(0);
@@ -412,7 +411,7 @@ fn enospc_mid_checkpoint_keeps_the_good_copy_and_a_corrupt_entry_is_isolated() {
     let error = store
         .publish(&offer.id, b"not written", |file, _| {
             file.write_all(b"partial bytes")?;
-            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+            Err(test_support::disk_full())
         })
         .unwrap_err();
     assert_eq!(error.code, Code::DiskFull);
@@ -448,22 +447,27 @@ fn enospc_mid_checkpoint_keeps_the_good_copy_and_a_corrupt_entry_is_isolated() {
         disk::read_to_string(lab.root.join("file.txt")).unwrap(),
         "original"
     );
-    assert_eq!(
-        disk::metadata(lab.data.join(FOLDER))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
-    assert_eq!(
-        disk::metadata(lab.data.join(FOLDER).join(&offer.id))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
+    // Windows has no permission bits.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            disk::metadata(lab.data.join(FOLDER))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            disk::metadata(lab.data.join(FOLDER).join(&offer.id))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
 }
 
 #[test]
@@ -476,14 +480,7 @@ fn recovers_a_complete_pending_record_only_against_its_previous_revision() {
     record.text = "complete but not exchanged".into();
     let (envelope, bytes) = Envelope::encode(record, Some(original.revision)).unwrap();
     let pending = lab.data.join(FOLDER).join(PENDING);
-    disk::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&pending)
-        .unwrap()
-        .write_all(&bytes)
-        .unwrap();
+    test_support::write_private(&pending, &bytes);
     let recovered = lab.offer();
     assert_eq!(recovered.revision, envelope.checksum);
     assert!(!pending.exists());
@@ -492,14 +489,7 @@ fn recovers_a_complete_pending_record_only_against_its_previous_revision() {
     let mut older = envelope.record;
     older.text = "stale pending write".into();
     let (_, bytes) = Envelope::encode(older, envelope.previous).unwrap();
-    disk::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&pending)
-        .unwrap()
-        .write_all(&bytes)
-        .unwrap();
+    test_support::write_private(&pending, &bytes);
     assert_eq!(lab.offer().revision, recovered.revision);
 }
 
@@ -880,7 +870,7 @@ fn review4_unreadable_draft_allows_new_checkpoints() {
                 )
                 .unwrap();
         }
-        super::super::kill_test_process();
+        test_support::stop_at_once();
     }
     let lab = Lab::new();
     let opened = lab.open();
@@ -888,7 +878,6 @@ fn review4_unreadable_draft_allows_new_checkpoints() {
     let previous = lab.offer();
     let record_path = lab.data.join(FOLDER).join(&previous.id);
     disk::write(&record_path, b"truncated draft record").unwrap();
-    use std::os::unix::process::ExitStatusExt;
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -897,7 +886,7 @@ fn review4_unreadable_draft_allows_new_checkpoints() {
         .env("MOSSBAND_REVIEW4_DRAFT_CHILD", lab.root.parent().unwrap())
         .status()
         .unwrap();
-    assert_eq!(child.signal(), Some(libc::SIGKILL));
+    assert!(test_support::stopped_at_once(child), "{child:?}");
 
     let offers = Drafts::default().list(&lab.data, true).unwrap();
     assert!(offers.unreadable);
@@ -932,14 +921,14 @@ fn checkpoint_preserves_a_temporarily_unreadable_draft_and_can_retry() {
     let offer = lab.offer();
     let path = lab.data.join(FOLDER).join(&offer.id);
     let original = disk::read(&path).unwrap();
-    let inode = disk::metadata(&path).unwrap().ino();
-    disk::set_permissions(&path, disk::Permissions::from_mode(0o000)).unwrap();
+    let inode = test_support::file_identity(&path);
+    let unreadable = test_support::deny_reads(&path);
     let denied = disk::read(&path).unwrap_err();
     assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
     let tried = lab.write(&opened, 2, "latest edits");
-    disk::set_permissions(&path, disk::Permissions::from_mode(0o600)).unwrap();
+    drop(unreadable);
     assert_eq!(tried.unwrap_err().code, Code::DraftUnavailable);
-    assert_eq!(disk::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(test_support::file_identity(&path), inode);
     assert_eq!(disk::read(&path).unwrap(), original);
     lab.write(&opened, 3, "latest edits").unwrap();
     assert_eq!(lab.record(&lab.offer()).text, "latest edits");
@@ -983,14 +972,7 @@ fn checkpoint_preserves_a_future_versions_pending_draft() {
     lab.write(&opened, 1, "current draft").unwrap();
     let path = lab.data.join(FOLDER).join(PENDING);
     let future = br#"{"schema":2,"record":{"body":"not published yet"}}"#;
-    disk::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .unwrap()
-        .write_all(future)
-        .unwrap();
+    test_support::write_private(&path, future);
     assert_eq!(
         lab.write(&opened, 2, "latest edits").unwrap_err().code,
         Code::DraftNewer

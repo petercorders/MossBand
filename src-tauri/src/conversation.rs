@@ -916,10 +916,7 @@ mod tests {
             let parent = (next_folder != "/a").then_some(ONE);
             let newer = rollout_from(&home, TWO, next_folder, parent);
             let marker_written = fs::metadata(&mark).unwrap().modified().unwrap();
-            fs::File::open(newer)
-                .unwrap()
-                .set_modified(marker_written - Duration::from_secs(1))
-                .unwrap();
+            crate::test_support::set_modified(&newer, marker_written - Duration::from_secs(1));
             let mut next = talk(TWO, next_folder, Some(next_folder));
             next.parent = parent.and_then(Thread::parse);
             follower.heard(next);
@@ -1119,10 +1116,7 @@ mod tests {
             STARTING,
         )
         .heard(talk(TWO, "/another-worktree", Some("/another-worktree")));
-        fs::File::open(unrelated)
-            .unwrap()
-            .set_modified(SystemTime::now() + Duration::from_secs(1))
-            .unwrap();
+        crate::test_support::set_modified(&unrelated, SystemTime::now() + Duration::from_secs(1));
         let restarted = killed(follower);
         assert_eq!(
             fs::read_to_string(mark_path(data, "a")).unwrap(),
@@ -1167,10 +1161,10 @@ mod tests {
                 .unwrap();
             follower.heard(talk(ONE, "/a", Some("/a")));
             let mark = mark_path(data, "a");
-            fs::File::open(previous)
-                .unwrap()
-                .set_modified(SystemTime::now() - Duration::from_secs(10))
-                .unwrap();
+            crate::test_support::set_modified(
+                &previous,
+                SystemTime::now() - Duration::from_secs(10),
+            );
             let (blocked, mode) = if list_fails {
                 (data, 0o500)
             } else {
@@ -1206,18 +1200,13 @@ mod tests {
             .follow_guarded(data, "a".into(), Path::new("/a"), STARTING)
             .unwrap();
         follower.heard(talk(TWO, "/a", Some("/a")));
-        let reopened = fs::File::open(reopened).unwrap();
-        reopened
-            .set_modified(SystemTime::now() - Duration::from_secs(10))
-            .unwrap();
+        crate::test_support::set_modified(&reopened, SystemTime::now() - Duration::from_secs(10));
         let restarted = killed(follower);
         assert_eq!(
             restarted.offer(data, "a", proof(&home)),
             Offer::Interrupted { began: Some(6) }
         );
-        reopened
-            .set_modified(SystemTime::now() + Duration::from_secs(1))
-            .unwrap();
+        crate::test_support::set_modified(&reopened, SystemTime::now() + Duration::from_secs(1));
         assert_eq!(restarted.offer(data, "a", proof(&home)), unfinished(TWO));
     }
 

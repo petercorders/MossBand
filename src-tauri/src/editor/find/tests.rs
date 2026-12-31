@@ -1,13 +1,9 @@
 use super::*;
-use std::{
-    fs,
-    os::unix::fs::{symlink, PermissionsExt},
-    path::Path,
-    process::Command,
-};
+use crate::test_support::{self, symlink};
+use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("/usr/bin/git")
+    let output = Command::new(if cfg!(windows) { "git" } else { "/usr/bin/git" })
         .current_dir(root)
         .args(args)
         .output()
@@ -187,7 +183,7 @@ fn unreadable_candidates_are_distinct_from_an_empty_search() {
     let (_temp, root) = repo();
     let file = root.join("unreadable.txt");
     fs::write(&file, "find me").unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let _unreadable = test_support::deny_reads(&file);
     let results = run(&root, contents("find me", true));
     if fs::read(&file).is_err() {
         assert!(results.files.is_empty());
