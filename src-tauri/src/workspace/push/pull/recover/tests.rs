@@ -1,10 +1,120 @@
 use super::*;
+use crate::workspace::{Folder, Project};
+#[cfg(unix)]
 use std::{cell::RefCell, process::Command, thread, time::Instant};
 
+#[cfg(unix)]
 thread_local! {
     static GATE: RefCell<Option<(String, PathBuf)>> = const { RefCell::new(None) };
 }
 
+fn recovery_fixture(root: &Path) -> (Worktree, PathBuf) {
+    let path = root.join("checkout");
+    let admin = path.join(".git");
+    let stage = admin.join(format!("{PREFIX}test"));
+    fs::create_dir_all(stage.join("old")).unwrap();
+    fs::create_dir(stage.join("new")).unwrap();
+    fs::write(admin.join("index"), b"old index").unwrap();
+    fs::write(stage.join("index"), b"new index").unwrap();
+    fs::hard_link(admin.join("index"), stage.join("original-index")).unwrap();
+    let identity = archive_identity(&path).unwrap();
+    let tree = Worktree {
+        id: "test".into(),
+        session_checkout: Some("test".into()),
+        branch: Some("main".into()),
+        project: Project::folder(Folder {
+            id: "test".into(),
+            path: path.clone(),
+            identity: identity.clone(),
+        }),
+        identity,
+        path,
+        admin_identity: archive_identity(&admin).unwrap(),
+        admin,
+        pointers: Vec::new(),
+    };
+    (tree, stage)
+}
+
+#[test]
+fn a_worktree_conflict_still_allows_restoring_the_missing_index() {
+    let lab = tempfile::tempdir().unwrap();
+    let (tree, stage) = recovery_fixture(&lab.path().canonicalize().unwrap());
+    let index = tree.admin.join("index");
+    let lock = tree.admin.join("index.lock");
+    let live = tree.path.join("removed.txt");
+    fs::write(&live, b"original").unwrap();
+    let paths = vec![PathPair {
+        before: Some(PathBuf::from("removed.txt")),
+        after: None,
+        old: Some(Capture::read(&live).unwrap()),
+        new: None,
+    }];
+    let journal = Journal::new(&stage, "test", false, paths, &index).unwrap();
+    move_exclusive(&live, &stage.join("old/0")).unwrap();
+    fs::write(&live, b"user replacement").unwrap();
+    fs::hard_link(stage.join("index"), stage.join(SWAP_INDEX)).unwrap();
+    fs::hard_link(stage.join("index"), &lock).unwrap();
+    move_exclusive(&index, &stage.join(crate::held_folder::DISPLACED)).unwrap();
+
+    let error = journal
+        .repair(&stage, &tree, &[], false, || Ok(true))
+        .unwrap_err();
+
+    assert_eq!(error.code, Code::PullUnknown);
+    assert_eq!(fs::read(&index).unwrap(), b"old index");
+    assert_eq!(fs::read(&lock).unwrap(), b"new index");
+    assert_eq!(fs::read(&live).unwrap(), b"user replacement");
+    assert_eq!(fs::read(stage.join("old/0")).unwrap(), b"original");
+}
+
+#[test]
+fn unreadable_tracking_lock_keeps_recovery_pending_until_retry() {
+    let lab = tempfile::tempdir().unwrap();
+    let (tree, stage) = recovery_fixture(&lab.path().canonicalize().unwrap());
+    let refs = tree.admin.join("refs");
+    let lock = refs.join("tracking.lock");
+    fs::create_dir(&refs).unwrap();
+    fs::write(&lock, b"owned lock").unwrap();
+    let expected_refs = [lock.clone()];
+    let mut journal =
+        Journal::new(&stage, "test", false, Vec::new(), &tree.admin.join("index")).unwrap();
+    journal.record_refs(&stage, expected_refs.to_vec()).unwrap();
+    #[cfg(unix)]
+    let unblock = {
+        let saved = tree.admin.join("refs-saved");
+        fs::rename(&refs, &saved).unwrap();
+        std::os::unix::fs::symlink("refs", &refs).unwrap();
+        move || {
+            fs::remove_file(&refs).unwrap();
+            fs::rename(&saved, &refs).unwrap();
+        }
+    };
+    #[cfg(windows)]
+    let unblock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&lock)
+            .unwrap();
+        move || drop(held)
+    };
+
+    assert!(journal
+        .repair(&stage, &tree, &expected_refs, false, || Ok(true))
+        .is_err());
+    unblock();
+    assert_eq!(fs::read(&lock).unwrap(), b"owned lock");
+    let recovered = Journal::load(&stage).unwrap();
+    assert!(recovered.outcome() == Outcome::Unknown);
+    recovered
+        .repair(&stage, &tree, &expected_refs, false, || Ok(true))
+        .unwrap();
+    assert!(!lock.exists());
+}
+
+#[cfg(unix)]
 pub(in crate::workspace::push) fn crash_at<T>(point: &str, work: impl FnOnce() -> T) -> T {
     let gate = tempfile::tempdir().unwrap();
     GATE.with(|configured| {
@@ -15,6 +125,7 @@ pub(in crate::workspace::push) fn crash_at<T>(point: &str, work: impl FnOnce() -
     result
 }
 
+#[cfg(unix)]
 pub(super) fn checkpoint(point: &str) {
     if std::env::var("MOSSBAND_PULL_TEST_POINT").as_deref() == Ok(point) {
         let ready = std::env::var_os("MOSSBAND_PULL_TEST_READY").unwrap();
@@ -25,6 +136,7 @@ pub(super) fn checkpoint(point: &str) {
     }
 }
 
+#[cfg(unix)]
 pub(in crate::workspace::push::pull) fn kill_at_checkpoint(
     request: &impl Serialize,
     receipt: &Path,
