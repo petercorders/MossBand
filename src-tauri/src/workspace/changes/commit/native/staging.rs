@@ -7,6 +7,16 @@ use transaction::{index_bytes, index_version, same_file, store};
 
 const PREFIX: &str = "mossband-native-index-";
 
+#[cfg(unix)]
+fn sync_admin(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+#[cfg(windows)]
+fn sync_admin(path: &Path) -> io::Result<()> {
+    crate::held_folder::sync(&crate::held_folder::open(path)?)
+}
+
 #[cfg(test)]
 thread_local! {
     pub(in crate::workspace::changes::commit) static AFTER_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -181,7 +191,7 @@ fn exchange(
         .set_permissions(transaction::regular(&index)?.metadata()?.permissions())?;
     staged.write_all(after)?;
     staged.as_file().sync_all()?;
-    File::open(&tree.admin)?.sync_all()?;
+    sync_admin(&tree.admin)?;
     attempt.stage.swap = Some(Swap {
         name: staged
             .path()
@@ -190,7 +200,10 @@ fn exchange(
             .ok_or(Code::CommitIndex)?
             .into(),
         index: IndexProof {
+            #[cfg(unix)]
             identity: Identity::of(&staged.as_file().metadata()?),
+            #[cfg(windows)]
+            identity: Identity::of_open(staged.as_file())?,
             version: index_version(after),
         },
         armed: false,
@@ -204,7 +217,7 @@ fn exchange(
             error.into()
         }
     })?;
-    File::open(&tree.admin)?.sync_all()?;
+    sync_admin(&tree.admin)?;
     if let Some(review) = review {
         recheck(&ReadGit::open(tree)?, review, true)?;
     }
@@ -230,7 +243,7 @@ fn exchange(
             callback();
         }
     });
-    File::open(&tree.admin)?.sync_all()?;
+    sync_admin(&tree.admin)?;
     if review.is_some() {
         attempt.stage.installed = Some(swap.index.clone());
     }
@@ -271,7 +284,7 @@ fn discard_swap(tree: &Worktree, record: &Path, attempt: &mut Attempt) -> Result
             fs::remove_file(path)?;
         }
     }
-    File::open(&tree.admin)?.sync_all()?;
+    sync_admin(&tree.admin)?;
     attempt.stage.swap = None;
     store(record, attempt)
 }
