@@ -75,11 +75,11 @@ git --version
 
 The owner decides whether to approve a pull request. Each pull request runs one short check on Ubuntu 24.04 for types, Node tests, screen shard coverage and the build. It appears as **PR checks passed**. [Pull request workflow](../.github/workflows/pr.yml)
 
-Before the daily release, maintainers push the commit to a `check/*` branch and review the full checks there. The workflow runs all Chromium shards and the Ubuntu package with Rust tests and a packaged-app smoke test. It can also be run by hand from the Actions tab. No pull request runs it. Maintainers also run the Rust tests and `cargo fmt --check` on a Mac, and the [release files workflow](../.github/workflows/release-files.yml) builds and checks the Intel macOS app. [Release checks workflow](../.github/workflows/full-checks.yml)
+Before the daily release, maintainers push the commit to a `check/*` branch and review the full checks there. The workflow runs all Chromium shards and the Ubuntu package with Rust tests and a packaged-app smoke test. A Windows job tests only the code listed in `src-tauri/src/layers.rs`, with `cargo test --locked --manifest-path src-tauri/layers/Cargo.toml`. It can also be run by hand from the Actions tab. No pull request runs it. Maintainers also run the Rust tests and `cargo fmt --check` on a Mac, and the [release files workflow](../.github/workflows/release-files.yml) builds and checks the Intel macOS app. [Release checks workflow](../.github/workflows/full-checks.yml)
 
 PR 승인 여부는 소유자가 결정합니다. 각 PR에서 Ubuntu 24.04로 타입, Node 시험, 화면 시험 분배와 빌드를 확인하는 짧은 검사 하나를 실행합니다. GitHub에는 **PR checks passed**로 표시됩니다.
 
-하루 한 번 릴리스하기 전에 관리자가 커밋을 `check/*` 브랜치에 올리고 그 전체 검사 결과를 확인합니다. 전체 Chromium 화면 시험, Ubuntu 패키지와 Rust 시험 및 패키지 실행을 확인합니다. Actions 탭에서도 직접 실행할 수 있습니다. PR에서는 실행하지 않습니다. macOS의 Rust 시험과 `cargo fmt --check`는 관리자가 Mac에서 실행하고, Intel macOS 패키지는 릴리스 파일 워크플로에서 만들고 확인합니다.
+하루 한 번 릴리스하기 전에 관리자가 커밋을 `check/*` 브랜치에 올리고 그 전체 검사 결과를 확인합니다. 전체 Chromium 화면 시험, Ubuntu 패키지와 Rust 시험 및 패키지 실행을 확인합니다. Windows 작업은 `src-tauri/src/layers.rs`에 적힌 코드만 `cargo test --locked --manifest-path src-tauri/layers/Cargo.toml`로 시험합니다. Actions 탭에서도 직접 실행할 수 있습니다. PR에서는 실행하지 않습니다. macOS의 Rust 시험과 `cargo fmt --check`는 관리자가 Mac에서 실행하고, Intel macOS 패키지는 릴리스 파일 워크플로에서 만들고 확인합니다.
 
 ## Screen tests
 

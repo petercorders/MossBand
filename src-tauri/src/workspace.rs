@@ -4,6 +4,7 @@ pub mod push;
 mod removal;
 
 use crate::{
+    child::MAX_OUTPUT,
     fault::{Code, Fault},
     record_file::{self, Record},
 };
@@ -16,9 +17,9 @@ use std::{
     collections::HashMap,
     fs::{self, File, Metadata, OpenOptions},
     io::Read,
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex, PoisonError,
@@ -26,10 +27,8 @@ use std::{
     thread,
     time::{Duration, UNIX_EPOCH},
 };
-use wait_timeout::ChildExt;
 
 const CHANGED: Code = Code::WorktreeChanged;
-const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 const MAX_POINTER: u64 = 8192;
 const MAX_CONFIG: u64 = 1024 * 1024;
 
@@ -1773,17 +1772,9 @@ fn run_git(
     let mut command = crate::git_binary::command();
     command
         .current_dir(cwd)
-        .process_group(0)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("LC_ALL", "C");
     for (key, _) in std::env::vars_os().filter(|(key, _)| {
         key.to_string_lossy().starts_with("GIT_") && key != "GIT_TERMINAL_PROMPT"
     }) {
@@ -1795,60 +1786,7 @@ fn run_git(
     configure(&mut command);
     #[cfg(test)]
     tests::git_ran(args);
-    let mut child = command
-        .spawn()
-        .map_err(|error| Fault::said(Code::GitNotRun, error))?;
-    let read = |source: Box<dyn Read + Send>| {
-        let (send, receive) = std::sync::mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let result = source.take(MAX_OUTPUT + 1).read_to_end(&mut bytes);
-            let _ = send.send(result.map(|_| bytes));
-        });
-        receive
-    };
-    let sent = input.map(|input| {
-        let mut stdin = child.stdin.take().expect("piped Git stdin");
-        thread::spawn(move || std::io::Write::write_all(&mut stdin, &input))
-    });
-    let output = read(Box::new(child.stdout.take().expect("piped Git stdout")));
-    let error = read(Box::new(child.stderr.take().expect("piped Git stderr")));
-    let deadline = std::time::Instant::now() + timeout;
-    let status = match child.wait_timeout(timeout) {
-        Ok(Some(status)) => status,
-        _ => {
-            // SAFETY: this child is leader of a new process group and hasn't been reaped.
-            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Code::GitTimeout.into());
-        }
-    };
-    let receive = |receiver: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| {
-        receiver
-            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-            .ok()
-            .and_then(Result::ok)
-            .ok_or(Code::GitUnreadable)
-    };
-    let output = receive(output)?;
-    if output.len() as u64 > MAX_OUTPUT {
-        return Err(Code::GitListTooLarge.into());
-    }
-    let success = status.success() || (accepts_difference && status.code() == Some(1));
-    let bytes = if strict || !success {
-        receive(error)?
-    } else {
-        Vec::new()
-    };
-    if !success || !bytes.is_empty() {
-        let said = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
-        return Err(Fault::said(Code::GitFailed, said.trim()));
-    }
-    if sent.is_some_and(|sent| !matches!(sent.join(), Ok(Ok(())))) {
-        return Err(Code::GitUnreadable.into());
-    }
-    Ok(output)
+    crate::child::read(command, timeout, input, strict, accepts_difference)
 }
 
 #[cfg(test)]

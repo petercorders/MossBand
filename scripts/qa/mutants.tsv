@@ -156,7 +156,7 @@ setup	src/style.css	.setup-actions { position: sticky; bottom: -18px;	.setup-act
 setup	src/setup.ts	!tool.detail.split(/\s+/).includes(checked)	!tool.detail.includes(checked)	비슷한 다른 버전을 확인한 것으로 봄
 rust	src-tauri/src/setup.rs	(true, Some(line)) => Tool::Ready(line),	(_, Some(line)) => Tool::Ready(line),	실패한 실행을 준비됨으로
 rust	src-tauri/src/setup.rs	Ok(path) => command.env("PATH", path),	Ok(_) => &mut command,	세션과 다른 PATH 로 확인
-rust	src-tauri/src/setup.rs	child.wait_timeout(timeout) else {	child.wait().map(Some).map_err(|e: std::io::Error| e) else {	응답 없는 프로그램을 끝없이 기다림
+rust	src-tauri/src/setup.rs	child.wait_timeout(timeout) else {	child.wait_timeout(12 * timeout.max(TIMEOUT)) else {	응답 없는 프로그램을 끝없이 기다림
 setup	src/setup.ts	window.addEventListener("focus", back);		창으로 돌아온 것만으로는 다시 읽지 않음
 projects	src/projects.ts	    this.agree.disabled = !project || !!project.blocked;	    this.agree.disabled = false;	막힌 프로젝트도 해제할 수 있음
 projects	src/projects.ts	    const project = this.projects.find(({ id }) => id === this.asked);	    const project = this.projects[1];	확인 창이 대상을 순서로 찾음
@@ -310,7 +310,7 @@ text	src/text.ts	tipMove: "Move"	tipMove: ""	빈 문장
 text	src/text.ts	tipMove: "Move"	tipMove: "이동"	영어에 한국어가 남음
 text	src/quit.ts	import { onLanguage } from "./language";\n	import { onLanguage } from "./language";\nexport const written = "종료할까요?";\n	코드에 한국어를 바로 적음
 text	src/office.ts	import * as T from "three";\n	import * as T from "three";\nexport const written = `세션 ${1}개`;\n	서식 문자열에 한국어를 바로 적음
-text	src-tauri/src/setup.rs	use crate::fault::{Code, Fault};\n	use crate::fault::{Code, Fault};\nconst WRITTEN: &str = "실행하지 못했습니다";\n	Rust에 한국어를 바로 적음
+text	src-tauri/src/setup.rs	use serde::Serialize;\n	use serde::Serialize;\nconst WRITTEN: &str = "실행하지 못했습니다";\n	Rust에 한국어를 바로 적음
 text	index.html	<h2 id="quit-title" data-t="quitTitle"></h2>	<h2 id="quit-title">Quit Mossband?</h2>	HTML에 문장을 바로 적음
 text	index.html	<h2 id="quit-title" data-t="quitTitle"></h2>	<h2 id="quit-title" data-t="quitTitel"></h2>	없는 문장을 가리킴
 text	index.html	data-t-label="closePanel"	aria-label="Close panel"	접근성 이름을 바로 적음

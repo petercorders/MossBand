@@ -3,6 +3,7 @@ mod agent;
 #[cfg(target_os = "macos")]
 mod appkit;
 mod attention;
+mod child;
 mod claude_activity;
 mod claude_conversation;
 mod codex;
@@ -29,6 +30,7 @@ mod single;
 mod stuck;
 mod task;
 mod terminal;
+mod tools;
 mod update;
 mod workspace;
 

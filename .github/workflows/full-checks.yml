@@ -43,6 +43,20 @@ jobs:
     with:
       shard: ${{ matrix.shard }}
 
+  windows-layers:
+    name: Windows tool search and child processes
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tests start a script the way npm installs one.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: cargo test -j 4 --locked --manifest-path src-tauri/layers/Cargo.toml -- --show-output
+
   linux-package:
     name: Ubuntu package and Rust tests
     runs-on: ubuntu-24.04

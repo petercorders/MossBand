@@ -5,11 +5,15 @@
 use super::*;
 use std::{
     io::{self, BufRead, BufReader, Write},
-    os::fd::{AsRawFd, RawFd},
-    process::Child,
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::process::CommandExt,
+    },
+    process::{Child, Stdio},
     sync::mpsc,
     time::Instant,
 };
+use wait_timeout::ChildExt;
 
 const STAGED: &str = "mossband-commit-index-";
 const REF_TIME: Duration = Duration::from_secs(8);
