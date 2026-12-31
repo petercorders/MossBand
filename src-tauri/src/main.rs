@@ -40,6 +40,8 @@ mod single;
 mod stuck;
 mod task;
 mod terminal;
+#[cfg(test)]
+mod test_support;
 mod tools;
 mod update;
 mod workspace;

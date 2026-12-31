@@ -1216,7 +1216,7 @@ mod windows_tests {
         drop(job_handle);
         assert!(root.join("refused").exists());
         assert!(!receipt.exists());
-        assert_eq!(head(&job, cwd).unwrap(), Some(old));
+        assert_eq!(head(&job, cwd).unwrap(), Some(old.clone()));
         fs::remove_file(root.join("refused")).unwrap();
 
         let (mut app, job_handle) = app_in_job(root, JOB_OBJECT_LIMIT_BREAKAWAY_OK);

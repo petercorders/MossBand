@@ -2013,33 +2013,18 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
-fn kill_test_process() -> ! {
-    // SIGKILL can arrive after kill returns. Unwinding would clean up the very files
-    // a sudden process exit is supposed to leave behind.
-    let sent = unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
-    assert_eq!(
-        sent,
-        0,
-        "sending SIGKILL: {}",
-        std::io::Error::last_os_error()
-    );
-    loop {
-        std::thread::park();
-    }
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod review4_interrupted {
     use super::*;
-    use std::{fs, os::unix::process::ExitStatusExt, process::Command, time::SystemTime};
+    use crate::test_support;
+    use std::{fs, process::Command, time::SystemTime};
 
     const PHASE: &str = "MOSSBAND_SAVE_TEST_PHASE";
     const ENTERED: &str = "only copy of text entered before the crash";
 
     fn kill_at(phase: &str) {
         if std::env::var(PHASE).as_deref() == Ok(phase) {
-            kill_test_process();
+            test_support::stop_at_once();
         }
     }
 
@@ -2099,7 +2084,7 @@ mod review4_interrupted {
             .env(PHASE, phase)
             .status()
             .unwrap();
-        assert_eq!(child.signal(), Some(libc::SIGKILL), "{phase}");
+        assert!(test_support::stopped_at_once(child), "{phase}: {child:?}");
     }
 
     fn entries(editor: &Editor, data: &Path) -> Vec<serde_json::Value> {
@@ -2144,7 +2129,7 @@ mod review4_interrupted {
         }
         let store = Store::for_save(
             &Store::location(&app, false),
-            &File::open(&checkout).unwrap(),
+            &crate::held_folder::open(&checkout).unwrap(),
         )
         .unwrap();
         store

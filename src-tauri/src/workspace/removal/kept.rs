@@ -3,7 +3,7 @@ use crate::workspace::push::pull::move_exclusive;
 use std::io;
 
 mod trash;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) use trash::TEST_TRASH;
 
 const JOURNAL: &str = "worktree-removals";

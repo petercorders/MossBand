@@ -1140,21 +1140,25 @@ pub mod tests {
     use super::*;
     use crate::editor::{Editor, Root};
     use crate::held_folder::WHILE_LOCKED;
-    use std::{cell::RefCell, os::unix::process::CommandExt, process::Command, rc::Rc, thread};
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
+    use std::{cell::RefCell, rc::Rc, thread};
 
     /// A process the app is starting, stopped between fork and exec.
+    #[cfg(unix)]
     pub struct Starting {
         go: io::PipeWriter,
         process: Option<thread::JoinHandle<()>>,
     }
 
+    #[cfg(unix)]
     impl Starting {
         pub fn new() -> Self {
             let (mut forked, tell) = io::pipe().unwrap();
             let (wait, go) = io::pipe().unwrap();
             // Starting a process only returns after the exec.
             let process = thread::spawn(move || {
-                let mut command = Command::new("/usr/bin/true");
+                let mut command = std::process::Command::new("/usr/bin/true");
                 unsafe {
                     command.pre_exec(move || {
                         rustix::io::write(&tell, b".")?;
@@ -1182,6 +1186,7 @@ pub mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Starting {
         fn drop(&mut self) {
             let _ = self.go.write_all(b".");
@@ -1189,6 +1194,8 @@ pub mod tests {
         }
     }
 
+    // Windows has no fork: a process being started never holds what the app has locked.
+    #[cfg(unix)]
     #[test]
     fn the_history_stays_complete_while_the_app_starts_a_process() {
         let data = tempfile::tempdir().unwrap();
@@ -1255,7 +1262,7 @@ pub mod tests {
             serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
         json["format"] = 2.into();
         std::fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
-        let checkout = File::open(path).unwrap();
+        let checkout = crate::held_folder::open(&path).unwrap();
         let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
         store.sweep(SystemTime::now() + AGE_LIMIT, true).unwrap();
         assert_eq!(std::fs::read_to_string(previous).unwrap(), "original");
@@ -1292,7 +1299,7 @@ pub mod tests {
         assert_eq!(found(reading), 2, "another read hides a file");
 
         // A late write to a file that was replaced on another volume is copied every second.
-        let folder = File::open(kept.parent().unwrap()).unwrap();
+        let folder = crate::held_folder::open(kept.parent().unwrap()).unwrap();
         let mut watch = Watch::new(File::open(&kept).unwrap(), folder, String::new());
         let reading = read_at_next_lock(data.path());
         watch.refresh();
@@ -1346,7 +1353,7 @@ pub mod tests {
             .iter()
             .any(|entry| entry.removed));
 
-        let base = File::open(data.path()).unwrap();
+        let base = crate::held_folder::open(data.path()).unwrap();
         let store = Store::open_at(data.path().join(FOLDER), &base, OsStr::new(FOLDER)).unwrap();
         assert!(store
             .sweep(SystemTime::now() + AGE_LIMIT, true)
@@ -1357,7 +1364,7 @@ pub mod tests {
 
     /// A save of "new" over "old" that stopped after its first rename: the file is in the stage.
     fn stopped_save(data: &Path, root: &Path, protect: bool) -> (Store, PathBuf) {
-        let checkout = File::open(root).unwrap();
+        let checkout = crate::held_folder::open(root).unwrap();
         let store = Store::for_save(&Store::location(data, false), &checkout).unwrap();
         let path = root.join("file.txt");
         std::fs::write(&path, "old").unwrap();
@@ -1383,14 +1390,15 @@ pub mod tests {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let (_store, folder) = stopped_save(data.path(), &root, true);
-            let old = entry_identity(&File::open(&folder).unwrap(), DISPLACED).unwrap();
+            let old =
+                entry_identity(&crate::held_folder::open(&folder).unwrap(), DISPLACED).unwrap();
             if unverified {
                 std::fs::rename(folder.join(RECORD), folder.join(UNVERIFIED_RECORD)).unwrap();
             }
 
             let history = Store::read(data.path()).unwrap();
 
-            let checkout = File::open(&root).unwrap();
+            let checkout = crate::held_folder::open(&root).unwrap();
             assert_eq!(entry_identity(&checkout, "file.txt").unwrap(), old);
             assert_eq!(
                 std::fs::read_to_string(root.join("file.txt")).unwrap(),
@@ -1435,7 +1443,7 @@ pub mod tests {
             assert_eq!(shown, ["old", "new"]);
 
             // Neither is a save that is given up allowed to clear the stage.
-            let dir = File::open(&folder).unwrap();
+            let dir = crate::held_folder::open(&folder).unwrap();
             assert!(remove(&store.dir, folder.file_name().unwrap(), &dir).is_err());
             assert_eq!(at(folder.join(PREVIOUS)), "new");
         }
@@ -1445,7 +1453,7 @@ pub mod tests {
     fn late_writes_preserve_an_independently_edited_recovery_copy() {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let checkout = File::open(root.path()).unwrap();
+        let checkout = crate::held_folder::open(root.path()).unwrap();
         let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
         let path = root.path().join("old.txt");
         std::fs::write(&path, "initial").unwrap();
@@ -1479,10 +1487,11 @@ pub mod tests {
         let path = source.path().join("old.txt");
         std::fs::write(&path, "initial text").unwrap();
         std::fs::write(backup.path().join(PREVIOUS), "verified copy").unwrap();
-        let source = snapshot(&File::open(source.path()).unwrap(), "old.txt").unwrap();
+        let source =
+            snapshot(&crate::held_folder::open(source.path()).unwrap(), "old.txt").unwrap();
         let baseline = fingerprint(&source).unwrap();
         std::fs::write(path, "changed outside Mossband").unwrap();
-        let backup_dir = File::open(backup.path()).unwrap();
+        let backup_dir = crate::held_folder::open(backup.path()).unwrap();
         let error = copy_version(&backup_dir, &source, &baseline).unwrap_err();
         assert_eq!(error.code, Code::FileChanged);
         assert_eq!(
@@ -1495,7 +1504,7 @@ pub mod tests {
     #[test]
     fn a_failed_copy_cannot_delete_a_foreign_pending_file() {
         let root = tempfile::tempdir().unwrap();
-        let dir = File::open(root.path()).unwrap();
+        let dir = crate::held_folder::open(root.path()).unwrap();
         std::fs::write(root.path().join("old.txt"), "initial").unwrap();
         let source = snapshot(&dir, "old.txt").unwrap();
         let pending = root.path().join("pending");
@@ -1508,7 +1517,7 @@ pub mod tests {
     fn skips_active_stages_and_isolates_a_corrupt_record() {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let checkout = File::open(root.path()).unwrap();
+        let checkout = crate::held_folder::open(root.path()).unwrap();
         let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
         let mut stage = store.stage(true).unwrap();
         let folder = store.path.join(stage.name.to_str().unwrap());
@@ -1567,7 +1576,7 @@ pub mod tests {
         let checkout = outer.path().join("inner");
         std::fs::create_dir(&data).unwrap();
         std::fs::create_dir(&checkout).unwrap();
-        let root = File::open(checkout).unwrap();
+        let root = crate::held_folder::open(&checkout).unwrap();
         assert!(Store::for_save(&Store::location(&data, false), &root).is_err());
         assert!(std::fs::read_dir(data).unwrap().next().is_none());
     }
@@ -1575,13 +1584,13 @@ pub mod tests {
     #[test]
     fn refuses_to_stage_inside_the_checkout() {
         let root = tempfile::tempdir().unwrap();
-        let checkout = File::open(root.path()).unwrap();
+        let checkout = crate::held_folder::open(root.path()).unwrap();
         assert!(
             matches!(Store::for_save(&root.path().join(FOLDER), &checkout), Err(error) if error.code == Code::RecoveryUnavailable)
         );
         assert!(!root.path().join(FOLDER).exists());
         assert_eq!(
-            Fault::from(io::Error::from_raw_os_error(libc::ENOSPC)).code,
+            Fault::from(crate::test_support::disk_full()).code,
             Code::DiskFull
         );
     }

@@ -1,3 +1,4 @@
+use crate::held_folder;
 use crate::{record_file, workspace::Worktree};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -206,26 +207,54 @@ fn save(path: &Path, record: &Record, saved: &mut Record) -> io::Result<()> {
         }
     }
     let file = staged_json(parent, &board)?;
-    let directory = File::open(parent)?;
-    directory.lock()?;
+    let directory = lock_folder(parent)?;
     // A replacement may be valid but contain another writer’s clear or newer observations.
     if load(path)? != *saved {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    file.persist(path)?;
+    publish(&directory, file, path)?;
     *saved = board;
-    directory.sync_all()?;
+    held_folder::sync(&directory)?;
 
     let labels = place_notes(path);
     if let Ok(old) = record_file::read::<Vec<PlaceNote>>(&labels) {
         if !old.newer() && (!notes.is_empty() || !old.content.is_empty()) {
             // The board remains usable if writing the optional labels fails.
             let _ = staged_json(parent, &notes)
-                .and_then(|file| file.persist(&labels).map_err(Into::into))
-                .and_then(|_| directory.sync_all());
+                .and_then(|file| publish(&directory, file, &labels))
+                .and_then(|_| held_folder::sync(&directory));
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn lock_folder(folder: &Path) -> io::Result<File> {
+    let folder = File::open(folder)?;
+    folder.lock()?;
+    Ok(folder)
+}
+
+#[cfg(windows)]
+fn lock_folder(folder: &Path) -> io::Result<held_folder::Locked> {
+    held_folder::Locked::wait(held_folder::open(folder)?)
+}
+
+#[cfg(unix)]
+fn publish(_: &File, file: NamedTempFile, path: &Path) -> io::Result<()> {
+    file.persist(path)?;
+    Ok(())
+}
+
+/// The rename of a held folder writes the name through, which `persist` does not on Windows.
+#[cfg(windows)]
+fn publish(folder: &File, file: NamedTempFile, path: &Path) -> io::Result<()> {
+    let stage = file.into_temp_path();
+    let name = |path: &Path| path.file_name().map(ToOwned::to_owned);
+    let (Some(from), Some(to)) = (name(&stage), name(path)) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    held_folder::rename(folder, &from, folder, &to)
 }
 
 fn staged_json(parent: &Path, value: &impl Serialize) -> io::Result<NamedTempFile> {

@@ -584,5 +584,5 @@ fn readable(name: &[u8]) -> String {
 }
 
 // These set up links and permissions as Unix has them.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
