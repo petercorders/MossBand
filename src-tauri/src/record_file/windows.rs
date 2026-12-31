@@ -26,7 +26,7 @@ use windows_sys::Win32::{
 /// How long a file that another program holds is waited for.
 const HELD: Duration = Duration::from_secs(2);
 
-fn retried<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub fn retried<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let begun = Instant::now();
     let mut pause = Duration::from_millis(1);
     loop {
@@ -63,6 +63,11 @@ pub fn open_record(path: &Path) -> io::Result<File> {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
     })?;
+    no_link(file)
+}
+
+/// Refuses a link or another reparse point that was opened itself.
+pub fn no_link(file: File) -> io::Result<File> {
     if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(no_file());
     }
@@ -133,14 +138,23 @@ pub fn identity(path: &Path) -> Option<(u64, u64)> {
             .open(path)
     })
     .ok()?;
-    let mut found = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle is open and found is what the call fills.
-    done(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut found) }).ok()?;
-    let number = u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow);
-    Some((found.dwVolumeSerialNumber.into(), number))
+    identity_of(&file).ok()
 }
 
-fn done(result: i32) -> io::Result<()> {
+pub fn identity_of(file: &File) -> io::Result<(u64, u64)> {
+    let found = information(file)?;
+    let number = u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow);
+    Ok((found.dwVolumeSerialNumber.into(), number))
+}
+
+pub fn information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut found = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open and found is what the call fills.
+    done(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut found) })?;
+    Ok(found)
+}
+
+pub fn done(result: i32) -> io::Result<()> {
     if result == 0 {
         Err(io::Error::last_os_error())
     } else {

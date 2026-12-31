@@ -19,7 +19,7 @@ use tempfile::NamedTempFile;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
-mod windows;
+pub mod windows;
 #[cfg(unix)]
 use unix as system;
 #[cfg(windows)]
