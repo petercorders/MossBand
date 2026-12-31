@@ -120,7 +120,7 @@ export function alone(scenario) {
 // With `slow`, the page's own first question about one of them is answered when `fake.release.first` is called.
 // `damage` is what `projects_damage` says about a list that was damaged before the start.
 export async function open({ desktopPlatform, first, sessions, slow, states, seats, storageLost, damage, names = korean, project = "숲", reduceTransparency = false, previewPolicy,
-  forestTime, forestSeed, initPage, controlledTime = false, updates, keptRemovals, residentSessions, ...options } = {}) {
+  forestTime, forestSeed, initPage, controlledTime = false, updates, keptRemovals, residentSessions, outside, ...options } = {}) {
   const own = running.getStore();
   await own?.context?.close();
   const context = await browser.newContext({ locale: "ko-KR", timezoneId: "UTC", viewport: { width: 1280, height: 840 }, ...options });
@@ -185,7 +185,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
     }, forestSeed);
   }
   page.on("pageerror", (error) => { console.log("PAGE ERROR", error.message); process.exitCode = 1; });
-  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals, residentSessions]) => {
+  await page.addInitScript(([names, project, first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals, residentSessions, outside]) => {
     if (seats) localStorage.setItem("agent-office.resident-seats", JSON.stringify(seats));
     const residents = residentSessions && (JSON.parse(sessionStorage.getItem("fixture-resident-sessions")) ?? residentSessions);
     const fake = window.fake = {
@@ -220,7 +220,14 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
       projects: first ? 0 : 1, more: [], problem: null, blocked: null, pickedOther: false, keepsOld: false, registerErrors: [], registers: [], unregisters: [], unregisterErrors: [], checks_ready: 0, readinessFails: false, pickCancels: false, registered: 0,
       readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" }, claudeCode: { state: "missing" } },
       agentChoices: {},
+      // Agents that other apps started. `minutes` is how long each has been running.
+      outside: [], outsideCalls: 0, outsideOpen: 0, outsideMost: 0, outsideRegisters: [],
     };
+    window.runOutside = (agents) => {
+      fake.outside = agents.map(({ minutes = 0, ...one }) => ({ ...one, started: fake.outside.find(({ id }) => id === one.id)?.started
+        ?? Date.now() - minutes * 60_000 - 5_000 }));
+    };
+    if (outside) runOutside(outside);
     if (residents) {
       fake.residentReports = Object.fromEntries(residents.map(({ key, report, waiting }) => [key, { report, waiting }]));
       fake.slotNumber = residents.length;
@@ -463,6 +470,28 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
             fake.more.push({ id: "p9", name: "새집", path: "/new", problem: null, blocked: null });
           }
           return fake.pickedOther ? "p9" : "p0";
+        }
+        // Like outside.rs: what runs outside is listed when it is asked, and a folder is found by its agent.
+        if (cmd === "outside_agents") {
+          const now = structuredClone(fake.outside);
+          const call = ++fake.outsideCalls;
+          fake.outsideOpen++;
+          fake.outsideMost = Math.max(fake.outsideMost, fake.outsideOpen);
+          await fake.held["outside"];
+          await fake.held["outside " + call];
+          fake.outsideOpen--;
+          return now;
+        }
+        if (cmd === "outside_register") {
+          fake.outsideRegisters.push(structuredClone(args));
+          await fake.held["outside register"];
+          if (fake.registerErrors.length) throw fake.registerErrors.shift();
+          const agent = fake.outside.find(({ id }) => id === args.id);
+          if (!agent) throw { code: "outsideGone" };
+          const name = agent.folder.split("/").at(-1);
+          if (!fake.projects) { fake.projects = 1; fake.missingRooms = names.map((_, i) => "w" + i); }
+          fake.added.push({ id: "new-folder", projectId: "new-project", name, project: name, path: agent.folder, git: false, state: "idle" });
+          return "new-project";
         }
         if (cmd === "project_unregister") {
           fake.unregisters.push(args.projectId);
@@ -974,7 +1003,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
         return null;
       },
     };
-  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals, residentSessions]);
+  }, [names, project, !!first, sessions, slow, reduceTransparency, states, seats, storageLost, damage, updates, keptRemovals, residentSessions, outside]);
   if (initPage) await page.addInitScript(initPage);
   // The selectors below define readiness. Navigation need only deliver the document.
   await page.goto(previewPolicy ? url + "?editor-preview-csp" : url, { waitUntil: "commit" });

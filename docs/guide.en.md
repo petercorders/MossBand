@@ -114,6 +114,10 @@ Open **Needs you** to see waiting residents, longest wait first. Choose a name t
 - **Codex** reports blocked approvals and questions through its terminal status signal (OSC 7501), independently of the activity hooks. This was checked with Codex CLI 0.180.0. Login, trust prompts and ordinary idle input may need attention even without a raised hand.
 - **Claude Code** uses hooks added for the session without editing your settings files. They report broad activity such as working, resting after a reply, or being interrupted. A wait can show as a general confirmation if Mossband cannot identify a single tool. Some prompts may have no signal. Check the terminal to read and answer the request.
 
+### Agents running in other apps
+
+Codex and Claude Code sessions started in another terminal, editor or app also appear as residents marked **Running elsewhere**, and the bubble shows their tool, folder and running time. Mossband reads only the tool, folder and start time from the process list, never conversations, arguments, environment variables or activity. If the folder is not registered, choose **Add this folder** in the bubble.
+
 ### Catch up after time away
 
 Press ⌘3 or open **Forest news** below the map. Current waits appear first, then recent events such as completed replies, interruptions, commits and pushes. Select an entry to visit its session if the workspace is still available.

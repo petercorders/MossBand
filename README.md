@@ -56,6 +56,8 @@ On macOS, Mossband updates itself from 0.2.0 on. Version 0.1.0 cannot, so instal
 
 Start a session in a workspace and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, cook, tend mushroom logs, weave baskets, keep bees at the blossom hives or make pottery at the wood-fired kiln. When Mossband detects the end of a reply, the resident can sit or take a walk.
 
+Codex and Claude Code sessions you started in other apps also appear in the forest, marked **Running elsewhere**. Mossband reads their tool, folder, and start time, but not their conversations, arguments, or activity, and it cannot control them.
+
 ### A forest that follows your clock
 
 The light changes through morning, day, evening, and night. Lanterns come on as it gets dark, and nearby resting residents can gather around the campfire on clear evenings. Open **Forest settings** below the forest and choose **Always show daylight** to keep the daytime light. Mossband remembers your choice.

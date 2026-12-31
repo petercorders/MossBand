@@ -19,6 +19,7 @@ mod migration;
 #[cfg(target_os = "macos")]
 mod nudge;
 mod output;
+mod outside;
 #[cfg(target_os = "macos")]
 mod quit;
 mod record_file;
@@ -65,6 +66,7 @@ struct Office {
     unsaved_files: Mutex<Option<UnsavedFiles>>,
     terminal: Mutex<Terminals>,
     assignments: std::sync::Arc<Mutex<task::Assignments>>,
+    outside: outside::Agents,
     known: Known,
     /// What the window calls things, once it has said so.
     words: Mutex<Option<menu::Words>>,
@@ -634,6 +636,37 @@ async fn project_register(
             Ok(Some(id))
         })();
         window.state::<Diagnostics>().record(
+            Action::ProjectRegister,
+            began,
+            registered.as_ref().err().map(|fault| fault.code),
+        );
+        registered
+    })
+    .await
+}
+
+/// Codex and Claude Code of this user that Mossband did not start.
+#[tauri::command]
+async fn outside_agents(app: tauri::AppHandle) -> Result<Vec<outside::Outside>, Fault> {
+    blocking(move || {
+        app.state::<Office>()
+            .outside
+            .list()
+            .map_err(|error| Fault::said(Code::System, error))
+    })
+    .await
+}
+
+/// Adds the folder where one of them runs. The window names the agent and never a path.
+#[tauri::command]
+async fn outside_register(app: tauri::AppHandle, id: String) -> Result<String, Fault> {
+    blocking(move || {
+        let began = Instant::now();
+        let folder = app.state::<Office>().outside.folder(&id);
+        let registered = folder
+            .ok_or(Fault::from(Code::OutsideGone))
+            .and_then(|folder| workspace(&app)?.register(&folder));
+        app.state::<Diagnostics>().record(
             Action::ProjectRegister,
             began,
             registered.as_ref().err().map(|fault| fault.code),
@@ -1912,6 +1945,8 @@ fn main() {
             office_snapshot,
             project_register,
             project_unregister,
+            outside_agents,
+            outside_register,
             projects_damage,
             projects_restore,
             readiness,

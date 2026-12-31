@@ -1,5 +1,5 @@
 import * as T from "three";
-import { states, type SeatedSection, type Section } from "./model";
+import { outsideColor, states, type SeatedSection, type Section } from "./model";
 import { buildCast, buildResident, colorResidentLight } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWaysideFlowers,
@@ -398,6 +398,7 @@ export class OfficeScene {
       const { label } = parcel;
       if (section.desk.waiting && !section.desk.lowered) label.dataset.waiting = describeWait(section.desk.waiting).mark;
       else delete label.dataset.waiting;
+      if (section.room.outside) label.dataset.outside = t.outside.mark;
       const short = section.signName ? undefined : this.shortNames.get(section.room.name);
       for (const nameplate of [label, parcel.residentLabel]) {
         if (short) nameplate.dataset.compact = short;
@@ -413,7 +414,7 @@ export class OfficeScene {
       this.nearby.delete(parcel);
       this.motionParcels = this.motionParcels.filter((one) => one !== parcel);
       if (this.hovered === parcel.residentButton || this.hovered === parcel.button) this.hovered = undefined;
-      if (parcel.section.sessionKey && parcel.model && parcel.residentInView && !this.reduced && !document.hidden) {
+      if ((parcel.section.sessionKey || parcel.section.room.outside) && parcel.model && parcel.residentInView && !this.reduced && !document.hidden) {
         this.departures.set(parcel, { start: performance.now(), at: this.grove.position(id, this.time) });
       } else this.removeModel(parcel);
       this.parcels.delete(id);
@@ -1573,7 +1574,7 @@ export class OfficeScene {
     this.dressedRain = rain;
     this.posed = time;
     for (const parcel of this.motionParcels) {
-      const { residentButton: button, section: { room: { id }, desk: { state, resting, waiting, activityUnknown }, slot } } = parcel;
+      const { residentButton: button, section: { room: { id, outside }, desk: { state, resting, waiting, activityUnknown }, slot } } = parcel;
       const position = this.grove.position(id, time, steady);
       if (Math.abs(position.x - this.offset) > halfWidth + 3) {
         this.removeModel(parcel);
@@ -1590,7 +1591,8 @@ export class OfficeScene {
       const sway = model.pose(position, time, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls, parcel.glance);
       if (model.dress(position, rain, this.winter, resting, !!waiting, dressTime, dressSteady)) this.dressing = true;
       this.squares.get(slot.site)?.sway(slot.index, sway);
-      const outing = position.action !== "work" && position.action !== "wave" && !position.greeting;
+      // Whoever runs outside always stands at the worksite, which has their sign.
+      const outing = !outside && position.action !== "work" && position.action !== "wave" && !position.greeting;
       const seated = resting && (position.action === "rest" || (position.recline ?? 0) > 0.5);
       const showOuting = outing && !seated;
       const mark = calls ? describeWait(waiting!).mark : undefined;
@@ -1907,14 +1909,14 @@ export function updateDeskButton(
 ) {
   const state = states[desk.state];
   // The process and its last answer are separate facts, so a rest never reads as an ended process.
-  const facts = [t.states[desk.state]];
-  if (desk.activityUnknown) facts.push(t.activityUnknown);
+  const facts = [room.outside ? t.outside.mark : t.states[desk.state]];
+  if (desk.activityUnknown && !room.outside) facts.push(t.activityUnknown);
   if (desk.waiting) facts.push(describeWait(desk.waiting).mark, ...(desk.lowered ? [t.lowered] : []));
   else if (desk.resting && desk.state === "running") facts.push(t.answered);
   const description = [room.name, desk.title, ...(desk.agent ? [desk.agent] : []), ...facts];
   button.title = description.join(" · ");
   const select = resident ? t.selectResident : slot ? t.selectSpot : t.selectWorktree;
   button.setAttribute("aria-label", select(description.join(", ")));
-  button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = state.color;
+  button.querySelector<HTMLElement>(".status-dot")!.style.backgroundColor = room.outside ? outsideColor : state.color;
   button.querySelector(".desk-label > :last-child")!.textContent = showRoomName ? signName ?? room.name : facts.join(" · ");
 }

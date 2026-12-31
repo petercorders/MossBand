@@ -11,6 +11,8 @@ fn main() {
             "forest_news",
             "project_register",
             "project_unregister",
+            "outside_agents",
+            "outside_register",
             "projects_damage",
             "projects_restore",
             "readiness",
