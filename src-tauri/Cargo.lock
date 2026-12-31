@@ -1786,6 +1786,7 @@ name = "mossband-layers"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "portable-pty",
  "rustix",
  "serde",
  "serde_json",
