@@ -106,7 +106,7 @@ fn done(result: i32) -> io::Result<()> {
 
 /// The standard library closes the handle of the first thread, so it is looked up. The child is held
 /// open meanwhile, so its number cannot belong to another process.
-fn resume(process: u32) -> io::Result<()> {
+pub fn resume(process: u32) -> io::Result<()> {
     // SAFETY: a snapshot of threads takes no pointers, and the handle is owned from here on.
     let threads = unsafe {
         let threads = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);

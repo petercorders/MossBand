@@ -3,6 +3,7 @@
 
 mod metadata;
 
+pub use super::swap::in_steps as swap;
 pub use metadata::{attributes, copy_file_metadata, flush_volume};
 
 use super::{Kind, Stat, LOCK};
@@ -419,6 +420,14 @@ pub fn remove_lock(folder: &File) -> io::Result<()> {
 }
 
 pub fn rename(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<()> {
+    renamed(from, name, to, new, true)
+}
+
+pub fn rename_new(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<()> {
+    renamed(from, name, to, new, false)
+}
+
+fn renamed(from: &File, name: &OsStr, to: &File, new: &OsStr, replace: bool) -> io::Result<()> {
     let file = at(from, name, DELETE, FILE_OPEN, FILE_WRITE_THROUGH)?;
     let new: Vec<u16> = new.encode_wide().collect();
     let length = mem::size_of_val(new.as_slice());
@@ -437,6 +446,10 @@ pub fn rename(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<(
         set(&file, start.cast(), size, class)
     };
     retried(|| {
+        if !replace {
+            // No flag and no byte that says to replace: something at the name is an error.
+            return checked(replacing(0, FileRenameInformation));
+        }
         // Also replaces a file that another program has open, where the file system can do that.
         let flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
         let mut status = replacing(flags, FileRenameInformationEx);

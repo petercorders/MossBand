@@ -7,10 +7,9 @@ use crate::{
     fault::{Code, Fault},
     held_folder::{self, Kind},
 };
-use std::{
-    io::Read,
-    process::{Command, Stdio},
-};
+use std::io::Read;
+#[cfg(not(windows))]
+use std::process::{Command, Stdio};
 use tauri::Url;
 
 #[derive(Clone, Copy)]
@@ -94,7 +93,7 @@ fn web_url(input: &str) -> Result<Url, Code> {
     if !scheme.eq_ignore_ascii_case(url.scheme())
         || authority.is_empty()
         || authority.contains('@')
-        || !matches!(url.scheme(), "http" | "https")
+        || !web_scheme(&url)
         || !url.has_host()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -111,6 +110,11 @@ pub fn open_web_link(input: &str) -> Result<(), Fault> {
         .ok_or_else(|| Code::System.into())
 }
 
+fn web_scheme(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+#[cfg(not(windows))]
 pub(crate) fn open_browser(url: &Url) -> bool {
     #[cfg(target_os = "macos")]
     let opener = "/usr/bin/open";
@@ -122,6 +126,45 @@ pub(crate) fn open_browser(url: &Url) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// No command interpreter reads the address: the shell hands it to the default browser as it is.
+#[cfg(windows)]
+pub(crate) fn open_browser(url: &Url) -> bool {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    // The shell would also start a program or a file, so nothing but a web address reaches it.
+    if !web_scheme(url) {
+        return false;
+    }
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, target) = (wide("open"), wide(url.as_str()));
+    // SAFETY: both strings end with a zero and outlive the call. The other pointers may be null.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Anything up to 32 is an error code.
+    result as usize > 32
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_web_address_may_reach_the_shell() {
+    let web = |url: &str| web_scheme(&url.parse().unwrap());
+    assert!(web("http://example.com/") && web("HTTPS://example.com/"));
+    for other in [
+        "file:///C:/Windows/notepad.exe",
+        "ms-settings:display",
+        "mailto:a@b.c",
+    ] {
+        assert!(!web(other), "{other}");
+    }
 }
 
 #[cfg(test)]

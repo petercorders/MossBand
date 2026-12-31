@@ -1,4 +1,5 @@
 export const mac = typeof navigator === "undefined" || /Mac/i.test(navigator.platform);
+export const windows = typeof navigator !== "undefined" && /^Win/i.test(navigator.platform);
 export const shortcutModifier = mac ? "Meta" : "Control";
 
 export function primaryShortcut(event: KeyboardEvent | MouseEvent) {

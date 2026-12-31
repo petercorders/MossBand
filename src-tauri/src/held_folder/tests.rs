@@ -1,4 +1,5 @@
 use super::*;
+use crate::fault::Fault;
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
@@ -337,6 +338,169 @@ fn a_file_that_another_program_holds_is_waited_for() {
     write(&held, "file", "held");
     let _holder = hold("file");
     refused(open_file(&held, "file"));
+}
+
+/// A stage holding "new" as "previous", beside a folder with "old" as "file".
+fn swapping() -> (tempfile::TempDir, File, File) {
+    let (dir, _, held) = lab();
+    create_folder(&held, "stage").unwrap();
+    create_folder(&held, "parent").unwrap();
+    let stage = open_folder(&held, "stage").unwrap();
+    let parent = open_folder(&held, "parent").unwrap();
+    write(&stage, "previous", "new");
+    write(&parent, "file", "old");
+    (dir, stage, parent)
+}
+
+/// The identities of "old" and "new", wherever they end up.
+fn both(stage: &File, parent: &File) -> ((u64, u64), (u64, u64)) {
+    (
+        stat(parent, "file").unwrap().identity,
+        stat(stage, "previous").unwrap().identity,
+    )
+}
+
+fn swapped(stage: &File, parent: &File, (old, new): ((u64, u64), (u64, u64))) {
+    assert_eq!(text(parent, "file"), "new");
+    assert_eq!(text(stage, "previous"), "old");
+    assert_eq!(stat(parent, "file").unwrap().identity, new);
+    assert_eq!(stat(stage, "previous").unwrap().identity, old);
+    assert_eq!(listed(parent), ["file"]);
+    assert_eq!(listed(stage), ["previous"]);
+}
+
+/// Swaps in the steps of Windows, running `after` between them.
+fn swap_in_steps(
+    stage: &File,
+    parent: &File,
+    after: impl FnMut(u8) -> io::Result<()> + 'static,
+) -> Result<(), Fault> {
+    super::swap::AFTER_STEP.set(Some(Box::new(after)));
+    let result = super::swap::in_steps(stage, "previous".as_ref(), parent, "file".as_ref());
+    super::swap::AFTER_STEP.set(None);
+    result
+}
+
+fn settle(stage: &File, parent: &File) {
+    settle_swap(stage, "previous", parent, "file").unwrap();
+}
+
+#[test]
+fn a_swap_exchanges_the_contents_and_the_identities() {
+    let (_dir, stage, parent) = swapping();
+    let was = both(&stage, &parent);
+    swap(&stage, "previous", &parent, "file").unwrap();
+    swapped(&stage, &parent, was);
+
+    let (_dir, stage, parent) = swapping();
+    let was = both(&stage, &parent);
+    swap_in_steps(&stage, &parent, |_| Ok(())).unwrap();
+    swapped(&stage, &parent, was);
+    settle(&stage, &parent);
+    swapped(&stage, &parent, was);
+}
+
+#[test]
+fn a_new_name_that_is_taken_is_not_replaced() {
+    let (_dir, stage, parent) = swapping();
+    let taken = rename_new(&stage, "previous", &parent, "file").unwrap_err();
+    assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+    assert_eq!(text(&parent, "file"), "old");
+    assert_eq!(text(&stage, "previous"), "new");
+}
+
+#[test]
+fn a_swap_that_stops_after_any_step_is_settled_from_what_is_there() {
+    for stop in [1, 2] {
+        let (_dir, stage, parent) = swapping();
+        let was = both(&stage, &parent);
+        let stopped = swap_in_steps(&stage, &parent, move |step| {
+            if step == stop {
+                return Err(ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        });
+        assert!(stopped.is_err());
+        assert!(holds_displaced(&stage));
+        assert_eq!(text(&stage, "displaced"), "old");
+        if stop == 1 {
+            assert_eq!(listed(&parent), [""; 0]);
+        } else {
+            assert_eq!(listed(&stage), ["displaced"]);
+        }
+        // Settling twice changes nothing more.
+        for _ in 0..2 {
+            settle(&stage, &parent);
+            if stop == 1 {
+                assert_eq!(text(&parent, "file"), "old");
+                assert_eq!(text(&stage, "previous"), "new");
+                assert_eq!(both(&stage, &parent), was);
+                assert_eq!(listed(&stage), ["previous"]);
+            } else {
+                swapped(&stage, &parent, was);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_put_at_the_name_during_a_swap_survives_and_so_do_both_others() {
+    let (_dir, stage, parent) = swapping();
+    let was = both(&stage, &parent);
+    let beside = parent.try_clone().unwrap();
+    let result = swap_in_steps(&stage, &parent, move |step| {
+        if step == 1 {
+            write(&beside, "file", "theirs");
+        }
+        Ok(())
+    });
+    assert!(result.is_err());
+    for _ in 0..2 {
+        assert_eq!(text(&parent, "file"), "theirs");
+        assert_eq!(text(&stage, "displaced"), "old");
+        assert_eq!(text(&stage, "previous"), "new");
+        assert_eq!(stat(&stage, "displaced").unwrap().identity, was.0);
+        assert_eq!(stat(&stage, "previous").unwrap().identity, was.1);
+        settle(&stage, &parent);
+    }
+}
+
+#[test]
+fn a_second_step_that_fails_puts_the_file_back() {
+    let (_dir, stage, parent) = swapping();
+    let old = stat(&parent, "file").unwrap().identity;
+    let beside = stage.try_clone().unwrap();
+    let result = swap_in_steps(&stage, &parent, move |step| {
+        if step == 1 {
+            remove_file(&beside, "previous").unwrap();
+        }
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(text(&parent, "file"), "old");
+    assert_eq!(stat(&parent, "file").unwrap().identity, old);
+    assert_eq!(listed(&stage), [""; 0]);
+}
+
+/// A program that does not share the deletion of its file.
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_held_against_renaming_is_not_swapped() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_dir, stage, parent) = swapping();
+    let was = both(&stage, &parent);
+    let holder = fs::OpenOptions::new()
+        .read(true)
+        // To read and to write, not to delete.
+        .share_mode(1 | 2)
+        .open(path(&parent).unwrap().join("file"))
+        .unwrap();
+    assert!(swap(&stage, "previous", &parent, "file").is_err());
+    drop(holder);
+    assert_eq!(text(&parent, "file"), "old");
+    assert_eq!(text(&stage, "previous"), "new");
+    assert_eq!(both(&stage, &parent), was);
+    assert_eq!(listed(&stage), ["previous"]);
 }
 
 fn is_locked(path: &Path) -> bool {

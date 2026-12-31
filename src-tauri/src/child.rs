@@ -22,9 +22,12 @@ use windows as system;
 
 /// A folder with nothing of a repository in it.
 pub(crate) use system::folder;
+/// Lets a child that was started suspended run.
+#[cfg(windows)]
+pub(crate) use system::resume;
 /// A pipe from a child that is read without waiting: a read takes what is there, and says
 /// `WouldBlock` when nothing is.
-pub(crate) use system::Unblocked;
+pub(crate) type Unblocked<P> = system::Unblocked<P>;
 
 pub(crate) const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 

@@ -1,3 +1,6 @@
+// An installed app on Windows opens no console beside its window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod activity;
 mod agent;
 #[cfg(target_os = "macos")]
@@ -12,6 +15,8 @@ mod diagnostics;
 mod display;
 mod editor;
 mod fault;
+#[allow(dead_code)]
+mod file_lock;
 mod forest_news;
 mod git_binary;
 mod held_folder;
@@ -22,11 +27,15 @@ mod migration;
 mod nudge;
 mod output;
 mod outside;
+#[allow(dead_code)]
+mod pty;
 #[cfg(target_os = "macos")]
 mod quit;
 mod record_file;
 mod session_slots;
 mod setup;
+#[allow(dead_code)]
+mod signal_pipe;
 mod single;
 mod stuck;
 mod task;
@@ -1691,6 +1700,51 @@ fn bring_forward(app: &tauri::AppHandle) -> bool {
     true
 }
 
+/// The window shows the app's own page, and in a debug build the development server's. Windows has
+/// the page at `http://tauri.localhost`: tauri 2.13.1 `src/protocol/mod.rs:33-36`, with
+/// `useHttpsScheme` left off. A port or a name would leave the app's own pages for the network.
+fn may_show(url: &tauri::Url, windows: bool, debug: bool) -> bool {
+    let own = if windows {
+        url.scheme() == "http"
+            && url.host_str() == Some("tauri.localhost")
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    } else {
+        url.scheme() == "tauri" && url.host_str() == Some("localhost")
+    };
+    own || (debug && url.origin().ascii_serialization() == "http://127.0.0.1:1420")
+}
+
+#[cfg(test)]
+#[test]
+fn the_window_shows_only_the_apps_own_page() {
+    let shows = |url: &str, windows, debug| may_show(&url.parse().unwrap(), windows, debug);
+    assert!(shows("tauri://localhost/", false, false));
+    assert!(!shows("http://tauri.localhost/", false, false));
+    assert!(shows("http://tauri.localhost/", true, false));
+    assert!(shows("http://tauri.localhost/index.html#a", true, false));
+    for other in [
+        "tauri://localhost/",
+        "https://tauri.localhost/",
+        "http://tauri.localhost:8080/",
+        "http://someone@tauri.localhost/",
+        "http://:secret@tauri.localhost/",
+        "http://tauri.localhost./",
+        "http://a.tauri.localhost/",
+        "http://tauri.localhost.example.com/",
+        "http://localhost/",
+        "http://ipc.localhost/",
+        "about:blank",
+    ] {
+        assert!(!shows(other, true, false), "{other}");
+    }
+    for windows in [false, true] {
+        assert!(shows("http://127.0.0.1:1420/", windows, true));
+        assert!(!shows("http://127.0.0.1:1420/", windows, false));
+    }
+}
+
 /// The window, unless it is just closing for good.
 fn staying(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     app.get_webview_window("office")
@@ -1832,7 +1886,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build());
     let app = builder
         .menu(|app| {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             return menu::initial(app);
             #[cfg(target_os = "macos")]
             {
@@ -1899,11 +1953,7 @@ fn main() {
             display::watch(app.handle());
             let window = &app.config().app.windows[0];
             WebviewWindowBuilder::from_config(app, window)?
-                .on_navigation(|url| {
-                    (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
-                        || (cfg!(debug_assertions)
-                            && url.origin().ascii_serialization() == "http://127.0.0.1:1420")
-                })
+                .on_navigation(|url| may_show(url, cfg!(windows), cfg!(debug_assertions)))
                 .initialization_script(format!(
                     "window.__MOSSBAND_VERSION__ = {};",
                     serde_json::to_string(&app.package_info().version.to_string())?

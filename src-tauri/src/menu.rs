@@ -70,7 +70,7 @@ pub fn build(app: &AppHandle, choice: &str, words: &Words) -> tauri::Result<Menu
         )
     };
     let line = || Item::separator(app);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     return Menu::with_items(
         app,
         &[&Submenu::with_items(
@@ -173,13 +173,13 @@ pub fn build(app: &AppHandle, choice: &str, words: &Words) -> tauri::Result<Menu
 pub fn quit(app: &AppHandle, name: &str) -> tauri::Result<MenuItem<Wry>> {
     #[cfg(target_os = "macos")]
     let shortcut = Some("CmdOrCtrl+Q");
-    // Ctrl+Q is terminal input on Linux.
-    #[cfg(target_os = "linux")]
+    // Ctrl+Q is terminal input on Linux and Windows.
+    #[cfg(any(target_os = "linux", windows))]
     let shortcut = None::<&str>;
     MenuItem::with_id(app, QUIT, name, true, shortcut)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn initial(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     Menu::with_items(
         app,

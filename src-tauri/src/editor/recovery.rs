@@ -2,7 +2,9 @@
 
 use super::{open_directory, snapshot, Root, Snapshot};
 use crate::fault::{Code, Fault};
-use crate::held_folder::{self, attributes, flush_volume, Kind, Locked, Stat, BYTE_LIMIT};
+use crate::held_folder::{
+    self, attributes, flush_volume, holds_displaced, Kind, Locked, Stat, BYTE_LIMIT, DISPLACED,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -360,7 +362,7 @@ impl Store {
         data: &Path,
         id: &str,
         deleting: bool,
-        action: impl FnOnce(&File, Option<Record>) -> Result<T, Fault>,
+        action: impl FnOnce(&File, &OsStr, Option<Record>) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         let path = Self::read(data)?
             .entries
@@ -377,7 +379,8 @@ impl Store {
             .ok_or(Code::FileChanged)?;
         let folder = path.parent().ok_or(Code::RecoveryUnavailable)?;
         let dir = Locked::now(check_private(open_directory(folder)?)?)?;
-        let stat = held_folder::stat(&dir, PREVIOUS)?;
+        let kept = path.file_name().ok_or(Code::RecoveryUnavailable)?;
+        let stat = held_folder::stat(&dir, kept)?;
         let record = read_record(&dir).ok().flatten();
         if stat.kind != Kind::File
             || protected_id(&dir, &stat)? != id
@@ -388,11 +391,11 @@ impl Store {
         {
             return Err(Code::FileChanged.into());
         }
-        action(&dir, record)
+        action(&dir, kept, record)
     }
 
     pub fn remove_protected(data: &Path, id: &str) -> Result<(), Fault> {
-        Self::with_entry(data, id, true, |dir, record| {
+        Self::with_entry(data, id, true, |dir, _, record| {
             if record.is_some() {
                 held_folder::remove_file(dir, RECORD)?;
             }
@@ -406,9 +409,10 @@ impl Store {
         data: &Path,
         id: &str,
     ) -> Result<(super::Document, Option<Record>), Fault> {
-        Self::with_entry(data, id, false, |dir, record| {
-            let file = snapshot(dir, PREVIOUS)?;
-            if protected_id(dir, &held_folder::stat(dir, PREVIOUS)?)? != id {
+        Self::with_entry(data, id, false, |dir, kept, record| {
+            let name = kept.to_str().ok_or(Code::RecoveryUnavailable)?;
+            let file = snapshot(dir, name)?;
+            if protected_id(dir, &held_folder::stat(dir, kept)?)? != id {
                 return Err(Code::FileChanged.into());
             }
             Ok((file.document, record))
@@ -469,6 +473,32 @@ impl Store {
                 .map(|time| time.as_secs());
             let record = read_record(&dir);
             let Some(label) = name.to_str() else { continue };
+            if settle(&dir) {
+                // Another file has the name, or the folder cannot be reached. Both versions
+                // stay, whatever the age and the limits, and are only shown.
+                history.protected += 1;
+                if report {
+                    let original = read_any_record(&dir).map(|record| record.original);
+                    for kept in [DISPLACED, PREVIOUS] {
+                        let Ok(stat) = held_folder::stat(&dir, kept) else {
+                            continue;
+                        };
+                        history.entries.push(Recovery {
+                            original: original.clone(),
+                            path: Some(self.path.join(label).join(kept)),
+                            removed_path: None,
+                            removed: false,
+                            preview: Some(protected_id(&dir, &stat)?),
+                            remove: None,
+                            created: created_at,
+                            changed: false,
+                            interrupted: true,
+                            unreadable: snapshot(&dir, kept).is_err(),
+                        });
+                    }
+                }
+                continue;
+            }
             let transient = label.starts_with(TRANSIENT);
             let path = self.path.join(label).join(PREVIOUS);
             let stat = match held_folder::stat(&dir, PREVIOUS) {
@@ -609,6 +639,31 @@ impl History {
     }
 }
 
+/// The record, also of a save that was marked as unverified.
+fn read_any_record(dir: &File) -> Option<Record> {
+    [RECORD, UNVERIFIED_RECORD]
+        .into_iter()
+        .find_map(|name| read_json(dir, name).ok().flatten())
+}
+
+/// Settles a swap that stopped. Returns whether the stage still holds the file it took from the
+/// name, which then must not be removed.
+fn settle(dir: &File) -> bool {
+    if !holds_displaced(dir) {
+        return false;
+    }
+    let record = read_any_record(dir);
+    let target = record.as_ref().and_then(|record| {
+        let parent = held_folder::open(record.original.parent()?).ok()?;
+        Some((parent, record.original.file_name()?))
+    });
+    if let Some((parent, name)) = target {
+        // What could not be done is seen below, and tried again at the next look.
+        let _ = held_folder::settle_swap(dir, PREVIOUS, &parent, name);
+    }
+    holds_displaced(dir)
+}
+
 fn prepared(record: &Record, stat: &Stat) -> bool {
     record.replacement == stat.identity
 }
@@ -630,6 +685,9 @@ fn remove_if_there(dir: &File, name: &str) -> io::Result<()> {
 }
 
 fn remove(parent: &File, name: &OsStr, dir: &File) -> Result<(), Fault> {
+    if holds_displaced(dir) {
+        return Err(Code::RecoveryUnavailable.into());
+    }
     // Only remove entries this app creates, even in a malformed history folder.
     for entry in [
         PREVIOUS,
@@ -804,7 +862,16 @@ impl Stage {
     }
 
     pub fn swap(&mut self, parent: &File, name: &OsStr) -> Result<(), Fault> {
-        swap_files(&self.dir, parent, name)?;
+        if let Err(error) = held_folder::swap(&self.dir, PREVIOUS, parent, name) {
+            if !holds_displaced(&self.dir) {
+                return Err(error);
+            }
+            self.keep = true;
+            let kept = held_folder::path(&self.dir)
+                .unwrap_or_else(|| self.parent_path.join(&self.name))
+                .join(DISPLACED);
+            return Err(Fault::with(Code::SaveOverlapped, kept.display()));
+        }
         self.keep = true;
         Ok(())
     }
@@ -901,51 +968,6 @@ impl Stage {
             |path| Fault::with(Code::SaveOverlapped, path.join(PREVIOUS).display()),
         )
     }
-}
-
-/// Swaps `previous` in the stage with the file at `name`, in one step.
-#[cfg(unix)]
-fn swap_files(stage: &File, parent: &File, name: &OsStr) -> Result<(), Fault> {
-    #[cfg(target_os = "macos")]
-    let result = {
-        use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
-        let name = std::ffi::CString::new(name.as_bytes()).map_err(|_| Code::FileBlocked)?;
-        // SAFETY: both folders are open and both names end in a zero.
-        if unsafe {
-            libc::renameatx_np(
-                stage.as_raw_fd(),
-                c"previous".as_ptr(),
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                libc::RENAME_SWAP,
-            )
-        } == 0
-        {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    };
-    #[cfg(target_os = "linux")]
-    let result = rustix::fs::renameat_with(
-        stage,
-        PREVIOUS,
-        parent,
-        name,
-        rustix::fs::RenameFlags::EXCHANGE,
-    )
-    .map_err(io::Error::from);
-    if let Err(error) = result {
-        let unsupported = error.raw_os_error() == Some(libc::ENOTSUP);
-        #[cfg(target_os = "linux")]
-        let unsupported =
-            unsupported || matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL));
-        if unsupported {
-            return Err(Code::FileExchangeUnsupported.into());
-        }
-        return Err(error.into());
-    }
-    Ok(())
 }
 
 fn entry_identity(dir: &File, name: impl AsRef<OsStr>) -> io::Result<(u64, u64)> {
@@ -1327,6 +1349,92 @@ pub mod tests {
             .unwrap()
             .iter()
             .all(|entry| entry.path.is_none()));
+    }
+
+    /// A save of "new" over "old" that stopped after its first rename: the file is in the stage.
+    fn stopped_save(data: &Path, root: &Path, protect: bool) -> (Store, PathBuf) {
+        let checkout = File::open(root).unwrap();
+        let store = Store::for_save(&Store::location(data, false), &checkout).unwrap();
+        let path = root.join("file.txt");
+        std::fs::write(&path, "old").unwrap();
+        let mut stage = store.stage(protect).unwrap();
+        std::fs::write(store.path.join(&stage.name).join(PREVIOUS), "new").unwrap();
+        let old = entry_identity(&checkout, "file.txt").unwrap();
+        let new = stage.previous_identity().unwrap();
+        stage
+            .record(&path, String::new(), new, String::new(), Some(old), None)
+            .unwrap();
+        stage.keep();
+        let folder = store.path.join(&stage.name);
+        held_folder::rename(&checkout, "file.txt", &stage.dir, DISPLACED).unwrap();
+        drop(stage.lock.take());
+        std::mem::forget(stage);
+        (store, folder)
+    }
+
+    #[test]
+    fn a_save_that_stopped_gives_the_file_back_and_keeps_the_new_text() {
+        for unverified in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let (_store, folder) = stopped_save(data.path(), &root, true);
+            let old = entry_identity(&File::open(&folder).unwrap(), DISPLACED).unwrap();
+            if unverified {
+                std::fs::rename(folder.join(RECORD), folder.join(UNVERIFIED_RECORD)).unwrap();
+            }
+
+            let history = Store::read(data.path()).unwrap();
+
+            let checkout = File::open(&root).unwrap();
+            assert_eq!(entry_identity(&checkout, "file.txt").unwrap(), old);
+            assert_eq!(
+                std::fs::read_to_string(root.join("file.txt")).unwrap(),
+                "old"
+            );
+            assert!(!folder.join(DISPLACED).exists());
+            assert_eq!(
+                std::fs::read_to_string(folder.join(PREVIOUS)).unwrap(),
+                "new"
+            );
+            assert_eq!(history.entries.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_stage_whose_name_another_file_took_is_shown_and_never_pruned() {
+        for protect in [true, false] {
+            let data = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let (store, folder) = stopped_save(data.path(), &root, protect);
+            std::fs::write(root.join("file.txt"), "theirs").unwrap();
+
+            let entries = store
+                .sweep(SystemTime::now() + AGE_LIMIT * 2, true)
+                .unwrap();
+
+            let at = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+            assert_eq!(at(root.join("file.txt")), "theirs");
+            assert_eq!(at(folder.join(DISPLACED)), "old");
+            assert_eq!(at(folder.join(PREVIOUS)), "new");
+            assert!(folder.join(RECORD).exists());
+            assert_eq!(entries.len(), 2);
+            assert!(entries.iter().all(|entry| entry.remove.is_none()));
+            let shown: Vec<_> = entries
+                .iter()
+                .map(|entry| {
+                    let id = entry.preview.as_deref().unwrap();
+                    Store::preview(data.path(), id).unwrap().0.text
+                })
+                .collect();
+            assert_eq!(shown, ["old", "new"]);
+
+            // Neither is a save that is given up allowed to clear the stage.
+            let dir = File::open(&folder).unwrap();
+            assert!(remove(&store.dir, folder.file_name().unwrap(), &dir).is_err());
+            assert_eq!(at(folder.join(PREVIOUS)), "new");
+        }
     }
 
     #[test]
