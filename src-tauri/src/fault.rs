@@ -61,6 +61,7 @@ pub enum Code {
     FolderOverlaps,
     FolderGitOptional,
     NotTopFolder,
+    OutsideGone,
     NotInList,
     NotAbsolute,
     PathUnsupported,

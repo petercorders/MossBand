@@ -7,6 +7,7 @@ export const states = {
   exited: { color: "#9b640d" },
   unknown: { color: "#a14533" },
 };
+export const outsideColor = "#5b6f94";
 
 export type SessionState = keyof typeof states;
 export type Agent = "codex" | "claude-code" | "shell";
@@ -52,6 +53,8 @@ export interface Room {
   sessionId: number | null;
   liveSessions?: number;
   agent?: Agent;
+  // Another app started it. There is no session to open, and only that it runs is known.
+  outside?: { id: string; folder: string; started: number; registered: boolean };
 }
 
 export interface Section {

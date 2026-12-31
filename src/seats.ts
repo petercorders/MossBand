@@ -94,7 +94,7 @@ function chooseKind(reservations: Reservation[], project: string): WorkKind {
   });
 }
 
-function chooseSeat(reservations: Reservation[], kind: WorkKind): Seat {
+function chooseSeat(reservations: Reservation[], kind: WorkKind, alone = false): Seat {
   const occupied = new Map<number, Set<number>>();
   const sameKind = new Set<number>();
   const extensions = new Set(reservations.filter(({ id }) => id.includes(".")).map(({ site }) => site));
@@ -104,7 +104,7 @@ function chooseSeat(reservations: Reservation[], kind: WorkKind): Seat {
   }
   const sites = [...sameKind].sort((a, b) => a - b);
   for (const site of sites) {
-    if (extensions.has(site)) continue;
+    if (alone || extensions.has(site)) continue;
     for (let seat = 0; seat < seatsPerSite; seat++) {
       if (!occupied.get(site)!.has(seat)) return { kind, site, seat };
     }
@@ -126,17 +126,26 @@ function chooseSeat(reservations: Reservation[], kind: WorkKind): Seat {
   }
 }
 
+// Agents that other apps started have seats only while they run. The dot keeps other places off their sites.
+const outsidePrefix = "outside.";
+export const outsideSeat = (id: string) => outsidePrefix + id;
+export const isOutside = (id: string) => id.startsWith(outsidePrefix);
+
 // The first PTY earns a seat. The seat belongs to the worktree until it leaves the forest,
 // even when the app has closed all of its PTYs. Incomplete snapshots can't remove it.
 export function reserveSeats(
   saved: Reservation[], worktrees: { id: string; project: string; state: SessionState }[], complete: boolean,
 ) {
   const ids = new Set(worktrees.map(({ id }) => id));
-  const reservations = complete ? saved.filter(({ id }) => ids.has(id.split(".", 1)[0])) : [...saved];
+  const reservations = complete ? saved.filter(({ id }) => isOutside(id) || ids.has(id.split(".", 1)[0])) : [...saved];
   const reserved = new Set(reservations.map(({ id }) => id));
   for (const { id, project, state } of worktrees) {
     if (state === "idle" || reserved.has(id)) continue;
-    reservations.push({ id, project, ...chooseSeat(reservations, chooseKind(reservations, project)) });
+    const guests = reservations.filter((entry) => isOutside(entry.id) && entry.project === id);
+    if (guests.length) {
+      const belongs = (one: string) => guests.some((guest) => guest.id === one);
+      reservations.push(seatBeside(reservations, { ...guests[0], project }, [id], belongs).find((entry) => entry.id === id)!);
+    } else reservations.push({ id, project, ...chooseSeat(reservations, chooseKind(reservations, project)) });
   }
   return reservations.sort((a, b) => a.site - b.site || a.seat - b.seat);
 }
@@ -148,6 +157,33 @@ export function reserveSessionSeats(saved: Reservation[], place: string, keys: s
   const open = new Set(keys);
   const belongs = (id: string) => id.startsWith(place + ".");
   const seats = saved.filter(({ id }) => !belongs(id) || open.has(id));
+  return seatBeside(seats, root, keys, belongs);
+}
+
+// Each group is a place with the agents that run there. They sit with the sessions of a workspace that
+// has a seat, and otherwise at a worksite of their own.
+export function reserveOutsideSeats(saved: Reservation[], groups: { key: string; ids: string[] }[]) {
+  const places = new Map(groups.flatMap(({ key, ids }) => ids.map((id) => [id, key] as const)));
+  let seats = saved.flatMap((entry) => {
+    if (!isOutside(entry.id)) return [entry];
+    // The place is another one once its folder was added.
+    const project = places.get(entry.id);
+    return project === undefined ? [] : [{ ...entry, project }];
+  });
+  for (const { key, ids } of groups) {
+    const own = new Set(ids);
+    let root = seats.find(({ id }) => id === key) ?? seats.find(({ id }) => own.has(id));
+    if (!root) {
+      root = { id: ids[0], project: key, ...chooseSeat(seats, chooseKind(seats, key), true) };
+      seats = [...seats, root];
+    }
+    seats = seatBeside(seats, { ...root, project: key }, ids, (id) => own.has(id) || id.startsWith(key + "."));
+  }
+  return seats;
+}
+
+function seatBeside(saved: Reservation[], root: Reservation, keys: string[], belongs: (id: string) => boolean) {
+  const seats = [...saved];
   const bySite = new Map<number, Set<number>>();
   const own = new Set([root.site]);
   const reserved = new Set<string>();

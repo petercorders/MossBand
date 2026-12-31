@@ -17,7 +17,7 @@ test("the patches for the native checks apply to these sources", () => {
   }
 });
 
-for (const command of ["forest_news", "worktree_suggest_branch"]) {
+for (const command of ["forest_news", "worktree_suggest_branch", "outside_agents", "outside_register"]) {
   test(`the native office window can invoke ${command}`, () => {
     const read = (file) => fs.readFileSync(path.join(root, "src-tauri", file), "utf8");
     assert.match(read("build.rs"), new RegExp(`^\\s*"${command}",$`, "m"));

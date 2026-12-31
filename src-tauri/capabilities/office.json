@@ -13,6 +13,8 @@
     "allow-forest-news",
     "allow-project-register",
     "allow-project-unregister",
+    "allow-outside-agents",
+    "allow-outside-register",
     "allow-projects-damage",
     "allow-projects-restore",
     "allow-readiness",

@@ -280,7 +280,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   color: #fff5da;
   box-shadow: 0 2px 5px #48352155;
 }
-#placards .worksite .desk-label[data-waiting] {
+#placards .worksite .desk-label:is([data-waiting], [data-outside]) {
   display: inline-grid;
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: 5px;
@@ -291,6 +291,17 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   content: attr(data-waiting);
   grid-column: 1 / -1;
   color: #ffdb94;
+  font-size: 0.625rem;
+  white-space: normal;
+}
+#placards .worksite .desk-label[data-outside] .status-dot { display: none; }
+#placards .worksite .desk-label[data-outside] > :last-child, #placards .desk-label[data-outside][data-compact]::after { grid-column: 1 / -1; }
+/* A lighter, dashed plate for whoever another app started. */
+#placards .worksite .desk-label[data-outside] { border-style: dashed; border-left-style: solid; background: #3d4a63; }
+#placards .worksite .desk-label[data-outside]::before {
+  content: attr(data-outside);
+  grid-column: 1 / -1;
+  color: #d5e2fa;
   font-size: 0.625rem;
   white-space: normal;
 }
@@ -361,6 +372,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 }
 #placards .resident:focus-visible { outline: 2px solid #ffdf9f; outline-offset: 1px; }
 #placards .worksite:is(:hover, :focus-visible) .desk-label { background: #3f654c; }
+#placards .worksite:is(:hover, :focus-visible) .desk-label[data-outside] { background: #51617f; }
 #placards .worksite[aria-current] .desk-label { border-color: #f6cf92; border-left-color: var(--department-color); }
 .desk:hover .desk-label, .desk:focus-visible .desk-label { background: #fffdf7; border-color: #287a63; }
 #placards .resident[aria-expanded=true] .desk-label { visibility: hidden; }
@@ -464,7 +476,7 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
 .robot-task[data-waiting] #robot-task-text { font-weight: 650; white-space: normal; }
 .robot-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 :root:lang(en) .robot-bubble { --bubble-width: 262px; }
-#robot-open {
+#robot-open, #robot-add {
   flex: 1 0 auto;
   display: flex;
   align-items: center;
@@ -479,7 +491,11 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   font-size: 0.75rem;
   font-weight: 650;
 }
-#robot-open:hover { background: #426c4e; }
+#robot-open:hover, #robot-add:hover { background: #426c4e; }
+#robot-open[hidden], #robot-add[hidden], .robot-actions[hidden] { display: none; }
+#robot-add[aria-disabled=true] { opacity: .6; cursor: default; }
+.robot-bubble[data-outside] .robot-status { font-weight: 700; color: #3d4a63; }
+.robot-bubble[data-outside] #robot-task-text { white-space: normal; }
 #robot-lower {
   max-width: 100%;
   padding: 4px 8px;
@@ -572,6 +588,8 @@ body:has(#terminal-panel:not([hidden])) .room-picker select { min-width: 0; max-
   overflow-wrap: anywhere;
 }
 .setup[hidden] { display: none; }
+/* Residents from outside are in the middle of the forest before the first folder is added. */
+@media (min-width: 1100px) { .setup[data-beside] { margin-left: 16px; } }
 .setup h3, .setup p { margin: 0; }
 .setup h3 { font-size: 1.0625rem; }
 .setup ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }

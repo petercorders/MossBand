@@ -14,7 +14,7 @@ import { AttentionList } from "./attention";
 import { watchDisplay } from "./display";
 import { onLanguage } from "./language";
 import {
-  agentName, branchName, errorText, isFault, isSeated, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState, type Damage,
+  agentName, branchName, errorText, isFault, isSeated, outsideColor, sectionName, states, warningText, type Desk, type Room, type Said, type Section, type SessionState, type Damage,
   type Agent, type RecoveryHistory, type Snapshot,
 } from "./model";
 import { workSlot } from "./commons";
@@ -29,13 +29,16 @@ import "./information";
 import { Lowered } from "./lowered";
 import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
 import { openModal } from "./modal";
+import { folderName, OutsideNumbers, OutsideWatch, type OutsideAgent } from "./outside";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
 import { finishUpdateQuit, installUpdate, showUpdates, stopUpdateDownload, updateQuitAction, updateQuitWarning, willInstallOnQuit } from "./update";
 import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
-import { describeReservations, parseReservations, reserveSeats, reserveSessionSeats, type WorkKind } from "./seats";
+import {
+  describeReservations, isOutside, outsideSeat, parseReservations, reserveOutsideSeats, reserveSeats, reserveSessionSeats, type WorkKind,
+} from "./seats";
 import type { SignBox } from "./signs";
 import { edge, placeCard, widthBeside, type CardPlace, type Side } from "./bubble";
 import { instruction, outcomeUnknown, taskIssue, taskUnknown, writingTask } from "./task";
@@ -83,6 +86,7 @@ const robotTask = element("robot-task");
 const robotTaskLabel = element("robot-task-label");
 const robotTaskText = element("robot-task-text");
 const robotOpen = element<HTMLButtonElement>("robot-open");
+const robotAdd = element<HTMLButtonElement>("robot-add");
 let robotLower = element<HTMLButtonElement>("robot-lower");
 const searchButton = element<HTMLButtonElement>("search-worktrees");
 const hiddenSigns = element("hidden-sign-count");
@@ -150,6 +154,7 @@ let queuedRefresh = false;
 // The next list has to come from Git itself.
 let fresh = false;
 let creating = false;
+let addingFolder = false;
 let createUnknown = false;
 let composingCreateField = false;
 interface WorktreeStart { branch: string | null; commit: string }
@@ -196,7 +201,7 @@ function readSeats() {
 }
 
 function writeSeats() {
-  const { seats, notes, craftNotes, groveNotes } = describeReservations(reservations);
+  const { seats, notes, craftNotes, groveNotes } = describeReservations(reservations.filter(({ id }) => !isOutside(id)));
   const write = (storage: Storage) => {
     // A note without its seat means nothing, but a seat without its note would change its work.
     for (const [key, saved] of [[groveNotesKey, groveNotes], [craftNotesKey, craftNotes], [seatNotesKey, notes], [seatsKey, seats]]) {
@@ -260,6 +265,11 @@ const checkFocus = keepFocus((lost) => {
   else (picker.disabled ? register : picker).focus({ preventScroll: true });
 });
 
+// The card of somebody who runs elsewhere has no session to open.
+function focusCard() {
+  (robotOpen.hidden ? bubble : robotOpen).focus({ preventScroll: true });
+}
+
 function restoreDeskFocus(desk?: Desk, anchor?: HTMLButtonElement) {
   if (desk && selectedId === desk.id) {
     if (bubble.hidden) {
@@ -267,7 +277,7 @@ function restoreDeskFocus(desk?: Desk, anchor?: HTMLButtonElement) {
       renderSelection();
     }
     if (!bubble.hidden) {
-      robotOpen.focus({ preventScroll: true });
+      focusCard();
       return;
     }
   }
@@ -406,6 +416,18 @@ const activity = new ActivityWatch(
   () => document.hidden,
 );
 
+const outsideNumbers = new OutsideNumbers();
+const outsideWatch = new OutsideWatch(
+  async () => {
+    const agents = await invoke<OutsideAgent[]>("outside_agents");
+    // The card says how long it has been running.
+    if (findSection(selectedId)?.room.outside) queueMicrotask(renderSelection);
+    return agents;
+  },
+  () => { if (snapshot) renderSnapshot(snapshot); },
+  () => document.hidden,
+);
+
 const forestNews = new ForestNews(visitForestNews, (unread) => scene?.showNewsPaper(unread));
 const forestNotebook = new ForestNotebook();
 const garden = new Garden({
@@ -517,6 +539,7 @@ function selectDesk(id: string, anchor?: HTMLButtonElement, open = false) {
   renderNavigation();
   renderSelection();
   robotOpen.focus({ preventScroll: true });
+  if (section.room.outside) focusCard();
   if (open && section.sessionKey) openDesk(section);
   else if (scene?.meet(id)) announcer.say(() => t.nods(findSection(id)?.room.name ?? ""), "stop");
 }
@@ -544,7 +567,7 @@ function renderSelection() {
     searchFocus = undefined;
   } else if (!bubble.hidden) {
     searchFocus = undefined;
-    robotOpen.focus({ preventScroll: true });
+    focusCard();
   }
 }
 
@@ -588,15 +611,17 @@ function placeBubble(): SignBox | undefined {
     lastCard = undefined;
     return;
   }
-  const state = states[section.desk.state];
+  const { outside } = section.room;
   if (robotTitle.textContent !== section.room.name) {
     robotTitle.textContent = robotTitle.title = section.room.name;
   }
-  setText(robotPlace, section.room.git === false ? section.room.name : `${section.room.project} · ${branchName(section.room)}`);
+  setText(robotPlace, outside ? outside.folder.split("/").filter(Boolean).slice(-2).join("/") || outside.folder
+    : section.room.git === false ? section.room.name : `${section.room.project} · ${branchName(section.room)}`);
   robotPlace.title = section.room.path;
-  const status = t.states[section.desk.state];
+  const status = outside ? t.outside.mark : t.states[section.desk.state];
   setText(robotStatus, section.desk.agent ? `${section.desk.agent} · ${status}` : status);
-  bubble.toggleAttribute("data-activity-unknown", !!section.desk.activityUnknown);
+  bubble.toggleAttribute("data-activity-unknown", !outside && !!section.desk.activityUnknown);
+  bubble.toggleAttribute("data-outside", !!outside);
   const started = section.desk.state !== "idle";
   const { activityUnknown } = section.desk;
   const work = activityUnknown
@@ -612,6 +637,17 @@ function placeBubble(): SignBox | undefined {
     : assigned ? t.taskAssigned : activityUnknown ? "" : t.doingNow);
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
   robotTask.title = waiting ? "" : work.hint;
+  if (outside) {
+    const minutes = Math.max(0, Math.floor((Date.now() - outside.started) / 60_000));
+    setText(robotTaskLabel, t.outside.running(Math.floor(minutes / 60), minutes % 60));
+    setText(robotTaskText, t.outside.note);
+  }
+  robotOpen.hidden = !!outside;
+  if (outside?.registered !== false && document.activeElement === robotAdd) bubble.focus({ preventScroll: true });
+  robotAdd.hidden = outside?.registered !== false;
+  robotAdd.parentElement!.hidden = robotOpen.hidden && robotAdd.hidden;
+  robotAdd.ariaDisabled = String(addingFolder);
+  setText(robotAdd, addingFolder ? t.outside.adding : t.outside.add);
   const again = !!waiting && lowered.returned(section.room.id, waiting);
   // Keep the button for this wait, including when it goes down. A different wait gets its
   // own button so releasing a mouse press or Space cannot activate the replacement.
@@ -626,7 +662,7 @@ function placeBubble(): SignBox | undefined {
   robotLower.ariaDisabled = String(!!section.desk.lowered);
   setText(robotLower, section.desk.lowered ? t.lowered : again ? t.lowerAgain : t.lower);
   robotLower.title = section.desk.lowered ? "" : again ? t.lowerAgainHint : t.lowerHint;
-  robotDot.style.backgroundColor = state.color;
+  robotDot.style.backgroundColor = outside ? outsideColor : states[section.desk.state].color;
   bubble.hidden = false;
   button.setAttribute("aria-expanded", "true");
 
@@ -695,7 +731,7 @@ function focusSession() {
   const focused = document.activeElement as HTMLElement | null;
   const section = findSection(focused?.dataset.desk ?? (bubble.contains(focused) ? selectedId : undefined) ??
     terminal.sessionKey ?? terminal.roomId ?? locationId);
-  if (section) openDesk(section);
+  if (section && !section.room.outside) openDesk(section);
   else terminal.focus();
 }
 
@@ -727,11 +763,27 @@ window.addEventListener("keydown", (event) => {
 
 robotOpen.addEventListener("click", () => {
   const section = findSection(selectedId);
-  if (section) openDesk(section);
+  if (section && !section.room.outside) openDesk(section);
+});
+robotAdd.addEventListener("click", async () => {
+  const outside = findSection(selectedId)?.room.outside;
+  if (!outside || outside.registered || addingFolder) return;
+  addingFolder = true;
+  eventMessage = undefined;
+  renderSelection();
+  try {
+    await invoke<string>("outside_register", { id: outside.id });
+    eventMessage = () => t.registered;
+  } catch (error) {
+    eventMessage = () => errorText(error);
+  }
+  await update();
+  addingFolder = false;
+  renderSelection();
 });
 // Held down, it would take down the next question too, or go on into the session of whoever was talked to.
 bubble.addEventListener("keydown", (event) => {
-  if (event.repeat && (event.target === robotOpen || event.target === robotLower)) event.preventDefault();
+  if (event.repeat && (event.target === robotOpen || event.target === robotLower || event.target === robotAdd)) event.preventDefault();
 });
 bubble.addEventListener("click", (event) => {
   if (event.target !== robotLower || bubble.hidden) return;
@@ -931,7 +983,7 @@ function renderNavigation() {
     button?.setAttribute("aria-current", "location");
     locationButton = button;
   }
-  addDesk.hidden = index < 0;
+  addDesk.hidden = index < 0 || !!sections[index].room.outside;
   addDesk.disabled = addDesk.hidden;
 }
 
@@ -1004,7 +1056,9 @@ function renderActivity() {
   renderSelection();
 }
 
-function condition({ id, state, agent, sessionId }: Room, key = id) {
+function condition({ id, state, agent, sessionId, outside }: Room, key = id) {
+  // Residents whose activity is not known stand quietly at their place.
+  if (outside) return { sessionId, activityUnknown: true, resting: false };
   const waiting = activity.waiting(key);
   const report = activity.activity(key);
   const claude = state === "running" && agent === "claude-code";
@@ -1039,7 +1093,8 @@ function renderAttention() {
 }
 
 function announceChanges() {
-  for (const { room: { id, name, state }, desk, activityKey = id } of sections) {
+  for (const { room: { id, name, state, outside }, desk, activityKey = id } of sections) {
+    if (outside) continue;
     // Without an answer about the session, the next one is compared with the last known. So is that
     // of a worktree that was missing for a while.
     if (state === "running" && ["checking", "failed"].includes(activity.activity(activityKey) ?? "")) continue;
@@ -1115,8 +1170,11 @@ function renderSnapshot(data: Snapshot) {
   projects.show(data.projects);
   const count = data.rooms.reduce((total, room) => total + (room.liveSessions
     ?? Number(room.state === "running" || room.state === "unknown")), 0);
-  element("counts").textContent = t.counts(data.projectCount, data.rooms.length, count);
-  empty.hidden = data.rooms.length > 0 || data.projectCount === 0;
+  const elsewhere = outsideWatch.agents.length;
+  element("counts").textContent = [t.counts(data.projectCount, data.rooms.length, count),
+    ...(elsewhere ? [t.outside.count(elsewhere)] : [])].join(" · ");
+  element("setup").toggleAttribute("data-beside", elsewhere > 0);
+  empty.hidden = data.rooms.length > 0 || elsewhere > 0 || data.projectCount === 0;
   empty.textContent = t.noWorktrees;
   renderResidents(data);
   // Move focus off the setup card after the updated forest controls are ready.
@@ -1152,6 +1210,21 @@ function renderResidents(data: Snapshot) {
     }
     if (!displayed.has(id) && !residents.length) displayed.set(id, { room: { ...place, state: "idle", sessionId: null } });
   }
+  const outside = outsideNumbers.group(outsideWatch.agents, data.rooms);
+  reservations = reserveOutsideSeats(reservations, outside.map(({ key, agents }) => ({
+    key, ids: agents.map(({ agent }) => outsideSeat(agent.id)),
+  })));
+  for (const { place, agents } of outside) {
+    for (const { agent: { id, agent, folder, started }, number } of agents) {
+      const numbered = (name = "") => number > 1 ? `${name} ${number}` : name;
+      const signName = place && numbered(agentName(agent));
+      displayed.set(outsideSeat(id), { place, signName, room: {
+        id: outsideSeat(id), projectId: "", project: place?.project ?? "", branch: null, git: false, path: folder,
+        name: place ? `${place.name} · ${signName}` : numbered(folderName(folder)),
+        state: "running", sessionId: null, agent, outside: { id, folder, started, registered: !!place },
+      } });
+    }
+  }
   writeSeats();
   const ordered: Array<Omit<Section, "desk">> = [];
   for (const seat of reservations) {
@@ -1176,11 +1249,11 @@ function renderResidents(data: Snapshot) {
   });
   sectionsById = new Map(sections.map((section) => [section.room.id, section]));
   const places: Record<string, WorkKind> = {};
-  for (const { room, slot } of sections) if (slot) places[room.id] = slot.kind;
+  for (const { room, slot } of sections) if (slot && !room.outside) places[room.id] = slot.kind;
   forestNews.showPlaces(places);
   if (!findSection(locationId)) locationId = sections[0]?.room.id;
   const options = sections.map((section) =>
-    [section.room.id, section.room.git === false ? sectionName(section)
+    [section.room.id, section.room.outside ? `${sectionName(section)} / ${t.outside.mark}` : section.room.git === false ? sectionName(section)
       : [section.room.project, sectionName(section), branchName(section.place ?? section.room)].join(" / ")],
   );
   renderPicker(options.length ? options : [["", t.chooseWorktree]]);
@@ -1484,7 +1557,8 @@ async function registerProject(button: HTMLButtonElement) {
     register.disabled = button.disabled = false;
     button.ariaBusy = null;
     await update();
-    const place = sections.length === 1 ? sections[0] : undefined;
+    const own = sections.filter(({ room }) => !room.outside);
+    const place = own.length === 1 ? own[0] : undefined;
     const active = document.activeElement;
     if (added && first && place?.room.git === false
       && (active === document.body || active === picker || active === register)) {
@@ -1596,6 +1670,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     const answer = activity.refresh();
     scene?.hold(answer);
+    outsideWatch.refresh();
     void update();
   }
 });
@@ -1638,4 +1713,5 @@ renderConnection();
 renderWithoutSnapshot();
 renderMap();
 void update();
+outsideWatch.refresh();
 if (import.meta.env.VITE_MOSSBAND_PERF) void run();
