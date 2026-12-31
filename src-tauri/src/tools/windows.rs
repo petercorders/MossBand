@@ -165,11 +165,11 @@ pub(crate) mod tests {
         format!("{HEAD}\"%dp0%\\{target}\"   %*\r\n")
     }
 
-    /// An empty file, with the folders above it.
+    /// An empty file, with the folders above it. The path has the separators of this system.
     pub fn put(file: PathBuf) -> PathBuf {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "").unwrap();
-        file
+        file.components().collect()
     }
 
     #[test]
