@@ -1,9 +1,10 @@
 //! Runs the real executable the way Codex runs a hook, and reads every byte it sends.
+#![cfg(unix)]
 
 use serde_json::{json, Value};
 use std::{
     io::Write,
-    os::unix::net::UnixDatagram,
+    os::unix::{fs::PermissionsExt, net::UnixDatagram},
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -31,7 +32,10 @@ fn hook(socket: Option<&Path>, input: &[u8]) {
 
 #[test]
 fn only_fixed_names_and_numbers_leave_the_hook() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let path = folder.path().join("s");
     let socket = UnixDatagram::bind(&path).unwrap();
     let mut buffer = [0; 4096];
