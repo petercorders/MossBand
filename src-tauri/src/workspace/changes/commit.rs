@@ -132,6 +132,8 @@ struct Entry {
 
 #[derive(Debug)]
 struct Candidate {
+    /// The file as it is on disk, where Git records other bytes than these.
+    disk: Option<String>,
     selection: Selection,
     old: Option<Entry>,
     new: Option<Entry>,
@@ -444,6 +446,11 @@ struct Conversion {
 }
 
 impl Conversion {
+    /// Whether nothing but `core.autocrlf` could change this file on its way into Git.
+    fn by_setting_only(&self) -> bool {
+        !self.filter && !self.eol && self.text.or(self.crlf).is_none()
+    }
+
     fn transforms(&self, text: &str, autocrlf: bool) -> bool {
         let normalize = self.text.or(self.crlf);
         self.filter
@@ -576,6 +583,7 @@ struct Contents<'a> {
 }
 
 struct PathContent<'a> {
+    disk: Option<String>,
     old: Option<&'a Entry>,
     staged: Option<&'a Entry>,
     new: Option<Entry>,
@@ -602,12 +610,21 @@ impl Contents<'_> {
         }
         let (new, text) = work_file(self.git, path, old, staged, self.executable)
             .map_err(|fault| Fault::with(Code::CommitUnreadable, path).with_cause(fault))?;
-        if self
-            .conversions
-            .get(path)
-            .is_none_or(|conversion| conversion.transforms(&text, self.autocrlf))
-        {
+        let Some(conversion) = self.conversions.get(path) else {
             return Err(Fault::with(Code::CommitFilter, path));
+        };
+        let (mut new, mut text, mut disk) = (new, text, None);
+        if conversion.transforms(&text, self.autocrlf) {
+            // Git for Windows sets core.autocrlf, so this is how its files usually are.
+            if !cfg!(windows) || !conversion.by_setting_only() {
+                return Err(Fault::with(Code::CommitFilter, path));
+            }
+            if let Some(entry) = &mut new {
+                if let Some(recorded) = self.recorded(path, staged.or(old), &entry.object, &text)? {
+                    entry.object = recorded.0;
+                    disk = Some(std::mem::replace(&mut text, recorded.1));
+                }
+            }
         }
         if staged != old && staged != new.as_ref() {
             return Err(Fault::with(Code::CommitPartlyStaged, path));
@@ -630,6 +647,7 @@ impl Contents<'_> {
             }
         }
         Ok(PathContent {
+            disk,
             old,
             staged,
             new,
@@ -637,8 +655,42 @@ impl Contents<'_> {
         })
     }
 
+    /// What `git add` records for a file that `core.autocrlf` may change, when that is not
+    /// what is on disk: the object and its text.
+    fn recorded(
+        &self,
+        path: &str,
+        known: Option<&Entry>,
+        plain: &str,
+        text: &str,
+    ) -> Result<Option<(String, String)>, Fault> {
+        // Git leaves the line endings of a file it already holds with CRLF.
+        if let Some(entry) = known {
+            if self.git.blob(&entry.object)?.contains("\r\n") {
+                return Ok(None);
+            }
+        }
+        let hash = |how: &str, bytes: &str| -> Result<String, Fault> {
+            let input = Some(bytes.as_bytes().to_vec());
+            // Git warns about mixed line endings, which is not a failure.
+            let args = ["-c", "core.safecrlf=false", "hash-object", how, "--stdin"];
+            let object = self.git.run_with_input(&args, true, false, input)?;
+            Ok(object_line(&object)?.into())
+        };
+        let object = hash(&format!("--path={path}"), text)?;
+        if object == plain {
+            return Ok(None);
+        }
+        let converted = text.replace("\r\n", "\n");
+        if hash("--no-filters", &converted)? != object {
+            return Err(Fault::with(Code::CommitFilter, path));
+        }
+        Ok(Some((object, converted)))
+    }
+
     fn candidate(&self, selection: Selection) -> Result<Candidate, Fault> {
         let PathContent {
+            disk,
             old,
             staged,
             new,
@@ -664,6 +716,7 @@ impl Contents<'_> {
         }
         let version = key(&(&selection, old, staged, &new, previous, from_stage))?;
         Ok(Candidate {
+            disk,
             untracked: old.is_none() && staged.is_none(),
             selection,
             old: previous.cloned(),
@@ -896,5 +949,5 @@ fn valid_attempt(id: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

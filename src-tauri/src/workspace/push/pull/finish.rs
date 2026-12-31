@@ -1174,6 +1174,10 @@ mod windows_tests {
 
     #[test]
     fn pull_finishes_after_the_app_job_closes_and_refuses_a_job_it_cannot_leave() {
+        let name = "pull_finishes_after_the_app_job_closes_and_refuses_a_job_it_cannot_leave";
+        if crate::test_support::ran_outside_the_runner(&format!("{TEST_NAME}::{name}")) {
+            return;
+        }
         let fixture = Fixture::new(true);
         let root = &fixture.data;
         fs::create_dir_all(root).unwrap();
@@ -1223,7 +1227,8 @@ mod windows_tests {
         wait_for(|| root.join("ready").exists() || root.join("refused").exists());
         assert!(
             !root.join("refused").exists(),
-            "the Windows test runner must permit breakaway"
+            "the helper could not leave the app job: {:?}",
+            fs::read_to_string(root.join("refused"))
         );
         assert!(file_lock::exclusive(&receipt.with_extension("lock"), false)
             .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock));

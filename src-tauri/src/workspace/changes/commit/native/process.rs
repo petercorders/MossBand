@@ -697,7 +697,7 @@ fn test_deadline() -> Duration {
     TEST_DEADLINE.with(std::cell::Cell::get)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(in crate::workspace::changes::commit) fn with_deadline<T>(
     time: Duration,
     run: impl FnOnce() -> T,
@@ -727,9 +727,10 @@ pub(super) fn safe_output(bytes: &[u8]) -> String {
     output.trim_end().to_owned()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{make_executable, sh_path};
     use crate::workspace::tests::{fixture_git, Fixture};
 
     fn fixture() -> (Fixture, Request) {
@@ -796,17 +797,13 @@ mod tests {
 
     #[test]
     fn enabling_signing_after_review_cannot_run_a_signer_or_move_head() {
-        use std::os::unix::fs::PermissionsExt;
         let (repo, request) = fixture();
         fixture_git(&repo.repo, &["config", "user.name", "Fixture"]);
         fixture_git(&repo.repo, &["config", "user.email", "fixture"]);
         let signer = repo.repo.join("unexpected-signer");
         fs::write(&signer, "#!/bin/sh\ntouch signer-started\n").unwrap();
-        fs::set_permissions(&signer, fs::Permissions::from_mode(0o700)).unwrap();
-        fixture_git(
-            &repo.repo,
-            &["config", "gpg.program", signer.to_str().unwrap()],
-        );
+        make_executable(&signer);
+        fixture_git(&repo.repo, &["config", "gpg.program", &sh_path(&signer)]);
         fixture_git(&repo.repo, &["config", "commit.gpgsign", "true"]);
         let report = run_report(
             &request,
@@ -815,6 +812,8 @@ mod tests {
             |_| {},
         );
         assert!(!report.successful());
+        #[cfg(windows)]
+        assert_eq!(report.fault().code, Code::CommitSigning);
         assert!(!repo.repo.join("signer-started").exists());
         let head = git(&repo.repo, &["rev-parse", "--verify", "HEAD"], TIME).unwrap();
         assert_eq!(text_line(&head).unwrap(), request.head);
@@ -822,7 +821,6 @@ mod tests {
 
     #[test]
     fn native_timeout_lets_git_clean_its_index_lock() {
-        use std::os::unix::fs::PermissionsExt;
         assert_eq!(DEADLINE, Duration::from_secs(900));
         let (repo, request) = fixture();
         // fixture_git supplies identity only to its own commands. The supervised Git
@@ -834,16 +832,18 @@ mod tests {
         fixture_git(&repo.repo, &["config", "core.hooksPath", "slow-hooks"]);
         let path = folder.join("pre-commit");
         fs::write(&path, "#!/bin/sh\ntouch started\nsleep 120\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        make_executable(&path);
         let report = run_report(
             &request,
             &AtomicBool::new(false),
-            Duration::from_secs(2),
+            // Windows takes seconds to start a hook's shell.
+            Duration::from_secs(if cfg!(windows) { 15 } else { 2 }),
             |_| {},
         );
         let fault = report.fault();
         assert_eq!(fault.code, Code::CommitRunTimeout, "{fault:?}");
         assert!(repo.repo.join("started").exists());
-        assert!(!repo.repo.join(".git/index.lock").exists());
+        // Windows can only end Git, not ask it to stop, so its lock stays for the user.
+        assert_eq!(repo.repo.join(".git/index.lock").exists(), cfg!(windows));
     }
 }

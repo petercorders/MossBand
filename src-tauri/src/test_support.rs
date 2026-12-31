@@ -187,3 +187,119 @@ pub fn stopped_at_once(status: ExitStatus) -> bool {
     #[cfg(windows)]
     return status.code() == Some(STOPPED as i32);
 }
+
+/// Shell text that waits for nothing but writes the id this system knows for the last background
+/// process. The shell of Git for Windows counts its own.
+pub fn sh_save_last_pid(file: &str) -> String {
+    if cfg!(windows) {
+        // The id is the one of the program only after the shell has started it.
+        format!("sleep 1\ncat \"/proc/$!/winpid\" > {file}")
+    } else {
+        format!("printf '%s\\n' \"$!\" > {file}")
+    }
+}
+
+/// Whether the process with this id has not ended yet.
+pub fn process_runs(pid: u32) -> bool {
+    #[cfg(unix)]
+    return unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, WAIT_TIMEOUT},
+            System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        };
+        // SAFETY: the handle is used only here and closed before returning.
+        unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+            CloseHandle(process);
+            runs
+        }
+    }
+}
+
+/// Ends a process a test left behind.
+pub fn end_process(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output();
+}
+
+/// Cargo runs tests in a job that no process can leave, so under it nothing that has to outlive
+/// the app can start. There, this runs the test in a process that Windows Management starts,
+/// which is in no job of the runner's, requires that it passes, and answers true: the caller is
+/// then done.
+#[cfg(windows)]
+pub fn ran_outside_the_runner(test: &str) -> bool {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    const OUTSIDE: &str = "MOSSBAND_TEST_OUTSIDE_THE_RUNNER";
+    if std::env::var_os(OUTSIDE).is_some() || !held_by_the_runner() {
+        return false;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let log = folder.path().join("log");
+    let line = format!(
+        r#"cmd.exe /d /s /c "set "{OUTSIDE}=1"&& "{}" --exact {test} --nocapture > "{}" 2>&1""#,
+        std::env::current_exe().unwrap().display(),
+        log.display(),
+    );
+    let started = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg("exit (Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:MOSSBAND_LINE}).ReturnValue")
+        .env("MOSSBAND_LINE", line)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let read = || fs::read_to_string(&log).unwrap_or_default();
+    let start = Instant::now();
+    while !read().contains("test result:") {
+        assert!(start.elapsed() < Duration::from_secs(120), "{}", read());
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(read().contains("test result: ok. 1 passed"), "{}", read());
+    true
+}
+
+/// Whether this process is in a job it cannot leave.
+#[cfg(windows)]
+fn held_by_the_runner() -> bool {
+    use windows_sys::Win32::System::{
+        JobObjects::{
+            IsProcessInJob, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        },
+        Threading::GetCurrentProcess,
+    };
+    let mut in_job = 0;
+    // SAFETY: the current process handle is always live; no job is named.
+    let asked = unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut in_job) };
+    assert_ne!(asked, 0, "{}", io::Error::last_os_error());
+    if in_job == 0 {
+        return false;
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: a null job means the job of this process; the buffer has the stated size.
+    let asked = unsafe {
+        QueryInformationJobObject(
+            std::ptr::null_mut(),
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_mut(&mut limits).cast(),
+            size_of_val(&limits) as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(asked, 0, "{}", io::Error::last_os_error());
+    limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK == 0
+}

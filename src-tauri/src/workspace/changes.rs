@@ -439,7 +439,11 @@ impl<'a> ReadGit<'a> {
         let after = self.shadow.path().join("after");
         fs::write(&before, old)?;
         fs::write(&after, new)?;
+        // The two files are compared as they are: a line ending setting would convert them, and
+        // warn that it will.
         let mut args = vec![
+            "-c",
+            "core.autocrlf=false",
             "diff",
             "--no-index",
             "--no-color",

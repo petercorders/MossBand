@@ -583,26 +583,9 @@ pub(super) fn spawn_detached(mut command: Command) -> io::Result<std::process::C
 pub(super) fn windows_ref_command(job: &Job, cwd: &Path) -> Result<Command, Code> {
     // Starting a Git for Windows wrapper would give the wrapper the pull lease instead
     // of the process that holds the ref locks.
-    let git = crate::git_binary::path().ok_or(Code::GitNotRun)?;
-    let bin = git.parent().ok_or(Code::GitNotRun)?;
-    let root = bin.parent().ok_or(Code::GitNotRun)?;
-    let named = |path: &Path, name: &str| {
-        path.file_name()
-            .and_then(|part| part.to_str())
-            .is_some_and(|part| part.eq_ignore_ascii_case(name))
-    };
-    let layouts = ["mingw64", "clangarm64", "mingw32"];
-    let git = if named(bin, "bin") && layouts.iter().any(|name| named(root, name)) {
-        git
-    } else if named(bin, "cmd") || named(bin, "bin") {
-        layouts
-            .iter()
-            .map(|layout| root.join(layout).join("bin").join("git.exe"))
-            .find(|path| path.is_file())
-            .ok_or(Code::GitNotRun)?
-    } else {
-        return Err(Code::GitNotRun);
-    };
+    let git = crate::git_binary::path()
+        .and_then(|git| crate::git_binary::windows::real(&git))
+        .ok_or(Code::GitNotRun)?;
     // The executable is a regular file, so Git cannot find any hook beneath it.
     let mut hooks = std::ffi::OsString::from("core.hooksPath=");
     hooks.push(std::path::absolute(&git).map_err(|_| Code::GitNotRun)?);
@@ -776,6 +759,11 @@ mod tests {
     #[test]
     fn windows_tracking_update_compares_the_old_value_and_refuses_other_namespaces() {
         use crate::workspace::tests::{fixture_git, Fixture};
+        let name = "workspace::push::process::tests::\
+                    windows_tracking_update_compares_the_old_value_and_refuses_other_namespaces";
+        if crate::test_support::ran_outside_the_runner(name) {
+            return;
+        }
         let fixture = Fixture::new(true);
         let cwd = &fixture.repo;
         let job = Job::default();

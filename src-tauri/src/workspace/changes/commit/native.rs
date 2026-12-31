@@ -71,9 +71,9 @@ struct Active {
 type Running = HashMap<PathBuf, Activity>;
 static RUNNING: OnceLock<Mutex<Running>> = OnceLock::new();
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) use process::with_deadline;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) use staging::AFTER_SWAP;
 
 #[cfg(test)]
@@ -184,10 +184,10 @@ fn perform_once(
         }
         working_before.insert(
             candidate.selection.path.clone(),
-            candidate
-                .new
-                .as_ref()
-                .map(|_| transaction::index_version(candidate.text.as_bytes())),
+            candidate.new.as_ref().map(|_| {
+                let disk = candidate.disk.as_ref().unwrap_or(&candidate.text);
+                transaction::index_version(disk.as_bytes())
+            }),
         );
         selected.insert(candidate.selection.path, candidate.new);
     }

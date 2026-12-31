@@ -1,9 +1,10 @@
 use super::*;
-use crate::workspace::tests::{fixture_git, Fixture};
-use std::{
-    os::unix::fs::{symlink, PermissionsExt},
-    process::Stdio,
+use crate::test_support::{
+    end_process, make_executable, process_runs, sh_path, sh_save_last_pid, symlink,
 };
+use crate::workspace::tests::{fixture_git, Fixture};
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 
 struct Repo {
     fixture: Fixture,
@@ -336,15 +337,13 @@ fn deletes_a_file_and_commits_an_untracked_executable_with_exact_line_endings() 
     let path = format!("{hangul}.sh");
     fs::remove_file(repo.tree.path.join("readme.txt")).unwrap();
     repo.write(&path, b"#!/bin/sh\r\nlast");
-    fs::set_permissions(
-        repo.tree.path.join(&path),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    make_executable(&repo.tree.path.join(&path));
+    // Windows has no execute bit, and Git records a new file there as an ordinary one.
+    let mode = if cfg!(windows) { "100644" } else { "100755" };
     let files = vec![pick("readme.txt"), pick(&path)];
     let (review, patches) = reviewed(repo.action(Action::Prepare { files }).unwrap());
     assert!(patches[0].new_mode.is_none());
-    assert_eq!(patches[1].new_mode.as_deref(), Some("100755"));
+    assert_eq!(patches[1].new_mode.as_deref(), Some(mode));
     assert!(patches[1].patch.contains("+#!/bin/sh\r\n"));
     repo.commit(&review).unwrap();
     assert_eq!(
@@ -356,7 +355,7 @@ fn deletes_a_file_and_commits_an_untracked_executable_with_exact_line_endings() 
         .is_empty());
     assert!(repo
         .git(&["ls-tree", "HEAD", "--", &path])
-        .starts_with(b"100755 "));
+        .starts_with(format!("{mode} ").as_bytes()));
 }
 
 #[test]
@@ -448,7 +447,7 @@ fn hook(repo: &Repo, name: &str, body: &str) {
     repo.perform(&["config", "core.hooksPath", "test-hooks"]);
     let hook = hooks.join(name);
     fs::write(&hook, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    make_executable(&hook);
 }
 
 fn parity_repo(linked: bool) -> Repo {
@@ -461,9 +460,11 @@ fn parity_repo(linked: bool) -> Repo {
     repo.write("extra.txt", "added by hook\n");
     repo.write(".env", "FIXTURE_PRIVATE_TEXT\n");
     let log = r#"
+here=$PWD
+if [ "$PWD" -ef "CHECKOUT" ]; then here='<checkout>'; fi
 index=$(basename "$GIT_INDEX_FILE" | sed -E 's/next-index-[0-9]+[.]lock/next-index.lock/')
 {
-    printf 'cwd:%s argc:%s index:%s editor:%s work:%s\n' "$PWD" "$#" "$index" "$GIT_EDITOR" "${GIT_WORK_TREE-}"
+    printf 'cwd:%s argc:%s index:%s editor:%s work:%s\n' "$here" "$#" "$index" "$GIT_EDITOR" "${GIT_WORK_TREE-}"
     for arg do
         case "$arg" in
             */COMMIT_EDITMSG) printf 'COMMIT_EDITMSG\n' ;;
@@ -472,7 +473,8 @@ index=$(basename "$GIT_INDEX_FILE" | sed -E 's/next-index-[0-9]+[.]lock/next-ind
     done
     git ls-files --stage
 } >> hook-log
-"#;
+"#
+    .replace("CHECKOUT", &sh_path(&repo.tree.path));
     hook(
         &repo,
         "pre-commit",
@@ -596,6 +598,7 @@ fn native_partial_commit_matches_terminal_hooks_and_reports_tree_and_message_cha
             fs::read_to_string(repo.tree.path.join("hook-log"))
                 .unwrap()
                 .replace(repo.tree.path.to_str().unwrap(), "<checkout>")
+                .replace(&sh_path(&repo.tree.path), "<checkout>")
         };
         assert_eq!(log(&app), log(&terminal));
         assert!(!app.tree.admin.join("index.lock").exists());
@@ -888,6 +891,28 @@ fn recovery_after_the_staging_rename_requires_proof_of_ownership() {
     }
 }
 
+/// What a commit answers after the app ended Git. Unix asks Git to stop, and it takes its lock
+/// with it. Windows can only end it, so the lock stays, and staging is undone after the user has
+/// looked and removed it.
+fn ended(repo: &Repo, result: Result<Answer, Fault>, code: Code) {
+    if cfg!(unix) {
+        assert_eq!(result.unwrap_err().code, code);
+        return;
+    }
+    let Answer::Blocked { problem, receipt } = result.unwrap() else {
+        panic!("expected Git's lock to block the cleanup");
+    };
+    assert_eq!(problem.code, Code::CommitStageRollback);
+    assert!(
+        matches!(*receipt, Answer::NotCommitted { problem: Some(problem), .. } if problem.code == code)
+    );
+    fs::remove_file(repo.tree.admin.join("index.lock")).unwrap();
+    assert!(matches!(
+        repo.action(Action::Status).unwrap(),
+        Answer::NotCommitted { .. }
+    ));
+}
+
 #[test]
 fn timed_out_hook_releases_our_new_staging_without_losing_working_files() {
     let repo = Repo::new(false);
@@ -899,9 +924,10 @@ fn timed_out_hook_releases_our_new_staging_without_losing_working_files() {
     );
     let before = repo.git(&["ls-files", "--stage", "-v", "-z"]);
     let (review, _) = reviewed(repo.prepare("new.txt").unwrap());
-    let error =
-        native::with_deadline(Duration::from_millis(750), || repo.commit(&review)).unwrap_err();
-    assert_eq!(error.code, Code::CommitRunTimeout);
+    // Windows takes seconds to start a hook's shell, and the hook has to have written first.
+    let patience = Duration::from_millis(if cfg!(windows) { 15_000 } else { 750 });
+    let result = native::with_deadline(patience, || repo.commit(&review));
+    ended(&repo, result, Code::CommitRunTimeout);
     assert_eq!(repo.git(&["ls-files", "--stage", "-v", "-z"]), before);
     assert_eq!(
         fs::read(repo.tree.path.join("new.txt")).unwrap(),
@@ -932,7 +958,7 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
     hook(
         &repo,
         "pre-commit",
-        "sleep 120 &\nprintf '%s\\n' \"$!\" > child-pid\nwait",
+        &format!("sleep 120 &\n{}\nwait", sh_save_last_pid("child-pid")),
     );
     let head = repo.git(&["rev-parse", "HEAD"]);
     let index = repo.git(&["ls-files", "-v", "--stage", "--debug", "-z"]);
@@ -943,7 +969,7 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
         let pid = loop {
             if let Some(pid) = fs::read_to_string(repo.tree.path.join("child-pid"))
                 .ok()
-                .and_then(|value| value.trim().parse::<libc::pid_t>().ok())
+                .and_then(|value| value.trim().parse::<u32>().ok())
             {
                 break pid;
             }
@@ -954,10 +980,10 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
             std::thread::sleep(Duration::from_millis(15));
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        struct Cleanup(libc::pid_t);
+        struct Cleanup(u32);
         impl Drop for Cleanup {
             fn drop(&mut self) {
-                unsafe { libc::kill(self.0, libc::SIGKILL) };
+                end_process(self.0);
             }
         }
         let cleanup = Cleanup(pid);
@@ -988,12 +1014,9 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
             repo.action(Action::Cancel { attempt }).unwrap(),
             Answer::Done
         ));
-        assert_eq!(
-            result.join().unwrap().unwrap_err().code,
-            Code::CommitCanceled
-        );
+        ended(&repo, result.join().unwrap(), Code::CommitCanceled);
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        while unsafe { libc::kill(pid, 0) } == 0 {
+        while process_runs(pid) {
             assert!(std::time::Instant::now() < deadline, "hook child survived");
             std::thread::sleep(Duration::from_millis(15));
         }
@@ -1088,8 +1111,10 @@ fn a_linked_worktree_uses_the_common_hook_directory() {
     let hooks = repo.fixture.repo.join(".git/hooks");
     fs::create_dir_all(&hooks).unwrap();
     let hook = hooks.join("pre-commit");
-    fs::write(&hook, "#!/bin/sh\npwd > ran-in\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    // Git for Windows' shell names folders its own way unless it is asked for the system's.
+    let here = if cfg!(windows) { "pwd -W" } else { "pwd" };
+    fs::write(&hook, format!("#!/bin/sh\n{here} > ran-in\n")).unwrap();
+    make_executable(&hook);
 
     let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
     assert_eq!(review.execution.hooks, ["pre-commit"]);
@@ -1098,11 +1123,10 @@ fn a_linked_worktree_uses_the_common_hook_directory() {
         repo.commit(&review).unwrap(),
         Answer::Committed { .. }
     ));
+    let ran_in = fs::read_to_string(repo.tree.path.join("ran-in")).unwrap();
     assert_eq!(
-        fs::read_to_string(repo.tree.path.join("ran-in"))
-            .unwrap()
-            .trim(),
-        repo.tree.path.to_str().unwrap()
+        fs::canonicalize(ran_in.trim()).unwrap(),
+        fs::canonicalize(&repo.tree.path).unwrap()
     );
 }
 
@@ -1113,22 +1137,25 @@ fn successful_git_exit_cleans_up_a_background_child_with_closed_pipes() {
     hook(
         &repo,
         "post-commit",
-        "sleep 120 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' \"$!\" > child-pid",
+        &format!(
+            "sleep 120 </dev/null >/dev/null 2>&1 &\n{}",
+            sh_save_last_pid("child-pid")
+        ),
     );
     let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
     assert!(matches!(
         repo.commit(&review).unwrap(),
         Answer::Committed { .. }
     ));
-    let pid: libc::pid_t = fs::read_to_string(repo.tree.path.join("child-pid"))
+    let pid: u32 = fs::read_to_string(repo.tree.path.join("child-pid"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while unsafe { libc::kill(pid, 0) } == 0 {
+    while process_runs(pid) {
         if std::time::Instant::now() >= deadline {
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            end_process(pid);
             panic!("post-commit left a running child");
         }
         thread::sleep(Duration::from_millis(15));
@@ -1221,6 +1248,8 @@ fn ssh_signing_uses_an_isolated_unlocked_agent_and_refuses_a_missing_key() {
     assert_eq!(repo.git(&["ls-files", "--", "unsigned.txt"]), b"");
 }
 
+// Windows refuses a signed commit before any key is looked for; the test below says that.
+#[cfg(unix)]
 #[test]
 fn ssh_signing_does_not_run_a_default_key_command() {
     let repo = Repo::new(false);
@@ -1236,6 +1265,104 @@ fn ssh_signing_does_not_run_a_default_key_command() {
     assert_eq!(review.execution.signing.as_deref(), Some("ssh"));
     assert_eq!(repo.commit(&review).unwrap_err().code, Code::CommitSigning);
     assert!(!repo.tree.path.join("default-key-ran").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_signed_commit_is_refused_before_anything_is_written() {
+    let repo = Repo::new(false);
+    repo.write("readme.txt", "reviewed\n");
+    let (review, _) = reviewed(repo.prepare("readme.txt").unwrap());
+    repo.perform(&["config", "gpg.format", "ssh"]);
+    repo.perform(&["config", "commit.gpgsign", "true"]);
+    repo.perform(&[
+        "config",
+        "gpg.ssh.defaultKeyCommand",
+        "touch default-key-ran",
+    ]);
+    let index = repo.index();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let objects = repo.git(&["count-objects"]);
+    assert_eq!(repo.commit(&review).unwrap_err().code, Code::CommitSigning);
+    assert_eq!(
+        repo.prepare("readme.txt").unwrap_err().code,
+        Code::CommitSigning
+    );
+    assert_eq!(repo.index(), index);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["count-objects"]), objects);
+    // Preparing made the folder for the lock; no attempt is recorded in it.
+    let attempts = fs::read_dir(repo.fixture.data.join("commit-attempts")).unwrap();
+    assert!(attempts
+        .map(|entry| entry.unwrap().path())
+        .all(|path| path.extension().is_none_or(|kind| kind != "json")));
+    assert!(!repo.tree.admin.join("index.lock").exists());
+    assert!(!repo.tree.path.join("default-key-ran").exists());
+}
+
+#[test]
+fn commits_a_crlf_file_under_autocrlf_as_git_itself_does() {
+    for native in [false, true] {
+        // Git for Windows sets core.autocrlf=true by default.
+        let repo = || {
+            let repo = Repo::new(false);
+            if native {
+                hook(&repo, "pre-commit", "exit 0");
+            }
+            // One file Git already holds with CRLF, which it then leaves so.
+            repo.write("kept.txt", "old\r\n");
+            repo.perform(&["add", "--", "kept.txt"]);
+            repo.perform(&["commit", "-qm", "CRLF in the repository"]);
+            repo.perform(&["config", "core.autocrlf", "true"]);
+            repo.write("readme.txt", "first\r\nsecond\r\n");
+            repo.write("new.txt", "new\r\nmixed\n");
+            repo.write("kept.txt", "changed\r\n");
+            repo
+        };
+        let names = ["readme.txt", "new.txt", "kept.txt"];
+        let files = || names.map(pick).into_iter().collect();
+        let app = repo();
+        if cfg!(unix) {
+            // Elsewhere the setting is somebody's own choice, and a commit is still refused.
+            let refused = app.action(Action::Prepare { files: files() });
+            assert_eq!(refused.unwrap_err().code, Code::CommitFilter);
+            return;
+        }
+        let terminal = repo();
+        terminal.perform(&["add", "--", "readme.txt", "new.txt", "kept.txt"]);
+        terminal.perform(&["commit", "-qm", "Review from Mossband"]);
+        let (review, _) = reviewed(app.action(Action::Prepare { files: files() }).unwrap());
+        let Answer::Committed {
+            effects,
+            index_warning: false,
+            ..
+        } = app.commit(&review).unwrap()
+        else {
+            panic!("expected a committed receipt");
+        };
+        // With hooks, what they left is reported: CRLF on disk is not a later edit.
+        if let Some(effects) = effects {
+            let effects = serde_json::to_value(effects).unwrap();
+            assert_eq!(effects["workingPaths"], serde_json::json!([]));
+        }
+        for args in [
+            &["rev-parse", "HEAD^{tree}"][..],
+            &["show", "HEAD:readme.txt"],
+            &["show", "HEAD:kept.txt"],
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--",
+                "readme.txt",
+                "new.txt",
+                "kept.txt",
+            ],
+        ] {
+            assert_eq!(terminal.git(args), app.git(args), "different for {args:?}");
+        }
+        assert_eq!(app.git(&["show", "HEAD:readme.txt"]), b"first\nsecond\n");
+    }
 }
 
 #[test]
@@ -1259,8 +1386,15 @@ fn tells_why_repository_states_and_unsupported_hooks_block_commits() {
     repo.perform(&["config", "user.name", "Fixture"]);
     repo.perform(&["config", "commit.gpgsign", "true"]);
     repo.write("readme.txt", "reviewed\n");
-    let (signed, _) = reviewed(repo.prepare("readme.txt").unwrap());
-    assert_eq!(signed.execution.signing.as_deref(), Some("openpgp"));
+    if cfg!(windows) {
+        assert_eq!(
+            repo.prepare("readme.txt").unwrap_err().code,
+            Code::CommitSigning
+        );
+    } else {
+        let (signed, _) = reviewed(repo.prepare("readme.txt").unwrap());
+        assert_eq!(signed.execution.signing.as_deref(), Some("openpgp"));
+    }
     repo.perform(&["config", "commit.gpgsign", "false"]);
     repo.perform(&["config", "core.fsmonitor", "./external-fsmonitor"]);
     verify(Code::CommitHook);
@@ -1269,7 +1403,7 @@ fn tells_why_repository_states_and_unsupported_hooks_block_commits() {
     fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("reference-transaction");
     fs::write(&hook, b"#!/bin/sh\ntouch HOOK_RAN\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&hook);
     repo.perform(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
     verify(Code::CommitHook);
     assert!(!repo.tree.path.join("HOOK_RAN").exists());
