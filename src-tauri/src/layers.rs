@@ -5,5 +5,7 @@
 mod child;
 mod fault;
 mod git_binary;
+mod record_file;
 mod setup;
+mod single;
 mod tools;

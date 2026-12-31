@@ -57,7 +57,11 @@ pub fn store(path: &Path, record: &impl Serialize) -> io::Result<()> {
     file.write_all(&serde_json::to_vec_pretty(record)?)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
-    File::open(data)?.sync_all()
+    // No public version ran on Windows, where a folder cannot be opened like this.
+    if cfg!(unix) {
+        File::open(data)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// The backups of a record by name, oldest first, with what is in them.

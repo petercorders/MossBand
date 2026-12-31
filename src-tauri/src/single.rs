@@ -6,20 +6,23 @@
 //! the later start becomes the first.
 
 use std::{
-    ffi::CString,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{FileExt, FileTypeExt, OpenOptionsExt},
-    },
+    io::{self, Read},
     path::Path,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
+
 const LOCK: &str = "instance.lock";
-const PIPE: &str = "instance.pipe";
 const PAUSE: Duration = Duration::from_millis(50);
 /// An app that is just quitting can still answer. This much later it ends its sessions and cannot.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -68,7 +71,7 @@ pub enum Start {
 /// Held for as long as the app runs.
 pub struct First {
     lock: File,
-    pipe: File,
+    pipe: system::Pipe,
 }
 
 /// Waits up to `patience` for an app that runs already to show its window or to end.
@@ -88,13 +91,9 @@ pub fn start(data: &Path, patience: Duration) -> io::Result<Start> {
     let mut settled = None;
     let mut sent_expiry = false;
     loop {
-        match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => {
-                let pipe = pipe(&data.join(PIPE))?;
-                return Ok(Start::First(First { lock, pipe }));
-            }
-            Err(rustix::io::Errno::WOULDBLOCK | rustix::io::Errno::INTR) => {}
-            Err(error) => return Err(error.into()),
+        if system::try_lock(&lock)? {
+            let pipe = system::pipe(data)?;
+            return Ok(Start::First(First { lock, pipe }));
         }
         let now = answers(&lock, Answer::Staying);
         let leaving = answers(&lock, Answer::Leaving) != before_leaving;
@@ -104,7 +103,7 @@ pub fn start(data: &Path, patience: Duration) -> io::Result<Start> {
             // the first app can still report that it is staying.
             _ if leaving => {
                 settled.get_or_insert(now);
-                ask(&data.join(PIPE), STILL);
+                system::ask(data, STILL);
             }
             _ if begun.elapsed() >= patience + LAST_REPLY => return Ok(Start::Stuck),
             _ if begun.elapsed() >= patience => {
@@ -114,32 +113,23 @@ pub fn start(data: &Path, patience: Duration) -> io::Result<Start> {
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_nanos() as u64;
-                    sent_expiry = lock.write_all_at(&sent.to_le_bytes(), EXPIRY_SENT).is_ok()
-                        && ask(&data.join(PIPE), EXPIRE);
+                    sent_expiry = system::write_at(&lock, &sent.to_le_bytes(), EXPIRY_SENT).is_ok()
+                        && system::ask(data, EXPIRE);
                 }
             }
             (_, Some(_)) => {
-                ask(&data.join(PIPE), STILL);
+                system::ask(data, STILL);
             }
             (Some(at), None) if at.elapsed() >= SETTLE => settled = Some(now),
             (Some(_), None) => {}
             (None, None) if answers(&lock, Answer::Shown) != before => shown = Some(Instant::now()),
             // Asked again each time: the first app may not have its window yet.
             (None, None) => {
-                ask(&data.join(PIPE), SHOW);
+                system::ask(data, SHOW);
             }
         }
         thread::sleep(PAUSE);
     }
-}
-
-/// Nobody reads while the first app starts or ends, and then this does nothing.
-fn ask(pipe: &Path, what: u8) -> bool {
-    let opened = OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(pipe);
-    opened.is_ok_and(|mut pipe| pipe.write_all(&[what]).is_ok())
 }
 
 pub fn expiry_current(sent: SystemTime) -> bool {
@@ -149,31 +139,12 @@ pub fn expiry_current(sent: SystemTime) -> bool {
 fn number_at(lock: &File, offset: u64) -> u64 {
     let mut bytes = [0; 8];
     // A new file is empty: nobody has answered yet.
-    let _ = lock.read_exact_at(&mut bytes, offset);
+    let _ = system::read_at(lock, &mut bytes, offset);
     u64::from_le_bytes(bytes)
 }
 
 fn answers(lock: &File, answer: Answer) -> u64 {
     number_at(lock, answer.offset().expect("a recorded answer"))
-}
-
-/// Called with the lock held, so nobody else replaces the file.
-fn pipe(path: &Path) -> io::Result<File> {
-    match fs::symlink_metadata(path) {
-        Ok(found) if found.file_type().is_fifo() => {}
-        found => {
-            if found.is_ok() {
-                fs::remove_file(path)?;
-            }
-            let name = CString::new(path.as_os_str().as_bytes())?;
-            // SAFETY: the name is a valid C string for the length of the call.
-            if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-    }
-    // Open for both, so that it does not end when a later start closes its side.
-    OpenOptions::new().read(true).write(true).open(path)
 }
 
 impl First {
@@ -196,7 +167,7 @@ impl First {
                             if questions.contains(&byte) {
                                 if let Some(offset) = window(question).offset() {
                                     let next = number_at(&lock, offset).wrapping_add(1);
-                                    let _ = lock.write_all_at(&next.to_le_bytes(), offset);
+                                    let _ = system::write_at(&lock, &next.to_le_bytes(), offset);
                                 }
                             }
                         }
@@ -214,9 +185,12 @@ impl First {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex,
+    use std::{
+        process::{Child, Command, Stdio},
+        sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc, Mutex,
+        },
     };
 
     const LONG: Duration = Duration::from_secs(20);
@@ -308,7 +282,7 @@ mod tests {
             let path = data.path().to_owned();
             let later = thread::spawn(move || start(&path, LONG).unwrap());
             thread::sleep(SHORT);
-            ending.lock.write_all_at(&7u64.to_le_bytes(), 0).unwrap();
+            system::write_at(&ending.lock, &7u64.to_le_bytes(), 0).unwrap();
             thread::sleep(ending_takes);
             drop(ending);
             assert!(matches!(later.join().unwrap(), Start::First(_)));
@@ -339,11 +313,15 @@ mod tests {
     fn what_an_ended_app_left_behind_stops_nobody() {
         let data = tempfile::tempdir().unwrap();
         drop(first(data.path()));
-        assert!(data.path().join(LOCK).exists() && data.path().join(PIPE).exists());
+        assert!(data.path().join(LOCK).exists());
         drop(first(data.path()));
-        // Something else in the place of the pipe.
-        fs::remove_file(data.path().join(PIPE)).unwrap();
-        fs::write(data.path().join(PIPE), "").unwrap();
+        // Something else in the place of the pipe, which on Windows is no file.
+        #[cfg(unix)]
+        {
+            let pipe = data.path().join(unix::PIPE);
+            fs::remove_file(&pipe).unwrap();
+            fs::write(pipe, "").unwrap();
+        }
         let shown = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&shown);
         first(data.path()).listen(move |question| {
@@ -353,6 +331,76 @@ mod tests {
         thread::sleep(SHORT);
         assert_eq!(shown.load(Ordering::SeqCst), 0, "shown without being asked");
         assert!(matches!(start(data.path(), LONG).unwrap(), Start::Shown));
+    }
+
+    const DATA: &str = "MOSSBAND_SINGLE_DATA";
+    const DEAF: &str = "MOSSBAND_SINGLE_DEAF";
+
+    /// Does nothing by itself. It is the first app of the test below, in a process of its own.
+    #[test]
+    fn what_a_child_does() {
+        let Some(data) = std::env::var_os(DATA) else {
+            return;
+        };
+        let data = Path::new(&data);
+        let first = first(data);
+        let _deaf = match std::env::var_os(DEAF) {
+            Some(_) => Some(first),
+            None => {
+                first.listen(visible);
+                None
+            }
+        };
+        fs::write(data.join("ready"), "").unwrap();
+        loop {
+            thread::park();
+        }
+    }
+
+    /// Killed when the test ends, however it ends.
+    struct Running(Child);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn app(data: &Path, deaf: bool) -> Running {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "single::tests::what_a_child_does"])
+            .env(DATA, data)
+            .stdout(Stdio::null());
+        if deaf {
+            command.env(DEAF, "1");
+        }
+        let running = Running(command.spawn().unwrap());
+        let begun = Instant::now();
+        while !data.join("ready").exists() {
+            assert!(begun.elapsed() < LONG, "the other app did not start");
+            thread::sleep(PAUSE);
+        }
+        running
+    }
+
+    #[test]
+    fn a_first_app_in_another_process_answers_until_it_is_killed() {
+        let data = tempfile::tempdir().unwrap();
+        let running = app(data.path(), false);
+        assert!(matches!(start(data.path(), LONG).unwrap(), Start::Shown));
+        drop(running);
+        assert!(matches!(start(data.path(), LONG).unwrap(), Start::First(_)));
+    }
+
+    #[test]
+    fn a_first_app_that_does_not_answer_is_stuck_until_it_is_killed() {
+        let data = tempfile::tempdir().unwrap();
+        let running = app(data.path(), true);
+        assert!(matches!(start(data.path(), SHORT).unwrap(), Start::Stuck));
+        drop(running);
+        assert!(matches!(start(data.path(), LONG).unwrap(), Start::First(_)));
     }
 
     #[test]
