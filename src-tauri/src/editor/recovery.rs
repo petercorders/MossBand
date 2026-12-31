@@ -1,8 +1,8 @@
 //! Keep a private history of the file displaced by an editor save.
 
-use super::{flush_volume, open_directory, snapshot, Root, Snapshot};
+use super::{open_directory, snapshot, Root, Snapshot};
 use crate::fault::{Code, Fault};
-use crate::held_folder::{self, Kind, Locked, Stat};
+use crate::held_folder::{self, attributes, flush_volume, Kind, Locked, Stat, BYTE_LIMIT};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,19 +18,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-pub(super) use linux::copy_metadata;
-#[cfg(target_os = "linux")]
-use linux::metadata_policy;
-
 const FOLDER: &str = "editor-recovery";
 const PREVIOUS: &str = "previous";
 const RECORD: &str = "record.json";
 const UNVERIFIED_RECORD: &str = "record-unverified.json";
 const COUNT_LIMIT: usize = 16;
-const BYTE_LIMIT: u64 = 16 * 1024 * 1024;
 // A staged editor document is at most MAX_BYTES. Completed versions have a separate budget.
 const INTERRUPTED_LIMIT: usize = 16;
 const SAVE: &str = "save-";
@@ -1106,47 +1098,6 @@ fn check_private(dir: File) -> Result<File, Fault> {
         return Err(Code::RecoveryUnavailable.into());
     }
     Ok(dir)
-}
-
-/// A digest of the extended attributes, the access list and the flags.
-#[cfg(unix)]
-fn attributes(file: &File) -> Result<Vec<u8>, Fault> {
-    use rustix::fs;
-    use std::ffi::CStr;
-    fn attribute(file: &File, name: &CStr) -> Result<Vec<u8>, Fault> {
-        let size = fs::fgetxattr_query(file, name)?;
-        if size as u64 > BYTE_LIMIT {
-            return Err(Code::RecoveryUnavailable.into());
-        }
-        let mut value = vec![0; size];
-        if fs::fgetxattr(file, name, &mut value[..])? != size {
-            return Err(Code::FileChanged.into());
-        }
-        Ok(value)
-    }
-    let names = held_folder::attribute_names(file)?;
-    let mut names: Vec<_> = names.split_inclusive(|byte| *byte == 0).collect();
-    names.sort_unstable();
-    let mut hash = Sha256::new();
-    for name in names {
-        let name = CStr::from_bytes_with_nul(name).map_err(|_| Code::FileChanged)?;
-        let value = attribute(file, name)?;
-        hash.update(name.to_bytes_with_nul());
-        hash.update((value.len() as u64).to_le_bytes());
-        hash.update(value);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        hash.update(fs::fstat(file)?.st_flags.to_le_bytes());
-        if let Some(bytes) = held_folder::acl(file)? {
-            hash.update(bytes);
-        }
-    }
-    #[cfg(target_os = "linux")]
-    for word in metadata_policy(file)? {
-        hash.update(word.to_le_bytes());
-    }
-    Ok(hash.finalize().to_vec())
 }
 
 pub(super) fn fingerprint(file: &Snapshot) -> Result<String, Fault> {

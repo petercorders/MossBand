@@ -22,6 +22,9 @@ use windows as system;
 
 /// A folder with nothing of a repository in it.
 pub(crate) use system::folder;
+/// A pipe from a child that is read without waiting: a read takes what is there, and says
+/// `WouldBlock` when nothing is.
+pub(crate) use system::Unblocked;
 
 pub(crate) const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 
@@ -266,5 +269,48 @@ pub(crate) mod tests {
         let input = b"line\n".repeat(200_000);
         let output = read(command, PATIENCE, Some(input.clone()), true, false).unwrap();
         assert!(output == input);
+    }
+
+    #[test]
+    fn an_unblocked_pipe_says_would_block_then_gives_the_data_then_the_end() {
+        // A program that writes only once it was told to, and then ends.
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new(folder().join("cmd.exe"));
+            command.args(["/d", "/c", "set /p go= & echo data"]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", "read go; echo data"]);
+            command
+        };
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut pipe = Unblocked::new(child.stdout.take().unwrap()).unwrap();
+        // On a thread, so that a read which waits fails the test instead of stopping it.
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let first = pipe.read(&mut [0; 64]).map_err(|error| error.kind());
+            send.send((first, pipe))
+        });
+        let (first, mut pipe) = receive.recv_timeout(PATIENCE).expect("the read waited");
+        assert_eq!(first, Err(io::ErrorKind::WouldBlock));
+        let mut chunk = [0; 64];
+
+        child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+        let deadline = Instant::now() + PATIENCE;
+        let mut output = Vec::new();
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(size) => output.extend_from_slice(&chunk[..size]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "no end of the output");
+                    thread::yield_now();
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+        assert_eq!(String::from_utf8(output).unwrap().trim_end(), "data");
+        child.wait().unwrap();
     }
 }

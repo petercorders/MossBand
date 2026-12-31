@@ -1,7 +1,7 @@
 //! Inspect and preserve Linux inode metadata before an atomic editor exchange.
 
+use super::unix::attribute_names;
 use crate::fault::{Code, Fault};
-use crate::held_folder::attribute_names;
 use rustix::fs::{self, Mode};
 use std::{
     fs::File,
@@ -75,7 +75,7 @@ fn ext4_attribute_extents(file: &File) -> Result<u32, Fault> {
     Ok(map.mapped_extents)
 }
 
-pub(in crate::editor) fn copy_metadata(from: &File, to: &File) -> Result<(), Fault> {
+pub(super) fn copy_metadata(from: &File, to: &File) -> Result<(), Fault> {
     fn copy(from: &File, to: &File) -> Result<(), Fault> {
         if !plain_metadata(from)? || !plain_metadata(to)? {
             return Err(Code::FileMetadataUnsupported.into());

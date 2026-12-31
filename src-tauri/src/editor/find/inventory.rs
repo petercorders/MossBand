@@ -1,5 +1,6 @@
 use super::super::{allowed_name, preview};
 use crate::{
+    child::Unblocked,
     fault::{Code, Fault},
     held_folder::{self, Kind},
 };
@@ -169,10 +170,8 @@ fn collect(
     let mut git = Git(command
         .spawn()
         .map_err(|error| Fault::said(Code::GitNotRun, error))?);
-    let mut stdout = git.0.stdout.take().expect("piped stdout");
-    let mut stderr = git.0.stderr.take().expect("piped stderr");
-    nonblocking(&stdout)?;
-    nonblocking(&stderr)?;
+    let mut stdout = Unblocked::new(git.0.stdout.take().expect("piped stdout"))?;
+    let mut stderr = Unblocked::new(git.0.stderr.take().expect("piped stderr"))?;
     let mut output = Vec::new();
     let mut chunk = [0; 16 * 1024];
     let mut eof = false;
@@ -217,17 +216,6 @@ fn collect(
             .map_or(0, |last| last + 1),
     );
     Ok((output, true))
-}
-
-#[cfg(unix)]
-fn nonblocking(pipe: &impl std::os::fd::AsFd) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let fd = pipe.as_fd().as_raw_fd();
-    // SAFETY: the borrowed pipe is open. This changes only the status flags on its read end.
-    if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 fn read(pipe: &mut impl Read, output: &mut [u8]) -> io::Result<Option<usize>> {

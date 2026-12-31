@@ -1,5 +1,7 @@
-use super::{Kind, Stat};
+use super::{Kind, Stat, BYTE_LIMIT};
+use crate::fault::{Code, Fault};
 use rustix::fs::{self, AtFlags, Dir, FileType, FlockOperation, Mode, OFlags};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -222,4 +224,85 @@ pub fn acl(file: &File) -> io::Result<Option<Vec<u8>>> {
 #[cfg(target_os = "macos")]
 fn checked(size: isize) -> io::Result<usize> {
     usize::try_from(size).map_err(|_| io::Error::last_os_error())
+}
+
+/// Preserves mode, ownership, ACL and extended attributes, while the new file is private.
+#[cfg(target_os = "macos")]
+pub fn copy_file_metadata(original: &File, replacement: &File) -> Result<(), Fault> {
+    use std::os::fd::AsRawFd;
+    if unsafe {
+        libc::fcopyfile(
+            original.as_raw_fd(),
+            replacement.as_raw_fd(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_METADATA,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn copy_file_metadata(original: &File, replacement: &File) -> Result<(), Fault> {
+    super::linux::copy_metadata(original, replacement)
+}
+
+#[cfg(target_os = "macos")]
+pub fn flush_volume(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    loop {
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn flush_volume(file: &File) -> bool {
+    // Linux fsync flushes file data and metadata, including the device write cache.
+    file.sync_all().is_ok()
+}
+
+/// A digest of the extended attributes, the access list and the flags.
+pub fn attributes(file: &File) -> Result<Vec<u8>, Fault> {
+    use std::ffi::CStr;
+    fn attribute(file: &File, name: &CStr) -> Result<Vec<u8>, Fault> {
+        let size = fs::fgetxattr_query(file, name)?;
+        if size as u64 > BYTE_LIMIT {
+            return Err(Code::RecoveryUnavailable.into());
+        }
+        let mut value = vec![0; size];
+        if fs::fgetxattr(file, name, &mut value[..])? != size {
+            return Err(Code::FileChanged.into());
+        }
+        Ok(value)
+    }
+    let names = attribute_names(file)?;
+    let mut names: Vec<_> = names.split_inclusive(|byte| *byte == 0).collect();
+    names.sort_unstable();
+    let mut hash = Sha256::new();
+    for name in names {
+        let name = CStr::from_bytes_with_nul(name).map_err(|_| Code::FileChanged)?;
+        let value = attribute(file, name)?;
+        hash.update(name.to_bytes_with_nul());
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        hash.update(fs::fstat(file)?.st_flags.to_le_bytes());
+        if let Some(bytes) = acl(file)? {
+            hash.update(bytes);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for word in super::linux::metadata_policy(file)? {
+        hash.update(word.to_le_bytes());
+    }
+    Ok(hash.finalize().to_vec())
 }

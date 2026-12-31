@@ -585,32 +585,9 @@ fn new_version(dir: &File, name: &str) -> Result<File, Fault> {
 
 fn write_version_into(mut replacement: File, original: &Snapshot, text: &str) -> Result<(), Fault> {
     replacement.write_all(text.as_bytes())?;
-    copy_file_metadata(&original.file, &replacement)?;
+    held_folder::copy_file_metadata(&original.file, &replacement)?;
     replacement.sync_all()?;
     Ok(())
-}
-
-/// Preserves mode, ownership, ACL and extended attributes, while the new file is private.
-#[cfg(target_os = "macos")]
-fn copy_file_metadata(original: &File, replacement: &File) -> Result<(), Fault> {
-    use std::os::fd::AsRawFd;
-    if unsafe {
-        libc::fcopyfile(
-            original.as_raw_fd(),
-            replacement.as_raw_fd(),
-            std::ptr::null_mut(),
-            libc::COPYFILE_METADATA,
-        )
-    } != 0
-    {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn copy_file_metadata(original: &File, replacement: &File) -> Result<(), Fault> {
-    recovery::copy_metadata(original, replacement)
 }
 
 fn confirm_exchange(file: &File, parent: &File, stage: Option<&File>) -> bool {
@@ -626,26 +603,7 @@ fn confirm_exchange(file: &File, parent: &File, stage: Option<&File>) -> bool {
     {
         return false;
     }
-    flush_volume(file)
-}
-
-#[cfg(target_os = "macos")]
-fn flush_volume(file: &File) -> bool {
-    use std::os::fd::AsRawFd;
-    loop {
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
-            return true;
-        }
-        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return false;
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn flush_volume(file: &File) -> bool {
-    // Linux fsync flushes file data and metadata, including the device write cache.
-    file.sync_all().is_ok()
+    held_folder::flush_volume(file)
 }
 
 struct Prepared {
