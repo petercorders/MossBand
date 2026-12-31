@@ -162,12 +162,22 @@ pub fn open_file(folder: &File, name: &OsStr) -> io::Result<File> {
 pub fn create_file(folder: &File, name: &OsStr) -> io::Result<File> {
     let access = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES;
     let options = FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH;
-    at(folder, name, access, FILE_CREATE, options)
+    created(at(folder, name, access, FILE_CREATE, options))
 }
 
 pub fn create_folder(folder: &File, name: &OsStr) -> io::Result<()> {
     let options = FILE_DIRECTORY_FILE | FILE_WRITE_THROUGH;
-    at(folder, name, FILE_READ_ATTRIBUTES, FILE_CREATE, options).map(drop)
+    created(at(folder, name, FILE_READ_ATTRIBUTES, FILE_CREATE, options)).map(drop)
+}
+
+/// When what has the name is of the other kind, Windows may say only that. Something is there.
+fn created(result: io::Result<File>) -> io::Result<File> {
+    result.map_err(|error| match error.kind() {
+        io::ErrorKind::IsADirectory | io::ErrorKind::NotADirectory => {
+            io::ErrorKind::AlreadyExists.into()
+        }
+        _ => error,
+    })
 }
 
 pub fn kind(folder: &File, name: &OsStr) -> io::Result<Kind> {
@@ -212,8 +222,13 @@ pub fn rename(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<(
 }
 
 pub fn remove_file(folder: &File, name: &OsStr) -> io::Result<()> {
-    let options = FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH;
-    remove(at(folder, name, DELETE, FILE_OPEN, options)?)
+    let access = DELETE | FILE_READ_ATTRIBUTES;
+    let file = at(folder, name, access, FILE_OPEN, FILE_WRITE_THROUGH)?;
+    // A link to a folder is itself a kind of folder here, but not for `is_dir`.
+    if file.metadata()?.is_dir() {
+        return Err(io::ErrorKind::IsADirectory.into());
+    }
+    remove(file)
 }
 
 pub fn remove_folder(folder: &File, name: &OsStr) -> io::Result<()> {

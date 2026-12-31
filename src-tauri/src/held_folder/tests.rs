@@ -127,6 +127,8 @@ fn a_link_is_refused_and_only_removed_itself() {
     rename(&held, "to-nothing", &held, "moved").unwrap();
     assert_eq!(kind(&held, "moved").unwrap(), Kind::Other);
     remove_file(&held, "moved").unwrap();
+    remove_file(&held, "to-folder").unwrap();
+    assert_eq!(listed(&held), ["to-file"]);
     assert!(!path.join("nothing").exists());
     assert_eq!(fs::read_to_string(outside.join("file")).unwrap(), "kept");
 }
