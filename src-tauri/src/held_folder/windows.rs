@@ -1,6 +1,10 @@
 //! Windows opens a name from an open folder only through the native calls. The calls with a path
 //! would look the folder up again.
 
+mod metadata;
+
+pub use metadata::{attributes, copy_file_metadata, flush_volume};
+
 use super::{Kind, Stat, LOCK};
 use crate::{
     record_file::windows::{done, information, retried},

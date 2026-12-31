@@ -1,6 +1,6 @@
 use std::{
     ffi::OsString,
-    io,
+    io::{self, Read},
     os::windows::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -11,7 +11,7 @@ use std::{
     ptr,
 };
 use windows_sys::Win32::{
-    Foundation::{HANDLE, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_BROKEN_PIPE, HANDLE, INVALID_HANDLE_VALUE},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -21,6 +21,7 @@ use windows_sys::Win32::{
             SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
+        Pipes::PeekNamedPipe,
         SystemInformation::GetSystemDirectoryW,
         Threading::{
             OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
@@ -143,6 +144,45 @@ fn resume(process: u32) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+/// A read of a pipe waits for something to be there, so it is looked into first.
+pub struct Unblocked<P>(P);
+
+impl<P: Read + AsRawHandle> Unblocked<P> {
+    pub fn new(pipe: P) -> io::Result<Self> {
+        Ok(Self(pipe))
+    }
+}
+
+impl<P: Read + AsRawHandle> Read for Unblocked<P> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let mut there = 0;
+        // SAFETY: the pipe is open, nothing is taken from it, and there is what the call fills.
+        let looked = done(unsafe {
+            PeekNamedPipe(
+                self.0.as_raw_handle(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &mut there,
+                ptr::null_mut(),
+            )
+        });
+        match looked {
+            // Nothing is left, and nobody can write more.
+            Err(error) if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
+            Err(error) => Err(error),
+            Ok(()) if there == 0 => Err(io::ErrorKind::WouldBlock.into()),
+            Ok(()) => {
+                let size = bytes.len().min(there as usize);
+                self.0.read(&mut bytes[..size])
+            }
+        }
     }
 }
 

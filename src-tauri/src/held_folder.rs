@@ -7,6 +7,7 @@
 //! A missing name is `NotFound`, and creating over something is `AlreadyExists`. A refusal, such as
 //! of a link, is neither, and `is_blocked` tells it apart from other failures.
 
+use crate::fault::Fault;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -14,19 +15,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
 use unix as system;
-/// What only Unix keeps with a file, which the recovery copies compare.
-#[cfg(target_os = "macos")]
-pub use unix::acl;
-#[cfg(unix)]
-pub use unix::attribute_names;
 #[cfg(windows)]
 use windows as system;
+
+/// The most that one extended attribute or stream of a file may hold.
+pub const BYTE_LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -158,6 +159,22 @@ fn above(
         }
     }
     Ok(None)
+}
+
+/// Gives `to` what `from` has besides its text: who may read it, its flags, and on Windows its
+/// creation time and other streams. What cannot be kept is an error. `to` must be new.
+pub fn copy_file_metadata(from: &File, to: &File) -> Result<(), Fault> {
+    system::copy_file_metadata(from, to)
+}
+
+/// A digest of what `copy_file_metadata` keeps.
+pub fn attributes(file: &File) -> Result<Vec<u8>, Fault> {
+    system::attributes(file)
+}
+
+/// Whether the file and the write cache of its disk were written out.
+pub fn flush_volume(file: &File) -> bool {
+    system::flush_volume(file)
 }
 
 #[cfg(test)]

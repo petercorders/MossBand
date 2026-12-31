@@ -170,7 +170,7 @@ pub enum Code {
     FileExchangeUnsupported,
     #[cfg(target_os = "linux")]
     FileIdentityUnsupported,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     FileMetadataUnsupported,
     Disk,
     RecoveryUnavailable,
