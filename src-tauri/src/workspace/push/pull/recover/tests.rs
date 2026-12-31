@@ -1,9 +1,7 @@
 use super::*;
 use crate::workspace::{Folder, Project};
-#[cfg(unix)]
 use std::{cell::RefCell, process::Command, thread, time::Instant};
 
-#[cfg(unix)]
 thread_local! {
     static GATE: RefCell<Option<(String, PathBuf)>> = const { RefCell::new(None) };
 }
@@ -114,7 +112,6 @@ fn unreadable_tracking_lock_keeps_recovery_pending_until_retry() {
     assert!(!lock.exists());
 }
 
-#[cfg(unix)]
 pub(in crate::workspace::push) fn crash_at<T>(point: &str, work: impl FnOnce() -> T) -> T {
     let gate = tempfile::tempdir().unwrap();
     GATE.with(|configured| {
@@ -125,7 +122,6 @@ pub(in crate::workspace::push) fn crash_at<T>(point: &str, work: impl FnOnce() -
     result
 }
 
-#[cfg(unix)]
 pub(super) fn checkpoint(point: &str) {
     if std::env::var("MOSSBAND_PULL_TEST_POINT").as_deref() == Ok(point) {
         let ready = std::env::var_os("MOSSBAND_PULL_TEST_READY").unwrap();
@@ -136,19 +132,13 @@ pub(super) fn checkpoint(point: &str) {
     }
 }
 
-#[cfg(unix)]
 pub(in crate::workspace::push::pull) fn kill_at_checkpoint(
     request: &impl Serialize,
     receipt: &Path,
-    lease: &File,
+    #[cfg(unix)] lease: &File,
 ) -> Option<Result<(), Fault>> {
-    use std::{
-        io::Write,
-        os::{fd::AsRawFd, unix::process::CommandExt},
-        process::Stdio,
-    };
+    use std::{io::Write, process::Stdio};
     let (point, ready) = GATE.with(|configured| configured.borrow().clone())?;
-    let fd = lease.as_raw_fd();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([
@@ -159,16 +149,22 @@ pub(in crate::workspace::push::pull) fn kill_at_checkpoint(
         .env("MOSSBAND_PULL_TEST_POINT", &point)
         .env("MOSSBAND_PULL_TEST_READY", &ready)
         .env("MOSSBAND_PULL_TEST_RECEIPT", receipt)
-        .env("MOSSBAND_PULL_TEST_LEASE", fd.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::null());
-    unsafe {
-        command.pre_exec(move || {
-            if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
+    // Windows passes no lock on: the helper takes the lease itself, as the app's does.
+    #[cfg(unix)]
+    {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let fd = lease.as_raw_fd();
+        command.env("MOSSBAND_PULL_TEST_LEASE", fd.to_string());
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     let mut child = command.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
@@ -193,8 +189,14 @@ pub(in crate::workspace::push::pull) fn kill_at_checkpoint(
     }
     child.kill().unwrap();
     let status = child.wait().unwrap();
-    use std::os::unix::process::ExitStatusExt;
-    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(libc::SIGKILL)
+    );
+    // What `kill` leaves; a helper that panicked would have left another.
+    #[cfg(windows)]
+    assert_eq!(status.code(), Some(1));
     Some(Err(Code::PullUnknown.into()))
 }
 

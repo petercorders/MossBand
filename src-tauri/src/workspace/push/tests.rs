@@ -1,18 +1,23 @@
 use super::*;
+use crate::test_support::{end_process, make_executable, process_runs, sh_path, symlink};
 use crate::workspace::tests::{fixture_git, Fixture};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
     net::{Shutdown, TcpListener},
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::Command,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Instant,
 };
 
+/// Whether the test goes on here. On Windows it first runs itself outside the job of cargo's
+/// runner, which the app's ref updates and pulls have to be able to leave.
 fn require_remote_pin() -> bool {
+    #[cfg(windows)]
+    if crate::test_support::ran_outside_the_runner(thread::current().name().unwrap()) {
+        return false;
+    }
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let supported = *SUPPORTED.get_or_init(|| {
         let fixture = Fixture::new(false);
@@ -42,11 +47,27 @@ fn redirect_output_with_unicode_punctuation_is_safe() {
 #[test]
 fn legacy_git_cannot_review_or_change_a_remote() {
     let fixture = Fixture::new(true);
-    let fake = fixture.dir.path().join("legacy-git");
+    // Git before 2.46 keeps the configured URLs when an empty value is appended.
+    let fake = legacy_git(fixture.dir.path());
+    fixture_git(
+        &fixture.repo,
+        &["remote", "add", "origin", "https://example.test/repo"],
+    );
+    let workspace = fixture.workspace();
+    let room = fixture.register();
+    let tree = workspace.resolve(&room.id).unwrap();
+    let job = Job::with_git(fake);
+    let refused = inspect(&tree, &job, &[]).map(|_| ()).unwrap_err();
+    assert_eq!(refused.code, Code::PushGitVersion, "{refused:?}");
+    assert!(!remote::supports_url_reset(&job, &tree.path, "origin").unwrap());
+}
+
+#[cfg(unix)]
+fn legacy_git(folder: &Path) -> PathBuf {
+    let script = folder.join("legacy-git");
     fs::write(
-        &fake,
+        &script,
         r#"#!/bin/sh
-# Git before 2.46 keeps the configured URLs when an empty value is appended.
 case " $* " in
   *' remote get-url '* )
     if [ "${GIT_CONFIG_COUNT:-0}" -gt 0 ]; then
@@ -59,17 +80,41 @@ exec /usr/bin/git "$@"
 "#,
     )
     .unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-    fixture_git(
-        &fixture.repo,
-        &["remote", "add", "origin", "https://example.test/repo"],
-    );
-    let workspace = fixture.workspace();
-    let room = fixture.register();
-    let tree = workspace.resolve(&room.id).unwrap();
-    let job = Job::with_git(fake);
-    assert!(matches!(inspect(&tree, &job, &[]), Err(error) if error.code == Code::PushGitVersion));
-    assert!(!remote::supports_url_reset(&job, &tree.path, "origin").unwrap());
+    make_executable(&script);
+    script
+}
+
+/// The same as a program: the app starts no script on Windows.
+#[cfg(windows)]
+fn legacy_git(folder: &Path) -> PathBuf {
+    let command = crate::git_binary::command();
+    let git = crate::git_binary::windows::real(Path::new(command.get_program())).unwrap();
+    let source = folder.join("legacy-git.rs");
+    let program = r#"fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let has = |name: &str| args.iter().any(|arg| arg == name);
+    if has("remote") && has("get-url") {
+        if std::env::var_os("GIT_CONFIG_COUNT").is_some() {
+            print!("retained-url\nnew-url\n");
+            return;
+        }
+    } else if has("ls-remote") || has("fetch") || has("push") {
+        std::process::exit(99);
+    }
+    let done = std::process::Command::new(REAL_GIT).args(&args).status().unwrap();
+    std::process::exit(done.code().unwrap_or(1));
+}
+"#;
+    fs::write(&source, program.replace("REAL_GIT", &format!("{git:?}"))).unwrap();
+    let fake = folder.join("legacy-git.exe");
+    let built = std::process::Command::new("rustc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&fake)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    fake
 }
 
 struct Lab {
@@ -155,7 +200,7 @@ impl Lab {
         fs::create_dir_all(&hooks).unwrap();
         let hook = hooks.join(name);
         fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(hook, fs::Permissions::from_mode(0o700)).unwrap();
+        make_executable(&hook);
     }
 
     fn tip(&self) -> Option<String> {
@@ -264,11 +309,16 @@ fn a_retargeted_local_remote_invalidates_the_review() {
         &["init", "--bare", "-q", other.to_str().unwrap()],
     );
     let link = lab.fixture.dir.path().join("link");
-    std::os::unix::fs::symlink(&lab.bare, &link).unwrap();
+    symlink(&lab.bare, &link).unwrap();
     lab.git(&["remote", "set-url", "origin", link.to_str().unwrap()]);
     let view = lab.check();
-    fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(&other, &link).unwrap();
+    // Windows removes a link to a folder as a folder.
+    if cfg!(windows) {
+        fs::remove_dir(&link).unwrap();
+    } else {
+        fs::remove_file(&link).unwrap();
+    }
+    symlink(&other, &link).unwrap();
     let result = lab.publish(&view);
     assert!(!other.join("refs/heads/topic").exists());
     assert!(lab.tip().is_none());
@@ -667,7 +717,7 @@ impl Drop for TestPids {
     fn drop(&mut self) {
         // Even a deliberately broken cancellation test cleans up its own hook process.
         for &pid in &self.0 {
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            end_process(pid);
         }
     }
 }
@@ -681,19 +731,22 @@ fn cancel_kills_hook_and_child_and_parallel_confirmation_is_rejected() {
     lab.commit("new");
     let review = lab.check();
     let marker = lab.fixture.dir.path().join("hook-pids");
+    // The shell of Git for Windows counts its own process ids.
+    let ids = if cfg!(windows) {
+        "sleep 1\necho \"$(cat /proc/$$/winpid) $(cat /proc/$child/winpid)\""
+    } else {
+        "echo \"$$ $child\""
+    };
     lab.set_hook(
         "pre-push",
-        &format!(
-            "sleep 60 &\nchild=$!\necho \"$$ $child\" > '{}'\nwait",
-            marker.display()
-        ),
+        &format!("sleep 60 &\nchild=$!\n{ids} > '{}'\nwait", sh_path(&marker)),
     );
     thread::scope(|scope| {
         let first = scope.spawn(|| lab.publish(&review));
         let pids = wait(|| {
             fs::read_to_string(&marker)
                 .ok()
-                .filter(|line| line.contains(' '))
+                .filter(|line| line.contains(' ') && line.ends_with('\n'))
         });
         let mut pids = TestPids(
             pids.split_whitespace()
@@ -704,13 +757,7 @@ fn cancel_kills_hook_and_child_and_parallel_confirmation_is_rejected() {
         lab.pushes.cancel(&lab.tree.id);
         assert_eq!(first.join().unwrap().err().unwrap().code, Code::PushUnknown);
         while let Some(pid) = pids.0.last().copied() {
-            wait(|| {
-                let status = Command::new("/bin/ps")
-                    .args(["-o", "pid=", "-p", &pid.to_string()])
-                    .output()
-                    .unwrap();
-                (status.stdout.is_empty()).then_some(())
-            });
+            wait(|| (!process_runs(pid)).then_some(()));
             pids.0.pop();
         }
     });
@@ -730,7 +777,7 @@ fn lost_response_is_reconciled_by_an_explicit_read_without_another_push() {
     let marker = lab.fixture.dir.path().join("received");
     lab.set_hook(
         "post-receive",
-        &format!("touch '{}'\nsleep 60", marker.display()),
+        &format!("touch '{}'\nsleep 60", sh_path(&marker)),
     );
     thread::scope(|scope| {
         let first = scope.spawn(|| lab.publish(&check));
@@ -941,7 +988,11 @@ fn fast_forward_matches_git_pull_in_a_linked_checkout() {
         fixture_git(path, &["mv", "Case.txt", "middle"]);
         fixture_git(path, &["mv", "middle", "case.txt"]);
         fs::write(path.join("script"), "new content").unwrap();
-        fs::set_permissions(path.join("script"), fs::Permissions::from_mode(0o755)).unwrap();
+        // Windows has no executable bit on disk: Git takes it into the index instead.
+        #[cfg(unix)]
+        make_executable(&path.join("script"));
+        #[cfg(windows)]
+        fixture_git(path, &["update-index", "--chmod=+x", "script"]);
         fs::remove_file(path.join("shape")).unwrap();
         fs::create_dir(path.join("shape")).unwrap();
         fs::write(path.join("shape/a"), "now a directory").unwrap();
@@ -1001,12 +1052,14 @@ fn fast_forward_matches_git_pull_in_a_linked_checkout() {
             "{path}"
         );
     }
+    // The executable bit is a file mode, which Windows does not have. The index is compared above.
+    #[cfg(unix)]
     assert_eq!(
-        fs::metadata(lab.tree.path.join("script"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o111,
+        std::os::unix::fs::PermissionsExt::mode(
+            &fs::metadata(lab.tree.path.join("script"))
+                .unwrap()
+                .permissions()
+        ) & 0o111,
         0o111
     );
     for checkout in [&lab.tree.path, &peer] {
@@ -1124,7 +1177,7 @@ fn diverged_titles_and_repository_code_never_authorize_a_fast_forward() {
     let path = lab.fixture.repo.join(".git/hooks").join(hook);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "#!/bin/sh\nexit 4\n").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    make_executable(&path);
     let view = lab.check();
     assert!(view
         .incoming
@@ -1247,7 +1300,9 @@ fn crashed_pull(lab: &Lab, point: &str) -> (String, String, Vec<u8>) {
     loop {
         match pull::share(&lab.tree, lab.workspace.data()) {
             Ok(lease) => {
+                #[cfg(unix)]
                 rustix::fs::flock(&lease, rustix::fs::FlockOperation::Unlock).unwrap();
+                drop(lease);
                 break;
             }
             Err(problem) => {

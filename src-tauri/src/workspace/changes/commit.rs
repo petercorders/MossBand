@@ -443,12 +443,22 @@ struct Conversion {
     eol: bool,
     text: Option<bool>,
     crlf: Option<bool>,
+    /// `text=auto`: Git decides from the content.
+    auto: bool,
+    /// A `text` or `eol` value that Git itself does not know.
+    odd: bool,
 }
 
 impl Conversion {
-    /// Whether nothing but `core.autocrlf` could change this file on its way into Git.
-    fn by_setting_only(&self) -> bool {
-        !self.filter && !self.eol && self.text.or(self.crlf).is_none()
+    /// Whether nothing but line endings, by `core.autocrlf`, `text` or `eol`, could change
+    /// this file on its way into Git.
+    fn line_endings_only(&self) -> bool {
+        !self.filter && !self.odd && self.crlf.is_none()
+    }
+
+    /// Whether Git leaves the line endings of a file it already holds with CRLF.
+    fn keeps_held_crlf(&self) -> bool {
+        self.auto || (self.text.is_none() && !self.eol)
     }
 
     fn transforms(&self, text: &str, autocrlf: bool) -> bool {
@@ -486,8 +496,15 @@ fn attributes(git: &ReadGit<'_>, names: &[&str]) -> Result<BTreeMap<String, Conv
         let path = std::str::from_utf8(path).map_err(|_| Code::GitUnreadable)?;
         let conversion = attributes.entry(path.to_owned()).or_default();
         match name {
-            b"eol" => conversion.eol = active,
-            b"text" if value != b"unspecified" => conversion.text = Some(active),
+            b"eol" => {
+                conversion.eol = active;
+                conversion.odd |= active && !matches!(value, b"lf" | b"crlf");
+            }
+            b"text" if value != b"unspecified" => {
+                conversion.text = Some(active);
+                conversion.auto = value == b"auto";
+                conversion.odd |= !matches!(value, b"set" | b"unset" | b"auto");
+            }
             b"crlf" if value != b"unspecified" => conversion.crlf = Some(active),
             b"filter" | b"working-tree-encoding" | b"ident" => conversion.filter |= active,
             _ => {}
@@ -616,11 +633,12 @@ impl Contents<'_> {
         let (mut new, mut text, mut disk) = (new, text, None);
         if conversion.transforms(&text, self.autocrlf) {
             // Git for Windows sets core.autocrlf, so this is how its files usually are.
-            if !cfg!(windows) || !conversion.by_setting_only() {
+            if !cfg!(windows) || !conversion.line_endings_only() {
                 return Err(Fault::with(Code::CommitFilter, path));
             }
             if let Some(entry) = &mut new {
-                if let Some(recorded) = self.recorded(path, staged.or(old), &entry.object, &text)? {
+                let known = staged.or(old).filter(|_| conversion.keeps_held_crlf());
+                if let Some(recorded) = self.recorded(path, known, &entry.object, &text)? {
                     entry.object = recorded.0;
                     disk = Some(std::mem::replace(&mut text, recorded.1));
                 }
@@ -655,8 +673,9 @@ impl Contents<'_> {
         })
     }
 
-    /// What `git add` records for a file that `core.autocrlf` may change, when that is not
-    /// what is on disk: the object and its text.
+    /// What `git add` records for a file whose line endings may be converted, when that is
+    /// not what is on disk: the object and its text. `known` is what Git already holds, where
+    /// that decides the conversion.
     fn recorded(
         &self,
         path: &str,
@@ -664,9 +683,15 @@ impl Contents<'_> {
         plain: &str,
         text: &str,
     ) -> Result<Option<(String, String)>, Fault> {
-        // Git leaves the line endings of a file it already holds with CRLF.
         if let Some(entry) = known {
-            if self.git.blob(&entry.object)?.contains("\r\n") {
+            let held = self.git.blob(&entry.object)?;
+            if held.contains("\r\n") {
+                // Git ignores those CRLF if it takes the held file for binary, and
+                // `hash-object` cannot be asked. Refuse what could be taken so.
+                let rest = held.replace("\r\n", "");
+                if rest.contains(|c: char| c.is_ascii_control() && !matches!(c, '\t' | '\n')) {
+                    return Err(Fault::with(Code::CommitFilter, path));
+                }
                 return Ok(None);
             }
         }

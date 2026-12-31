@@ -90,7 +90,8 @@ impl HookTrace {
     fn bind() -> io::Result<Self> {
         use crate::held_folder;
         let temp = std::env::temp_dir();
-        if !temp.is_absolute() || !held_folder::is_private(&held_folder::open(&temp)?)? {
+        // Windows or an administrator may own the temporary folder. The file in it is checked.
+        if !temp.is_absolute() || !held_folder::is_private_parent(&held_folder::open(&temp)?)? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let location = tempfile::Builder::new().prefix("mg-").tempdir_in(temp)?;

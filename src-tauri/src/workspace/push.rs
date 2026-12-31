@@ -4,7 +4,7 @@ mod process;
 pub mod pull;
 pub(super) mod remote;
 pub(super) mod request_page;
-#[cfg(all(unix, test))]
+#[cfg(test)]
 mod tests;
 
 use self::{
