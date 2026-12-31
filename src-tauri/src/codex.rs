@@ -6,6 +6,7 @@ use crate::{
     conversation::{self, Thread},
     fault::{Code, Fault},
     setup,
+    tools::{self, Program},
 };
 use portable_pty::CommandBuilder;
 use std::path::{Path, PathBuf};
@@ -28,8 +29,8 @@ pub(crate) fn paths() -> Vec<PathBuf> {
     agent::paths(Agent::Codex)
 }
 
-pub(crate) fn executable(paths: &[PathBuf]) -> Option<PathBuf> {
-    agent::executable(paths, "codex")
+pub(crate) fn executable(paths: &[PathBuf]) -> Option<Program> {
+    tools::executable(paths, "codex")
 }
 
 pub fn command(
@@ -41,8 +42,9 @@ pub fn command(
     if thread.is_some_and(|thread| home.is_some_and(|home| conversation::in_use(home, thread))) {
         return Err(Code::ConversationInUse.into());
     }
-    let executable = executable(paths).ok_or(Code::CodexMissing)?;
-    let mut command = CommandBuilder::new(executable);
+    let program = executable(paths).ok_or(Code::CodexMissing)?;
+    let mut command = CommandBuilder::new(program.file);
+    command.args(program.first);
     if let Some(thread) = thread {
         command.arg("resume");
         command.arg(thread.to_string());

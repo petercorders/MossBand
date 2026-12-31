@@ -17,7 +17,7 @@ use std::{
         unix::net::UnixStream,
     },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -320,11 +320,12 @@ impl Session {
 /// JSON stream private and lets the caller bound both reads and writes.
 fn connect() -> io::Result<(Rpc, InboxServer)> {
     let paths = codex::paths();
-    let executable = codex::executable(&paths).ok_or(io::ErrorKind::NotFound)?;
+    let program = codex::executable(&paths).ok_or(io::ErrorKind::NotFound)?;
     let (client, server) = UnixStream::pair()?;
     let stdin: OwnedFd = server.try_clone()?.into();
     let stdout: OwnedFd = server.into();
-    let child = Command::new(executable)
+    let child = program
+        .command()
         .args(["app-server", "--listen", "stdio://"])
         .env(
             "PATH",

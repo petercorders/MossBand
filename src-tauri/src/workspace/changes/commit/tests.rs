@@ -1,6 +1,9 @@
 use super::*;
 use crate::workspace::tests::{fixture_git, Fixture};
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::{
+    os::unix::fs::{symlink, PermissionsExt},
+    process::Stdio,
+};
 
 struct Repo {
     fixture: Fixture,
