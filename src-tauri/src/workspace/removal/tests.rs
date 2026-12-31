@@ -397,10 +397,9 @@ fn keeps_an_unregistered_repository_in_an_ignored_folder() {
                 .into_keys()
                 .filter(|path| path.is_file())
                 .map(|path| {
-                    format!(
-                        "/{}\n",
-                        path.strip_prefix(&lab.tree.path).unwrap().display()
-                    )
+                    // In an ignore rule a backslash escapes; only `/` separates.
+                    let path = path.strip_prefix(&lab.tree.path).unwrap();
+                    format!("/{}\n", path.to_str().unwrap().replace('\\', "/"))
                 })
                 .collect::<String>();
             let info = lab.fixture.repo.join(".git/info");

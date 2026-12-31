@@ -51,14 +51,19 @@ struct Trace {
 
 impl Trace {
     fn open() -> io::Result<Self> {
+        let denied = |what| io::Error::new(io::ErrorKind::PermissionDenied, what);
         let temp = std::env::temp_dir();
-        if !temp.is_absolute() || !held_folder::is_private(&held_folder::open(&temp)?)? {
-            return Err(io::ErrorKind::PermissionDenied.into());
+        if !temp.is_absolute() || !held_folder::is_private_parent(&held_folder::open(&temp)?)? {
+            return Err(denied("the temporary folder is not private"));
         }
         let folder = tempfile::Builder::new().prefix("mg-").tempdir_in(temp)?;
-        let file = File::create_new(folder.path().join("trace"))?;
+        // Made as this user's own: run as administrator, Windows would give it to the
+        // Administrators, and it would not count as private.
+        let held = held_folder::open(folder.path())?;
+        drop(held_folder::create_file(&held, "trace")?);
+        let file = held_folder::open_file(&held, "trace")?;
         if !held_folder::is_private(&file)? {
-            return Err(io::ErrorKind::PermissionDenied.into());
+            return Err(denied("the trace file is not private"));
         }
         Ok(Self {
             folder,

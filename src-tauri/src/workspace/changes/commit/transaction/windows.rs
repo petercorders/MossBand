@@ -36,28 +36,9 @@ pub(in crate::workspace::changes::commit) fn same_file(
 }
 
 pub(super) fn git_command(lock_path: &Path) -> io::Result<(Command, OsString)> {
-    // Git for Windows' cmd and top-level bin entries can be wrappers. A Windows lock is
-    // duplicated into one process, so start the installed Git binary that owns the transaction.
-    let git = git_binary::path().ok_or(io::ErrorKind::NotFound)?;
-    let bin = git.parent().ok_or(io::ErrorKind::NotFound)?;
-    let parent = bin.parent().ok_or(io::ErrorKind::NotFound)?;
-    let named = |path: &Path, name: &str| {
-        path.file_name()
-            .and_then(|part| part.to_str())
-            .is_some_and(|part| part.eq_ignore_ascii_case(name))
-    };
-    let layouts = ["mingw64", "clangarm64", "mingw32"];
-    let executable = if named(bin, "bin") && layouts.iter().any(|name| named(parent, name)) {
-        git
-    } else if named(bin, "cmd") || named(bin, "bin") {
-        layouts
-            .iter()
-            .map(|layout| parent.join(layout).join("bin").join("git.exe"))
-            .find(|path| path.is_file())
-            .ok_or(io::ErrorKind::NotFound)?
-    } else {
-        return Err(io::ErrorKind::NotFound.into());
-    };
+    let executable = git_binary::path()
+        .and_then(|git| git_binary::windows::real(&git))
+        .ok_or(io::ErrorKind::NotFound)?;
 
     // Git for Windows maps the exact name /dev/null, but hook lookup appends a name to
     // hooksPath. Point at the locked regular file so nothing can be found beneath it.

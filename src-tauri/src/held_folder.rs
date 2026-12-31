@@ -125,6 +125,9 @@ pub fn is_private(file: &File) -> io::Result<bool> {
     system::is_private(file)
 }
 
+#[cfg(windows)]
+pub use system::is_private_parent;
+
 /// The path that leads to the open folder now, if the system can tell.
 pub fn path(folder: &File) -> Option<PathBuf> {
     system::path(folder)

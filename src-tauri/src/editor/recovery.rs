@@ -571,7 +571,8 @@ impl Store {
                 continue;
             };
             let bytes = payload_bytes(&stat);
-            if too_old(created) || count == COUNT_LIMIT || bytes > BYTE_LIMIT - used {
+            let due = too_old(created) || count == COUNT_LIMIT || bytes > BYTE_LIMIT - used;
+            if due {
                 let retired = OsString::from(format!("pruned-{label}"));
                 if dir.rename(&self.dir, &name, &retired).is_ok() {
                     let _ = held_folder::remove_file(&dir, PREVIOUS);
@@ -579,8 +580,12 @@ impl Store {
                     continue;
                 }
             }
-            used = used.saturating_add(bytes).min(BYTE_LIMIT);
-            count = (count + 1).min(COUNT_LIMIT);
+            // Windows cannot retire a folder while another program holds a file in it open.
+            // Such a file stays until a later look, and takes no room from the other entries.
+            if !due {
+                used += bytes;
+                count += 1;
+            }
             if report {
                 let checked = snapshot(&dir, PREVIOUS).and_then(|file| fingerprint(&file));
                 let unreadable = checked.is_err();
@@ -1341,11 +1346,27 @@ pub mod tests {
             .open(previous)
             .unwrap();
         outside.set_len(BYTE_LIMIT + 1).unwrap();
+        // Windows cannot prune a file that is held open. It stays, nothing else goes in its
+        // place, and the first look after it was let go removes it.
+        #[cfg(windows)]
+        {
+            let held = Store::read(data.path()).unwrap().entries;
+            assert!(previous.exists());
+            assert_eq!(
+                held.iter().filter(|entry| entry.path.is_some()).count(),
+                COUNT_LIMIT
+            );
+            drop(outside);
+        }
         let history = Store::read(data.path()).unwrap().entries;
         assert!(history
             .iter()
             .any(|entry| entry.removed && entry.path.is_none()));
         assert!(!previous.exists());
+        assert_eq!(
+            history.iter().filter(|entry| entry.path.is_some()).count(),
+            COUNT_LIMIT - 1
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft 17");
         assert!(Store::read(data.path())
             .unwrap()

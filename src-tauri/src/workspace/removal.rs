@@ -378,7 +378,8 @@ impl Worktree {
             name.file_name()
                 .is_some_and(|file| file.eq_ignore_ascii_case("HEAD"))
         }) {
-            let directory = self.path.join(parent);
+            // Git writes `/`; the path is shown, so it is put the system's way.
+            let directory = self.path.join(parent.components().collect::<PathBuf>());
             if there(&directory.join("HEAD"))?
                 && directory_entry(&directory.join("objects"))?
                 && (directory_entry(&directory.join("refs"))?
