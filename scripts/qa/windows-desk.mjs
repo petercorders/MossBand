@@ -159,25 +159,69 @@ Bring ([int]$env:APP_PID)
 [System.Windows.Forms.SendKeys]::SendWait($env:KEYS)`, { APP_PID: String(pid), KEYS: keys });
 }
 
-// The picker opens with the keys in its folder field, so the path is typed there. UI Automation does
-// not show that field on every Windows.
+// The picker opens with the keys in its folder field, but another window of Windows can take them
+// at any time, so the path is pasted only while the keys are seen there. UI Automation does not show
+// that field on every Windows, so it is found and watched by its window handle.
 export function chooseInPicker(folder) {
   powershell(`$ErrorActionPreference = 'Stop'
 ${user32}
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
-public static class Title {
+public static class Picker {
+  delegate bool Each(IntPtr window, IntPtr data);
+  [StructLayout(LayoutKind.Sequential)] struct Info { public int Size, Flags; public IntPtr Active, Focus, Capture, Menu, Moving, Caret; public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, Each each, IntPtr data);
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref Info info);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr size, StringBuilder text, uint flags, uint wait, out IntPtr result);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr window);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string title);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int how);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr window);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+  public static string Class(IntPtr window) { var name = new StringBuilder(256); GetClassName(window, name, 256); return name.ToString(); }
+  public static IntPtr Focus(IntPtr window) {
+    uint process;
+    var info = new Info(); info.Size = Marshal.SizeOf(typeof(Info));
+    return GetGUIThreadInfo(GetWindowThreadProcessId(window, out process), ref info) ? info.Focus : IntPtr.Zero;
+  }
+  // The folder field is the edit control 1152 of the common dialogs, else the only visible one.
+  public static IntPtr Field(IntPtr dialog) {
+    IntPtr known = IntPtr.Zero, only = IntPtr.Zero; int edits = 0;
+    EnumChildWindows(dialog, (child, data) => {
+      if (IsWindowVisible(child) && Class(child) == "Edit") { edits++; only = child; if (GetDlgCtrlID(child) == 1152) known = child; }
+      return true;
+    }, IntPtr.Zero);
+    return known != IntPtr.Zero ? known : edits == 1 ? only : IntPtr.Zero;
+  }
+  public static string Text(IntPtr window) {
+    var text = new StringBuilder(2048); IntPtr result;
+    SendMessageTimeout(window, 0x000D, (IntPtr)text.Capacity, text, 2, 2000, out result);
+    return text.ToString();
+  }
+  // Windows lets a program in the background take the front only while it shares the input of the
+  // window that has it.
+  public static void Front(IntPtr window) {
+    uint process;
+    uint theirs = GetWindowThreadProcessId(GetForegroundWindow(), out process), mine = GetCurrentThreadId();
+    AttachThreadInput(mine, theirs, true);
+    BringWindowToTop(window);
+    SetForegroundWindow(window);
+    AttachThreadInput(mine, theirs, false);
+  }
 }
-"@
-function InPicker {
-  $window = [Desk]::GetForegroundWindow()
+"@ -IgnoreWarnings
+function Owner($window) {
   $owner = 0
   [void][Desk]::GetWindowThreadProcessId($window, [ref]$owner)
-  $text = New-Object System.Text.StringBuilder 256
-  [void][Title]::GetWindowText($window, $text, 256)
-  $owner -eq [int]$env:APP_PID -and $text.ToString() -eq 'Choose a folder to work in'
+  $owner
 }
 function Until($seconds, $check) {
   $deadline = (Get-Date).AddSeconds($seconds)
@@ -187,23 +231,66 @@ function Until($seconds, $check) {
   }
   $true
 }
-if (-not (Until 45 { InPicker })) { throw 'the folder picker did not come to the front' }
-$picker = [Desk]::GetForegroundWindow()
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$field = { [System.Windows.Automation.AutomationElement]::FocusedElement.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit }
-if (-not (Until 10 $field)) { Write-Host 'picker: the focused field is not seen as one' }
+# Where the keys are, for the error of a run that cannot be watched.
+function Where-Keys {
+  $window = [Desk]::GetForegroundWindow()
+  $title = New-Object System.Text.StringBuilder 256
+  [void][Picker]::GetWindowText($window, $title, 256)
+  $id = Owner $window
+  $focus = [Picker]::Focus($window)
+  "the front: window '$title' (class $([Picker]::Class($window))) of $((Get-Process -Id $id -ErrorAction SilentlyContinue).Name) (process $id); " +
+    "the focus: control of class '$([Picker]::Class($focus))', id $([Picker]::GetDlgCtrlID($focus))"
+}
+# The picker of the app, whether or not it has the front.
+$picker = [IntPtr]::Zero
+$opened = Until 45 {
+  $window = [IntPtr]::Zero
+  do { $window = [Picker]::FindWindowEx([IntPtr]::Zero, $window, '#32770', 'Choose a folder to work in') }
+  while ($window -ne [IntPtr]::Zero -and -not ((Owner $window) -eq [int]$env:APP_PID -and [Picker]::IsWindowVisible($window)))
+  $script:picker = $window
+  $window -ne [IntPtr]::Zero
+}
+if (-not $opened) { throw "the folder picker did not open; $(Where-Keys)" }
+function InField {
+  $field = [Picker]::Field($picker)
+  [Desk]::GetForegroundWindow() -eq $picker -and $field -ne [IntPtr]::Zero -and [Picker]::Focus($picker) -eq $field
+}
+# True when the keys are in the folder field; else one step to bring them there.
+function Aim {
+  if (InField) { return $true }
+  # The search and Start windows of Windows open by themselves on a new runner and keep the front.
+  Get-Process -Id (Owner ([Desk]::GetForegroundWindow())) -ErrorAction SilentlyContinue |
+    Where-Object Name -in 'SearchHost', 'StartMenuExperienceHost' | Stop-Process -Force -ErrorAction SilentlyContinue
+  if ([Desk]::GetForegroundWindow() -ne $picker) {
+    [Picker]::Front($picker)
+    # A window that does not give the front away, such as a console, is put out of the way.
+    $other = [Desk]::GetForegroundWindow()
+    if ($other -ne $picker -and (Owner $other) -ne [int]$env:APP_PID) {
+      [void][Picker]::ShowWindowAsync($other, 6)
+      [Picker]::Front($picker)
+    }
+  }
+  $field = [Picker]::Field($picker)
+  # WM_NEXTDLGCTL: the dialog itself moves its focus to the field.
+  if ($field -ne [IntPtr]::Zero) { [void][Picker]::PostMessage($picker, 0x28, $field, [IntPtr]1) }
+  $false
+}
 # Single keystrokes can get lost in a busy picker, so the path is pasted as a whole.
-Set-Clipboard -Value $env:FOLDER
-[System.Windows.Forms.SendKeys]::SendWait('^a^v')
+$pasted = Until 30 {
+  if (-not (Aim)) { return $false }
+  Set-Clipboard -Value $env:FOLDER
+  [System.Windows.Forms.SendKeys]::SendWait('^a^v')
+  (Until 2 { [Picker]::Text([Picker]::Field($picker)) -ceq $env:FOLDER }) -and (InField)
+}
+if (-not $pasted) { throw "the path did not get into the folder field of the picker (field found: $([Picker]::Field($picker) -ne [IntPtr]::Zero)); $(Where-Keys)" }
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 # A typed path can only open the folder; a later Enter then chooses it. Losing the front is not
-# closing, so the picker's own window is watched and brought back before each Enter.
-$closed = { -not [Title]::IsWindowVisible($picker) }
+# closing, so the picker's own window is watched and the keys are brought back before each Enter.
+$closed = { -not [Picker]::IsWindowVisible($picker) }
 for ($again = 0; $again -lt 4 -and -not (Until 5 $closed); $again++) {
-  [void][Desk]::SetForegroundWindow($picker)
-  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  if ((Until 5 { (& $closed) -or (Aim) }) -and -not (& $closed)) { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
 }
-if (-not (Until 5 $closed)) { throw 'the folder picker stayed open' }`, { APP_PID: String(app.pid), FOLDER: folder });
+if (-not (Until 5 $closed)) { throw "the folder picker stayed open; $(Where-Keys)" }`, { APP_PID: String(app.pid), FOLDER: folder });
 }
 
 export function insideTheScreen() {
