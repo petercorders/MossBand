@@ -196,6 +196,7 @@ Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public static class Title {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
 }
 "@
 function InPicker {
@@ -215,16 +216,20 @@ function Until($seconds, $check) {
   $true
 }
 if (-not (Until 45 { InPicker })) { throw 'the folder picker did not come to the front' }
+$picker = [Desk]::GetForegroundWindow()
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $field = { [System.Windows.Automation.AutomationElement]::FocusedElement.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit }
 if (-not (Until 10 $field)) { Write-Host 'picker: the focused field is not seen as one' }
 [System.Windows.Forms.SendKeys]::SendWait($env:KEYS)
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-# A typed path can only open the folder; the next Enter then chooses it.
-if (-not (Until 5 { -not (InPicker) })) {
+# A typed path can only open the folder; a later Enter then chooses it. Losing the front is not
+# closing, so the picker's own window is watched and brought back before each Enter.
+$closed = { -not [Title]::IsWindowVisible($picker) }
+for ($again = 0; $again -lt 4 -and -not (Until 5 $closed); $again++) {
+  [void][Desk]::SetForegroundWindow($picker)
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-  if (-not (Until 20 { -not (InPicker) })) { throw 'the folder picker stayed open' }
-}`, { APP_PID: String(app.pid), KEYS: folder.replace(/[+^%~(){}[\]]/g, "{$&}") });
+}
+if (-not (Until 5 $closed)) { throw 'the folder picker stayed open' }`, { APP_PID: String(app.pid), KEYS: folder.replace(/[+^%~(){}[\]]/g, "{$&}") });
 }
 
 function insideTheScreen() {
@@ -366,7 +371,7 @@ try {
   run(path.resolve(installer), ["/S", `/D=${installed}`], { windowsVerbatimArguments: true });
   const programs = readdirSync(installed).filter((name) => /\.exe$/i.test(name) && !/^uninstall/i.test(name));
   console.log(`installed: ${readdirSync(installed).join(", ")}`);
-  if (programs.length !== 1) throw new Error("expected one program in the installed folder");
+  if (programs.join() !== "Mossband.exe") throw new Error("expected Mossband.exe as the one program in the installed folder");
   program = path.join(installed, programs[0]);
 
   page = await connect(program);

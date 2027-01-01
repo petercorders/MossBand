@@ -1387,12 +1387,19 @@ fn commits_crlf_as_git_does(autocrlf: bool, attributes: &str) {
         let terminal = repo();
         terminal.perform(&["add", "--", "readme.txt", "new.txt", "kept.txt"]);
         terminal.perform(&["commit", "-qm", "Review from Mossband"]);
-        let (review, _) = reviewed(app.action(Action::Prepare { files: files() }).unwrap());
+        // The review and the commit each run many Git programs within one limit, which a loaded
+        // Windows runner used up. This test is about the bytes, not the time.
+        let asked = std::time::Instant::now();
+        let prepared = super::super::with_read_time(Duration::from_secs(60), || {
+            app.action(Action::Prepare { files: files() })
+        });
+        eprintln!("the review took {:?}", asked.elapsed());
+        let (review, _) = reviewed(prepared.unwrap());
         let Answer::Committed {
             effects,
             index_warning: false,
             ..
-        } = app.commit(&review).unwrap()
+        } = super::super::with_read_time(Duration::from_secs(60), || app.commit(&review)).unwrap()
         else {
             panic!("expected a committed receipt");
         };

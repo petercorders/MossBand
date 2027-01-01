@@ -282,5 +282,43 @@
         "referencedBy": "https://raw.githubusercontent.com/de-vri-es/serial2-rs/757f39c8ee64fa966d32f4f6bd8d65f51db35544/LICENSE-APACHE"
       }
     ]
+  },
+  {
+    "repository": "https://github.com/wravery/webview2-rs",
+    "revision": "edc2caf886175ccaebe86078c9cfe1ae2a187328",
+    "packages": [
+      {
+        "name": "webview2-com",
+        "version": "0.39.1"
+      },
+      {
+        "name": "webview2-com-sys",
+        "version": "0.39.1"
+      }
+    ],
+    "evidence": [
+      {
+        "url": "https://raw.githubusercontent.com/wravery/webview2-rs/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE",
+        "sha256": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
+        "file": "webview2-rs-LICENSE"
+      }
+    ]
+  },
+  {
+    "repository": "https://github.com/wravery/webview2-rs",
+    "revision": "dffa41a8a46d3f5565eefbff2de57d38d399f158",
+    "packages": [
+      {
+        "name": "webview2-com-macros",
+        "version": "0.8.1"
+      }
+    ],
+    "evidence": [
+      {
+        "url": "https://raw.githubusercontent.com/wravery/webview2-rs/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE",
+        "sha256": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
+        "file": "webview2-rs-LICENSE"
+      }
+    ]
   }
 ]

@@ -17,7 +17,9 @@ const emailNotices = sourceFolder + "/email-notices.json";
 const standardMit = sourceFolder + "/SPDX-MIT.txt";
 const spdxMitUrl = "https://github.com/spdx/license-list-data/blob/v3.26.0/text/MIT.txt";
 const originalIcons = new Set(["src-tauri/icons/icon.png", "src-tauri/icons/icon.icns"]);
-const targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+const targets = [
+  "aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc",
+];
 const read = (file) => fs.readFileSync(path.join(root, file));
 const json = (file) => JSON.parse(read(file));
 const config = () => json("src-tauri/tauri.conf.json");
@@ -117,7 +119,7 @@ function cargoPackages() {
   const packages = new Map();
   for (const target of targets) {
     const { packages: available, resolve } = cargoMetadata(target);
-    // The runtime dependency closure of each macOS target. Build-only and test dependencies
+    // The runtime dependency closure of each macOS and Windows target. Build-only and test dependencies
     // of Mossband are outside it. Normal edges include proc macros and can conservatively
     // include crates dropped by the linker.
     const nodes = new Map(resolve.nodes.map((node) => [node.id, node]));
