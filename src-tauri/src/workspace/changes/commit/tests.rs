@@ -894,28 +894,6 @@ fn recovery_after_the_staging_rename_requires_proof_of_ownership() {
     }
 }
 
-/// What a commit answers after the app ended Git. Unix asks Git to stop, and it takes its lock
-/// with it. Windows can only end it, so the lock stays, and staging is undone after the user has
-/// looked and removed it.
-fn ended(repo: &Repo, result: Result<Answer, Fault>, code: Code) {
-    if cfg!(unix) {
-        assert_eq!(result.unwrap_err().code, code);
-        return;
-    }
-    let Answer::Blocked { problem, receipt } = result.unwrap() else {
-        panic!("expected Git's lock to block the cleanup");
-    };
-    assert_eq!(problem.code, Code::CommitStageRollback);
-    assert!(
-        matches!(*receipt, Answer::NotCommitted { problem: Some(problem), .. } if problem.code == code)
-    );
-    fs::remove_file(repo.tree.admin.join("index.lock")).unwrap();
-    assert!(matches!(
-        repo.action(Action::Status).unwrap(),
-        Answer::NotCommitted { .. }
-    ));
-}
-
 #[test]
 fn timed_out_hook_releases_our_new_staging_without_losing_working_files() {
     let repo = Repo::new(false);
@@ -930,7 +908,7 @@ fn timed_out_hook_releases_our_new_staging_without_losing_working_files() {
     // Windows takes seconds to start a hook's shell, and the hook has to have written first.
     let patience = Duration::from_millis(if cfg!(windows) { 15_000 } else { 750 });
     let result = native::with_deadline(patience, || repo.commit(&review));
-    ended(&repo, result, Code::CommitRunTimeout);
+    assert_eq!(result.unwrap_err().code, Code::CommitRunTimeout);
     assert_eq!(repo.git(&["ls-files", "--stage", "-v", "-z"]), before);
     assert_eq!(
         fs::read(repo.tree.path.join("new.txt")).unwrap(),
@@ -1019,7 +997,10 @@ fn cancel_stops_git_and_hook_children_and_a_second_confirmation_is_busy() {
             repo.action(Action::Cancel { attempt }).unwrap(),
             Answer::Done
         ));
-        ended(&repo, result.join().unwrap(), Code::CommitCanceled);
+        assert_eq!(
+            result.join().unwrap().unwrap_err().code,
+            Code::CommitCanceled
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
         while child.runs() {
             assert!(std::time::Instant::now() < deadline, "hook child survived");

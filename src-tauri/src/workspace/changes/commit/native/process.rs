@@ -819,9 +819,8 @@ mod tests {
         assert_eq!(text_line(&head).unwrap(), request.head);
     }
 
-    #[test]
-    fn native_timeout_lets_git_clean_its_index_lock() {
-        assert_eq!(DEADLINE, Duration::from_secs(900));
+    /// A request whose commit runs `script` as its pre-commit hook.
+    fn hooked_fixture(script: &str) -> (Fixture, Request) {
         let (repo, request) = fixture();
         // fixture_git supplies identity only to its own commands. The supervised Git
         // invocation uses the checkout config and runs with global Git config disabled.
@@ -831,8 +830,15 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         fixture_git(&repo.repo, &["config", "core.hooksPath", "slow-hooks"]);
         let path = folder.join("pre-commit");
-        fs::write(&path, "#!/bin/sh\ntouch started\nsleep 120\n").unwrap();
+        fs::write(&path, script).unwrap();
         make_executable(&path);
+        (repo, request)
+    }
+
+    #[test]
+    fn native_timeout_lets_git_clean_its_index_lock() {
+        assert_eq!(DEADLINE, Duration::from_secs(900));
+        let (repo, request) = hooked_fixture("#!/bin/sh\ntouch started\nsleep 120\n");
         let report = run_report(
             &request,
             &AtomicBool::new(false),
@@ -843,7 +849,62 @@ mod tests {
         let fault = report.fault();
         assert_eq!(fault.code, Code::CommitRunTimeout, "{fault:?}");
         assert!(repo.repo.join("started").exists());
-        // Windows can only end Git, not ask it to stop, so its lock stays for the user.
-        assert_eq!(repo.repo.join(".git/index.lock").exists(), cfg!(windows));
+        assert!(!repo.repo.join(".git/index.lock").exists());
+    }
+
+    #[test]
+    fn a_canceled_commit_leaves_the_repository_ready_for_the_next_one() {
+        // The hook records the Windows numbers of its shell and of what the shell started.
+        let (repo, request) = hooked_fixture(if cfg!(windows) {
+            "#!/bin/sh\nsleep 120 &\nsleep 1\ncat /proc/$$/winpid /proc/$!/winpid > pids\ntouch started\nwait\n"
+        } else {
+            "#!/bin/sh\ntouch started\nsleep 120\n"
+        });
+        let stop = AtomicBool::new(false);
+        let started = repo.repo.join("started");
+        let report = thread::scope(|scope| {
+            scope.spawn(|| {
+                let limit = Instant::now() + Duration::from_secs(60);
+                while !started.exists() && Instant::now() < limit {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            run_report(&request, &stop, Duration::from_secs(90), |_| {})
+        });
+        assert!(started.exists());
+        let fault = report.fault();
+        assert_eq!(fault.code, Code::CommitCanceled, "{fault:?}");
+        assert!(!repo.repo.join(".git/index.lock").exists());
+
+        #[cfg(windows)]
+        {
+            let pids = fs::read_to_string(repo.repo.join("pids")).unwrap();
+            let pids: Vec<u32> = pids
+                .split_whitespace()
+                .map(|pid| pid.parse().unwrap())
+                .collect();
+            assert_eq!(pids.len(), 2);
+            for pid in pids {
+                let process = windows::Owner::open(pid).unwrap();
+                let limit = Instant::now() + Duration::from_secs(10);
+                while !process.exited().unwrap() {
+                    assert!(
+                        Instant::now() < limit,
+                        "the hook's process {pid} is still running"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+
+        fs::remove_file(repo.repo.join("slow-hooks/pre-commit")).unwrap();
+        let next = run_report(
+            &request,
+            &AtomicBool::new(false),
+            Duration::from_secs(60),
+            |_| {},
+        );
+        assert!(next.successful(), "{:?}", next.fault());
     }
 }

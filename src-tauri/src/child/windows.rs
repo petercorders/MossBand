@@ -17,9 +17,10 @@ use windows_sys::Win32::{
             CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
         },
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+            TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Pipes::PeekNamedPipe,
         SystemInformation::GetSystemDirectoryW,
@@ -88,6 +89,21 @@ impl Tree {
     fn add(&self, child: &Child) -> io::Result<()> {
         // SAFETY: both handles are open.
         done(unsafe { AssignProcessToJobObject(self.handle(), child.as_raw_handle()) })
+    }
+
+    pub fn is_empty(&self) -> io::Result<bool> {
+        let mut counts = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the pointer and the size are those of counts, which is what this class takes.
+        done(unsafe {
+            QueryInformationJobObject(
+                self.handle(),
+                JobObjectBasicAccountingInformation,
+                ptr::from_mut(&mut counts).cast(),
+                size_of_val(&counts) as u32,
+                ptr::null_mut(),
+            )
+        })?;
+        Ok(counts.ActiveProcesses == 0)
     }
 
     pub fn stop(&self, _child: &Child) {
