@@ -14,6 +14,25 @@ const BLOB: usize = 256 * 1024;
 const PATCH: usize = 96 * 1024;
 const LINES: usize = 800;
 const TIME: Duration = Duration::from_secs(6);
+#[cfg(test)]
+thread_local!(static TEST_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(TIME) });
+
+/// The time all Git calls of one look at a checkout share.
+fn read_time() -> Duration {
+    #[cfg(test)]
+    return TEST_TIME.get();
+    #[cfg(not(test))]
+    TIME
+}
+
+/// For a test that is about what Git answers, on a runner too loaded to answer in time.
+#[cfg(test)]
+fn with_read_time<T>(time: Duration, run: impl FnOnce() -> T) -> T {
+    let old = TEST_TIME.replace(time);
+    let result = run();
+    TEST_TIME.set(old);
+    result
+}
 const INDEX_BYTES: u64 = 48 * 1024 * 1024;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -251,7 +270,7 @@ impl<'a> ReadGit<'a> {
         difference: bool,
         input: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, Fault> {
-        let time = TIME.saturating_sub(self.started.elapsed());
+        let time = read_time().saturating_sub(self.started.elapsed());
         if time.is_zero() {
             return Err(Code::GitTimeout.into());
         }
