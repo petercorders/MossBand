@@ -1,4 +1,4 @@
-//! curl ships with macOS. Follow redirects explicitly, checking each Location before
+//! curl ships with macOS and with Windows. Follow redirects explicitly, checking each Location before
 //! opening a connection. Tauri processes the resulting manifest and verifies the archive.
 use super::{disk_error, Failure, Progress};
 use std::{
@@ -57,32 +57,23 @@ impl Origin {
         }
     }
 
-    pub(super) fn archive(
-        &self,
-        url: &Url,
-        version: &str,
-        target_arch: &str,
-    ) -> Result<(), Failure> {
-        let prefix = format!("{RELEASE_ROOT}/download/v{version}/Mossband-{version}-macos-");
-        let architecture = match target_arch {
-            "aarch64" => "arm64",
-            other => other,
-        };
+    pub(super) fn archive(&self, url: &Url, version: &str, target: &str) -> Result<(), Failure> {
+        let names = archive_names(version, target)?;
         let valid = match self {
             Self::GitHub => {
+                let prefix = format!("{RELEASE_ROOT}/download/v{version}/");
                 github_url(url)
                     && url.host_str() == Some(RELEASE_HOST)
                     && url
                         .path()
                         .strip_prefix(&prefix)
-                        .and_then(|name| name.strip_suffix(".app.tar.gz"))
-                        .is_some_and(|slice| slice == architecture || slice == "universal")
+                        .is_some_and(|file| names.iter().any(|name| name == file))
             }
             #[cfg(feature = "update-test")]
             Self::Loopback(base) => {
                 clean_url(url)
                     && base.origin() == url.origin()
-                    && url.path() == format!("/Mossband-{version}-macos-{architecture}.app.tar.gz")
+                    && url.path() == format!("/{}", names[0])
             }
         };
         valid.then_some(()).ok_or(Failure::Address)
@@ -111,6 +102,24 @@ impl Origin {
             Self::Loopback(base) => clean_url(url) && base.origin() == url.origin(),
             _ => false,
         }
+    }
+}
+
+/// The files a release may name for one system, the one for just this processor first.
+fn archive_names(version: &str, target: &str) -> Result<Vec<String>, Failure> {
+    let (system, arch) = target.split_once('-').ok_or(Failure::Address)?;
+    let arch = match (system, arch) {
+        (_, "aarch64") => "arm64",
+        ("darwin", "x86_64") => "x86_64",
+        ("windows", "x86_64") => "x64",
+        _ => return Err(Failure::Address),
+    };
+    match system {
+        "darwin" => Ok([arch, "universal"]
+            .map(|arch| format!("Mossband-{version}-macos-{arch}.app.tar.gz"))
+            .to_vec()),
+        "windows" => Ok(vec![format!("Mossband-{version}-windows-{arch}-setup.exe")]),
+        _ => Err(Failure::Address),
     }
 }
 
@@ -150,7 +159,7 @@ pub(super) fn fetch(
         for path in [&body, &headers, &result] {
             fs::File::create(path).map_err(|error| disk_error(&error))?;
         }
-        let mut child = Command::new("/usr/bin/curl")
+        let mut child = curl()
             .args([
                 "--disable",
                 "--silent",
@@ -242,6 +251,28 @@ pub(super) fn fetch(
     Err(Failure::Address)
 }
 
+#[cfg(unix)]
+fn curl() -> Command {
+    Command::new("/usr/bin/curl")
+}
+
+/// The curl of Windows itself, never one found on the search path.
+#[cfg(windows)]
+fn curl() -> Command {
+    use std::os::windows::{ffi::OsStringExt, process::CommandExt};
+    use windows_sys::Win32::System::{
+        SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
+    };
+    let mut folder = [0u16; 260];
+    // SAFETY: the buffer and its length belong together.
+    let length = unsafe { GetSystemDirectoryW(folder.as_mut_ptr(), folder.len() as u32) };
+    let folder = std::ffi::OsString::from_wide(&folder[..(length as usize).min(folder.len())]);
+    let mut command = Command::new(std::path::PathBuf::from(folder).join("curl.exe"));
+    // A console program would show a window of its own.
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
 fn content_length(file: &std::path::Path) -> Option<u64> {
     fs::read_to_string(file)
         .ok()?
@@ -270,7 +301,7 @@ mod tests {
             origin.archive(
                 &Url::parse(&format!("{base}{path}")).unwrap(),
                 "1.2.3",
-                "aarch64",
+                "darwin-aarch64",
             )
         };
         assert_eq!(check("https://github.com", &asset), Ok(()));
@@ -298,6 +329,22 @@ mod tests {
             check("https://github.com", &format!("{asset}?changed=1")),
             Err(Failure::Address)
         );
+    }
+
+    #[test]
+    fn each_system_takes_only_its_own_installer() {
+        let check = |file: &str, target| {
+            let url = format!("https://github.com{RELEASE_ROOT}/download/v1.2.3/{file}");
+            Origin::GitHub.archive(&Url::parse(&url).unwrap(), "1.2.3", target)
+        };
+        let x64 = "Mossband-1.2.3-windows-x64-setup.exe";
+        let arm64 = "Mossband-1.2.3-windows-arm64-setup.exe";
+        assert_eq!(check(x64, "windows-x86_64"), Ok(()));
+        assert_eq!(check(arm64, "windows-aarch64"), Ok(()));
+        assert_eq!(check(arm64, "windows-x86_64"), Err(Failure::Address));
+        assert_eq!(check(x64, "darwin-x86_64"), Err(Failure::Address));
+        let mac = "Mossband-1.2.3-macos-universal.app.tar.gz";
+        assert_eq!(check(mac, "windows-x86_64"), Err(Failure::Address));
     }
 
     #[test]

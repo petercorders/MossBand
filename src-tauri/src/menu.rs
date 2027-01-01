@@ -90,6 +90,8 @@ pub fn build(app: &AppHandle, choice: &str, words: &Words) -> tauri::Result<Menu
                     ],
                 )?,
                 &line()?,
+                #[cfg(windows)]
+                &MenuItem::with_id(app, UPDATE, &words.check_for_updates, true, None::<&str>)?,
                 &quit(app, &words.quit)?,
             ],
         )?],
