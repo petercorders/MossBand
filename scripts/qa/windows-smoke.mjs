@@ -6,8 +6,8 @@
 // The page is driven over WebView2's remote debugging, which only the environment of this script
 // turns on. Keys that matter are real keystrokes, so that the window, the menu and WebView2 itself
 // all see them. The folder picker is outside the page and is filled in with UI Automation.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -36,6 +36,9 @@ const installed = path.join(lab, "install");
 const repositoryName = "Sample Checkout \uC774\uB07C";
 const repository = path.join(home, repositoryName);
 const agentProcess = path.join(lab, "agent.pid");
+// Where an agent works that something else than the app started.
+const elsewhereName = "Outside Notes \uC774\uB07C";
+const elsewhere = path.join(home, elsewhereName);
 for (const folder of [home, roaming, local, codexHome, claudeHome, npm]) mkdirSync(folder, { recursive: true });
 
 const searchPath = Object.entries(process.env).find(([name]) => name.toLowerCase() === "path")[1];
@@ -67,6 +70,36 @@ $open = @(Get-NetTCPConnection -State Listen | Where-Object { $tree -contains $_
   }, 90);
   if (listening !== "ports=") throw new Error(`a normal start listens: ${listening}`);
   console.log("a normal start opens no port");
+}
+
+// A copy of Node under the name of Claude Code, started outside the app, stands for such a session.
+async function showsWhatRunsOutside(page, record) {
+  run("git", ["init", "--quiet", "--initial-branch=main", elsewhere]);
+  const standIn = path.join(lab, "outside", "claude.exe");
+  mkdirSync(path.dirname(standIn), { recursive: true });
+  copyFileSync(process.execPath, standIn);
+  const agent = spawn(standIn, ["-e", "setInterval(() => {}, 1000)"], { cwd: elsewhere, env, stdio: "ignore" });
+  const resident = `document.querySelector('.resident[data-desk^="outside."]')`;
+  const text = (id) => `document.getElementById("${id}")?.textContent`;
+  try {
+    await page.wait("a resident for the agent outside", `${resident} !== null`, 30);
+    await page.read(`${resident}.click()`);
+    console.log(`outside: the page has the keyboard: ${await page.read("document.hasFocus()")}`);
+    await page.wait("its bubble", `${text("robot-status")}.includes("Running elsewhere") &&
+      ${text("robot-status")}.includes("Claude") &&
+      ${text("robot-place")}.endsWith(${JSON.stringify(`\\${elsewhereName}`)}) &&
+      !document.getElementById("robot-add").hidden`);
+    console.log(`outside: ${await page.read(`[${text("robot-status")}, ${text("robot-place")},
+      ${text("robot-task-label")}].join(" | ")`)}`);
+    await page.drawn();
+    screenshot("outside-agent");
+    await page.read(`document.getElementById("robot-add").click()`);
+    await until("its folder in the project record", () => readFileSync(record, "utf8").includes(elsewhereName));
+    console.log("outside: Add this folder registered it");
+  } finally {
+    agent.kill();
+  }
+  await page.wait("the resident to leave with the agent", `${resident} === null`, 30);
 }
 
 let page;
@@ -135,6 +168,7 @@ try {
     .some((one) => one.textContent.includes(${JSON.stringify(repositoryName)}))`);
   press("{ESC}");
   console.log("second start: the workspace is there");
+  await showsWhatRunsOutside(page, record);
   insideTheScreen();
   await page.read(`localStorage.setItem("agent-office.language", "ko")`);
   await page.send("Page.reload");

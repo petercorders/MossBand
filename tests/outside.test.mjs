@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { folderName, OutsideNumbers, OutsideWatch } from "../src/outside.ts";
+import { folderName, OutsideNumbers, OutsideWatch, shortFolder } from "../src/outside.ts";
 import { isOutside, outsideSeat, reserveOutsideSeats, reserveSeats, reserveSessionSeats, seatsPerSite } from "../src/seats.ts";
 
 const agent = (id, folder = "/work/recipes") => ({ id, agent: "codex", folder, started: 1 });
@@ -121,4 +121,17 @@ test("they sit with the sessions of a workspace, whoever came first", () => {
   const added = reserveOutsideSeats(unknown, [{ key: "w0", ids: guests }]);
   assert.deepEqual(added.map(({ id, site, seat }) => [id, site, seat]), unknown.map(({ id, site, seat }) => [id, site, seat]));
   assert.equal(site(reserveSeats(added, [room], true), "w0"), site(unknown, guests[0]));
+});
+
+test("the folders of Windows are read like any other", () => {
+  assert.equal(folderName("C:\\work\\recipes"), "recipes");
+  assert.equal(shortFolder("C:\\Users\\me\\recipes"), "me\\recipes");
+  assert.equal(shortFolder("/home/me/recipes"), "me/recipes");
+  // Elsewhere a backslash is part of a name.
+  assert.equal(folderName("/home/me/a\\b"), "a\\b");
+  const places = [{ id: "one", path: "C:\\work\\recipes" }, { id: "root", path: "D:\\" }];
+  const at = (folder) => ({ id: folder, agent: "Codex", folder, started: 1 });
+  const groups = new OutsideNumbers().group(
+    [at("C:\\work\\recipes\\src"), at("C:\\work\\recipes-old"), at("D:\\notes")], places);
+  assert.deepEqual(groups.map(({ key }) => key), ["one", "C:\\work\\recipes-old", "root"]);
 });

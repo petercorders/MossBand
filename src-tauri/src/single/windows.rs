@@ -227,14 +227,16 @@ impl Drop for Descriptor {
 
 /// The security identifier of the user this process runs as, as text.
 pub(crate) fn user() -> io::Result<String> {
+    // SAFETY: the handle of the own process is always valid.
+    user_of(unsafe { GetCurrentProcess() })
+}
+
+/// That of the user a process runs as. `process` must be open for limited questions.
+pub(crate) fn user_of(process: HANDLE) -> io::Result<String> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: token is what the call fills, and it is owned from here on.
     let token = unsafe {
-        done(OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_QUERY,
-            &mut token,
-        ))?;
+        done(OpenProcessToken(process, TOKEN_QUERY, &mut token))?;
         OwnedHandle::from_raw_handle(token)
     };
     // Room for the structure and the longest identifier, aligned for the pointer in it.

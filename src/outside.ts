@@ -19,11 +19,20 @@ export interface OutsideGroup<P extends Place> {
   agents: { agent: OutsideAgent; number: number }[];
 }
 
+// A path of Windows starts with its drive or with two backslashes. Elsewhere a backslash is a
+// character of a name like any other.
+const separator = (path: string) => /^(?:[A-Za-z]:\\|\\\\)/.test(path) ? "\\" : "/";
+
 const inside = (folder: string, path: string) =>
-  folder === path || folder.startsWith(path.endsWith("/") ? path : path + "/");
+  folder === path || folder.startsWith(path.endsWith(separator(path)) ? path : path + separator(path));
 
 export function folderName(folder: string) {
-  return folder.split("/").filter(Boolean).at(-1) ?? folder;
+  return folder.split(separator(folder)).filter(Boolean).at(-1) ?? folder;
+}
+
+// The folder with the one around it, which is enough to tell where it is.
+export function shortFolder(folder: string) {
+  return folder.split(separator(folder)).filter(Boolean).slice(-2).join(separator(folder)) || folder;
 }
 
 // Tells apart who works in the same place. A number stays with its agent when others leave.

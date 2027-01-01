@@ -465,6 +465,8 @@ export class OfficeScene {
   keepInView(id: string, resident = false) {
     this.following = false;
     this.focus = this.parcels.has(id) ? { id, resident } : undefined;
+    // Without the keyboard nothing else asks for the picture that brings them into view.
+    this.invalidate();
   }
 
   // Brings a resident into view wherever they are, and returns their button.

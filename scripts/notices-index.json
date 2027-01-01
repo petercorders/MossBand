@@ -16,7 +16,7 @@
     "scripts/notices.mjs": "910b3a38d3d96d64074a5aaf9e5ad0ae7c5e64b17fae30995515c48f0993ff6f",
     "scripts/release/email-addresses.mjs": "423880e69ffafcdc11b24ab2f17b6074c41447922be914c5d67da7cffe7c077e",
     "src-tauri/Cargo.lock": "95575095651c35bdd7f4d2b76cd1349c92a27559f78039389e6b20ad88f12763",
-    "src-tauri/Cargo.toml": "c915e088528b7b86d4784dec0e088b5685b58e35fa7ede46906f984973719da9",
+    "src-tauri/Cargo.toml": "fc2997e1f96854a72d0a0cb71b7381108b0e87adedd2c4e9ab5a5f43ff0770d3",
     "src-tauri/icons/icon.icns": "82c48c55282df40217cfae8a53f225a5482cd67923de67dcf2b84ca931cb1946",
     "src-tauri/icons/icon.png": "6274b87854f7fa87895c0dcb8956819b9eb014fc2e39934b3a25c4d6369c395d",
     "src-tauri/icons/mossband.svg": "9de67b3ac68d45b7d0bd0bb25854e4ad9bf0bb203fea12713ef3722800eb3db1",
