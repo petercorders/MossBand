@@ -47,6 +47,17 @@ impl Child {
         self.process.wait_timeout(timeout)
     }
 
+    #[cfg(windows)]
+    pub fn id(&self) -> u32 {
+        self.process.id()
+    }
+
+    /// Whether the program and all it started have ended.
+    #[cfg(windows)]
+    pub fn all_ended(&self) -> io::Result<bool> {
+        self.tree.is_empty()
+    }
+
     /// Ends the program and all it started. It must not have been seen to exit.
     pub fn stop(mut self) {
         self.tree.stop(&self.process);

@@ -3,11 +3,69 @@ use crate::held_folder;
 use std::{
     fs::File,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    sync::Mutex,
 };
-use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+use windows_sys::{
+    core::BOOL,
+    Win32::{
+        Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::{
+            Console::{
+                AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
+                CTRL_C_EVENT,
+            },
+            Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        },
+    },
 };
+
+/// How long Git and its hook get to end by themselves before they are ended.
+const GRACE: Duration = Duration::from_secs(3);
+
+/// Asks Git to stop, so that it removes its own lock, and waits a short while for that.
+/// All that was started is waited for: the `git.exe` that was run may only be a wrapper.
+fn interrupt(child: &crate::child::Child) {
+    let deadline = Instant::now() + GRACE;
+    let mut sent = false;
+    while Instant::now() < deadline && !child.all_ended().unwrap_or(true) {
+        // Tried again while Git, just started, may have no console yet.
+        sent = sent || send_ctrl_c(child.id());
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Git has a console of its own with no window (`CREATE_NO_WINDOW`), which holds only what it
+/// started, so Ctrl+C there reaches nothing else. This process, the helper that has no use for a
+/// console, moves over to that one to send it. A new process group would switch Ctrl+C off, and Git
+/// does not clean up on Ctrl+Break.
+fn send_ctrl_c(git: u32) -> bool {
+    // A process has one console, and tests stop several commits in one process.
+    static CONSOLE: Mutex<()> = Mutex::new(());
+    static HEARD: AtomicBool = AtomicBool::new(false);
+    unsafe extern "system" fn heard(_event: u32) -> BOOL {
+        HEARD.store(true, Ordering::SeqCst);
+        1
+    }
+    let _console = CONSOLE.lock().unwrap_or_else(|error| error.into_inner());
+    // SAFETY: these calls take no pointers, and the handler stays valid for the whole process.
+    unsafe {
+        FreeConsole();
+        // The event is sent only from Git's console, never from one this process was in before.
+        if AttachConsole(git) == 0 {
+            return false;
+        }
+        HEARD.store(false, Ordering::SeqCst);
+        // The handler is never taken away: it must be there whenever our own copy arrives.
+        let sent = SetConsoleCtrlHandler(Some(heard), 1) != 0
+            && GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while sent && !HEARD.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        FreeConsole();
+        sent
+    }
+}
 
 pub(super) struct Owner(Option<OwnedHandle>);
 
@@ -105,6 +163,9 @@ pub(super) fn run_git(
             bytes: Vec::new(),
         });
     }
+    // Git inherits whether Ctrl+C is ignored. It must not be, or Git could not be asked to stop.
+    // SAFETY: no handler is passed.
+    unsafe { SetConsoleCtrlHandler(None, 0) };
     // The helper owns the job and the checkout lock. The app exiting cannot close either.
     let mut child =
         crate::child::spawn(&mut command).map_err(|error| Fault::said(Code::GitNotRun, error))?;
@@ -124,13 +185,15 @@ pub(super) fn run_git(
                     End::Failure
                 };
             }
+            // Ending the job runs no handler in Git. Where Git does not stop when asked, its
+            // lock stays for the user to inspect: nothing records whose it is.
             Ok(None) if stop.load(Ordering::Relaxed) => {
-                // Job termination cannot run Git's signal handlers. A lock whose
-                // ownership was never recorded must be left for the user to inspect.
+                interrupt(&child);
                 child.stop();
                 break End::Canceled;
             }
             Ok(None) if Instant::now() >= deadline => {
+                interrupt(&child);
                 child.stop();
                 break End::TimedOut;
             }
