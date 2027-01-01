@@ -1,13 +1,15 @@
 // Update an installed Mossband on a real Windows desktop: build an older and a newer version of the
 // update-test app, sign the newer one with a key made here, serve it from this computer, install the
 // older one, open a session and update from inside the app. A changed installer is refused first.
+// Then, with the older version again, a copy of the program folder is refused, and "Install when I
+// quit" installs the newer one without starting it.
 //
 //   node scripts/qa/windows-update.mjs --out <folder>
 //
 // For a build machine only: it builds twice into src-tauri/target, and the app keeps its data in the
 // real profile of the account, because the installer starts the new version with that profile.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -104,7 +106,7 @@ function releaseFiles(setup) {
 // The running app of the installed folder, with the version its file states.
 function running() {
   const found = powershell(`$ErrorActionPreference = 'Stop'
-Get-Process Mossband -ErrorAction SilentlyContinue | Where-Object Path | ForEach-Object {
+Get-Process | Where-Object { $_.Name -eq 'Mossband' -and $_.Path } | ForEach-Object {
   "$($_.Id)|$((Get-Item -LiteralPath $_.Path).VersionInfo.ProductVersion)|$($_.Path)" }`);
   return found.split(/\r?\n/).filter(Boolean).map((line) => {
     const [pid, stated, file] = line.split("|");
@@ -113,6 +115,31 @@ Get-Process Mossband -ErrorAction SilentlyContinue | Where-Object Path | ForEach
 }
 
 let page;
+// Opens an installed older version on the workspace it had, and asks it to download the newer one.
+async function askToUpdate(program) {
+  page = await connect(program);
+  await page.wait("the workspace", `document.getElementById("search-worktrees")?.disabled === false &&
+    document.getElementById("setup").hidden`, 90);
+  await page.wait("no check running", `!document.getElementById("update-check").disabled`, 90);
+  await page.read(`document.getElementById("update-check").click()`);
+  await page.wait("the offer", `document.getElementById("update-notice")?.hidden === false`, 90);
+  await page.read(`document.getElementById("update-notice-open").click()`);
+  await page.wait("the Update button", `!document.getElementById("update-download").hidden`);
+  await page.read(`document.getElementById("update-download").click()`);
+}
+// With an update queued, the app asks before it quits.
+async function closeApp(queued = false) {
+  powershell("[void](Get-Process -Id $env:APP_PID).CloseMainWindow()", { APP_PID: String(app.pid) });
+  if (queued) {
+    await page.wait("the question before quitting", `document.getElementById("quit-dialog").open &&
+      !document.getElementById("quit-agree").disabled`);
+    await page.read(`document.getElementById("quit-agree").click()`);
+  }
+  page.socket.close();
+  page = undefined;
+  await until("the app to end", () => app.exitCode !== null, 60);
+  if (app.exitCode !== 0) throw new Error(`the app ended with status ${app.exitCode}`);
+}
 let failed = false;
 try {
   run(process.execPath, [tauri, "signer", "generate", "--ci", "-p", "", "-w", path.join(lab, "key")]);
@@ -210,6 +237,34 @@ try {
   page = undefined;
   powershell("[void](Get-Process -Id $env:APP_PID).CloseMainWindow()", { APP_PID: String(after.pid) });
   await until("the new app to end", () => !alive(after.pid), 30);
+  run(path.join(installed, "uninstall.exe"), ["/S"]);
+  await until("the program to be uninstalled", () => !existsSync(program), 90);
+
+  run(oldSetup, ["/S", `/D=${installed}`], { windowsVerbatimArguments: true });
+  const copy = path.join(lab, "copy");
+  cpSync(installed, copy, { recursive: true });
+  await askToUpdate(path.join(copy, "Mossband.exe"));
+  await page.wait("the refusal of a copied program", `document.getElementById("update-status")
+    .textContent.includes("Only a copy that the Mossband installer put on this PC")`, 90);
+  await page.drawn();
+  screenshot("update-copy-refused");
+  await closeApp();
+  console.log("a copied program folder is refused");
+
+  await askToUpdate(program);
+  await page.wait("the verified download", `!document.getElementById("update-later").hidden`, 180);
+  await page.read(`document.getElementById("update-later").click()`);
+  await page.wait("the update queued", `document.getElementById("update-later")
+    .getAttribute("aria-pressed") === "true"`);
+  await closeApp(true);
+  await until(`version ${version} to be installed`, () => powershell(`$ErrorActionPreference = 'Stop'
+if (-not (Get-Process -Name 'Mossband-*-setup' -ErrorAction SilentlyContinue)) {
+  (Get-Item -LiteralPath $env:APP_PROGRAM).VersionInfo.ProductVersion }`, { APP_PROGRAM: program })
+    .trim() === version, 180);
+  // Nothing can be waited for when nothing is to happen.
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+  if (running().length) throw new Error(`the app started again: ${JSON.stringify(running())}`);
+  console.log("Install when I quit installs the new version and starts nothing");
   run(path.join(installed, "uninstall.exe"), ["/S"]);
   await until("the program to be uninstalled", () => !existsSync(program), 90);
   console.log("Windows update test passed");

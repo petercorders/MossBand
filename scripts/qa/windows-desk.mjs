@@ -114,6 +114,9 @@ function Bring($id) {
     [void][Desk]::GetWindowThreadProcessId([Desk]::GetForegroundWindow(), [ref]$owner)
     if ($owner -eq $id) { return }
     if ((Get-Date) -gt $deadline) { throw "the app window did not come to the front" }
+    # The ARM64 image opens a Linux subsystem prompt over every window at any time.
+    Get-Process WindowsTerminal -ErrorAction SilentlyContinue |
+      Where-Object MainWindowTitle -like '*wsl.exe*' | Stop-Process -Force -ErrorAction SilentlyContinue
     $window = (Get-Process -Id $id).MainWindowHandle
     [void](New-Object -ComObject WScript.Shell).AppActivate($id)
     [void][Desk]::SetForegroundWindow($window)

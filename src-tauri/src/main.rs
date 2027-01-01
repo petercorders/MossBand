@@ -75,6 +75,9 @@ struct Office {
     find: editor::find::Searches,
     drafts: editor::draft::Drafts,
     pushes: workspace::push::Pushes,
+    /// Held shared by a commit, push or pull. The Windows installer ends the app, so an update
+    /// takes it alone and keeps it.
+    git_work: std::sync::RwLock<()>,
     /// The project with unsaved editor changes or a save in progress.
     unsaved: Mutex<Option<String>>,
     unsaved_files: Mutex<Option<UnsavedFiles>>,
@@ -806,6 +809,10 @@ async fn worktree_commit(
             return Err(Code::WorktreeUnsaved.into());
         }
         let committing = matches!(action, Action::Commit { .. });
+        let office = app.state::<Office>();
+        let _work = committing
+            .then(|| office.git_work.try_read().map_err(|_| Code::CommitBusy))
+            .transpose()?;
         let receipt = commit::dispatch(&tree, workspace.data(), action)?;
         if let Answer::Committed { commit, .. } = &receipt {
             if committing {
@@ -844,6 +851,7 @@ async fn worktree_push(
     blocking(move || {
         let workspace = workspace(&app)?;
         let office = app.state::<Office>();
+        let _work = office.git_work.try_read().map_err(|_| Code::PushBusy)?;
         let resident = if matches!(action, Action::Push { .. }) {
             office
                 .news
@@ -1432,7 +1440,13 @@ async fn update_restart(
         // The installer replaces files, so the sessions end before it starts. It also starts the
         // app again if asked to, so the app does not.
         #[cfg(windows)]
-        update::install(window.app_handle(), relaunch, || office.stop_terminals())?;
+        {
+            let alone = office.git_work.try_write();
+            let alone = alone.map_err(|_| update::Failure::Busy)?;
+            update::install(window.app_handle(), relaunch, || office.stop_terminals())?;
+            // No commit or push may start while the app is closing for the installer.
+            std::mem::forget(alone);
+        }
         office.leaving.store(true, Ordering::SeqCst);
         #[cfg(target_os = "macos")]
         office.restarting.store(relaunch, Ordering::SeqCst);

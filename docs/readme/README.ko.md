@@ -42,12 +42,18 @@ brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew 
 | --- | --- |
 | `Mossband-X.Y.Z-macos-arm64.zip` | macOS 14 이상 Apple Silicon Mac. 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮깁니다. |
 | `Mossband-X.Y.Z-macos-x86_64.zip` | macOS 14 이상 Intel Mac. 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮깁니다. |
+| `Mossband-X.Y.Z-windows-x64-setup.exe` | Windows 10 또는 11, x64. 설치 파일을 실행합니다. |
+| `Mossband-X.Y.Z-windows-arm64-setup.exe` | Windows 10 또는 11, ARM64. 설치 파일을 실행합니다. |
 | `Mossband-X.Y.Z-linux-x86_64.AppImage` | Ubuntu 24.04 x86-64. `chmod +x`로 실행 권한을 준 뒤 실행합니다. |
 | `Mossband-X.Y.Z-linux-x86_64.deb` | Ubuntu 24.04 x86-64. `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`로 설치합니다. |
 
 각 파일의 체크섬은 같은 이름에 `.sha256`을 붙인 파일에서 확인할 수 있습니다. Ubuntu에서 FUSE로 AppImage를 마운트할 수 없으면 `APPIMAGE_EXTRACT_AND_RUN=1`을 붙여 실행하세요.
 
-macOS 14 이상 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64를 대상으로 합니다. Git 없이도 폴더에서 작업할 수 있습니다. Git을 쓰려면 macOS에서는 Apple 명령어 라인 도구(`xcode-select --install`)를, Ubuntu에서는 패키지 관리자로 Git을 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요. Ubuntu 24.04에 들어 있는 Git은 그보다 오래된 버전이라, 이 기능을 쓰려면 새 버전을 설치해야 합니다.
+**Windows에서는** 설치 파일이 관리자 권한 없이 내 계정에 Mossband를 설치하고, PC에 Microsoft WebView2 런타임이 없으면 내려받습니다. 아직 Windows 코드 서명 인증서가 없어 **Windows의 PC 보호** 창이 뜰 수 있습니다. **추가 정보**를 누른 뒤 **실행**을 선택하세요. 먼저 파일을 확인하려면 PowerShell에서 `Get-FileHash .\Mossband-X.Y.Z-windows-x64-setup.exe`를 실행해 `.sha256` 파일의 값과 비교합니다. Git 기능을 쓰려면 [Git for Windows](https://gitforwindows.org/)를 설치하세요(원격 확인, 받아오기, 푸시에는 2.46 이상). 이 글의 ⌘ 대신 Ctrl을, ⇧⌘V 대신 Ctrl+Shift+V를 누릅니다. 터미널에 포커스가 있으면 Ctrl 키 조합은 세션에 전달됩니다.
+
+Windows에는 아직 제한이 있습니다. 서명 커밋을 만들지 않고, 네트워크 폴더, 드라이브 전체, `core.filemode=true`인 저장소는 거절하며, Mossband 밖에서 시작한 에이전트는 보여 주지 않습니다. Windows 11과 Windows Server에서 대역 에이전트로 시험했고, 실제 Codex나 Claude Code 세션으로는 아직 시험하지 않았습니다.
+
+macOS 14 이상 Apple Silicon 및 Intel Mac, x64 및 ARM64의 Windows 10과 11, Ubuntu 24.04 x64를 대상으로 합니다. Git 없이도 폴더에서 작업할 수 있습니다. Git을 쓰려면 macOS에서는 Apple 명령어 라인 도구(`xcode-select --install`)를, Ubuntu에서는 패키지 관리자로 Git을 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요. Ubuntu 24.04에 들어 있는 Git은 그보다 오래된 버전이라, 이 기능을 쓰려면 새 버전을 설치해야 합니다.
 
 Ubuntu 빌드 절차는 [영문 README](../../README.md#build-from-source)에 있습니다. Ubuntu에서는 Ctrl+F로 검색합니다. 터미널에 포커스가 있으면 Ctrl 키 조합을 세션에 보냅니다. 앱 데이터는 `$XDG_DATA_HOME/io.github.petercorders.mossband`에 저장하며, 기본 경로는 `~/.local/share/io.github.petercorders.mossband`입니다.
 
@@ -55,11 +61,13 @@ Ubuntu 빌드 절차는 [영문 README](../../README.md#build-from-source)에 �
 
 macOS에서 제거할 때는 앱을 종료하고 응용 프로그램의 **Mossband.app**을 휴지통으로 옮깁니다. 기록과 설정까지 지우려면 `~/Library/Application Support/io.github.petercorders.mossband`와 `~/Library/WebKit/io.github.petercorders.mossband`를 확인합니다. 기록 폴더를 지우기 전에 작업 중인 Git 워크트리와 초안을 보관합니다. 이전 앱의 기록은 `local.agentoffice.desktop` 이름으로 남아 있을 수 있습니다. 대화 기록은 각 도구가 관리합니다.
 
-macOS에서는 0.2.0부터 앱 안에서 업데이트합니다. 0.1.0에는 이 기능이 없으니 0.2.0 이상을 한 번 직접 설치하세요. 이후에는 Mossband 메뉴나 **정보**에서 **업데이트 확인**을 선택합니다. Mossband는 확인을 받고 다운로드하며, 설치하고 다시 시작하기 전에 평소와 같은 종료 질문을 합니다.
+Windows에서 제거할 때는 앱을 종료하고 **설정 → 앱 → 설치된 앱**에서 제거합니다. 기록은 `%APPDATA%\io.github.petercorders.mossband`와 `%LOCALAPPDATA%\io.github.petercorders.mossband`에 있습니다. 이 폴더를 지우기 전에 작업 중인 Git 워크트리와 초안을 보관합니다.
+
+macOS에서는 0.2.0부터 앱 안에서 업데이트합니다. 0.1.0에는 이 기능이 없으니 0.2.0 이상을 한 번 직접 설치하세요. 이후에는 Mossband 메뉴나 **정보**에서 **업데이트 확인**을 선택합니다. Mossband는 확인을 받고 다운로드하며, 설치하고 다시 시작하기 전에 평소와 같은 종료 질문을 합니다. Windows에서도 같은 방식으로 업데이트하며, 커밋, 받아오기, 푸시를 하는 동안에는 기다립니다.
 
 ## 개인정보
 
-macOS에서 Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 확인하고, 앱이 계속 열려 있으면 하루에 한 번만 자동으로 확인합니다. 사용자 식별자나 프로젝트 정보는 보내지 않습니다. **숲 설정**에서 자동 확인을 끌 수 있습니다. **업데이트**를 선택하면 GitHub에서 Mac에 맞는 서명된 파일을 받습니다. Ubuntu에서는 **정보 → 릴리스 보기**에서 새 AppImage 또는 deb를 내려받아 직접 업데이트합니다.
+macOS와 Windows에서 Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 확인하고, 앱이 계속 열려 있으면 하루에 한 번만 자동으로 확인합니다. 사용자 식별자나 프로젝트 정보는 보내지 않습니다. **숲 설정**에서 자동 확인을 끌 수 있습니다. **업데이트**를 선택하면 GitHub에서 컴퓨터에 맞는 서명된 파일을 받습니다. Ubuntu에서는 **정보 → 릴리스 보기**에서 새 AppImage 또는 deb를 내려받아 직접 업데이트합니다.
 
 프로젝트 이름과 경로, 저장소와 대화 식별자, 편집 초안과 복구본, 숲 소식과 설정은 이 컴퓨터에 저장됩니다. 커밋·받아오기·푸시 복구 기록에는 메시지, 패치, 훅 출력, 대상과 커밋 ID가 들어갈 수 있습니다. 받아오기에서 만든 파일과 index 복구본은 저장소의 Git 관리 폴더에 남을 수 있습니다. WebKit에는 선택한 코드가 들어갈 수 있는 변경 메모, 커밋 메시지 초안, Git 작업 상태도 남습니다. Mossband는 이용 통계나 진단을 자동으로 보내지 않습니다. 진단은 미리 본 뒤 선택한 파일에 저장할 수 있습니다.
 
@@ -73,7 +81,7 @@ Mossband는 확인한 할 일 글을 이 컴퓨터의 앱 데이터(`assignments
 
 워크스페이스에서 세션을 시작하면 이름표 아래 주민이 나타납니다. 한 일터에 네 명까지 모여 장작을 패거나 나르고, 꽃에 물을 주고, 낚시하고, 베리를 따고 요리합니다. 버섯을 가꾸거나 바구니를 엮고, 꽃나무 아래 벌통을 돌보거나 장작 가마에서 도자기를 굽기도 합니다. 앱이 응답 완료를 확인하면 자리에 앉거나 산책합니다.
 
-앱 밖에서 실행 중인 Codex와 Claude Code도 **밖에서 실행 중** 표시와 함께 숲에 나타납니다. Mossband는 도구, 폴더, 시작한 시각만 확인하고 대화, 실행 인자, 하는 일은 읽지 않으며, 보기만 할 수 있습니다.
+앱 밖에서 실행 중인 Codex와 Claude Code도 macOS와 Linux에서는 **밖에서 실행 중** 표시와 함께 숲에 나타납니다. Mossband는 도구, 폴더, 시작한 시각만 확인하고 대화, 실행 인자, 하는 일은 읽지 않으며, 보기만 할 수 있습니다.
 
 ### 시각에 따라 달라지는 숲
 
