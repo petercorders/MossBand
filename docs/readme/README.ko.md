@@ -51,7 +51,7 @@ brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew 
 
 **Windows에서는** 설치 파일이 관리자 권한 없이 내 계정에 Mossband를 설치하고, PC에 Microsoft WebView2 런타임이 없으면 내려받습니다. 아직 Windows 코드 서명 인증서가 없어 **Windows의 PC 보호** 창이 뜰 수 있습니다. **추가 정보**를 누른 뒤 **실행**을 선택하세요. 먼저 파일을 확인하려면 PowerShell에서 `Get-FileHash .\Mossband-X.Y.Z-windows-x64-setup.exe`를 실행해 `.sha256` 파일의 값과 비교합니다. Git 기능을 쓰려면 [Git for Windows](https://gitforwindows.org/)를 설치하세요(원격 확인, 받아오기, 푸시에는 2.46 이상). 이 글의 ⌘ 대신 Ctrl을, ⇧⌘V 대신 Ctrl+Shift+V를 누릅니다. 터미널에 포커스가 있으면 Ctrl 키 조합은 세션에 전달됩니다.
 
-Windows에는 아직 제한이 있습니다. 서명 커밋을 만들지 않고, 네트워크 폴더, 드라이브 전체, `core.filemode=true`인 저장소는 거절하며, Mossband 밖에서 시작한 에이전트는 보여 주지 않습니다. Windows 11과 Windows Server에서 대역 에이전트로 시험했고, 실제 Codex나 Claude Code 세션으로는 아직 시험하지 않았습니다.
+Windows에는 아직 제한이 있습니다. 서명 커밋을 만들지 않고, 네트워크 폴더, 드라이브 전체, `core.filemode=true`인 저장소는 거절합니다. Windows 11과 Windows Server에서 대역 에이전트로 시험했고, 실제 Codex나 Claude Code 세션으로는 아직 시험하지 않았습니다.
 
 macOS 14 이상 Apple Silicon 및 Intel Mac, x64 및 ARM64의 Windows 10과 11, Ubuntu 24.04 x64를 대상으로 합니다. Git 없이도 폴더에서 작업할 수 있습니다. Git을 쓰려면 macOS에서는 Apple 명령어 라인 도구(`xcode-select --install`)를, Ubuntu에서는 패키지 관리자로 Git을 설치합니다. 세션을 열려면 [Codex CLI](https://developers.openai.com/codex/cli) 또는 [Claude Code](https://code.claude.com/docs/en/setup)를 설치하고 사용할 도구에서 로그인합니다. 앱에서 원격을 확인하거나 커밋을 주고받으려면 `/usr/bin/git` 2.46 이상을 사용하세요. Ubuntu 24.04에 들어 있는 Git은 그보다 오래된 버전이라, 이 기능을 쓰려면 새 버전을 설치해야 합니다.
 
@@ -81,7 +81,7 @@ Mossband는 확인한 할 일 글을 이 컴퓨터의 앱 데이터(`assignments
 
 워크스페이스에서 세션을 시작하면 이름표 아래 주민이 나타납니다. 한 일터에 네 명까지 모여 장작을 패거나 나르고, 꽃에 물을 주고, 낚시하고, 베리를 따고 요리합니다. 버섯을 가꾸거나 바구니를 엮고, 꽃나무 아래 벌통을 돌보거나 장작 가마에서 도자기를 굽기도 합니다. 앱이 응답 완료를 확인하면 자리에 앉거나 산책합니다.
 
-앱 밖에서 실행 중인 Codex와 Claude Code도 macOS와 Linux에서는 **밖에서 실행 중** 표시와 함께 숲에 나타납니다. Mossband는 도구, 폴더, 시작한 시각만 확인하고 대화, 실행 인자, 하는 일은 읽지 않으며, 보기만 할 수 있습니다.
+앱 밖에서 실행 중인 Codex와 Claude Code도 **밖에서 실행 중** 표시와 함께 숲에 나타납니다. Mossband는 도구, 폴더, 시작한 시각만 확인하고 대화, 실행 인자, 하는 일은 읽지 않으며, 보기만 할 수 있습니다.
 
 ### 시각에 따라 달라지는 숲
 

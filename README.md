@@ -51,7 +51,7 @@ Each of these files has a corresponding `.sha256` checksum. If Ubuntu cannot mou
 
 **On Windows,** the installer puts Mossband in your account, without administrator rights, and downloads Microsoft’s WebView2 runtime if the PC lacks it. It has no Windows code-signing certificate yet, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**. To check the file first, run `Get-FileHash .\Mossband-X.Y.Z-windows-x64-setup.exe` in PowerShell and compare the result with the `.sha256` file. For Git features, install [Git for Windows](https://gitforwindows.org/) (2.46 or later for remote checks, pulls and pushes). Use Ctrl where this page writes ⌘, and Ctrl+Shift+V for ⇧⌘V. While the terminal has focus, Ctrl keys go to the session.
 
-Windows has limits for now. Mossband does not make signed commits, refuses network folders, whole drives and repositories with `core.filemode=true`, and does not show agents started outside Mossband. It was tested on Windows 11 and Windows Server with a stand-in agent, not yet with real Codex or Claude Code sessions.
+Windows has limits for now. Mossband does not make signed commits, and refuses network folders, whole drives and repositories with `core.filemode=true`. It was tested on Windows 11 and Windows Server with a stand-in agent, not yet with real Codex or Claude Code sessions.
 
 Mossband targets macOS 14 or newer on Apple Silicon and Intel, Windows 10 and 11 on x64 and ARM64, and Ubuntu 24.04 x64. The PR checks include separate Intel and Ubuntu packaging jobs. You can work in a folder without Git. To use Git on macOS, install Apple’s Command Line Tools (`xcode-select --install`). To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
 
@@ -71,7 +71,7 @@ On macOS, Mossband updates itself from 0.2.0 on. Version 0.1.0 cannot, so instal
 
 Start a session in a workspace and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, cook, tend mushroom logs, weave baskets, keep bees at the blossom hives or make pottery at the wood-fired kiln. When Mossband detects the end of a reply, the resident can sit or take a walk.
 
-Codex and Claude Code sessions you started in other apps also appear in the forest on macOS and Linux, marked **Running elsewhere**. Mossband reads their tool, folder, and start time, but not their conversations, arguments, or activity, and it cannot control them.
+Codex and Claude Code sessions you started in other apps also appear in the forest, marked **Running elsewhere**. Mossband reads their tool, folder, and start time, but not their conversations, arguments, or activity, and it cannot control them.
 
 ### A forest that follows your clock
 

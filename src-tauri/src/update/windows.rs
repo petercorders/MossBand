@@ -5,28 +5,22 @@ use super::{
     shared::{disk_error, hold_verified, install_ready},
     Failure,
 };
+use crate::outside::windows::{image, open, snapshot};
 use std::{
     ffi::OsString,
     fs,
     io::Write,
-    os::windows::{
-        ffi::{OsStrExt, OsStringExt},
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    },
+    os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::Update;
 use windows_sys::Win32::{
-    Foundation::{ERROR_SUCCESS, INVALID_HANDLE_VALUE},
+    Foundation::ERROR_SUCCESS,
     System::{
-        Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-            TH32CS_SNAPPROCESS,
-        },
         Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ},
-        Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::PROCESS_QUERY_LIMITED_INFORMATION,
     },
 };
 
@@ -90,57 +84,22 @@ fn runs_elsewhere(program: &Path) -> bool {
     let Some(name) = program.file_name() else {
         return true;
     };
-    // SAFETY: a snapshot of the processes takes no pointers.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
+    let Ok(processes) = snapshot() else {
         return true;
-    }
-    // SAFETY: the handle is new and owned only here.
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
-    let mut entry = PROCESSENTRY32W {
-        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
     };
-    // SAFETY: the snapshot is open and `entry` says its own size.
-    let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
-    if found == 0 {
-        return true;
-    }
-    while found != 0 {
-        let end = entry.szExeFile.iter().position(|&unit| unit == 0);
-        let file = OsString::from_wide(&entry.szExeFile[..end.unwrap_or(entry.szExeFile.len())]);
-        if entry.th32ProcessID != std::process::id()
-            && file.eq_ignore_ascii_case(name)
-            && runs(entry.th32ProcessID, program)
-        {
-            return true;
-        }
-        // SAFETY: as above.
-        found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
-    }
-    false
+    processes.iter().any(|one| {
+        one.pid != std::process::id()
+            && one.name.eq_ignore_ascii_case(name)
+            && runs(one.pid, program)
+    })
 }
 
 fn runs(process: u32, program: &Path) -> bool {
-    // SAFETY: asking for a process takes no pointers.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process) };
     // Gone already, or another account's, which the installer of this account cannot end.
-    if handle.is_null() {
+    let Some(handle) = open(process, PROCESS_QUERY_LIMITED_INFORMATION) else {
         return false;
-    }
-    // SAFETY: the handle is new and owned only here.
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-    let mut text = vec![0u16; 32_768];
-    let mut length = text.len() as u32;
-    // SAFETY: `length` is the size of `text` in characters.
-    let read = unsafe {
-        QueryFullProcessImageNameW(handle.as_raw_handle(), 0, text.as_mut_ptr(), &mut length)
     };
-    read == 0
-        || same_path(
-            Path::new(&OsString::from_wide(&text[..length as usize])),
-            program,
-        )
+    image(&handle).is_none_or(|running| same_path(&running, program))
 }
 
 /// `/P` shows progress without questions. `/UPDATE` keeps shortcuts and data. Only `/R` starts

@@ -1,6 +1,8 @@
 use super::*;
 use std::{
     cell::RefCell,
+    fs,
+    io::Write,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -15,10 +17,18 @@ fn stand_in() {
     let Ok(chain) = std::env::var(CHAIN) else {
         return;
     };
-    if let Some((next, rest)) = chain.split_once(':') {
+    // A bar, because a path of Windows holds a colon.
+    if let Some((next, rest)) = chain.split_once('|') {
         spawn(&mut command(Path::new(next), rest));
     }
-    let _ = io::stdin().read_line(&mut String::new());
+    // Each line names a folder to move to, and an empty one or the end of the input ends it.
+    for line in io::stdin().lines() {
+        let line = line.unwrap();
+        if line.is_empty() {
+            break;
+        }
+        std::env::set_current_dir(line).unwrap();
+    }
 }
 
 fn command(program: &Path, chain: &str) -> Command {
@@ -61,14 +71,24 @@ impl Scratch {
         }
     }
 
+    fn root(&self) -> PathBuf {
+        let root = self.dir.path().canonicalize().unwrap();
+        // The system names the folder of a process without the prefix Windows adds here.
+        #[cfg(windows)]
+        let root = PathBuf::from(root.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+        root
+    }
+
     fn folder(&self, name: &str) -> PathBuf {
-        let folder = self.dir.path().canonicalize().unwrap().join(name);
+        let folder = self.root().join(name);
         fs::create_dir_all(&folder).unwrap();
         folder
     }
 
     fn program(&self, name: &str) -> PathBuf {
-        let program = self.folder("bin").join(name);
+        let program = self
+            .folder("bin")
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         // A copy, because the system can name a hard link after the original.
         if !program.exists() {
@@ -78,18 +98,18 @@ impl Scratch {
     }
 
     /// Starts the first program, which starts the next one, and so on.
-    fn start(&self, folder: &Path, chain: &[&str]) -> libc::pid_t {
+    fn start(&self, folder: &Path, chain: &[&str]) -> Pid {
         let programs: Vec<_> = chain.iter().map(|name| self.program(name)).collect();
         let rest: String = programs[1..]
             .iter()
-            .map(|program| format!("{}:", program.display()))
+            .map(|program| format!("{}|", program.display()))
             .collect();
         let child = spawn(
             command(&programs[0], &rest)
                 .current_dir(folder)
                 .stdin(Stdio::piped()),
         );
-        let pid = child.id() as libc::pid_t;
+        let pid = child.id() as Pid;
         let before = self.known.borrow().len();
         self.children.borrow_mut().push(child);
         wait(|| {
@@ -99,7 +119,7 @@ impl Scratch {
         pid
     }
 
-    fn stop(&self, pid: libc::pid_t) {
+    fn stop(&self, pid: Pid) {
         let mut children = self.children.borrow_mut();
         let at = children.iter().position(|one| one.id() == pid as u32);
         let mut child = children.remove(at.unwrap());
@@ -108,8 +128,7 @@ impl Scratch {
     }
 
     fn processes(&self) -> Vec<Process> {
-        let root = self.dir.path().canonicalize().unwrap();
-        let programs = root.join("bin");
+        let programs = self.root().join("bin");
         let mut known = self.known.borrow_mut();
         let mut processes = system::processes().unwrap();
         processes.retain(|one| {
@@ -122,14 +141,14 @@ impl Scratch {
         processes
     }
 
-    fn list(&self, own: libc::pid_t) -> Vec<(Agent, PathBuf)> {
+    fn list(&self, own: Pid) -> Vec<(Agent, PathBuf)> {
         self.outside(own)
             .into_iter()
             .map(|one| (one.agent, one.folder.into()))
             .collect()
     }
 
-    fn outside(&self, own: libc::pid_t) -> Vec<Outside> {
+    fn outside(&self, own: Pid) -> Vec<Outside> {
         self.state.borrow_mut().find(own, &self.processes(), folder)
     }
 }
@@ -152,7 +171,12 @@ fn wait(mut done: impl FnMut() -> bool) {
     }
 }
 
-const NOBODY: libc::pid_t = -1;
+const NOBODY: Pid = Pid::MAX;
+
+/// Letters by their numbers, because no source file outside the texts may hold Korean ones.
+fn korean(letters: &[u16], rest: &str) -> String {
+    String::from_utf16(letters).unwrap() + rest
+}
 
 #[test]
 fn both_tools_are_found_with_their_folder_and_start() {
@@ -186,6 +210,25 @@ fn both_tools_are_found_with_their_folder_and_start() {
     let state = scratch.state.borrow();
     assert_eq!(state.folders[&listed[1].id], second);
     assert_eq!(state.folders.len(), 3);
+}
+
+#[test]
+fn an_agent_that_moves_on_is_read_again() {
+    let scratch = Scratch::new();
+    // Korean letters and spaces, as folders of real people have.
+    let (first, next) = (
+        scratch.folder(&korean(&[0xc774, 0xb07c], " first folder")),
+        scratch.folder(&korean(&[0xc232], " next folder")),
+    );
+    scratch.start(&first, &["claude"]);
+    let before = scratch.outside(NOBODY);
+    assert_eq!(Path::new(&before[0].folder), first);
+    let mut input = scratch.children.borrow_mut()[0].stdin.take().unwrap();
+    writeln!(input, "{}", next.display()).unwrap();
+    wait(|| scratch.list(NOBODY) == [(Agent::ClaudeCode, next.clone())]);
+    assert_eq!(scratch.outside(NOBODY)[0].id, before[0].id);
+    assert_eq!(scratch.state.borrow().folders[&before[0].id], next);
+    scratch.children.borrow_mut()[0].stdin = Some(input);
 }
 
 #[test]
@@ -290,6 +333,8 @@ fn a_reused_process_number_is_another_agent() {
     );
 }
 
+/// Windows lets nobody remove the folder a process works in.
+#[cfg(unix)]
 #[test]
 fn an_agent_whose_folder_disappears_has_no_place() {
     let scratch = Scratch::new();
@@ -314,7 +359,8 @@ fn a_background_server_without_a_folder_of_its_own_is_left_out() {
         started: pid as u64,
         agent: Some(Agent::Codex),
     };
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".codex");
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = PathBuf::from(std::env::var_os(home).unwrap()).join(".codex");
     let listed = State::default().find(
         NOBODY,
         &[one(1, 0, 0), one(2, 1, 0), one(3, 0, 5), one(4, 0, 0)],
@@ -354,6 +400,7 @@ fn programs_are_known_by_name_version_and_platform() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn linux_process_files_are_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -403,6 +450,7 @@ fn linux_process_files_are_read() {
 
 /// Prints how long one refresh takes with at least 1,000 processes of this user:
 /// cargo test --release outside::tests::a_thousand -- --ignored --nocapture
+#[cfg(unix)]
 #[test]
 #[ignore = "starts hundreds of processes"]
 fn a_thousand_processes_are_listed_in_time() {
@@ -436,4 +484,76 @@ fn a_thousand_processes_are_listed_in_time() {
     );
     assert!(count >= 1000);
     assert!(times[19] < Duration::from_millis(50));
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_apps_and_what_they_carry_are_not_sessions() {
+    let scratch = Scratch::new();
+    let folder = scratch.folder("project");
+    let app = |name: &str| {
+        fs::create_dir_all(scratch.folder(&format!("bin/{name}/resources"))).unwrap();
+        fs::write(
+            scratch
+                .root()
+                .join(format!("bin/{name}/resources/app.asar")),
+            "",
+        )
+        .unwrap();
+    };
+    app("desk");
+    app("codex-app");
+    scratch.start(&folder, &["desk/claude"]);
+    scratch.start(&folder, &["desk/resources/codex"]);
+    scratch.start(&folder, &["WindowsApps/Claude_1/claude"]);
+    // The copy of its server that the Codex app keeps outside its own folder.
+    scratch.start(&folder, &["codex-app/Codex", "copied/codex"]);
+    assert_eq!(scratch.list(NOBODY), []);
+    // The same names elsewhere, and a session a desktop app started, are sessions.
+    scratch.start(&folder, &["desk/claude", "claude-code/2.1.0/claude"]);
+    assert_eq!(scratch.list(NOBODY), [(Agent::ClaudeCode, folder)]);
+}
+
+/// A drive, the files of the system and the tool's own folder are where helpers run, not sessions.
+#[cfg(windows)]
+#[test]
+fn windows_helper_folders_are_background() {
+    let system = std::env::var("SystemRoot").unwrap();
+    let home = std::env::var("USERPROFILE").unwrap();
+    for folder in [
+        r"C:\".to_owned(),
+        format!("{}\\System32", system.to_uppercase()),
+        format!("{}\\.claude", home.to_lowercase()),
+    ] {
+        assert!(
+            is_background(Agent::ClaudeCode, Path::new(&folder)),
+            "{folder}"
+        );
+    }
+    assert!(!is_background(Agent::Codex, Path::new(&home)));
+}
+
+/// One refresh with the processes the computer has anyway, for the record.
+#[cfg(windows)]
+#[test]
+fn one_scan_is_timed() {
+    let mut state = State::default();
+    let count = system::snapshot().unwrap().len();
+    let mut times: Vec<_> = (0..10)
+        .map(|_| {
+            let began = Instant::now();
+            state.find(NOBODY, &system::processes().unwrap(), folder);
+            began.elapsed()
+        })
+        .collect();
+    times.sort();
+    // Past the capture of the test harness, so that the log of a passing run keeps it.
+    writeln!(
+        io::stdout(),
+        "SCAN {count} processes: median {:?}, slowest {:?}",
+        times[5],
+        times[9]
+    )
+    .unwrap();
+    assert!(times[5] < Duration::from_secs(2));
 }

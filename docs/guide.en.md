@@ -55,7 +55,7 @@ On Linux, use Ctrl in place of ⌘ in the app. Press Ctrl+Shift+F to find termin
 
 On Windows, press Ctrl where this guide writes ⌘, Alt for ⌥, and Shift for ⇧. Find output is Ctrl+Shift+F and **Open path…** is Ctrl+Shift+O. While the terminal has focus, Ctrl keys go to the session, so click the forest to return to it. Ctrl+C copies selected terminal text and otherwise interrupts; Ctrl+V pastes.
 
-Windows has limits for now. Mossband does not make signed commits, refuses network folders, whole drives and repositories with `core.filemode=true`, and does not show agents started outside Mossband. It was tested on Windows 11 and Windows Server with a stand-in agent, not yet with real Codex or Claude Code sessions.
+Windows has limits for now. Mossband does not make signed commits, and refuses network folders, whole drives and repositories with `core.filemode=true`. It was tested on Windows 11 and Windows Server with a stand-in agent, not yet with real Codex or Claude Code sessions.
 
 ### Switch between sessions
 
@@ -129,7 +129,7 @@ Open **Needs you** to see waiting residents, longest wait first. Choose a name t
 
 ### Agents running in other apps
 
-Codex and Claude Code sessions started in another terminal, editor or app also appear on macOS and Linux as residents marked **Running elsewhere**, and the bubble shows their tool, folder and running time. Mossband reads only the tool, folder and start time from the process list, never conversations, arguments, environment variables or activity. If the folder is not registered, choose **Add this folder** in the bubble.
+Codex and Claude Code sessions started in another terminal, editor or app also appear as residents marked **Running elsewhere**, and the bubble shows their tool, folder and running time. Mossband reads only the tool, folder and start time from the process list, never conversations, arguments, environment variables or activity. If the folder is not registered, choose **Add this folder** in the bubble. On Windows the folder is read from the memory of the recognized agent process, and only that text; an agent whose folder cannot be read, such as one run as administrator while Mossband is not, is not shown. The older Claude Code package that runs inside Node.js is not shown either.
 
 ### Catch up after time away
 

@@ -192,7 +192,9 @@ $picker = [Desk]::GetForegroundWindow()
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $field = { [System.Windows.Automation.AutomationElement]::FocusedElement.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit }
 if (-not (Until 10 $field)) { Write-Host 'picker: the focused field is not seen as one' }
-[System.Windows.Forms.SendKeys]::SendWait($env:KEYS)
+# Single keystrokes can get lost in a busy picker, so the path is pasted as a whole.
+Set-Clipboard -Value $env:FOLDER
+[System.Windows.Forms.SendKeys]::SendWait('^a^v')
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 # A typed path can only open the folder; a later Enter then chooses it. Losing the front is not
 # closing, so the picker's own window is watched and brought back before each Enter.
@@ -201,7 +203,7 @@ for ($again = 0; $again -lt 4 -and -not (Until 5 $closed); $again++) {
   [void][Desk]::SetForegroundWindow($picker)
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 }
-if (-not (Until 5 $closed)) { throw 'the folder picker stayed open' }`, { APP_PID: String(app.pid), KEYS: folder.replace(/[+^%~(){}[\]]/g, "{$&}") });
+if (-not (Until 5 $closed)) { throw 'the folder picker stayed open' }`, { APP_PID: String(app.pid), FOLDER: folder });
 }
 
 export function insideTheScreen() {

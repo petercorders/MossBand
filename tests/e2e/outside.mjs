@@ -246,3 +246,18 @@ export async function outsideWithout3D() {
   await p.ok("its card", () => text(page, "#robot-title"), "recipes");
   await p.viewOnly();
 }
+
+// A window that the keyboard has left draws nothing by itself, but still goes to whoever is chosen.
+export async function outsideChosenWithoutFocus() {
+  const p = await forest("en-US", [recipes], { reducedMotion: "no-preference" });
+  const { page } = p;
+  await p.present(1);
+  await page.evaluate(() => {
+    document.hasFocus = () => false;
+    window.dispatchEvent(new Event("blur"));
+  });
+  assert.equal(await resident(page, "12-5").isVisible(), false, "out of view at first");
+  await resident(page, "12-5").evaluate((button) => button.click());
+  await p.ok("the bubble", () => page.locator("#robot-bubble").isVisible());
+  assert.equal(await text(page, "#robot-title"), "recipes");
+}
