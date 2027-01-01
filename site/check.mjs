@@ -78,6 +78,13 @@ for (const lang of languages) {
   const section = html.split('id="linux">')[1]?.split("</section>")[0];
   assert(section?.includes(appImage.browser_download_url) && section.includes(deb.browser_download_url));
 }
+const windows = resolvePlatforms([{ ...zipRelease, assets: ["x64", "arm64"].map(arch =>
+  releaseAsset("Mossband-0.4.0-windows-" + arch + "-setup.exe")) }]).filter(item => item.url);
+assert.deepEqual(windows.map(item => item.id), ["win-x64", "win-arm64"]);
+for (const lang of languages) {
+  const page = pageContext(lang, "download", { stars: null });
+  assert.equal(page.download(windows).split(page.t("windowsInstall")).length, 3);
+}
 const unrelatedAssets = [deb.name + ".sha256", "Mossband-0.1.0-macos-arm64.zip.sha256", "Mossband-0.1.0-macos-arm64.app.tar.gz",
   "Mossband-0.1.0-macos-arm64.app.tar.gz.sig", "latest.json", "Mossband-0.1.0-windows-arm64.zip",
   "Mossband-0.1.0-linux-x64.zip", "OtherApp-0.1.0-macos-arm64.zip"].map(name => releaseAsset(name));

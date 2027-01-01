@@ -908,7 +908,9 @@ const ko = {
   updateInstallAndQuit: "설치하고 종료",
   updateFailures: {
     unavailable: "이 빌드에서는 앱 업데이트를 사용할 수 없습니다.",
-    busy: "다른 업데이트 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요.",
+    busy: windows
+      ? "Mossband가 업데이트나 커밋, 받아오기, 푸시 작업을 아직 하고 있습니다. 작업이 끝난 뒤 다시 시도해 주세요."
+      : "다른 업데이트 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요.",
     network: "GitHub에 연결할 수 없습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.",
     address: "예상한 GitHub 릴리스 주소와 달라 업데이트를 중단했습니다.",
     release: windows ? "이 PC에 맞는 업데이트를 확인할 수 없습니다." : "이 Mac에 맞는 업데이트를 확인할 수 없습니다.",
@@ -2041,7 +2043,9 @@ const en: Sentences = {
   updateInstallAndQuit: "Install and quit",
   updateFailures: {
     unavailable: "App updates are unavailable in this build.",
-    busy: "An update is already in progress. Try again in a moment.",
+    busy: windows
+      ? "Mossband is still working on an update, commit, push or pull. Try again when the work is done."
+      : "An update is already in progress. Try again in a moment.",
     network: "Could not reach GitHub. Check your internet connection and try again.",
     address: "The release address differed from the expected GitHub address. The update was stopped.",
     release: windows ? "Could not find a usable update for this PC." : "Could not find a usable update for this Mac.",

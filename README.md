@@ -42,12 +42,18 @@ brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew 
 | --- | --- |
 | `Mossband-X.Y.Z-macos-arm64.zip` | Apple Silicon, macOS 14 or later. Unzip and move **Mossband.app** to **Applications**. |
 | `Mossband-X.Y.Z-macos-x86_64.zip` | Intel, macOS 14 or later. Unzip and move **Mossband.app** to **Applications**. |
+| `Mossband-X.Y.Z-windows-x64-setup.exe` | Windows 10 or 11, x64. Run the installer. |
+| `Mossband-X.Y.Z-windows-arm64-setup.exe` | Windows 10 or 11, ARM64. Run the installer. |
 | `Mossband-X.Y.Z-linux-x86_64.AppImage` | Ubuntu 24.04 x86-64. Make the file executable with `chmod +x` and run it. |
 | `Mossband-X.Y.Z-linux-x86_64.deb` | Ubuntu 24.04 x86-64. Install with `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`. |
 
 Each of these files has a corresponding `.sha256` checksum. If Ubuntu cannot mount the AppImage with FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
-Mossband targets macOS 14 or newer on Apple Silicon and Intel, and Ubuntu 24.04 x64. The PR checks include separate Intel and Ubuntu packaging jobs. You can work in a folder without Git. To use Git on macOS, install Apple’s Command Line Tools (`xcode-select --install`). To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
+**On Windows,** the installer puts Mossband in your account, without administrator rights, and downloads Microsoft’s WebView2 runtime if the PC lacks it. It has no Windows code-signing certificate yet, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**. To check the file first, run `Get-FileHash .\Mossband-X.Y.Z-windows-x64-setup.exe` in PowerShell and compare the result with the `.sha256` file. For Git features, install [Git for Windows](https://gitforwindows.org/) (2.46 or later for remote checks, pulls and pushes). Use Ctrl where this page writes ⌘, and Ctrl+Shift+V for ⇧⌘V. While the terminal has focus, Ctrl keys go to the session.
+
+Windows has limits for now. Mossband does not make signed commits, refuses network folders, whole drives and repositories with `core.filemode=true`, and does not show agents started outside Mossband. It was tested on Windows 11 and Windows Server with a stand-in agent, not yet with real Codex or Claude Code sessions.
+
+Mossband targets macOS 14 or newer on Apple Silicon and Intel, Windows 10 and 11 on x64 and ARM64, and Ubuntu 24.04 x64. The PR checks include separate Intel and Ubuntu packaging jobs. You can work in a folder without Git. To use Git on macOS, install Apple’s Command Line Tools (`xcode-select --install`). To start sessions, install [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://code.claude.com/docs/en/setup). Sign in through the CLI you use. Use `/usr/bin/git` 2.46 or later for remote checks, pulls and pushes in Mossband.
 
 On Ubuntu, install the CLI you want to use. For Git features, install Git from your package manager. Mossband requires the URL reset behavior from Git 2.46 for remote checks, pulls and pushes. Ubuntu 24.04 comes with an older Git, so those three need a newer one there. The forest uses Ctrl+F for search and Ctrl+1 through Ctrl+4 for navigation. The PTY keeps Ctrl keys while terminal input has focus. Linux keeps local records in `${XDG_DATA_HOME:-~/.local/share}/io.github.petercorders.mossband` and shows waits in the forest. Folder registration requires filesystem birth times. Editor replacement requires an atomic exchange on a local ext4 or XFS volume and refuses files with extended attributes or special inode policies. Mossband keeps old pull archives when it cannot verify that every file is closed.
 
@@ -55,7 +61,9 @@ If you used the earlier app with the identifier `local.agentoffice.desktop`, cop
 
 To remove Mossband, quit it and move **Mossband.app** to the Trash. To remove settings and local records, check `~/Library/Application Support/io.github.petercorders.mossband` and `~/Library/WebKit/io.github.petercorders.mossband`. Move or finish any Git worktrees and save drafts before removing the data folder. Earlier copies may live under `local.agentoffice.desktop`. Each CLI manages its own conversation history.
 
-On macOS, Mossband updates itself from 0.2.0 on. Version 0.1.0 cannot, so install 0.2.0 or later by hand once. After that, choose **Check for updates** from the Mossband menu or **About**. Mossband selects the signed update for your Mac’s architecture, asks before downloading, and uses its normal quit questions before installing and restarting. On Ubuntu, open **About → See releases** to download the new AppImage or deb and update manually.
+To remove Mossband from Windows, quit it and uninstall it under **Settings → Apps → Installed apps**. Local records are in `%APPDATA%\io.github.petercorders.mossband` and `%LOCALAPPDATA%\io.github.petercorders.mossband`. Move or finish any Git worktrees and save drafts before removing those folders.
+
+On macOS, Mossband updates itself from 0.2.0 on. Version 0.1.0 cannot, so install 0.2.0 or later by hand once. After that, choose **Check for updates** from the Mossband menu or **About**. Mossband selects the signed update for your Mac’s architecture, asks before downloading, and uses its normal quit questions before installing and restarting. Mossband on Windows updates itself the same way, and waits while it is committing, pushing or pulling. On Ubuntu, open **About → See releases** to download the new AppImage or deb and update manually.
 
 ## Life in the forest
 
@@ -63,7 +71,7 @@ On macOS, Mossband updates itself from 0.2.0 on. Version 0.1.0 cannot, so instal
 
 Start a session in a workspace and a resident moves in under its nameplate. Up to four residents share a worksite. They might chop wood, carry logs, water flowers, fish, pick berries, cook, tend mushroom logs, weave baskets, keep bees at the blossom hives or make pottery at the wood-fired kiln. When Mossband detects the end of a reply, the resident can sit or take a walk.
 
-Codex and Claude Code sessions you started in other apps also appear in the forest, marked **Running elsewhere**. Mossband reads their tool, folder, and start time, but not their conversations, arguments, or activity, and it cannot control them.
+Codex and Claude Code sessions you started in other apps also appear in the forest on macOS and Linux, marked **Running elsewhere**. Mossband reads their tool, folder, and start time, but not their conversations, arguments, or activity, and it cannot control them.
 
 ### A forest that follows your clock
 
@@ -190,7 +198,7 @@ Open **About** (ⓘ) to see what Mossband stores on your Mac and to read its ope
 
 ## Privacy
 
-On macOS, Mossband checks the public GitHub release listing shortly after startup and at most once a day while it stays open. The request sends no user identifier or project information. Turn automatic checks off in **Forest settings**. Mossband contacts GitHub for the signed archive when you choose **Update**.
+On macOS and Windows, Mossband checks the public GitHub release listing shortly after startup and at most once a day while it stays open. The request sends no user identifier or project information. Turn automatic checks off in **Forest settings**. Mossband contacts GitHub for the signed archive when you choose **Update**.
 
 Mossband keeps project names and paths, repository and conversation identifiers, editing drafts and recovery copies, forest news, and preferences on your computer. Records for recovering commits, pulls, and pushes can include commit messages, patches, hook output, destinations, and commit IDs. Pull recovery can leave copies of files and the index inside the repository’s Git administration directory. WebKit stores your appearance and sound preferences, change notes that can include selected code, commit message drafts, and Git operation status. **About** describes local storage. Mossband has no automatic usage reporting or diagnostics upload.
 
