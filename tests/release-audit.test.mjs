@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-function audit(t, content, { changeOriginal = false, kind = "cargo", encoding = "utf8", name = "artifact", symlink, linux = false } = {}) {
+function audit(t, content, { changeOriginal = false, kind = "cargo", encoding = "utf8", name = "artifact", symlink, linux = false,
+  original = "Copyright 2026 Example contributors <notices@example.com>" } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "mossband-release-audit-"));
   t.after(() => fs.rmSync(folder, { recursive: true }));
   const release = path.join(folder, "release");
@@ -16,7 +17,6 @@ function audit(t, content, { changeOriginal = false, kind = "cargo", encoding = 
   for (const file of ["audit-artifact.mjs", "email-addresses.mjs"]) {
     fs.copyFileSync(new URL("../scripts/release/" + file, import.meta.url), path.join(release, file));
   }
-  const original = "Copyright 2026 Example contributors <notices@example.com>";
   const id = createHash("sha256").update(original).digest("hex");
   fs.writeFileSync(path.join(folder, "notices-index.json"), JSON.stringify({ entries: [{ kind, documents: [{ id }] }] }));
   fs.writeFileSync(path.join(notices, "email-notices.json"),
@@ -48,6 +48,12 @@ test("only exact complete addresses in indexed third-party originals pass the ar
   assert.match(named.stderr, /in an artifact entry/);
   assert.equal(audit(t, "Contact other@example.com.").status, 1);
   assert.equal(audit(t, "other-notices@example.com", { encoding: "utf16le" }).status, 1);
+});
+
+test("an address that begins a line of an original passes in its escaped form", (t) => {
+  const original = "Copyright\nnotices@example.com";
+  assert.equal(audit(t, JSON.stringify({ text: original }), { original }).status, 0);
+  assert.equal(audit(t, "other@example.com", { original }).status, 1);
 });
 
 test("a modified original, a project asset, and user home paths fail the audit", (t) => {

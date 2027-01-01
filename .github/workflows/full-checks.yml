@@ -89,7 +89,7 @@ jobs:
       matrix:
         runner: [windows-latest, windows-11-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -123,6 +123,8 @@ jobs:
           # The linker writes the full path of the debug file into the program.
           CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"-Clink-arg=/PDBALTPATH:%_PDB%"
           node scripts/notices.mjs --check
+          # The update test builds with the same flags, so that it compiles only the app again.
+          echo "CARGO_ENCODED_RUSTFLAGS=$CARGO_ENCODED_RUSTFLAGS" >> "$GITHUB_ENV"
           npm run tauri -- build --ci --bundles nsis -- --locked -j 4
       - name: Audit the installed program and name the installer
         run: node scripts/release/windows.mjs "$VERSION" "$RUNNER_TEMP/windows-files"
@@ -158,6 +160,10 @@ jobs:
           $setup = Get-ChildItem "$env:RUNNER_TEMP/windows-files/*-setup.exe"
           node scripts/qa/windows-smoke.mjs $setup.FullName --out windows-smoke
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Update an installed older version to a newer one
+        env:
+          MSYS2_ENV_CONV_EXCL: CARGO_ENCODED_RUSTFLAGS
+        run: node scripts/qa/windows-update.mjs --out windows-smoke
       - name: Keep the installer
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

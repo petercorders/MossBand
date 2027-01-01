@@ -1421,14 +1421,20 @@ async fn update_restart(
     window: tauri::WebviewWindow,
     relaunch: bool,
 ) -> Result<(), update::Failure> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     return tauri::async_runtime::spawn_blocking(move || {
         let office = window.state::<Office>();
         if !office.is_approved() {
             return Err(update::Failure::Busy);
         }
+        #[cfg(target_os = "macos")]
         update::install(window.app_handle())?;
+        // The installer replaces files, so the sessions end before it starts. It also starts the
+        // app again if asked to, so the app does not.
+        #[cfg(windows)]
+        update::install(window.app_handle(), relaunch, || office.stop_terminals())?;
         office.leaving.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
         office.restarting.store(relaunch, Ordering::SeqCst);
         if destroy(&window).is_err() {
             // The replacement has already succeeded. Finish the approved quit even if
@@ -1443,7 +1449,7 @@ async fn update_restart(
     .await
     .map_err(|_| update::Failure::Install)?;
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (window, relaunch);
         Err(update::Failure::Unavailable)
@@ -1858,7 +1864,7 @@ fn main() {
         return codex::hook::run_hook();
     }
     let context = tauri::generate_context!();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if std::env::args_os()
         .nth(1)
         .is_some_and(|flag| flag == "--verify-update")
@@ -1882,7 +1888,7 @@ fn main() {
         .manage(Office::default())
         .manage(Diagnostics::default())
         .plugin(tauri_plugin_dialog::init());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let builder = builder
         .manage(update::Updates::default())
         .plugin(tauri_plugin_updater::Builder::new().build());

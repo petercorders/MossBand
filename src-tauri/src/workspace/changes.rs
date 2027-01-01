@@ -13,7 +13,8 @@ const FILES: usize = 200;
 const BLOB: usize = 256 * 1024;
 const PATCH: usize = 96 * 1024;
 const LINES: usize = 800;
-const TIME: Duration = Duration::from_secs(6);
+// For all Git calls of one look. Starting Git takes much longer on Windows.
+const TIME: Duration = Duration::from_secs(if cfg!(windows) { 20 } else { 6 });
 #[cfg(test)]
 thread_local!(static TEST_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(TIME) });
 
