@@ -222,6 +222,14 @@ jobs:
           $setup = Get-ChildItem "$env:RUNNER_TEMP/windows-files/*-setup.exe"
           node scripts/qa/windows-smoke.mjs $setup.FullName --out windows-smoke
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Only of a failed run, and under a name that no later step takes for a release file.
+      - name: Keep the screenshots of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-failure-screens-${{ matrix.runner }}
+          path: windows-smoke/*.png
+          retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mossband-windows-${{ matrix.runner }}-${{ needs.source.outputs.commit }}
