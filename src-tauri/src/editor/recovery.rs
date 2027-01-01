@@ -2,7 +2,9 @@
 
 use super::{open_directory, snapshot, Root, Snapshot};
 use crate::fault::{Code, Fault};
-use crate::held_folder::{self, attributes, flush_volume, Kind, Locked, Stat, BYTE_LIMIT};
+use crate::held_folder::{
+    self, attributes, flush_volume, holds_displaced, Kind, Locked, Stat, BYTE_LIMIT, DISPLACED,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -199,7 +201,11 @@ impl Store {
             let path = tree.recovery_admin_path();
             let result = (|| {
                 let base = open_directory(path)?;
-                if !tree.matches_recovery_admin(&base.metadata()?)
+                #[cfg(unix)]
+                let found = base.metadata()?;
+                #[cfg(windows)]
+                let found = &base;
+                if !tree.matches_recovery_admin(&found)
                     || held_folder::identity(&base)?.0 != device
                     || (!path.components().any(|part| part.as_os_str() == ".git")
                         && !outside_git(&base)?)
@@ -360,7 +366,7 @@ impl Store {
         data: &Path,
         id: &str,
         deleting: bool,
-        action: impl FnOnce(&File, Option<Record>) -> Result<T, Fault>,
+        action: impl FnOnce(&File, &OsStr, Option<Record>) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         let path = Self::read(data)?
             .entries
@@ -377,7 +383,8 @@ impl Store {
             .ok_or(Code::FileChanged)?;
         let folder = path.parent().ok_or(Code::RecoveryUnavailable)?;
         let dir = Locked::now(check_private(open_directory(folder)?)?)?;
-        let stat = held_folder::stat(&dir, PREVIOUS)?;
+        let kept = path.file_name().ok_or(Code::RecoveryUnavailable)?;
+        let stat = held_folder::stat(&dir, kept)?;
         let record = read_record(&dir).ok().flatten();
         if stat.kind != Kind::File
             || protected_id(&dir, &stat)? != id
@@ -388,11 +395,11 @@ impl Store {
         {
             return Err(Code::FileChanged.into());
         }
-        action(&dir, record)
+        action(&dir, kept, record)
     }
 
     pub fn remove_protected(data: &Path, id: &str) -> Result<(), Fault> {
-        Self::with_entry(data, id, true, |dir, record| {
+        Self::with_entry(data, id, true, |dir, _, record| {
             if record.is_some() {
                 held_folder::remove_file(dir, RECORD)?;
             }
@@ -406,9 +413,10 @@ impl Store {
         data: &Path,
         id: &str,
     ) -> Result<(super::Document, Option<Record>), Fault> {
-        Self::with_entry(data, id, false, |dir, record| {
-            let file = snapshot(dir, PREVIOUS)?;
-            if protected_id(dir, &held_folder::stat(dir, PREVIOUS)?)? != id {
+        Self::with_entry(data, id, false, |dir, kept, record| {
+            let name = kept.to_str().ok_or(Code::RecoveryUnavailable)?;
+            let file = snapshot(dir, name)?;
+            if protected_id(dir, &held_folder::stat(dir, kept)?)? != id {
                 return Err(Code::FileChanged.into());
             }
             Ok((file.document, record))
@@ -469,6 +477,32 @@ impl Store {
                 .map(|time| time.as_secs());
             let record = read_record(&dir);
             let Some(label) = name.to_str() else { continue };
+            if settle(&dir) {
+                // Another file has the name, or the folder cannot be reached. Both versions
+                // stay, whatever the age and the limits, and are only shown.
+                history.protected += 1;
+                if report {
+                    let original = read_any_record(&dir).map(|record| record.original);
+                    for kept in [DISPLACED, PREVIOUS] {
+                        let Ok(stat) = held_folder::stat(&dir, kept) else {
+                            continue;
+                        };
+                        history.entries.push(Recovery {
+                            original: original.clone(),
+                            path: Some(self.path.join(label).join(kept)),
+                            removed_path: None,
+                            removed: false,
+                            preview: Some(protected_id(&dir, &stat)?),
+                            remove: None,
+                            created: created_at,
+                            changed: false,
+                            interrupted: true,
+                            unreadable: snapshot(&dir, kept).is_err(),
+                        });
+                    }
+                }
+                continue;
+            }
             let transient = label.starts_with(TRANSIENT);
             let path = self.path.join(label).join(PREVIOUS);
             let stat = match held_folder::stat(&dir, PREVIOUS) {
@@ -537,7 +571,8 @@ impl Store {
                 continue;
             };
             let bytes = payload_bytes(&stat);
-            if too_old(created) || count == COUNT_LIMIT || bytes > BYTE_LIMIT - used {
+            let due = too_old(created) || count == COUNT_LIMIT || bytes > BYTE_LIMIT - used;
+            if due {
                 let retired = OsString::from(format!("pruned-{label}"));
                 if dir.rename(&self.dir, &name, &retired).is_ok() {
                     let _ = held_folder::remove_file(&dir, PREVIOUS);
@@ -545,8 +580,12 @@ impl Store {
                     continue;
                 }
             }
-            used = used.saturating_add(bytes).min(BYTE_LIMIT);
-            count = (count + 1).min(COUNT_LIMIT);
+            // Windows cannot retire a folder while another program holds a file in it open.
+            // Such a file stays until a later look, and takes no room from the other entries.
+            if !due {
+                used += bytes;
+                count += 1;
+            }
             if report {
                 let checked = snapshot(&dir, PREVIOUS).and_then(|file| fingerprint(&file));
                 let unreadable = checked.is_err();
@@ -609,6 +648,31 @@ impl History {
     }
 }
 
+/// The record, also of a save that was marked as unverified.
+fn read_any_record(dir: &File) -> Option<Record> {
+    [RECORD, UNVERIFIED_RECORD]
+        .into_iter()
+        .find_map(|name| read_json(dir, name).ok().flatten())
+}
+
+/// Settles a swap that stopped. Returns whether the stage still holds the file it took from the
+/// name, which then must not be removed.
+fn settle(dir: &File) -> bool {
+    if !holds_displaced(dir) {
+        return false;
+    }
+    let record = read_any_record(dir);
+    let target = record.as_ref().and_then(|record| {
+        let parent = held_folder::open(record.original.parent()?).ok()?;
+        Some((parent, record.original.file_name()?))
+    });
+    if let Some((parent, name)) = target {
+        // What could not be done is seen below, and tried again at the next look.
+        let _ = held_folder::settle_swap(dir, PREVIOUS, &parent, name);
+    }
+    holds_displaced(dir)
+}
+
 fn prepared(record: &Record, stat: &Stat) -> bool {
     record.replacement == stat.identity
 }
@@ -630,6 +694,9 @@ fn remove_if_there(dir: &File, name: &str) -> io::Result<()> {
 }
 
 fn remove(parent: &File, name: &OsStr, dir: &File) -> Result<(), Fault> {
+    if holds_displaced(dir) {
+        return Err(Code::RecoveryUnavailable.into());
+    }
     // Only remove entries this app creates, even in a malformed history folder.
     for entry in [
         PREVIOUS,
@@ -804,7 +871,16 @@ impl Stage {
     }
 
     pub fn swap(&mut self, parent: &File, name: &OsStr) -> Result<(), Fault> {
-        swap_files(&self.dir, parent, name)?;
+        if let Err(error) = held_folder::swap(&self.dir, PREVIOUS, parent, name) {
+            if !holds_displaced(&self.dir) {
+                return Err(error);
+            }
+            self.keep = true;
+            let kept = held_folder::path(&self.dir)
+                .unwrap_or_else(|| self.parent_path.join(&self.name))
+                .join(DISPLACED);
+            return Err(Fault::with(Code::SaveOverlapped, kept.display()));
+        }
         self.keep = true;
         Ok(())
     }
@@ -901,51 +977,6 @@ impl Stage {
             |path| Fault::with(Code::SaveOverlapped, path.join(PREVIOUS).display()),
         )
     }
-}
-
-/// Swaps `previous` in the stage with the file at `name`, in one step.
-#[cfg(unix)]
-fn swap_files(stage: &File, parent: &File, name: &OsStr) -> Result<(), Fault> {
-    #[cfg(target_os = "macos")]
-    let result = {
-        use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
-        let name = std::ffi::CString::new(name.as_bytes()).map_err(|_| Code::FileBlocked)?;
-        // SAFETY: both folders are open and both names end in a zero.
-        if unsafe {
-            libc::renameatx_np(
-                stage.as_raw_fd(),
-                c"previous".as_ptr(),
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                libc::RENAME_SWAP,
-            )
-        } == 0
-        {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    };
-    #[cfg(target_os = "linux")]
-    let result = rustix::fs::renameat_with(
-        stage,
-        PREVIOUS,
-        parent,
-        name,
-        rustix::fs::RenameFlags::EXCHANGE,
-    )
-    .map_err(io::Error::from);
-    if let Err(error) = result {
-        let unsupported = error.raw_os_error() == Some(libc::ENOTSUP);
-        #[cfg(target_os = "linux")]
-        let unsupported =
-            unsupported || matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL));
-        if unsupported {
-            return Err(Code::FileExchangeUnsupported.into());
-        }
-        return Err(error.into());
-    }
-    Ok(())
 }
 
 fn entry_identity(dir: &File, name: impl AsRef<OsStr>) -> io::Result<(u64, u64)> {
@@ -1114,21 +1145,25 @@ pub mod tests {
     use super::*;
     use crate::editor::{Editor, Root};
     use crate::held_folder::WHILE_LOCKED;
-    use std::{cell::RefCell, os::unix::process::CommandExt, process::Command, rc::Rc, thread};
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
+    use std::{cell::RefCell, rc::Rc, thread};
 
     /// A process the app is starting, stopped between fork and exec.
+    #[cfg(unix)]
     pub struct Starting {
         go: io::PipeWriter,
         process: Option<thread::JoinHandle<()>>,
     }
 
+    #[cfg(unix)]
     impl Starting {
         pub fn new() -> Self {
             let (mut forked, tell) = io::pipe().unwrap();
             let (wait, go) = io::pipe().unwrap();
             // Starting a process only returns after the exec.
             let process = thread::spawn(move || {
-                let mut command = Command::new("/usr/bin/true");
+                let mut command = std::process::Command::new("/usr/bin/true");
                 unsafe {
                     command.pre_exec(move || {
                         rustix::io::write(&tell, b".")?;
@@ -1156,6 +1191,7 @@ pub mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Starting {
         fn drop(&mut self) {
             let _ = self.go.write_all(b".");
@@ -1163,6 +1199,8 @@ pub mod tests {
         }
     }
 
+    // Windows has no fork: a process being started never holds what the app has locked.
+    #[cfg(unix)]
     #[test]
     fn the_history_stays_complete_while_the_app_starts_a_process() {
         let data = tempfile::tempdir().unwrap();
@@ -1229,7 +1267,7 @@ pub mod tests {
             serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
         json["format"] = 2.into();
         std::fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
-        let checkout = File::open(path).unwrap();
+        let checkout = crate::held_folder::open(&path).unwrap();
         let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
         store.sweep(SystemTime::now() + AGE_LIMIT, true).unwrap();
         assert_eq!(std::fs::read_to_string(previous).unwrap(), "original");
@@ -1266,7 +1304,7 @@ pub mod tests {
         assert_eq!(found(reading), 2, "another read hides a file");
 
         // A late write to a file that was replaced on another volume is copied every second.
-        let folder = File::open(kept.parent().unwrap()).unwrap();
+        let folder = crate::held_folder::open(kept.parent().unwrap()).unwrap();
         let mut watch = Watch::new(File::open(&kept).unwrap(), folder, String::new());
         let reading = read_at_next_lock(data.path());
         watch.refresh();
@@ -1308,11 +1346,27 @@ pub mod tests {
             .open(previous)
             .unwrap();
         outside.set_len(BYTE_LIMIT + 1).unwrap();
+        // Windows cannot prune a file that is held open. It stays, nothing else goes in its
+        // place, and the first look after it was let go removes it.
+        #[cfg(windows)]
+        {
+            let held = Store::read(data.path()).unwrap().entries;
+            assert!(previous.exists());
+            assert_eq!(
+                held.iter().filter(|entry| entry.path.is_some()).count(),
+                COUNT_LIMIT
+            );
+            drop(outside);
+        }
         let history = Store::read(data.path()).unwrap().entries;
         assert!(history
             .iter()
             .any(|entry| entry.removed && entry.path.is_none()));
         assert!(!previous.exists());
+        assert_eq!(
+            history.iter().filter(|entry| entry.path.is_some()).count(),
+            COUNT_LIMIT - 1
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft 17");
         assert!(Store::read(data.path())
             .unwrap()
@@ -1320,7 +1374,7 @@ pub mod tests {
             .iter()
             .any(|entry| entry.removed));
 
-        let base = File::open(data.path()).unwrap();
+        let base = crate::held_folder::open(data.path()).unwrap();
         let store = Store::open_at(data.path().join(FOLDER), &base, OsStr::new(FOLDER)).unwrap();
         assert!(store
             .sweep(SystemTime::now() + AGE_LIMIT, true)
@@ -1329,11 +1383,98 @@ pub mod tests {
             .all(|entry| entry.path.is_none()));
     }
 
+    /// A save of "new" over "old" that stopped after its first rename: the file is in the stage.
+    fn stopped_save(data: &Path, root: &Path, protect: bool) -> (Store, PathBuf) {
+        let checkout = crate::held_folder::open(root).unwrap();
+        let store = Store::for_save(&Store::location(data, false), &checkout).unwrap();
+        let path = root.join("file.txt");
+        std::fs::write(&path, "old").unwrap();
+        let mut stage = store.stage(protect).unwrap();
+        std::fs::write(store.path.join(&stage.name).join(PREVIOUS), "new").unwrap();
+        let old = entry_identity(&checkout, "file.txt").unwrap();
+        let new = stage.previous_identity().unwrap();
+        stage
+            .record(&path, String::new(), new, String::new(), Some(old), None)
+            .unwrap();
+        stage.keep();
+        let folder = store.path.join(&stage.name);
+        held_folder::rename(&checkout, "file.txt", &stage.dir, DISPLACED).unwrap();
+        drop(stage.lock.take());
+        std::mem::forget(stage);
+        (store, folder)
+    }
+
+    #[test]
+    fn a_save_that_stopped_gives_the_file_back_and_keeps_the_new_text() {
+        for unverified in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let (_store, folder) = stopped_save(data.path(), &root, true);
+            let old =
+                entry_identity(&crate::held_folder::open(&folder).unwrap(), DISPLACED).unwrap();
+            if unverified {
+                std::fs::rename(folder.join(RECORD), folder.join(UNVERIFIED_RECORD)).unwrap();
+            }
+
+            let history = Store::read(data.path()).unwrap();
+
+            let checkout = crate::held_folder::open(&root).unwrap();
+            assert_eq!(entry_identity(&checkout, "file.txt").unwrap(), old);
+            assert_eq!(
+                std::fs::read_to_string(root.join("file.txt")).unwrap(),
+                "old"
+            );
+            assert!(!folder.join(DISPLACED).exists());
+            assert_eq!(
+                std::fs::read_to_string(folder.join(PREVIOUS)).unwrap(),
+                "new"
+            );
+            assert_eq!(history.entries.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_stage_whose_name_another_file_took_is_shown_and_never_pruned() {
+        for protect in [true, false] {
+            let data = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let (store, folder) = stopped_save(data.path(), &root, protect);
+            std::fs::write(root.join("file.txt"), "theirs").unwrap();
+
+            let entries = store
+                .sweep(SystemTime::now() + AGE_LIMIT * 2, true)
+                .unwrap();
+
+            let at = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+            assert_eq!(at(root.join("file.txt")), "theirs");
+            assert_eq!(at(folder.join(DISPLACED)), "old");
+            assert_eq!(at(folder.join(PREVIOUS)), "new");
+            assert!(folder.join(RECORD).exists());
+            assert_eq!(entries.len(), 2);
+            assert!(entries.iter().all(|entry| entry.remove.is_none()));
+            let shown: Vec<_> = entries
+                .iter()
+                .map(|entry| {
+                    let id = entry.preview.as_deref().unwrap();
+                    Store::preview(data.path(), id).unwrap().0.text
+                })
+                .collect();
+            assert_eq!(shown, ["old", "new"]);
+
+            // Neither is a save that is given up allowed to clear the stage.
+            let dir = crate::held_folder::open(&folder).unwrap();
+            assert!(remove(&store.dir, folder.file_name().unwrap(), &dir).is_err());
+            assert_eq!(at(folder.join(PREVIOUS)), "new");
+        }
+    }
+
     #[test]
     fn late_writes_preserve_an_independently_edited_recovery_copy() {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let checkout = File::open(root.path()).unwrap();
+        let checkout = crate::held_folder::open(root.path()).unwrap();
         let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
         let path = root.path().join("old.txt");
         std::fs::write(&path, "initial").unwrap();
@@ -1367,10 +1508,11 @@ pub mod tests {
         let path = source.path().join("old.txt");
         std::fs::write(&path, "initial text").unwrap();
         std::fs::write(backup.path().join(PREVIOUS), "verified copy").unwrap();
-        let source = snapshot(&File::open(source.path()).unwrap(), "old.txt").unwrap();
+        let source =
+            snapshot(&crate::held_folder::open(source.path()).unwrap(), "old.txt").unwrap();
         let baseline = fingerprint(&source).unwrap();
         std::fs::write(path, "changed outside Mossband").unwrap();
-        let backup_dir = File::open(backup.path()).unwrap();
+        let backup_dir = crate::held_folder::open(backup.path()).unwrap();
         let error = copy_version(&backup_dir, &source, &baseline).unwrap_err();
         assert_eq!(error.code, Code::FileChanged);
         assert_eq!(
@@ -1383,7 +1525,7 @@ pub mod tests {
     #[test]
     fn a_failed_copy_cannot_delete_a_foreign_pending_file() {
         let root = tempfile::tempdir().unwrap();
-        let dir = File::open(root.path()).unwrap();
+        let dir = crate::held_folder::open(root.path()).unwrap();
         std::fs::write(root.path().join("old.txt"), "initial").unwrap();
         let source = snapshot(&dir, "old.txt").unwrap();
         let pending = root.path().join("pending");
@@ -1396,7 +1538,7 @@ pub mod tests {
     fn skips_active_stages_and_isolates_a_corrupt_record() {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let checkout = File::open(root.path()).unwrap();
+        let checkout = crate::held_folder::open(root.path()).unwrap();
         let store = Store::for_save(&Store::location(data.path(), false), &checkout).unwrap();
         let mut stage = store.stage(true).unwrap();
         let folder = store.path.join(stage.name.to_str().unwrap());
@@ -1455,7 +1597,7 @@ pub mod tests {
         let checkout = outer.path().join("inner");
         std::fs::create_dir(&data).unwrap();
         std::fs::create_dir(&checkout).unwrap();
-        let root = File::open(checkout).unwrap();
+        let root = crate::held_folder::open(&checkout).unwrap();
         assert!(Store::for_save(&Store::location(&data, false), &root).is_err());
         assert!(std::fs::read_dir(data).unwrap().next().is_none());
     }
@@ -1463,13 +1605,13 @@ pub mod tests {
     #[test]
     fn refuses_to_stage_inside_the_checkout() {
         let root = tempfile::tempdir().unwrap();
-        let checkout = File::open(root.path()).unwrap();
+        let checkout = crate::held_folder::open(root.path()).unwrap();
         assert!(
             matches!(Store::for_save(&root.path().join(FOLDER), &checkout), Err(error) if error.code == Code::RecoveryUnavailable)
         );
         assert!(!root.path().join(FOLDER).exists());
         assert_eq!(
-            Fault::from(io::Error::from_raw_os_error(libc::ENOSPC)).code,
+            Fault::from(crate::test_support::disk_full()).code,
             Code::DiskFull
         );
     }

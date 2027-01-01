@@ -1,14 +1,23 @@
 //! Exercise the shipped helper with the same pipe and datagram boundaries used by Claude Code.
+#![cfg(unix)]
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     io::Write,
-    os::unix::net::UnixDatagram,
+    os::unix::{fs::PermissionsExt, net::UnixDatagram},
     path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
 use wait_timeout::ChildExt;
+
+fn private_folder() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
 
 fn hook(path: &Path, input: &[u8]) {
     run_hook(path, input, &[]);
@@ -40,7 +49,7 @@ fn run_hook(path: &Path, input: &[u8], args: &[&str]) {
 
 #[test]
 fn a_dropped_first_submit_does_not_confirm_a_second_identical_prompt() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = private_folder();
     let path = folder.path().join("s");
     let task = "private first task text";
     let expected: String = Sha256::digest(task.as_bytes())
@@ -71,7 +80,7 @@ fn a_dropped_first_submit_does_not_confirm_a_second_identical_prompt() {
 
 #[test]
 fn the_helper_sends_only_filtered_metadata_and_never_blocks_on_a_socket() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = private_folder();
     let path = folder.path().join("s");
     let socket = UnixDatagram::bind(&path).unwrap();
     socket

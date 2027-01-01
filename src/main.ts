@@ -1,4 +1,4 @@
-import { mac, primaryShortcut, shortcutLabel, shortcutModifier } from "./platform";
+import { mac, primaryShortcut, shortcutLabel, shortcutModifier, windows } from "./platform";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { OfficeScene, deskButton, updateDeskButton } from "./office";
@@ -29,7 +29,7 @@ import "./information";
 import { Lowered } from "./lowered";
 import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
 import { openModal } from "./modal";
-import { folderName, OutsideNumbers, OutsideWatch, type OutsideAgent } from "./outside";
+import { folderName, OutsideNumbers, OutsideWatch, shortFolder, type OutsideAgent } from "./outside";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
 import { finishUpdateQuit, installUpdate, showUpdates, stopUpdateDownload, updateQuitAction, updateQuitWarning, willInstallOnQuit } from "./update";
@@ -615,7 +615,7 @@ function placeBubble(): SignBox | undefined {
   if (robotTitle.textContent !== section.room.name) {
     robotTitle.textContent = robotTitle.title = section.room.name;
   }
-  setText(robotPlace, outside ? outside.folder.split("/").filter(Boolean).slice(-2).join("/") || outside.folder
+  setText(robotPlace, outside ? shortFolder(outside.folder)
     : section.room.git === false ? section.room.name : `${section.room.project} · ${branchName(section.room)}`);
   robotPlace.title = section.room.path;
   const status = outside ? t.outside.mark : t.states[section.desk.state];
@@ -742,6 +742,14 @@ if (!mac) element("information-nudges").hidden = true;
 for (const key of document.querySelectorAll<HTMLElement>("[data-primary-key]")) {
   key.textContent = shortcutLabel(key.dataset.primaryKey!);
 }
+
+// WebView2 has browser keys of its own, which load the page again, find in it and print it. What in
+// the page wants one of these keys has taken it before it arrives here.
+if (windows) window.addEventListener("keydown", (event) => {
+  const browser = event.key === "F3" || event.key === "F5" ||
+    (event.ctrlKey && !event.altKey && ["f", "g", "p", "r"].includes(event.key.toLowerCase()));
+  if (browser) event.preventDefault();
+});
 
 // Let the PTY receive Ctrl chords while the terminal has focus on Linux.
 window.addEventListener("keydown", (event) => {

@@ -45,7 +45,7 @@ export function pageContext(lang, page, metadata) {
       "@type": page === "home" ? "SoftwareApplication" : "WebPage",
       name: page === "home" ? "Mossband" : title,
       description, url: location, inLanguage: lang,
-      ...(page === "home" ? { operatingSystem: "macOS 14 or later", applicationCategory: "DeveloperApplication", image: social } : {}),
+      ...(page === "home" ? { operatingSystem: "macOS 14 or later, Windows 10 or later, Ubuntu 24.04", applicationCategory: "DeveloperApplication", image: social } : {}),
     };
     const policy = "default-src 'self'; script-src 'self'" + (error ? " 'sha256-" + hash + "'" : "") +
       "; style-src 'self'; img-src 'self' data:; connect-src 'none'; font-src 'none'; object-src 'none'; form-action 'none'; base-uri 'self'";
@@ -162,6 +162,7 @@ export function pageContext(lang, page, metadata) {
           new Intl.NumberFormat(lang, { style: "unit", unit: "megabyte", maximumFractionDigits: 1 }).format(bytes / 1e6) +
           ' (' + new Intl.NumberFormat(lang).format(bytes) + ' B)</a>' +
           (id.startsWith("mac-") && /\.zip$/i.test(file) ? '<p>' + t("zipInstall") + '</p>' : '') +
+          (id.startsWith("win-") ? '<p>' + t("windowsInstall") + '</p>' : '') +
           (id === "linux" ? '<p>' + t("appImageInstall") + '</p>' : '') +
           (id === "linux-deb" ? '<p>' + t("debInstall") + '</p>' : '') : '') +
         (command ? '<p class="row"><code class="code">' + escape(command) + '</code><button class="switch" type="button" data-copy="' +

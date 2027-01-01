@@ -10,15 +10,17 @@ macOS에서 0.1.0을 쓰고 있다면 앱 업데이트 기능이 들어간 첫 �
 
 **업데이트**를 누르면 파일을 내려받아 서명을 확인합니다. 다운로드는 취소할 수 있습니다. 다운로드가 끝나면 **설치하고 다시 시작** 또는 **종료할 때 설치**를 선택합니다. 설치 전에는 평소처럼 저장하지 않은 편집과 실행 중인 세션을 확인합니다. 계속 사용하기로 하면 세션은 유지됩니다. 앱을 설치한 디스크에 공간이 필요하고 앱 폴더에 쓸 수 있어야 합니다. 디스크 이미지에서 앱을 열었다면 응용 프로그램 폴더에 복사한 뒤 복사본을 엽니다.
 
+Windows 10과 11에서도 같은 방식으로 업데이트합니다. 커밋, 받아오기, 푸시를 하는 동안에는 설치하지 않으니 작업이 끝난 뒤 다시 시도하세요. 설치 파일로 설치한 앱만 업데이트할 수 있습니다.
+
 Ubuntu에서는 **정보 → 릴리스 보기**에서 새 AppImage를 받아 기존 파일을 교체하거나, 새 deb를 Apt로 설치해 직접 업데이트합니다.
 
-macOS에서 Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 읽고, 계속 실행 중이면 하루에 한 번만 자동 확인합니다. 사용자 식별자나 프로젝트 정보는 보내지 않습니다. **숲 설정**에서 자동 확인을 끈 뒤 필요할 때 직접 확인할 수 있습니다.
+macOS와 Windows에서 Mossband는 앱을 연 뒤 GitHub의 공개 릴리스 목록을 읽고, 계속 실행 중이면 하루에 한 번만 자동 확인합니다. 사용자 식별자나 프로젝트 정보는 보내지 않습니다. **숲 설정**에서 자동 확인을 끈 뒤 필요할 때 직접 확인할 수 있습니다.
 
 ## 시작하기
 
-Mossband는 워크스페이스의 에이전트와 터미널을 한곳에 보여 줍니다. macOS 14 이상의 Apple Silicon 및 Intel Mac과 Ubuntu 24.04 x64에서 쓸 수 있습니다. 세션을 시작하면 숲에 주민이 나타납니다. 숲의 움직임은 연출입니다. 실제 작업 결과와 승인 요청은 터미널에서 확인하세요.
+Mossband는 워크스페이스의 에이전트와 터미널을 한곳에 보여 줍니다. macOS 14 이상의 Apple Silicon 및 Intel Mac, x64 및 ARM64의 Windows 10과 11, Ubuntu 24.04 x64에서 쓸 수 있습니다. 세션을 시작하면 숲에 주민이 나타납니다. 숲의 움직임은 연출입니다. 실제 작업 결과와 승인 요청은 터미널에서 확인하세요.
 
-[다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하거나 [소스에서 직접 빌드](readme/README.ko.md#소스에서-빌드하기)하세요. macOS 14 이상에서 Apple Silicon Mac은 `macos-arm64.zip`을, Intel Mac은 `macos-x86_64.zip`을 받으세요. 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮긴 다음 실행하세요. Ubuntu 24.04 x86-64에서는 `linux-x86_64.AppImage`에 실행 권한을 주고 실행하거나 `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`로 deb를 설치하세요.
+[다운로드 페이지](https://mossband.petercoders.com/ko/download/)나 [GitHub 릴리스](https://github.com/petercorders/MossBand/releases)에서 배포 파일을 확인하거나 [소스에서 직접 빌드](readme/README.ko.md#소스에서-빌드하기)하세요. macOS 14 이상에서 Apple Silicon Mac은 `macos-arm64.zip`을, Intel Mac은 `macos-x86_64.zip`을 받으세요. 압축을 풀고 **Mossband.app**을 **응용 프로그램** 폴더로 옮긴 다음 실행하세요. Windows 10과 11에서는 `windows-x64-setup.exe`를, ARM64 PC에서는 `windows-arm64-setup.exe`를 실행하세요. 설치 파일에는 아직 Windows 코드 서명 인증서가 없으므로 **Windows의 PC 보호** 창이 뜨면 **추가 정보**를 누른 뒤 **실행**을 선택합니다. 먼저 PowerShell에서 `Get-FileHash`로 구한 값을 `.sha256` 파일과 비교할 수 있습니다. Git 기능에는 [Git for Windows](https://gitforwindows.org/)가 필요합니다. Ubuntu 24.04 x86-64에서는 `linux-x86_64.AppImage`에 실행 권한을 주고 실행하거나 `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`로 deb를 설치하세요.
 
 Mac에서는 [Homebrew](https://brew.sh)로도 설치할 수 있습니다.
 
@@ -43,6 +45,10 @@ brew tap petercorders/mossband https://github.com/petercorders/MossBand && brew 
 Claude Code 연동은 격리된 환경에서 2.1.358로만 확인했습니다. 실제 계정으로 세션을 실행해 보지는 않았습니다. 다른 버전이나 관리 설정에 따라 활동 표시, 이어가기, 첫 요청의 수신 확인이 달라질 수 있습니다.
 
 Linux에서는 앱 단축키의 ⌘ 대신 Ctrl을 누릅니다. 터미널에 포커스가 있으면 Ctrl 키 조합은 세션 입력으로 전달됩니다. 세션 패널의 버튼으로 숲에 돌아갈 수 있습니다.
+
+Windows에서는 이 안내의 ⌘ 대신 Ctrl, ⌥ 대신 Alt, ⇧ 대신 Shift를 누릅니다. 출력 찾기는 Ctrl+Shift+F, **경로 열기…**는 Ctrl+Shift+O입니다. 터미널에 포커스가 있으면 Ctrl 키 조합은 세션에 전달되므로 숲으로 돌아가려면 숲을 클릭하세요. Ctrl+C는 터미널에서 선택한 글을 복사하고, 선택이 없으면 중단 신호를 보냅니다. Ctrl+V는 붙여넣기입니다.
+
+Windows에는 아직 제한이 있습니다. 서명 커밋을 만들지 않고, 네트워크 폴더, 드라이브 전체, `core.filemode=true`인 저장소는 거절합니다. Windows 11과 Windows Server에서 대역 에이전트로 시험했고, 실제 Codex나 Claude Code 세션으로는 아직 시험하지 않았습니다.
 
 ### 세션 열기와 전환
 
@@ -104,7 +110,7 @@ Git 데이터가 분리된 저장소에서 연결 워크트리를 먼저 등록�
 ### 정보와 진단 저장
 
 - **정보**(ⓘ)에는 현재 버전이 표시됩니다. **릴리스 보기**는 브라우저에서 릴리스 목록을 엽니다.
-- 창 위의 **정보**(ⓘ)에서 등록 정보, 편집 복구 이력과 화면 설정이 이 Mac의 어디에 저장되는지 확인합니다. 앱 데이터 폴더는 `~/Library/Application Support/io.github.petercorders.mossband`입니다.
+- 창 위의 **정보**(ⓘ)에서 등록 정보, 편집 복구 이력과 화면 설정이 이 Mac의 어디에 저장되는지 확인합니다. 앱 데이터 폴더는 `~/Library/Application Support/io.github.petercorders.mossband`이며, Windows에서는 `%APPDATA%\io.github.petercorders.mossband`입니다.
 - `worktree-agents.json`에는 워크트리별 도구 선택이, `claude-conversations.json`에는 워크트리 식별 정보와 최근 Claude Code 대화 ID가 남습니다. ID는 워크트리마다 최대 32개입니다. `assignments`에는 수신을 확인하지 못한 첫 요청과 시도 기록이 남을 수 있습니다.
 - OpenAI의 Codex와 Anthropic의 Claude Code는 각각 통신과 대화 기록을 관리합니다. 설정에 따라 요청과 코드가 전송될 수 있습니다. 원격 확인, 올리기, 받아오기는 Git 원격 저장소에 연결합니다.
 - 등록 정보(`projects.json`), Codex 대화 ID(`conversations.json`), 알림 설정(`notifications.json`)에는 형식 버전이 들어갑니다. 형식 버전이 없는 예전 파일도 그대로 읽습니다. 형식이 바뀌는 첫 저장 전에는 원본을 `projects-backup-1.json`처럼 번호를 붙여 같은 폴더에 남기며, 기록마다 최근 3개를 보관합니다. 이 백업은 옛 버전으로 돌아갈 때 씁니다.
@@ -230,7 +236,7 @@ Mossband는 실행할 때 `--settings`로 이 세션의 관찰용 훅을 추가�
 
 ### 다른 앱에서 실행 중인 에이전트
 
-다른 터미널, 편집기, 앱에서 시작한 Codex와 Claude Code도 **밖에서 실행 중** 표시와 함께 주민으로 나타나며, 말풍선에서 도구, 폴더, 실행 시간을 볼 수 있습니다. Mossband는 프로세스 목록에서 도구, 폴더, 시작한 시각만 확인하고 대화, 실행 인자, 환경 변수, 하는 일은 읽지 않으며, 등록하지 않은 폴더는 말풍선의 **이 폴더 추가**로 등록할 수 있습니다.
+다른 터미널, 편집기, 앱에서 시작한 Codex와 Claude Code도 **밖에서 실행 중** 표시와 함께 주민으로 나타나며, 말풍선에서 도구, 폴더, 실행 시간을 볼 수 있습니다. Mossband는 프로세스 목록에서 도구, 폴더, 시작한 시각만 확인하고 대화, 실행 인자, 환경 변수, 하는 일은 읽지 않으며, 등록하지 않은 폴더는 말풍선의 **이 폴더 추가**로 등록할 수 있습니다. Windows에서는 알아본 에이전트 프로세스의 메모리에서 폴더 글자만 읽습니다. 폴더를 읽을 수 없는 에이전트(예: Mossband는 일반 권한인데 관리자 권한으로 실행한 것)는 나타나지 않고, Node.js 안에서 도는 예전 Claude Code 패키지도 나타나지 않습니다.
 
 ### 일터와 자리
 

@@ -2,17 +2,19 @@
 //! its branch and worktree reflogs identify the result even if the app loses the reply.
 
 use super::*;
-use std::{
-    os::fd::RawFd,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
-    },
+#[cfg(unix)]
+use std::os::fd::RawFd;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
 };
 
 mod process;
 mod signer;
 mod staging;
+
+#[cfg(windows)]
+pub(super) use signer::{check_unsigned, require_unsigned};
 
 pub const HELPER_FLAG: &str = "--mossband-commit-helper";
 
@@ -128,7 +130,8 @@ pub(super) fn progress(folder: &Path, key: &str, id: &str) -> Result<Answer, Fau
 pub(super) fn perform(
     tree: &Worktree,
     record: &Path,
-    lock: RawFd,
+    #[cfg(unix)] lock: RawFd,
+    #[cfg(windows)] lock: &crate::file_lock::Lock,
     review: &Review,
     message: &str,
     id: String,
@@ -157,7 +160,8 @@ pub(super) fn perform(
 fn perform_once(
     tree: &Worktree,
     record: &Path,
-    lock: RawFd,
+    #[cfg(unix)] lock: RawFd,
+    #[cfg(windows)] lock: &crate::file_lock::Lock,
     review: &Review,
     message: &str,
     id: String,
@@ -180,10 +184,10 @@ fn perform_once(
         }
         working_before.insert(
             candidate.selection.path.clone(),
-            candidate
-                .new
-                .as_ref()
-                .map(|_| transaction::index_version(candidate.text.as_bytes())),
+            candidate.new.as_ref().map(|_| {
+                let disk = candidate.disk.as_ref().unwrap_or(&candidate.text);
+                transaction::index_version(disk.as_bytes())
+            }),
         );
         selected.insert(candidate.selection.path, candidate.new);
     }

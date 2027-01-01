@@ -8,15 +8,11 @@
 use crate::{
     attention::{Attention, Composer, Waiting},
     fault::Code,
+    pty::{Drain as Terminal, Output as Event, OutputControl, OutputReceiver},
 };
-use portable_pty::MasterPty;
 use std::{
     collections::VecDeque,
-    io::{self, Read, Write},
-    os::{
-        fd::{AsRawFd, RawFd},
-        unix::net::UnixStream,
-    },
+    io,
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
@@ -37,7 +33,7 @@ const PATIENCE: Duration = Duration::from_millis(500);
 const DRAIN_QUIET: Duration = Duration::from_millis(120);
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 const PACKET: usize = MIB / 4;
-/// How much the thread reads at once.
+/// Room beyond what is kept, for the output that arrives before the oldest is dropped.
 const CHUNK: usize = 64 * 1024;
 /// How much more is dropped to begin outside a control sequence.
 const SEAM: usize = 64 * 1024;
@@ -65,6 +61,8 @@ pub struct Packet {
 struct Shared {
     kept: Mutex<Kept>,
     asked: Condvar,
+    /// Ends the thread's wait for output.
+    reading: OutputControl,
 }
 
 enum End {
@@ -75,8 +73,8 @@ enum End {
 struct Drain {
     quiet_until: Instant,
     limit: Instant,
-    /// The reader owns the master until it stops reading.
-    _master: Box<dyn MasterPty + Send>,
+    /// The terminal stays open until reading stops.
+    _terminal: Terminal,
 }
 
 /// Positions count the bytes since the PTY was opened.
@@ -94,40 +92,35 @@ struct Kept {
     watch_status: bool,
     end: Option<End>,
     drain: Option<Drain>,
-    /// Writing wakes an idle reader. Closing it asks the reader to stop.
-    wake: Option<UnixStream>,
     stopped: bool,
 }
 
 impl Output {
-    /// `fd` must not block, and stay open until this is stopped or dropped.
     #[cfg(test)]
-    pub fn follow(fd: RawFd) -> io::Result<Self> {
-        Self::follow_with_news(fd, None, true)
+    pub fn follow(received: OutputReceiver) -> io::Result<Self> {
+        Self::follow_with_news(received, None, true)
     }
 
     pub fn follow_with_news(
-        fd: RawFd,
+        received: OutputReceiver,
         news: Option<crate::forest_news::Reporter>,
         watch_status: bool,
     ) -> io::Result<Self> {
-        let (wake, mut control) = UnixStream::pair()?;
-        wake.set_nonblocking(true)?;
         let mut attention = Attention::new();
         attention.follow_news(news);
         let shared = Arc::new(Shared {
             kept: Mutex::new(Kept {
-                wake: Some(wake),
                 attention,
                 watch_status,
                 ..Kept::new()
             }),
             asked: Condvar::new(),
+            reading: received.control(),
         });
         let reader = shared.clone();
         let thread = thread::Builder::new()
             .name("pty output".into())
-            .spawn(move || reader.read_all(fd, &mut control))?;
+            .spawn(move || reader.read_all(received))?;
         Ok(Self {
             shared,
             thread: Some(thread),
@@ -135,7 +128,7 @@ impl Output {
     }
 
     /// The child exited. Finish reading within a bounded time, then close its PTY.
-    pub fn drain(&self, master: Box<dyn MasterPty + Send>) {
+    pub fn drain(&self, terminal: Terminal) {
         let mut kept = self.shared.kept();
         if kept.end.is_some() {
             return;
@@ -144,18 +137,10 @@ impl Output {
         kept.drain = Some(Drain {
             quiet_until: now + DRAIN_QUIET,
             limit: now + DRAIN_LIMIT,
-            _master: master,
+            _terminal: terminal,
         });
-        if let Some(mut wake) = kept.wake.as_ref() {
-            // A signal is needed only once, when ownership of the master moves here.
-            loop {
-                match wake.write(&[0]) {
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    _ => break,
-                }
-            }
-        }
         drop(kept);
+        self.shared.reading.wake();
         self.shared.asked.notify_all();
     }
 
@@ -233,13 +218,10 @@ impl Output {
         self.thread.is_none()
     }
 
-    /// Returns when nothing uses the file descriptor any more.
+    /// Returns when the thread has ended and takes no more output.
     pub fn stop(&mut self) {
-        {
-            let mut kept = self.shared.kept();
-            kept.stopped = true;
-            kept.wake.take();
-        }
+        self.shared.kept().stopped = true;
+        self.shared.reading.wake();
         self.shared.asked.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -261,8 +243,7 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn read_all(&self, fd: RawFd, control: &mut UnixStream) {
-        let mut buffer = vec![0; CHUNK];
+    fn read_all(&self, received: OutputReceiver) {
         let end = loop {
             let wait = {
                 let kept = self.kept();
@@ -279,28 +260,14 @@ impl Shared {
             if wait.is_some_and(|remaining| remaining.is_zero()) {
                 break End::Closed;
             }
-            match readable(fd, control, wait) {
-                Ok(Ready::Output) => {}
-                Ok(Ready::Wake) => continue,
-                Ok(Ready::Stop) => break End::Closed,
-                Err(error) => break End::Failed(error.to_string()),
-            }
-            // SAFETY: the owner keeps fd open until this thread has ended, and buffer is writable
-            // for its full length.
+            let chunk = match received.recv(wait) {
+                None => continue,
+                Some(Event::Chunk(chunk)) => chunk,
+                Some(Event::Closed) => break End::Closed,
+                Some(Event::Failed(error)) => break End::Failed(error.to_string()),
+            };
             let mut kept = self.kept();
-            let length = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
-            if length == 0 {
-                break End::Closed;
-            }
-            if length < 0 {
-                let error = io::Error::last_os_error();
-                match error.kind() {
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => continue,
-                    _ if error.raw_os_error() == Some(libc::EIO) => break End::Closed,
-                    _ => break End::Failed(error.to_string()),
-                }
-            }
-            kept.add(&buffer[..length as usize]);
+            kept.add(&chunk);
             if let Some(drain) = &mut kept.drain {
                 drain.quiet_until = Instant::now() + DRAIN_QUIET;
             }
@@ -314,50 +281,10 @@ impl Shared {
         };
         let mut kept = self.kept();
         drop(kept.drain.take());
-        kept.wake.take();
         kept.end = Some(end);
         #[cfg(target_os = "macos")]
         crate::nudge::changed();
     }
-}
-
-enum Ready {
-    Output,
-    Wake,
-    Stop,
-}
-
-fn readable(fd: RawFd, control: &mut UnixStream, wait: Option<Duration>) -> io::Result<Ready> {
-    let mut wanted = [fd, control.as_raw_fd()].map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    });
-    // The only finite wait is shorter than DRAIN_LIMIT.
-    let timeout = wait.map_or(-1, |duration| duration.as_millis().max(1) as i32);
-    // SAFETY: wanted holds as many entries as its length says.
-    let ready = unsafe { libc::poll(wanted.as_mut_ptr(), wanted.len() as libc::nfds_t, timeout) };
-    if ready < 0 {
-        let error = io::Error::last_os_error();
-        return if error.kind() == io::ErrorKind::Interrupted {
-            Ok(Ready::Wake)
-        } else {
-            Err(error)
-        };
-    }
-    if wanted[1].revents != 0 {
-        return match control.read(&mut [0]) {
-            Ok(0) => Ok(Ready::Stop),
-            Ok(_) => Ok(Ready::Wake),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(Ready::Wake),
-            Err(error) => Err(error),
-        };
-    }
-    Ok(if ready == 0 {
-        Ready::Wake
-    } else {
-        Ready::Output
-    })
 }
 
 impl Kept {
@@ -373,7 +300,6 @@ impl Kept {
             watch_status: true,
             end: None,
             drain: None,
-            wake: None,
             stopped: false,
         }
     }
@@ -690,11 +616,8 @@ mod tests {
 
     #[test]
     fn a_wait_is_claimed_only_while_the_output_is_followed() {
-        use std::io::Write;
-
-        let (mut program, terminal) = UnixStream::pair().unwrap();
-        terminal.set_nonblocking(true).unwrap();
-        let output = Output::follow(terminal.as_raw_fd()).unwrap();
+        let (program, received) = crate::pty::channel();
+        let output = Output::follow(received).unwrap();
         let until = |test: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(4);
             while !test() {
@@ -702,14 +625,12 @@ mod tests {
                 thread::sleep(Duration::from_millis(2));
             }
         };
-        program
-            .write_all(b"\x1b]7501;state=blocked:app=codex:kind=question\x07")
-            .unwrap();
+        assert!(program.chunk(b"\x1b]7501;state=blocked:app=codex:kind=question\x07"));
         until(&|| output.waiting().is_some());
         // Nothing is left to take, and yet it goes on.
         let next = output.take(0, false).unwrap().next;
         assert!(!output.take(next, false).unwrap().finished);
-        drop(program);
+        program.finish(Event::Closed);
         until(&|| output.waiting().is_none());
         // Its last words are given before its end.
         let last = output.take(0, false).unwrap();

@@ -1,6 +1,7 @@
 use super::*;
 use crate::editor::{list, read};
-use std::{fs, os::unix::fs::symlink};
+use crate::test_support::symlink;
+use std::fs;
 
 fn checkout() -> (tempfile::TempDir, std::path::PathBuf) {
     let temp = tempfile::tempdir().unwrap();
@@ -93,11 +94,21 @@ fn replacing_the_directory_during_read_drops_the_response() {
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("a.svg"), "<svg/>").unwrap();
     let result = read_image(root, "images/a.svg", || {
-        fs::rename(&folder, temp.path().join("moved")).unwrap();
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("a.svg"), "<svg/>").unwrap();
+        let moved = fs::rename(&folder, temp.path().join("moved"));
+        // Windows does not let a folder that is being read be swapped for another.
+        if cfg!(windows) {
+            assert!(moved.is_err());
+        } else {
+            moved.unwrap();
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("a.svg"), "<svg/>").unwrap();
+        }
     });
-    assert_eq!(result.unwrap_err().code, Code::FileChanged);
+    if cfg!(windows) {
+        assert!(result.is_ok());
+    } else {
+        assert_eq!(result.unwrap_err().code, Code::FileChanged);
+    }
 }
 
 #[test]

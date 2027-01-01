@@ -93,6 +93,78 @@ pub fn rename(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<(
     Ok(fs::renameat(from, name, to, new)?)
 }
 
+pub fn rename_new(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<()> {
+    renamed_in_one_step(from, name, to, new, false)
+}
+
+/// Swaps the two names, in one step.
+pub fn swap(stage: &File, staged: &OsStr, parent: &File, name: &OsStr) -> Result<(), Fault> {
+    if let Err(error) = renamed_in_one_step(stage, staged, parent, name, true) {
+        let unsupported = error.raw_os_error() == Some(libc::ENOTSUP);
+        #[cfg(target_os = "linux")]
+        let unsupported =
+            unsupported || matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL));
+        if unsupported {
+            return Err(Code::FileExchangeUnsupported.into());
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Exchanges the two names, or else moves only to a name that nothing has.
+#[cfg(target_os = "macos")]
+fn renamed_in_one_step(
+    from: &File,
+    name: &OsStr,
+    to: &File,
+    new: &OsStr,
+    exchange: bool,
+) -> io::Result<()> {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+    let text = |name: &OsStr| {
+        std::ffi::CString::new(name.as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    };
+    let (name, new) = (text(name)?, text(new)?);
+    let flags = if exchange {
+        libc::RENAME_SWAP
+    } else {
+        libc::RENAME_EXCL
+    };
+    // SAFETY: both folders are open and both names end in a zero.
+    let done = unsafe {
+        libc::renameatx_np(
+            from.as_raw_fd(),
+            name.as_ptr(),
+            to.as_raw_fd(),
+            new.as_ptr(),
+            flags,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn renamed_in_one_step(
+    from: &File,
+    name: &OsStr,
+    to: &File,
+    new: &OsStr,
+    exchange: bool,
+) -> io::Result<()> {
+    let flags = if exchange {
+        fs::RenameFlags::EXCHANGE
+    } else {
+        fs::RenameFlags::NOREPLACE
+    };
+    Ok(fs::renameat_with(from, name, to, new, flags)?)
+}
+
 pub fn remove_file(folder: &File, name: &OsStr) -> io::Result<()> {
     Ok(fs::unlinkat(folder, name, AtFlags::empty())?)
 }

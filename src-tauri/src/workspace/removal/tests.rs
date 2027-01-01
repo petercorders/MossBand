@@ -1,6 +1,19 @@
 use super::*;
+use crate::test_support;
 use crate::workspace::tests::{fixture_git, Fixture, BEFORE_REMOVAL};
-use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+/// Nothing in `folder` can be moved while the returned value lives.
+#[cfg(unix)]
+fn block_moves(folder: &Path, _: &Path) -> test_support::Denied {
+    test_support::deny_changes(folder)
+}
+
+/// Windows moves no folder that a file is open in, so `inside` is held open.
+#[cfg(windows)]
+fn block_moves(_: &Path, inside: &Path) -> File {
+    File::open(inside).unwrap()
+}
 
 /// A project with a remote that has everything, and a worktree made from it that is finished.
 struct Lab {
@@ -24,10 +37,6 @@ fn content(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     found
-}
-
-fn set_mode(path: &Path, mode: u32) {
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
 impl Lab {
@@ -343,7 +352,7 @@ fn keeps_submodules() {
 #[test]
 fn keeps_what_is_inside_an_ignored_folder_and_known() {
     let lab = Lab::new();
-    let inner = lab.tree.path.join("build/inner");
+    let inner = lab.tree.path.join("build").join("inner");
     lab.git(&["worktree", "add", "-q", "--detach", inner.to_str().unwrap()]);
     fs::write(inner.join("unsaved.txt"), "work\n").unwrap();
     let fault = lab.keeps(Code::WorktreeNested);
@@ -352,7 +361,7 @@ fn keeps_what_is_inside_an_ignored_folder_and_known() {
     assert_eq!(lab.codes(), []);
 
     // Another project on the list.
-    let other = lab.tree.path.join("build/other");
+    let other = lab.tree.path.join("build").join("other");
     fs::create_dir_all(&other).unwrap();
     fixture_git(&other, &["init", "-q", "-b", "main"]);
     Fixture::commit(&other);
@@ -366,10 +375,11 @@ fn keeps_an_unregistered_repository_in_an_ignored_folder() {
     let mut outcomes = Vec::new();
     for (bare, grouped) in [(false, true), (true, true), (true, false)] {
         let lab = Lab::new();
-        let inner = lab
-            .tree
-            .path
-            .join(if grouped { "build/inner" } else { "archive" });
+        let inner = lab.tree.path.join(if grouped {
+            Path::new("build").join("inner")
+        } else {
+            "archive".into()
+        });
         fs::create_dir_all(&inner).unwrap();
         if bare {
             fixture_git(
@@ -387,10 +397,9 @@ fn keeps_an_unregistered_repository_in_an_ignored_folder() {
                 .into_keys()
                 .filter(|path| path.is_file())
                 .map(|path| {
-                    format!(
-                        "/{}\n",
-                        path.strip_prefix(&lab.tree.path).unwrap().display()
-                    )
+                    // In an ignore rule a backslash escapes; only `/` separates.
+                    let path = path.strip_prefix(&lab.tree.path).unwrap();
+                    format!("/{}\n", path.to_str().unwrap().replace('\\', "/"))
                 })
                 .collect::<String>();
             let info = lab.fixture.repo.join(".git/info");
@@ -459,7 +468,12 @@ fn an_ignored_path_that_disappears_still_produces_a_stamp() {
     lab.tree.ignored_stamp(relative, &mut gone).unwrap();
     assert_ne!(present.finalize(), gone.finalize());
 
-    let inaccessible = Path::new("readme.txt/cache.txt");
+    // Windows calls a name under a file missing, so there it is a name it refuses.
+    let inaccessible = Path::new(if cfg!(windows) {
+        "read|me"
+    } else {
+        "readme.txt/cache.txt"
+    });
     assert!(lab
         .tree
         .ignored_stamp(inaccessible, &mut Sha256::new())
@@ -554,6 +568,8 @@ fn checks_late_tracked_untracked_and_ignored_writes_after_the_move() {
     }
 }
 
+// Windows will not move a folder that a file is open in, and has no openat.
+#[cfg(unix)]
 #[test]
 fn keeps_files_and_new_files_written_through_open_handles_after_removal() {
     use rustix::fs::{openat, Mode, OFlags};
@@ -606,6 +622,8 @@ fn kept_folder(lab: &Lab) -> PathBuf {
     PathBuf::from(notices[0].value.as_ref().unwrap())
 }
 
+// Only Unix lets another process keep a lock by holding a copy of its descriptor.
+#[cfg(unix)]
 #[test]
 fn a_duplicate_removal_lock_does_not_hide_the_kept_folder() {
     let lab = Lab::new();
@@ -633,6 +651,24 @@ fn a_duplicate_removal_lock_does_not_hide_the_kept_folder() {
         [Fault::with(Code::WorktreeFilesKept, path.display())]
     );
     drop(inherited);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_worktree_with_an_open_file_is_not_removed() {
+    let lab = Lab::new();
+    lab.write(".env", "keep");
+    let before = content(&lab.tree.path);
+    let shown = lab.look();
+    let open = OpenOptions::new()
+        .append(true)
+        .open(lab.tree.path.join(".env"))
+        .unwrap();
+    let result = lab.workspace.remove(&lab.tree, &shown.stamp);
+    assert_eq!(result.unwrap_err().code, Code::WorktreeMoveFailed);
+    drop(open);
+    lab.is_there(&before);
+    assert_eq!(lab.codes(), []);
 }
 
 #[test]
@@ -729,6 +765,8 @@ fn assert_removal_cleaned(lab: &Lab) {
         .is_empty());
 }
 
+// Windows will not move a folder that a file is open in, and has no openat.
+#[cfg(unix)]
 #[test]
 fn trash_uses_the_original_name_and_keeps_open_inodes() {
     use rustix::fs::{openat, Mode, OFlags};
@@ -1037,12 +1075,17 @@ fn a_failed_move_changes_neither_files_nor_git_registration() {
     let lab = Lab::new();
     let parent = lab.tree.path.parent().unwrap().to_owned();
     let failed = parent.clone();
+    let inside = lab.tree.path.join("readme.txt");
+    let denied = Rc::new(RefCell::new(None));
+    let kept = Rc::clone(&denied);
     lab.write(".env", "keep");
     let before = content(&lab.tree.path);
     let shown = lab.look();
-    BEFORE_REMOVAL.set(Some(Box::new(move || set_mode(&failed, 0o555))));
+    BEFORE_REMOVAL.set(Some(Box::new(move || {
+        kept.replace(Some(block_moves(&failed, &inside)));
+    })));
     let result = lab.workspace.remove(&lab.tree, &shown.stamp);
-    set_mode(&parent, 0o755);
+    assert!(denied.take().is_some());
     assert_eq!(result.unwrap_err().code, Code::WorktreeMoveFailed);
     lab.is_there(&before);
     assert_eq!(lab.codes(), []);
@@ -1058,17 +1101,20 @@ fn a_failed_move_changes_neither_files_nor_git_registration() {
 fn a_failed_record_move_restores_the_folder_without_deleting_anything() {
     let lab = Lab::new();
     let parent = lab.tree.admin.parent().unwrap();
-    let denied = parent.to_owned();
+    let folder = parent.to_owned();
+    let inside = lab.tree.admin.join("HEAD");
+    let denied = Rc::new(RefCell::new(None));
+    let kept_denied = Rc::clone(&denied);
     lab.write(".env", "keep");
     let before = content(&lab.tree.path);
     kept::CHECKPOINT.set(Some(Box::new(move |phase| {
         if phase == "checked" {
-            set_mode(&denied, 0o555);
+            kept_denied.replace(Some(block_moves(&folder, &inside)));
         }
     })));
     let result = lab.workspace.remove(&lab.tree, &lab.look().stamp);
     kept::CHECKPOINT.set(None);
-    set_mode(parent, 0o755);
+    assert!(denied.take().is_some());
     assert_eq!(result.unwrap_err().code, Code::WorktreeMoveFailed);
     lab.is_there(&before);
     assert_eq!(lab.codes(), []);
@@ -1191,6 +1237,7 @@ fn removal_recovers_after_exit_at_each_boundary() {
         ) {
             let kept = kept_folder(&lab);
             assert_eq!(fs::read(kept.join(".env")).unwrap(), b"keep");
+            #[cfg(unix)]
             if matches!(stage, "parked" | "taken") {
                 assert_eq!(fs::read(kept.join("late")).unwrap(), b"late");
             }
@@ -1241,6 +1288,7 @@ fn exit_during_removal() {
         }
     })));
     let path = tree.path.clone();
+    #[cfg(unix)]
     let mut open = File::open(&path).unwrap();
     kept::CHECKPOINT.set(Some(Box::new(move |phase| {
         if stage == "restored" && phase == "after locks" {
@@ -1251,6 +1299,8 @@ fn exit_during_removal() {
             fs::write(path.join("replacement"), "replacement").unwrap();
         }
         if stage == phase || (stage == "taken" && phase == "moved") {
+            // Only Unix can create a file through a folder that was opened before it moved.
+            #[cfg(unix)]
             if stage == "parked" || stage == "taken" {
                 use rustix::fs::{openat, Mode, OFlags};
                 use std::io::Write;
@@ -1355,9 +1405,9 @@ fn unreadable_or_malformed_head_reflog_blocks_removal() {
     detached_commit(&lab, "detached work");
     let path = lab.tree.admin.join("logs/HEAD");
     let original = fs::read(&path).unwrap();
-    set_mode(&path, 0);
+    let unreadable = test_support::deny_reads(&path);
     lab.keeps(Code::WorktreeUnchecked);
-    set_mode(&path, 0o600);
+    drop(unreadable);
     fs::write(&path, b"malformed\n").unwrap();
     lab.keeps(Code::WorktreeUnchecked);
     fs::write(&path, original).unwrap();

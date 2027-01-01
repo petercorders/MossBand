@@ -22,9 +22,12 @@ use windows as system;
 
 /// A folder with nothing of a repository in it.
 pub(crate) use system::folder;
+/// Lets a child that was started suspended run.
+#[cfg(windows)]
+pub(crate) use system::resume;
 /// A pipe from a child that is read without waiting: a read takes what is there, and says
 /// `WouldBlock` when nothing is.
-pub(crate) use system::Unblocked;
+pub(crate) type Unblocked<P> = system::Unblocked<P>;
 
 pub(crate) const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 
@@ -42,6 +45,17 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
 impl Child {
     pub fn wait_timeout(&mut self, timeout: Duration) -> io::Result<Option<ExitStatus>> {
         self.process.wait_timeout(timeout)
+    }
+
+    #[cfg(windows)]
+    pub fn id(&self) -> u32 {
+        self.process.id()
+    }
+
+    /// Whether the program and all it started have ended.
+    #[cfg(windows)]
+    pub fn all_ended(&self) -> io::Result<bool> {
+        self.tree.is_empty()
     }
 
     /// Ends the program and all it started. It must not have been seen to exit.

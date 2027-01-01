@@ -146,3 +146,85 @@ jobs:
           sudo apt-get install -y xvfb xauth dbus-x11 at-spi2-core python3-pyatspi
           xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- \
             /usr/bin/python3 scripts/qa/linux-smoke.py /usr/bin/agent-office --startup-only
+
+  windows:
+    name: Build, audit and try the Windows installer (${{ matrix.runner }})
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 4
+      VERSION: ${{ needs.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Show which tools run natively
+        run: |
+          node -p "'node ' + process.arch"
+          rustc -vV | grep '^host:'
+          git --version --build-options | grep -E '^(git version|cpu:)'
+          reg query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' //v pv
+      - run: npm ci
+      - name: Bundle the installer
+        env:
+          # Git Bash would rewrite the /cargo and /PDBALTPATH parts as Windows paths.
+          MSYS2_ENV_CONV_EXCL: CARGO_ENCODED_RUSTFLAGS
+        run: |
+          profile=$(cygpath -w "$USERPROFILE")
+          export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/mossband-build"
+          CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=${CARGO_HOME:-$profile\\.cargo}=/cargo"
+          CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$(rustc --print sysroot)=/rust"
+          CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$profile=/build-home"
+          # The linker writes the full path of the debug file into the program.
+          CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"-Clink-arg=/PDBALTPATH:%_PDB%"
+          node scripts/notices.mjs --check
+          npm run tauri -- build --ci --bundles nsis -- --locked -j 4
+      - name: Audit the installed program and name the installer
+        run: node scripts/release/windows.mjs "$VERSION" "$RUNNER_TEMP/windows-files"
+      - name: Install, use and uninstall the app
+        shell: pwsh
+        run: |
+          # A runner starts with a screen smaller than the window of the app. Windows 11 has no
+          # Set-DisplayResolution, so this asks user32. 68 to 176 are places in its DEVMODE record.
+          $user32 = Add-Type -Name Screen -Namespace Desk -PassThru -MemberDefinition @'
+          [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool EnumDisplaySettings(string device, int mode, IntPtr settings);
+          [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int ChangeDisplaySettings(IntPtr settings, int flags);
+          '@
+          $marshal = [Runtime.InteropServices.Marshal]
+          $mode = $marshal::AllocHGlobal(220)
+          $marshal::Copy([byte[]]::new(220), 0, $mode, 220)
+          $marshal::WriteInt16($mode, 68, 220)
+          if (-not $user32::EnumDisplaySettings([NullString]::Value, -1, $mode)) { throw 'no display settings' }
+          $marshal::WriteInt32($mode, 72, 0x180000)
+          $marshal::WriteInt32($mode, 172, 1920)
+          $marshal::WriteInt32($mode, 176, 1080)
+          "display change answered $($user32::ChangeDisplaySettings($mode, 0))"
+          # The ARM64 image finishes Windows' first sign-in while the job runs. Its privacy screen, then
+          # the Start menu and a Linux subsystem prompt, lie over every window.
+          if ($env:RUNNER_ARCH -eq 'ARM64') {
+            Stop-Process -Name WWAHost, UserOOBEBroker -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 90
+            Get-Process WindowsTerminal -ErrorAction SilentlyContinue |
+              Where-Object MainWindowTitle -like '*wsl.exe*' | Stop-Process -Force
+            Stop-Process -Name wsl, StartMenuExperienceHost, SearchHost -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 5
+          }
+          Get-Process | Where-Object MainWindowTitle | ForEach-Object { "open window: $($_.Name) $($_.MainWindowTitle)" }
+          $setup = Get-ChildItem "$env:RUNNER_TEMP/windows-files/*-setup.exe"
+          node scripts/qa/windows-smoke.mjs $setup.FullName --out windows-smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mossband-windows-${{ matrix.runner }}-${{ needs.source.outputs.commit }}
+          path: ${{ runner.temp }}/windows-files/*
+          if-no-files-found: error
+          compression-level: 0

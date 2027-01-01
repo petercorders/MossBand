@@ -173,7 +173,7 @@ python3 scripts/qa/resume_native.py "$app" "$(mktemp -d)"
 - `sh scripts/qa/forest_native.sh <빈 폴더>`로 앱을 만듭니다. `python3 scripts/qa/forest_native.py <빌드 폴더> <빈 결과 폴더>`는 주민 100명과 200명의 상태를 합성합니다. PTY와 Codex는 띄우지 않습니다. 앱이 앞으로 나오고, 가려지고, 최소화되고, 다른 Space로 갑니다. 기본값으로 60초 동안 입력이 없어야 시작합니다. 측정 중에는 다른 검사를 함께 돌리지 않습니다. `--loads 4,12 --steps front,choose`로 적은 주민도 잽니다. `--rest --loads 1,6 --steps front`는 모두 쉬는 숲을 잽니다.
 ## Release files
 
-The updater reads `latest.json` from the latest stable release of `petercorders/MossBand`. Use the `vX.Y.Z` tag for version `X.Y.Z`. Checks use the public asset without an account or project metadata. The app verifies the signed platform entry before showing the release notes. Each entry binds the notes, version, platform, archive address and archive signature. The app then verifies the downloaded archive and checks the new bundle against the installed app’s Apple signing requirement before exchanging the bundles. The update leaves the application data folders in place.
+The updater reads `latest.json` from the latest stable release of `petercorders/MossBand`. Use the `vX.Y.Z` tag for version `X.Y.Z`. Checks use the public asset without an account or project metadata. The app verifies the signed platform entry before showing the release notes. Each entry binds the notes, version, platform, archive address and archive signature. The app then verifies the downloaded archive. On macOS it checks the new bundle against the installed app’s Apple signing requirement before exchanging the bundles. On Windows the download is the installer itself, which has no Windows certificate: the app saves it to a new folder, verifies that file while nobody can change it, ends the sessions, starts it with `/P /UPDATE` (and `/R` to start the app again) and quits. Only an app in the folder of the installer’s uninstall record is updated. The update leaves the application data folders in place.
 
 Generate the production updater key with `npm run tauri -- signer generate --write-keys <path-outside-the-repository>`. Choose a strong password. Keep the private key and password in the release secret store and retain a protected backup. Commit the contents of the generated public key file as `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. An empty key disables updates in local builds and blocks the public release script. Preserve that key across releases so existing apps can verify future updates.
 
@@ -188,6 +188,25 @@ scripts/release/macos.sh release x86_64 --prebuilt /path/to/Mossband-X.Y.Z-macos
 Use the original artifact filename. The signing script uses the workflow artifact as the source of the Intel bundle. It checks the archive’s checksum, the recorded commit against local HEAD, the app version and identifier, and the Intel slice and minimum macOS version. It runs the frontend performance checks on the release source and uses the local Rust target for signature verification. Intel builds can also use `release x86_64` directly with an Intel Rust target installed. For a single bundle containing both slices use `release universal` with both Rust targets. The script signs the update archive after Apple notarization and stapling. It signs the manifest entries with the same key, verifies both signatures against the app’s public key for each included architecture and assesses the extracted bundle with Gatekeeper.
 
 Upload the signed installer ZIPs, AppImage and deb and their `.sha256` files. Add the macOS `.app.tar.gz` updater archives and their `.sig` files, and one `latest.json`. Ubuntu users update through the releases link. If building the architectures separately, combine their manifests with `node scripts/release/update-manifest.mjs merge <new-latest.json> <arm64-latest.json> <x86_64-latest.json>`. Use the merged result as `latest.json`. The merge preserves both signed platform entries and requires matching release notes and versions. Add the files to a draft before making the release latest, so people see a complete set. The first release that includes the updater must still be installed manually by 0.1.0 users.
+
+Windows installers come from the `windows-installer` jobs, named `Mossband-X.Y.Z-windows-x64-setup.exe` and `-arm64-setup.exe`. Add them to `latest.json` on the Mac that signs, with the same updater key, notes files and release commit as above. From the folder that holds both installers and the macOS `latest.json`, with `TAURI_SIGNING_PRIVATE_KEY` (and its password) set:
+
+```sh
+for arch in x64 arm64; do
+  setup=Mossband-X.Y.Z-windows-$arch-setup.exe
+  npm --prefix <repository> run --silent tauri -- signer sign --app-version X.Y.Z "$PWD/$setup"
+  node <repository>/scripts/release/update-manifest.mjs prepare windows-$arch "$setup" X.Y.Z windows-$arch "$MOSSBAND_RELEASE_NOTES_EN" "$MOSSBAND_RELEASE_NOTES_KO"
+  for entry in windows-$arch/windows-*.json; do
+    npm --prefix <repository> run --silent tauri -- signer sign --app-version X.Y.Z "$PWD/$entry"
+  done
+  node <repository>/scripts/release/update-manifest.mjs create windows-$arch.json windows-$arch
+done
+node <repository>/scripts/release/update-manifest.mjs merge latest-all.json latest.json windows-x64.json windows-arm64.json
+<app> --verify-update latest-all.json Mossband-X.Y.Z-windows-x64-setup.exe windows-x86_64
+<app> --verify-update latest-all.json Mossband-X.Y.Z-windows-arm64-setup.exe windows-aarch64
+```
+
+`<app>` is the program inside the released macOS bundle of the same version (`Mossband.app/Contents/MacOS/agent-office`). It exits with 0 when the entry and the installer match the app’s public key. Upload `latest-all.json` as `latest.json`, and the two installers with their `.sha256` files.
 
 After the release is public, download its two macOS ZIP `.sha256` files and run `node scripts/release/cask.mjs X.Y.Z <path-to-arm64.zip.sha256> <path-to-x86_64.zip.sha256>`. Commit the changed `Casks/mossband.rb` to `main`, which is what `brew tap` reads.
 

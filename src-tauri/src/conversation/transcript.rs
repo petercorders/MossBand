@@ -1,9 +1,10 @@
 use super::Thread;
 use serde::Deserialize;
+#[cfg(unix)]
+use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File},
     io::{BufRead, BufReader, Read},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
     time::SystemTime,
 };
@@ -26,13 +27,32 @@ pub(crate) struct Place {
     source: serde_json::Value,
 }
 
-/// Codex puts the session metadata on the first line. No conversation items are parsed.
-pub(crate) fn beginning(record: &Path) -> Option<Place> {
-    let file = OpenOptions::new()
+#[cfg(unix)]
+fn open_rollout(record: &Path) -> Option<File> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(record)
-        .ok()?;
+        .ok()
+}
+
+#[cfg(windows)]
+fn open_rollout(record: &Path) -> Option<File> {
+    use crate::held_folder;
+
+    let parent = record.parent()?;
+    let dir = held_folder::open(if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    })
+    .ok()?;
+    held_folder::open_file(&dir, record.file_name()?).ok()
+}
+
+/// Codex puts the session metadata on the first line. No conversation items are parsed.
+pub(crate) fn beginning(record: &Path) -> Option<Place> {
+    let file = open_rollout(record)?;
     let mut line = Vec::new();
     BufReader::new(file.take(MAX_HEADER))
         .read_until(b'\n', &mut line)

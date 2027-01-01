@@ -3,7 +3,7 @@ members = ["layers"]
 
 [package]
 name = "agent-office"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "A local 3D workspace for Codex sessions"
 license = "MIT"
@@ -26,20 +26,26 @@ sha2 = "0.11"
 tauri-plugin-dialog = "2"
 tempfile = "3"
 
+[dev-dependencies]
+# A mock app reads the signed release list in tests.
+tauri = { version = "2", features = ["test"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
-# Keep the updater's required TLS backend on the system TLS stack.
-tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSDockTile", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSError", "NSFileManager", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSURL", "block2"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
 
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# Keep the updater's required TLS backend on the system TLS stack.
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gio = { version = "=0.22.11", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 strip = true

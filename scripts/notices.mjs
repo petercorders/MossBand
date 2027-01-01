@@ -14,10 +14,14 @@ const index = "scripts/notices-index.json";
 const sourceFolder = "scripts/notice-sources";
 const sourceIndex = sourceFolder + "/index.json";
 const emailNotices = sourceFolder + "/email-notices.json";
+// What the Windows installer and program carry that is no npm or Cargo package.
+const windowsIndex = sourceFolder + "/windows.json";
 const standardMit = sourceFolder + "/SPDX-MIT.txt";
 const spdxMitUrl = "https://github.com/spdx/license-list-data/blob/v3.26.0/text/MIT.txt";
 const originalIcons = new Set(["src-tauri/icons/icon.png", "src-tauri/icons/icon.icns"]);
-const targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+const targets = [
+  "aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc",
+];
 const read = (file) => fs.readFileSync(path.join(root, file));
 const json = (file) => JSON.parse(read(file));
 const config = () => json("src-tauri/tauri.conf.json");
@@ -44,6 +48,7 @@ export function noticeInputs() {
     "src-tauri/tauri.conf.json", "vite.config.ts", "scripts/notices.mjs",
     "scripts/release/email-addresses.mjs", standardMit,
     "LICENSE", "src-tauri/icons/mossband.svg", sourceIndex, ...new Set(originals), ...assets(),
+    windowsIndex, ...json(windowsIndex).map(({ file }) => sourceFolder + "/" + file),
   ];
   return Object.fromEntries(files.sort().map((file) => [file, digest(read(file))]));
 }
@@ -117,7 +122,7 @@ function cargoPackages() {
   const packages = new Map();
   for (const target of targets) {
     const { packages: available, resolve } = cargoMetadata(target);
-    // The runtime dependency closure of each macOS target. Build-only and test dependencies
+    // The runtime dependency closure of each macOS and Windows target. Build-only and test dependencies
     // of Mossband are outside it. Normal edges include proc macros and can conservatively
     // include crates dropped by the linker.
     const nodes = new Map(resolve.nodes.map((node) => [node.id, node]));
@@ -172,7 +177,9 @@ const signatures = {
   "Apache-2.0": /apache license\s+version 2\.0.+?9\. accepting warranty or additional liability.+?reason\s+of your accepting any such warranty or additional liability/is,
   "Apache-2.0 WITH LLVM-exception": /llvm exceptions to the apache 2\.0 license/is,
   "BSD-2-Clause": /redistributions in binary form(?!.*neither the name).*?this software is provided/is,
-  "BSD-3-Clause": /redistributions in binary form.+?neither the name.+?this software is provided/is,
+  "BSD-3-Clause": /redistributions in binary form.+?(?:neither the name|the name of [\w ]+, or the names of its contributors\s+may not be used).+?this software is provided/is,
+  "bzip2-1.0.6": /this program, "bzip2".+?julian r seward.+?altered source versions.+?this software is provided/is,
+  "CPL-1.0": /common public license version 1\.0.+?7\. general/is,
   "CC0-1.0": /1\. copyright and related rights.+?4\. limitations and disclaimers/is,
   "MIT": /permission is hereby granted.+?above copyright notice and this permission notice.+?the software is provided/is,
   "MIT-0": /mit no attribution.+?permission is hereby granted.+?the software is provided/is,
@@ -280,6 +287,14 @@ function generate() {
     }
     entries.push(entry);
   }
+  for (const { name, version, license, url, file, sha256 } of json(windowsIndex)) {
+    const bytes = read(sourceFolder + "/" + file);
+    if (digest(bytes) !== sha256) throw new Error("Notice differs from the pinned original: " + file);
+    const full = bytes.toString("utf8");
+    texts[sha256] = full;
+    entries.push({ kind: "component", name, version, license, ...licenseSelection(license, [{ full }]),
+      sources: [url], documents: [{ name: file, id: sha256 }] });
+  }
   return { entries, texts };
 }
 
@@ -301,7 +316,7 @@ function main(mode) {
     const payload = JSON.stringify(notices) + "\n";
     const updated = JSON.stringify({ inputs, outputSha256: digest(payload), entries: notices.entries }, null, 2) + "\n";
     // Snapshot the unchanged third-party texts so the release audit reads only reviewed inputs.
-    const thirdPartyIds = new Set(notices.entries.filter(({ kind }) => kind === "npm" || kind === "cargo")
+    const thirdPartyIds = new Set(notices.entries.filter(({ kind }) => ["npm", "cargo", "component"].includes(kind))
       .flatMap(({ documents }) => documents.map(({ id }) => id)));
     const originals = JSON.stringify(Object.fromEntries(Object.entries(notices.texts)
       .filter(([id, text]) => thirdPartyIds.has(id) && emailAddresses(text).length).sort()), null, 2) + "\n";

@@ -3,10 +3,9 @@
 
 use super::*;
 use crate::{editor, held_folder::Stat};
-use std::{
-    collections::{BTreeMap, HashSet},
-    os::unix::fs::OpenOptionsExt,
-};
+use std::collections::{BTreeMap, HashSet};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 pub mod commit;
 
@@ -14,7 +13,27 @@ const FILES: usize = 200;
 const BLOB: usize = 256 * 1024;
 const PATCH: usize = 96 * 1024;
 const LINES: usize = 800;
-const TIME: Duration = Duration::from_secs(6);
+// For all Git calls of one look. Starting Git takes much longer on Windows.
+const TIME: Duration = Duration::from_secs(if cfg!(windows) { 20 } else { 6 });
+#[cfg(test)]
+thread_local!(static TEST_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(TIME) });
+
+/// The time all Git calls of one look at a checkout share.
+fn read_time() -> Duration {
+    #[cfg(test)]
+    return TEST_TIME.get();
+    #[cfg(not(test))]
+    TIME
+}
+
+/// For a test that is about what Git answers, on a runner too loaded to answer in time.
+#[cfg(test)]
+fn with_read_time<T>(time: Duration, run: impl FnOnce() -> T) -> T {
+    let old = TEST_TIME.replace(time);
+    let result = run();
+    TEST_TIME.set(old);
+    result
+}
 const INDEX_BYTES: u64 = 48 * 1024 * 1024;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -252,7 +271,7 @@ impl<'a> ReadGit<'a> {
         difference: bool,
         input: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, Fault> {
-        let time = TIME.saturating_sub(self.started.elapsed());
+        let time = read_time().saturating_sub(self.started.elapsed());
         if time.is_zero() {
             return Err(Code::GitTimeout.into());
         }
@@ -440,7 +459,17 @@ impl<'a> ReadGit<'a> {
         let after = self.shadow.path().join("after");
         fs::write(&before, old)?;
         fs::write(&after, new)?;
+        // The two files are compared as they are: a line ending setting or attribute would
+        // convert them, and warn that it will. Run from the folder that holds them, Git reads
+        // no .gitattributes of the repository.
+        let shadow = self.shadow.path().to_str().ok_or(Code::FileBlocked)?;
         let mut args = vec![
+            "-C",
+            shadow,
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.attributesFile=/dev/null",
             "diff",
             "--no-index",
             "--no-color",
@@ -512,12 +541,19 @@ impl<'a> ReadGit<'a> {
     }
 }
 
-fn copy_git_file(source: &Path, destination: &Path, remaining: &mut u64) -> Result<(), Fault> {
-    let mut input = match OpenOptions::new()
+#[cfg(unix)]
+fn open_git_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(source)
-    {
+        .open(path)
+}
+
+#[cfg(windows)]
+use crate::record_file::windows::open_record as open_git_file;
+
+fn copy_git_file(source: &Path, destination: &Path, remaining: &mut u64) -> Result<(), Fault> {
+    let mut input = match open_git_file(source) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),

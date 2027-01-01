@@ -12,18 +12,24 @@ use super::{Commit, Config, Job, Snapshot, State, Target, Tips, View, Worktree};
 use crate::fault::{Code, Fault};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{self, Read},
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
+
+#[cfg(unix)]
+type Lease = File;
+#[cfg(windows)]
+type Lease = crate::file_lock::Lock;
 
 pub(super) use finish::{acknowledge, previous, Recovery};
 pub use finish::{run_helper, HELPER_FLAG};
 
-pub fn share(tree: &Worktree, data: &Path) -> Result<File, Fault> {
+pub(crate) fn share(tree: &Worktree, data: &Path) -> Result<Lease, Fault> {
     finish::share(tree, data)
 }
 
@@ -284,6 +290,21 @@ fn exists(path: &Path) -> Result<bool, Fault> {
     }
 }
 
+#[cfg(unix)]
+fn hook_active(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_hook_active(path: &Path) -> bool {
+    let mut exe = path.as_os_str().to_owned();
+    exe.push(".exe");
+    exists(path).unwrap_or(true) || exists(Path::new(&exe)).unwrap_or(true)
+}
+
 fn setup(
     job: &Job,
     cwd: &Path,
@@ -336,13 +357,36 @@ fn setup(
             ],
         )?;
         let found = path_text(found.strip_suffix(b"\n").ok_or(Code::GitUnreadable)?)?;
-        match fs::metadata(found) {
-            Ok(metadata) if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 => {
-                return Ok(Some(Fault::with(Code::PullHook, hook)));
+        #[cfg(unix)]
+        let active = hook_active(Path::new(found));
+        #[cfg(windows)]
+        let active = windows_hook_active(Path::new(found));
+        if active {
+            return Ok(Some(Fault::with(Code::PullHook, hook)));
+        }
+        #[cfg(windows)]
+        {
+            let result = job.run(
+                cwd,
+                &["hook", "list", "-z", "--show-scope", hook],
+                super::LOCAL,
+                None,
+                false,
+            )?;
+            if result.status.success() {
+                let active = result.stdout.split(|byte| *byte == 0).any(|entry| {
+                    // Git prefixes configured hooks with their config scope. Traditional
+                    // hooks have already been checked at their resolved filesystem paths.
+                    entry.contains(&b'\t') && !entry.starts_with(b"event-disabled\t")
+                });
+                if active {
+                    return Ok(Some(Fault::with(Code::PullHook, hook)));
+                }
+            } else if !(result.legacy_hook_list()
+                || result.status.code() == Some(1) && result.stdout.is_empty())
+            {
+                return Err(Code::PullUnsupported.into());
             }
-            Ok(_) => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(_) => return Ok(Some(Fault::with(Code::PullHook, hook))),
         }
     }
     if !paths.is_empty() {
@@ -391,30 +435,32 @@ fn checked_here(job: &Job, cwd: &Path, branch: &str) -> Result<bool, Fault> {
             folder = Some(path);
         } else if field == reference.as_bytes() {
             seen += 1;
-            here |= folder == Some(cwd.as_os_str().as_encoded_bytes());
+            here |= folder.is_some_and(|path| checkout_path_matches(path, cwd));
         }
     }
     Ok(here && seen == 1)
 }
 
+#[cfg(unix)]
+fn checkout_path_matches(path: &[u8], cwd: &Path) -> bool {
+    path == cwd.as_os_str().as_encoded_bytes()
+}
+
+#[cfg(windows)]
+fn checkout_path_matches(path: &[u8], cwd: &Path) -> bool {
+    path_text(path).is_ok_and(|path| {
+        crate::workspace::canonical(Path::new(path)).is_ok_and(|listed| listed == cwd)
+    })
+}
+
 fn guard(job: &Job, cwd: &Path, admin: &Path, paths: &[String]) -> Result<Guard, Fault> {
     let index = index_version(&admin.join("index"))?;
     let folded = setting(job, cwd, "core.ignorecase")?.is_some_and(|value| value == "true")
-        || matches!((fs::symlink_metadata(cwd.join(".git")), fs::symlink_metadata(cwd.join(".GIT"))),
-            (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino());
+        || case_alias(cwd)?;
     let files = paths
         .iter()
-        .map(|path| match fs::symlink_metadata(cwd.join(path)) {
-            Ok(item) => Ok(Some([
-                item.dev() as i64,
-                item.ino() as i64,
-                item.mode() as i64,
-                item.size() as i64,
-                item.mtime(),
-                item.mtime_nsec(),
-                item.ctime(),
-                item.ctime_nsec(),
-            ])),
+        .map(|path| match file_version(&cwd.join(path)) {
+            Ok(item) => Ok(Some(item)),
             Err(error)
                 if matches!(
                     error.kind(),
@@ -433,13 +479,75 @@ fn guard(job: &Job, cwd: &Path, admin: &Path, paths: &[String]) -> Result<Guard,
     })
 }
 
-fn index_version(path: &Path) -> Result<String, Fault> {
-    use std::os::unix::fs::OpenOptionsExt;
+fn case_alias(cwd: &Path) -> io::Result<bool> {
+    let actual = file_version(&cwd.join(".git"));
+    let upper = file_version(&cwd.join(".GIT"));
+    #[cfg(windows)]
+    for result in [&actual, &upper] {
+        if let Err(error) = result {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(io::Error::other(error.to_string()));
+            }
+        }
+    }
+    Ok(matches!((actual, upper), (Ok(a), Ok(b)) if a[..2] == b[..2]))
+}
+
+#[cfg(unix)]
+fn file_version(path: &Path) -> io::Result<[i64; 8]> {
+    let item = fs::symlink_metadata(path)?;
+    Ok([
+        item.dev() as i64,
+        item.ino() as i64,
+        item.mode() as i64,
+        item.size() as i64,
+        item.mtime(),
+        item.mtime_nsec(),
+        item.ctime(),
+        item.ctime_nsec(),
+    ])
+}
+
+#[cfg(windows)]
+fn file_version(path: &Path) -> io::Result<[i64; 8]> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
     let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let item = crate::held_folder::stat_open(&file)?;
+    if matches!(item.identity.1, 0 | u64::MAX) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok([
+        item.identity.0 as i64,
+        item.identity.1 as i64,
+        item.mode.into(),
+        item.size as i64,
+        item.modified.0,
+        item.modified.1,
+        item.changed.0,
+        item.changed.1,
+    ])
+}
+
+#[cfg(unix)]
+fn open_git_file(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(|_| Code::PullUnsupported)?;
+}
+
+#[cfg(windows)]
+use crate::record_file::windows::open_record as open_git_file;
+
+fn index_version(path: &Path) -> Result<String, Fault> {
+    let file = open_git_file(path).map_err(|_| Code::PullUnsupported)?;
     if !file.metadata()?.is_file() {
         return Err(Code::PullUnsupported.into());
     }
@@ -562,4 +670,52 @@ fn conflicts(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_checks_the_plain_hook_and_the_exe_suffix() {
+        let hooks = tempfile::tempdir().unwrap();
+        let path = hooks.path().join("post-merge");
+        fs::write(path.with_extension("sample"), "example").unwrap();
+        assert!(!windows_hook_active(&path));
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        assert!(windows_hook_active(&path));
+        #[cfg(unix)]
+        assert!(!hook_active(&path));
+        fs::remove_file(&path).unwrap();
+        fs::write(path.with_extension("exe"), "hook").unwrap();
+        assert!(windows_hook_active(&path));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hook_without_an_execute_bit_blocks_pull_on_windows() {
+        use crate::workspace::tests::{fixture_git, Fixture};
+        let fixture = Fixture::new(true);
+        let cwd = &fixture.repo;
+        let admin = cwd.join(".git");
+        let hooks = cwd.join("custom hooks");
+        fs::create_dir(&hooks).unwrap();
+        fixture_git(cwd, &["config", "core.hooksPath", "custom hooks"]);
+        let job = Job::default();
+        let tip = head(&job, cwd).unwrap().unwrap();
+        assert!(setup(&job, cwd, &admin, "main", &[], &tip)
+            .unwrap()
+            .is_none());
+        fs::write(
+            hooks.join("post-merge"),
+            "#!/bin/sh\nprintf hooked > hook-ran\n",
+        )
+        .unwrap();
+        local(&job, cwd, &["hook", "run", "post-merge", "--", "0"]).unwrap();
+        assert_eq!(fs::read_to_string(cwd.join("hook-ran")).unwrap(), "hooked");
+        assert_eq!(
+            setup(&job, cwd, &admin, "main", &[], &tip).unwrap(),
+            Some(Fault::with(Code::PullHook, "post-merge"))
+        );
+    }
 }

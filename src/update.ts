@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { showAbout } from "./information";
 import { onLanguage } from "./language";
-import { mac } from "./platform";
+import { mac, windows } from "./platform";
 import { language, t } from "./text";
 import "./update.css";
 
@@ -28,6 +28,8 @@ const status = element("update-status");
 const version = element("update-version");
 const notes = element("update-notes");
 
+// Linux has no updater.
+const updates = mac || windows;
 const preference = "mossband.update.automatic";
 const checkedAt = "mossband.update.checked";
 const day = 24 * 60 * 60 * 1000;
@@ -81,14 +83,14 @@ function failed(failure: unknown) {
 
 export function showUpdates(opener?: HTMLElement) {
   showAbout(opener);
-  if (!mac) return;
+  if (!updates) return;
   heading.scrollIntoView({ block: "start" });
   heading.focus({ preventScroll: true });
 }
 
 function schedule() {
   window.clearTimeout(next);
-  if (!mac || !auto.checked || !isTauri()) return;
+  if (!updates || !auto.checked || !isTauri()) return;
   next = window.setTimeout(() => {
     if (stage === "idle" || stage === "offered") void checkNow(false);
     else next = window.setTimeout(schedule, 60_000);
@@ -96,7 +98,7 @@ function schedule() {
 }
 
 async function checkNow(manual: boolean) {
-  if (!mac) return;
+  if (!updates) return;
   if (stage !== "idle" && stage !== "offered") return;
   stage = "checking";
   message = manual ? () => t.updateChecking : undefined;
@@ -221,9 +223,9 @@ auto.addEventListener("change", () => {
   catch { /* The choice still applies in this window. */ }
   schedule();
 });
-element("app-updates").hidden = element("update-preference").hidden = !mac;
+element("app-updates").hidden = element("update-preference").hidden = !updates;
 onLanguage(render);
-if (mac && isTauri()) {
+if (updates && isTauri()) {
   void listen("check-for-updates", () => {
     showUpdates();
     void checkNow(true);

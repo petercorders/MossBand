@@ -21,8 +21,13 @@ pub fn readiness() -> setup::Tool {
 
 pub(crate) fn home() -> Option<PathBuf> {
     let set = std::env::var_os("CODEX_HOME").filter(|path| !path.is_empty());
-    set.map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))
+    set.map(PathBuf::from).or_else(|| {
+        #[cfg(unix)]
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        #[cfg(windows)]
+        let home = std::env::home_dir().filter(|path| path.is_absolute());
+        Some(home?.join(".codex"))
+    })
 }
 
 pub(crate) fn paths() -> Vec<PathBuf> {

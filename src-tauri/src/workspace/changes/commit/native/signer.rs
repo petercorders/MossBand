@@ -1,6 +1,7 @@
 use super::*;
 
 const SSH_KEY_COMMAND: &str = "gpg.ssh.defaultKeyCommand";
+#[cfg(unix)]
 const SSH_SIGNING_KEY: &str = "user.signingkey";
 
 #[derive(Deserialize, Serialize)]
@@ -10,6 +11,7 @@ pub(super) struct Signer {
     ssh_key: Option<String>,
 }
 
+#[cfg(unix)]
 pub(super) fn configured(git: &ReadGit<'_>, format: Option<&str>) -> Result<Option<Signer>, Fault> {
     let Some(format) = format else {
         return Ok(None);
@@ -75,6 +77,59 @@ pub(super) fn configured(git: &ReadGit<'_>, format: Option<&str>) -> Result<Opti
     }))
 }
 
+#[cfg(windows)]
+pub(super) fn configured(
+    _git: &ReadGit<'_>,
+    format: Option<&str>,
+) -> Result<Option<Signer>, Fault> {
+    require_unsigned(format.is_some())?;
+    Ok(None)
+}
+
+#[cfg(any(windows, test))]
+pub(in crate::workspace::changes::commit) fn require_unsigned(required: bool) -> Result<(), Fault> {
+    if required {
+        return Err(Code::CommitSigning.into());
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+pub(in crate::workspace::changes::commit) fn check_unsigned(cwd: &Path) -> Result<(), Fault> {
+    let value = unavailable(git(
+        cwd,
+        &["config", "--type=bool", "--get", "commit.gpgsign"],
+        TIME,
+    ))?;
+    require_unsigned(value.as_deref().map(text_line).transpose()? == Some("true"))
+}
+
+#[cfg(unix)]
+const UNAVAILABLE: &str = "/usr/bin/false";
+// Use forward slashes so Git's default-key command parser leaves the device path intact.
+#[cfg(windows)]
+const UNAVAILABLE: &str = "//./NUL/mossband-signing-disabled.exe";
+
+pub(super) fn prevent_prompts(command: &mut Command, signing: bool) {
+    command
+        .arg("-c")
+        .arg(format!("{SSH_KEY_COMMAND}={UNAVAILABLE}"));
+    if !signing {
+        // If signing is enabled after review, Git must fail instead of starting a signer.
+        for format in ["openpgp", "ssh", "x509"] {
+            command
+                .arg("-c")
+                .arg(format!("gpg.{format}.program={UNAVAILABLE}"));
+        }
+    }
+    #[cfg(windows)]
+    command
+        .env("GIT_ASKPASS", UNAVAILABLE)
+        .env("SSH_ASKPASS", UNAVAILABLE)
+        .env("SSH_ASKPASS_REQUIRE", "never");
+}
+
+#[cfg(unix)]
 impl Signer {
     pub(super) fn wrap(
         &self,

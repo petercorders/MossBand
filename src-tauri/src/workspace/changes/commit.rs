@@ -2,6 +2,7 @@
 //! reconciliation. Paths are validated and blobs come from the exact bytes shown in the review.
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
 mod native;
@@ -131,6 +132,8 @@ struct Entry {
 
 #[derive(Debug)]
 struct Candidate {
+    /// The file as it is on disk, where Git records other bytes than these.
+    disk: Option<String>,
     selection: Selection,
     old: Option<Entry>,
     new: Option<Entry>,
@@ -234,6 +237,7 @@ fn repository_state(
         || !super::super::files_refs(|args| git.original(args))?
         || setting(git, "core.sparseCheckout")?.as_deref() == Some("true")
         || setting(git, "core.splitIndex")?.as_deref() == Some("true")
+        || cfg!(windows) && setting(git, "core.filemode")?.as_deref() == Some("true")
     {
         return Err(Code::CommitIndex.into());
     }
@@ -242,6 +246,8 @@ fn repository_state(
 
 fn execution(git: &ReadGit<'_>) -> Result<Execution, Fault> {
     let signing = if setting(git, "commit.gpgsign")?.as_deref() == Some("true") {
+        #[cfg(windows)]
+        native::require_unsigned(true)?;
         let format = unavailable(git.original(&["config", "--get", SIGN_FORMAT]))?;
         let format = format
             .as_deref()
@@ -283,12 +289,44 @@ fn execution(git: &ReadGit<'_>) -> Result<Execution, Fault> {
     {
         return Err(Fault::with(Code::CommitHook, FSMONITOR));
     }
+    #[cfg(windows)]
+    if let Some(keys) = unavailable(git.original(&[
+        "config",
+        "--name-only",
+        "--get-regexp",
+        r"^hook\..*\.command$",
+    ]))? {
+        let key = keys.split(|byte| *byte == b'\n').next().unwrap_or_default();
+        return Err(Fault::with(Code::CommitHook, display(key)));
+    }
+    let (hooks, identities) = commit_hooks(&directory)?;
+    let stamp = if !hooks.is_empty() || signing.is_some() {
+        let config = super::git(&git.tree.path, &["config", "--null", "--list"], TIME)?;
+        transaction::index_version(
+            &[
+                config,
+                serde_json::to_vec(&identities).map_err(std::io::Error::other)?,
+            ]
+            .concat(),
+        )
+    } else {
+        String::new()
+    };
+    Ok(Execution {
+        hooks,
+        signing,
+        stamp,
+    })
+}
+
+type HookStamp = (PathBuf, u64, u64, u32, i64, i64);
+const EXTRA_HOOKS: [&str; 2] = ["post-index-change", "reference-transaction"];
+
+#[cfg(unix)]
+fn commit_hooks(directory: &Path) -> Result<(Vec<String>, Vec<HookStamp>), Fault> {
     let mut hooks = Vec::new();
     let mut identities = Vec::new();
-    for name in COMMIT_HOOKS
-        .into_iter()
-        .chain(["post-index-change", "reference-transaction"])
-    {
+    for name in COMMIT_HOOKS.into_iter().chain(EXTRA_HOOKS) {
         let path = directory.join(name);
         match fs::metadata(&path) {
             Ok(meta) if meta.is_file() && meta.mode() & 0o111 != 0 => {
@@ -311,23 +349,47 @@ fn execution(git: &ReadGit<'_>) -> Result<Execution, Fault> {
             Err(error) => return Err(error.into()),
         }
     }
-    let stamp = if !hooks.is_empty() || signing.is_some() {
-        let config = super::git(&git.tree.path, &["config", "--null", "--list"], TIME)?;
-        transaction::index_version(
-            &[
-                config,
-                serde_json::to_vec(&identities).map_err(std::io::Error::other)?,
-            ]
-            .concat(),
-        )
-    } else {
-        String::new()
+    Ok((hooks, identities))
+}
+
+#[cfg(windows)]
+fn commit_hooks(directory: &Path) -> Result<(Vec<String>, Vec<HookStamp>), Fault> {
+    use crate::held_folder::{self, Kind};
+    use std::io::ErrorKind;
+    let folder = match held_folder::open(directory) {
+        Ok(folder) => folder,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        Err(error) => return Err(Fault::said(Code::CommitHook, error)),
     };
-    Ok(Execution {
-        hooks,
-        signing,
-        stamp,
-    })
+    let mut hooks = Vec::new();
+    let mut identities = Vec::new();
+    for name in COMMIT_HOOKS.into_iter().chain(EXTRA_HOOKS) {
+        let before = identities.len();
+        // Git for Windows ignores execute bits and also looks for the .exe suffix.
+        for filename in [name.to_owned(), format!("{name}.exe")] {
+            match held_folder::stat(&folder, &filename) {
+                Ok(stat) if stat.kind == Kind::File && COMMIT_HOOKS.contains(&name) => {
+                    identities.push((
+                        directory.join(filename),
+                        stat.identity.0,
+                        stat.identity.1,
+                        stat.mode,
+                        stat.changed.0,
+                        stat.changed.1,
+                    ));
+                }
+                Ok(_) => return Err(Fault::with(Code::CommitHook, filename)),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(Fault::because(Code::CommitHook, error.into())),
+            }
+        }
+        if identities.len() != before {
+            hooks.push(name.to_owned());
+        }
+    }
+    Ok((hooks, identities))
 }
 
 fn selections(files: &[Selection]) -> Result<Vec<&str>, Fault> {
@@ -381,9 +443,24 @@ struct Conversion {
     eol: bool,
     text: Option<bool>,
     crlf: Option<bool>,
+    /// `text=auto`: Git decides from the content.
+    auto: bool,
+    /// A `text` or `eol` value that Git itself does not know.
+    odd: bool,
 }
 
 impl Conversion {
+    /// Whether nothing but line endings, by `core.autocrlf`, `text` or `eol`, could change
+    /// this file on its way into Git.
+    fn line_endings_only(&self) -> bool {
+        !self.filter && !self.odd && self.crlf.is_none()
+    }
+
+    /// Whether Git leaves the line endings of a file it already holds with CRLF.
+    fn keeps_held_crlf(&self) -> bool {
+        self.auto || (self.text.is_none() && !self.eol)
+    }
+
     fn transforms(&self, text: &str, autocrlf: bool) -> bool {
         let normalize = self.text.or(self.crlf);
         self.filter
@@ -419,8 +496,15 @@ fn attributes(git: &ReadGit<'_>, names: &[&str]) -> Result<BTreeMap<String, Conv
         let path = std::str::from_utf8(path).map_err(|_| Code::GitUnreadable)?;
         let conversion = attributes.entry(path.to_owned()).or_default();
         match name {
-            b"eol" => conversion.eol = active,
-            b"text" if value != b"unspecified" => conversion.text = Some(active),
+            b"eol" => {
+                conversion.eol = active;
+                conversion.odd |= active && !matches!(value, b"lf" | b"crlf");
+            }
+            b"text" if value != b"unspecified" => {
+                conversion.text = Some(active);
+                conversion.auto = value == b"auto";
+                conversion.odd |= !matches!(value, b"set" | b"unset" | b"auto");
+            }
             b"crlf" if value != b"unspecified" => conversion.crlf = Some(active),
             b"filter" | b"working-tree-encoding" | b"ident" => conversion.filter |= active,
             _ => {}
@@ -432,6 +516,29 @@ fn attributes(git: &ReadGit<'_>, names: &[&str]) -> Result<BTreeMap<String, Conv
     Ok(attributes)
 }
 
+type FileStamp = ((u64, u64), u32, (i64, i64));
+
+#[cfg(unix)]
+fn work_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    let meta = fs::symlink_metadata(path)?;
+    Ok(meta.is_file().then(|| {
+        (
+            (meta.dev(), meta.ino()),
+            meta.mode(),
+            (meta.ctime(), meta.ctime_nsec()),
+        )
+    }))
+}
+
+#[cfg(windows)]
+fn work_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    use crate::held_folder::{self, Kind};
+    use std::io::ErrorKind::InvalidInput;
+    let parent = held_folder::open(path.parent().ok_or(InvalidInput)?)?;
+    let stat = held_folder::stat(&parent, path.file_name().ok_or(InvalidInput)?)?;
+    Ok((stat.kind == Kind::File).then_some((stat.identity, stat.mode, stat.changed)))
+}
+
 fn work_file(
     git: &ReadGit<'_>,
     name: &str,
@@ -441,9 +548,9 @@ fn work_file(
 ) -> Result<(Option<Entry>, String), Fault> {
     let root = editor::Root::worktree(git.tree);
     let target = git.tree.path.join(name);
-    let before = match fs::symlink_metadata(&target) {
-        Ok(meta) if meta.is_file() => meta,
-        Ok(_) => return Err(Fault::with(Code::CommitSpecial, name)),
+    let before = match work_stamp(&target) {
+        Ok(Some(stamp)) => stamp,
+        Ok(None) => return Err(Fault::with(Code::CommitSpecial, name)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // A symlinked or otherwise blocked parent is distinct from an absent file.
             return match editor::preview_size(root, name) {
@@ -455,13 +562,11 @@ fn work_file(
         Err(error) => return Err(error.into()),
     };
     let content = editor::read_preview(root, name, BLOB)?;
-    let after = fs::symlink_metadata(target)?;
-    let stamp = |m: &Metadata| (m.dev(), m.ino(), m.mode(), m.ctime(), m.ctime_nsec());
-    if stamp(&before) != stamp(&after) {
+    if work_stamp(&target)? != Some(before) {
         return Err(Fault::with(Code::CommitChanged, name));
     }
     let mode = if executable {
-        if after.mode() & 0o100 != 0 {
+        if before.1 & 0o100 != 0 {
             "100755"
         } else {
             "100644"
@@ -495,6 +600,7 @@ struct Contents<'a> {
 }
 
 struct PathContent<'a> {
+    disk: Option<String>,
     old: Option<&'a Entry>,
     staged: Option<&'a Entry>,
     new: Option<Entry>,
@@ -521,12 +627,22 @@ impl Contents<'_> {
         }
         let (new, text) = work_file(self.git, path, old, staged, self.executable)
             .map_err(|fault| Fault::with(Code::CommitUnreadable, path).with_cause(fault))?;
-        if self
-            .conversions
-            .get(path)
-            .is_none_or(|conversion| conversion.transforms(&text, self.autocrlf))
-        {
+        let Some(conversion) = self.conversions.get(path) else {
             return Err(Fault::with(Code::CommitFilter, path));
+        };
+        let (mut new, mut text, mut disk) = (new, text, None);
+        if conversion.transforms(&text, self.autocrlf) {
+            // Git for Windows sets core.autocrlf, so this is how its files usually are.
+            if !cfg!(windows) || !conversion.line_endings_only() {
+                return Err(Fault::with(Code::CommitFilter, path));
+            }
+            if let Some(entry) = &mut new {
+                let known = staged.or(old).filter(|_| conversion.keeps_held_crlf());
+                if let Some(recorded) = self.recorded(path, known, &entry.object, &text)? {
+                    entry.object = recorded.0;
+                    disk = Some(std::mem::replace(&mut text, recorded.1));
+                }
+            }
         }
         if staged != old && staged != new.as_ref() {
             return Err(Fault::with(Code::CommitPartlyStaged, path));
@@ -549,6 +665,7 @@ impl Contents<'_> {
             }
         }
         Ok(PathContent {
+            disk,
             old,
             staged,
             new,
@@ -556,8 +673,49 @@ impl Contents<'_> {
         })
     }
 
+    /// What `git add` records for a file whose line endings may be converted, when that is
+    /// not what is on disk: the object and its text. `known` is what Git already holds, where
+    /// that decides the conversion.
+    fn recorded(
+        &self,
+        path: &str,
+        known: Option<&Entry>,
+        plain: &str,
+        text: &str,
+    ) -> Result<Option<(String, String)>, Fault> {
+        if let Some(entry) = known {
+            let held = self.git.blob(&entry.object)?;
+            if held.contains("\r\n") {
+                // Git ignores those CRLF if it takes the held file for binary, and
+                // `hash-object` cannot be asked. Refuse what could be taken so.
+                let rest = held.replace("\r\n", "");
+                if rest.contains(|c: char| c.is_ascii_control() && !matches!(c, '\t' | '\n')) {
+                    return Err(Fault::with(Code::CommitFilter, path));
+                }
+                return Ok(None);
+            }
+        }
+        let hash = |how: &str, bytes: &str| -> Result<String, Fault> {
+            let input = Some(bytes.as_bytes().to_vec());
+            // Git warns about mixed line endings, which is not a failure.
+            let args = ["-c", "core.safecrlf=false", "hash-object", how, "--stdin"];
+            let object = self.git.run_with_input(&args, true, false, input)?;
+            Ok(object_line(&object)?.into())
+        };
+        let object = hash(&format!("--path={path}"), text)?;
+        if object == plain {
+            return Ok(None);
+        }
+        let converted = text.replace("\r\n", "\n");
+        if hash("--no-filters", &converted)? != object {
+            return Err(Fault::with(Code::CommitFilter, path));
+        }
+        Ok(Some((object, converted)))
+    }
+
     fn candidate(&self, selection: Selection) -> Result<Candidate, Fault> {
         let PathContent {
+            disk,
             old,
             staged,
             new,
@@ -583,6 +741,7 @@ impl Contents<'_> {
         }
         let version = key(&(&selection, old, staged, &new, previous, from_stage))?;
         Ok(Candidate {
+            disk,
             untracked: old.is_none() && staged.is_none(),
             selection,
             old: previous.cloned(),
@@ -656,7 +815,7 @@ fn candidates(
         conversions: attributes(git, &names)?,
         autocrlf,
         intent_to_add,
-        executable: setting(git, "core.filemode")?.as_deref() != Some("false"),
+        executable: cfg!(unix) && setting(git, "core.filemode")?.as_deref() != Some("false"),
     };
     Ok(files
         .into_iter()
@@ -738,6 +897,14 @@ fn recheck(git: &ReadGit<'_>, review: &Review, locked: bool) -> Result<Vec<Candi
 pub fn dispatch(tree: &Worktree, data: &Path, action: Action) -> Result<Answer, Fault> {
     if !tree.has_git() {
         return Err(Code::FolderGitOptional.into());
+    }
+    #[cfg(windows)]
+    if matches!(action, Action::Prepare { .. } | Action::Commit { .. }) {
+        if let Action::Commit { review, .. } = &action {
+            native::require_unsigned(review.execution.signing.is_some())?;
+        }
+        tree.verify_git()?;
+        native::check_unsigned(&tree.path)?;
     }
     match &action {
         Action::Cancel { attempt } | Action::Progress { attempt } => {

@@ -4,14 +4,16 @@ use super::{
     recover::{self, Journal},
 };
 use crate::record_file;
+#[cfg(windows)]
+use crate::{file_lock, held_folder, workspace::Identity};
+#[cfg(unix)]
 use std::os::{
     fd::{AsRawFd, FromRawFd},
-    unix::process::CommandExt,
+    unix::{fs::OpenOptionsExt, process::CommandExt},
 };
 use std::{
     fs::OpenOptions,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::OpenOptionsExt,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
@@ -52,6 +54,12 @@ struct Request<'a> {
     track: &'a str,
     config: &'a str,
     plan: &'a Plan,
+    #[cfg(windows)]
+    root_identity: &'a Identity,
+    #[cfg(windows)]
+    admin_identity: &'a Identity,
+    #[cfg(windows)]
+    common_identity: &'a Identity,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +73,12 @@ struct OwnedRequest {
     track: String,
     config: String,
     plan: Plan,
+    #[cfg(windows)]
+    root_identity: Identity,
+    #[cfg(windows)]
+    admin_identity: Identity,
+    #[cfg(windows)]
+    common_identity: Identity,
 }
 
 impl OwnedRequest {
@@ -79,6 +93,12 @@ impl OwnedRequest {
             track: &self.track,
             config: &self.config,
             plan: &self.plan,
+            #[cfg(windows)]
+            root_identity: &self.root_identity,
+            #[cfg(windows)]
+            admin_identity: &self.admin_identity,
+            #[cfg(windows)]
+            common_identity: &self.common_identity,
         }
     }
 }
@@ -98,7 +118,8 @@ impl Files {
         })
     }
 
-    fn acquire(&self, exclusive: bool) -> Result<File, Fault> {
+    #[cfg(unix)]
+    fn acquire(&self, exclusive: bool) -> Result<Lease, Fault> {
         fs::create_dir_all(self.lock.parent().ok_or(Code::PullUnknown)?)?;
         let file = OpenOptions::new()
             .write(true)
@@ -118,12 +139,28 @@ impl Files {
         rustix::fs::flock(&file, operation).map_err(|_| Code::PushBusy)?;
         Ok(file)
     }
+
+    #[cfg(windows)]
+    fn acquire(&self, exclusive: bool) -> Result<Lease, Fault> {
+        fs::create_dir_all(self.lock.parent().ok_or(Code::PullUnknown)?)?;
+        let result = if exclusive {
+            file_lock::exclusive(&self.lock, false)
+        } else {
+            file_lock::shared(&self.lock, false)
+        };
+        result.map_err(|error| match error.kind() {
+            io::ErrorKind::WouldBlock => Code::PushBusy.into(),
+            _ => Fault::said(Code::PullUnknown, error),
+        })
+    }
 }
 
 // Checks and acknowledgements never hand their lease to a helper. Explicit
 // unlock makes the boundary independent of a concurrent fork closing its FDs.
-struct CheckLease(File);
+#[cfg(unix)]
+struct CheckLease(Lease);
 
+#[cfg(unix)]
 impl CheckLease {
     fn exclusive(&self) -> Result<(), Fault> {
         rustix::fs::flock(
@@ -134,13 +171,14 @@ impl CheckLease {
     }
 }
 
+#[cfg(unix)]
 impl Drop for CheckLease {
     fn drop(&mut self) {
         let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
     }
 }
 
-pub(super) fn share(tree: &Worktree, data: &Path) -> Result<File, Fault> {
+pub(super) fn share(tree: &Worktree, data: &Path) -> Result<Lease, Fault> {
     Files::new(tree, data)?.acquire(false)
 }
 
@@ -167,7 +205,9 @@ pub(in crate::workspace::push) fn previous<G>(
 ) -> Result<Recovery, Fault> {
     tree.verify_git()?;
     let files = Files::new(tree, data)?;
-    let lease = CheckLease(files.acquire(false)?);
+    let lease = files.acquire(false)?;
+    #[cfg(unix)]
+    let lease = CheckLease(lease);
     let read = || {
         let record = record_file::read::<Receipt>(&files.receipt).map_err(|_| Code::PullUnknown)?;
         if record.newer() {
@@ -176,13 +216,26 @@ pub(in crate::workspace::push) fn previous<G>(
         Ok(record)
     };
     let mut record = read()?;
-    if !record.missing && record.content.outcome == Outcome::Unknown {
+    let lease = if !record.missing && record.content.outcome == Outcome::Unknown {
+        #[cfg(unix)]
         lease.exclusive()?;
+        #[cfg(windows)]
+        let lease = {
+            drop(lease);
+            files.acquire(true)?
+        };
         record = read()?;
-    }
+        lease
+    } else {
+        lease
+    };
     let mut view = Recovery::default();
     let common = tree.recovery_admin_path();
-    if !tree.matches_recovery_admin(&fs::symlink_metadata(common)?) {
+    #[cfg(unix)]
+    let matches = tree.matches_recovery_admin(&fs::symlink_metadata(common)?);
+    #[cfg(windows)]
+    let matches = tree.matches_recovery_admin(&held_folder::open(common)?);
+    if !matches {
         return Err(Code::PullUnknown.into());
     }
     if !record.missing {
@@ -319,7 +372,9 @@ pub(in crate::workspace::push) fn acknowledge(
 ) -> Result<(), Fault> {
     tree.verify_git()?;
     let files = Files::new(tree, data)?;
-    let _lock = CheckLease(files.acquire(true)?);
+    let _lock = files.acquire(true)?;
+    #[cfg(unix)]
+    let _lock = CheckLease(_lock);
     let mut record = record_file::read::<Receipt>(&files.receipt).map_err(|_| Code::PullUnknown)?;
     if record.missing
         || record.newer()
@@ -376,11 +431,6 @@ pub(super) fn apply(
 ) -> Result<(), Fault> {
     tree.verify_git()?;
     let files = Files::new(tree, data)?;
-    let lock = files.acquire(true)?;
-    let prior = record_file::read::<Receipt>(&files.receipt).map_err(|_| Code::PullUnknown)?;
-    if prior.newer() || (!prior.missing && prior.content.outcome == Outcome::Unknown) {
-        return Err(Code::PullUnknown.into());
-    }
     let key = tree.checkout()?;
     let request = Request {
         cwd: &tree.path,
@@ -392,20 +442,31 @@ pub(super) fn apply(
         track: &snapshot.target.track,
         config: &snapshot.config,
         plan,
+        #[cfg(windows)]
+        root_identity: &tree.identity,
+        #[cfg(windows)]
+        admin_identity: &tree.admin_identity,
+        #[cfg(windows)]
+        common_identity: &tree.project.identity,
     };
-    launch(job, &lock, &files.receipt, &request)
+    launch(job, &files, &request)
 }
 
-#[cfg(not(test))]
-fn launch(job: &Job, lock: &File, receipt: &Path, request: &Request<'_>) -> Result<(), Fault> {
-    let lock = lock.as_raw_fd();
-    let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg(HELPER_FLAG)
-        .arg(receipt)
-        .arg(lock.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+fn check_prior(receipt: &Path) -> Result<(), Fault> {
+    let prior = record_file::read::<Receipt>(receipt).map_err(|_| Code::PullUnknown)?;
+    if prior.newer() || (!prior.missing && prior.content.outcome == Outcome::Unknown) {
+        return Err(Code::PullUnknown.into());
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(test)))]
+fn launch(job: &Job, files: &Files, request: &Request<'_>) -> Result<(), Fault> {
+    let lease = files.acquire(true)?;
+    check_prior(&files.receipt)?;
+    let lock = lease.as_raw_fd();
+    let mut cmd = helper_command(&files.receipt)?;
+    cmd.arg(lock.to_string());
     // SAFETY: detach from the app's process group and pass the existing checkout lease.
     unsafe {
         cmd.pre_exec(move || {
@@ -415,7 +476,32 @@ fn launch(job: &Job, lock: &File, receipt: &Path, request: &Request<'_>) -> Resu
             Ok(())
         });
     }
-    let mut child = job.seal(|| cmd.spawn().map_err(|_| Code::GitNotRun))?;
+    let child = job.seal(|| cmd.spawn().map_err(|_| Code::GitNotRun))?;
+    exchange(child, request)
+}
+
+#[cfg(all(windows, not(test)))]
+fn launch(job: &Job, files: &Files, request: &Request<'_>) -> Result<(), Fault> {
+    let command = helper_command(&files.receipt)?;
+    let child =
+        job.seal(|| super::super::process::spawn_detached(command).map_err(|_| Code::GitNotRun))?;
+    exchange(child, request)
+}
+
+#[cfg(not(test))]
+fn helper_command(receipt: &Path) -> io::Result<Command> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .arg(HELPER_FLAG)
+        .arg(receipt)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    Ok(command)
+}
+
+#[cfg(any(windows, not(test)))]
+fn exchange(mut child: Child, request: &Request<'_>) -> Result<(), Fault> {
     let mut input = child.stdin.take().ok_or(Code::PullUnknown)?;
     let sent = serde_json::to_writer(&mut input, request).is_ok() && input.write_all(b"\n").is_ok();
     drop(input);
@@ -431,45 +517,81 @@ fn launch(job: &Job, lock: &File, receipt: &Path, request: &Request<'_>) -> Resu
         .result()
 }
 
-#[cfg(test)]
-fn launch(job: &Job, lock: &File, receipt: &Path, request: &Request<'_>) -> Result<(), Fault> {
+// Tests pull in their own process: a test binary has no helper to start. The process that
+// Windows starts for a pull is tried on its own below.
+#[cfg(all(windows, test))]
+fn launch(job: &Job, files: &Files, request: &Request<'_>) -> Result<(), Fault> {
     job.seal(|| Ok(()))?;
-    if let Some(result) = recover::tests::kill_at_checkpoint(request, receipt, lock) {
+    if let Some(result) = recover::tests::kill_at_checkpoint(request, &files.receipt) {
         return result;
     }
-    execute(receipt, request, lock)
+    execute_locked(&files.receipt, request)
+}
+
+#[cfg(all(unix, test))]
+fn launch(job: &Job, files: &Files, request: &Request<'_>) -> Result<(), Fault> {
+    let lock = files.acquire(true)?;
+    check_prior(&files.receipt)?;
+    job.seal(|| Ok(()))?;
+    if let Some(result) = recover::tests::kill_at_checkpoint(request, &files.receipt, &lock) {
+        return result;
+    }
+    execute(&files.receipt, request, &lock)
 }
 
 pub fn run_helper() {
     let Some(receipt) = std::env::args_os().nth(2).map(PathBuf::from) else {
         return;
     };
-    let Some(lock) = std::env::args()
-        .nth(3)
-        .and_then(|fd| fd.parse::<i32>().ok())
-    else {
+    #[cfg(unix)]
+    let Some(lock) = inherited_lease() else {
         return;
     };
+    let Some(request) = read_request(std::io::stdin().lock()) else {
+        return;
+    };
+    #[cfg(unix)]
+    let result = execute(&receipt, &request.borrow(), &lock);
+    #[cfg(windows)]
+    let result = execute_locked(&receipt, &request.borrow());
+    // The parent may be gone when we report. The receipt has already been written.
+    let reply = Reply::from_result(result);
+    let _ = serde_json::to_writer(std::io::stdout().lock(), &reply);
+}
+
+fn read_request(input: impl BufRead) -> Option<OwnedRequest> {
+    let mut message = String::new();
+    input.take(8 * 1024 * 1024).read_line(&mut message).ok()?;
+    // The parent can exit halfway through writing the request. Only a complete line
+    // authorizes the helper to modify the checkout.
+    #[cfg(windows)]
+    if !message.ends_with('\n') {
+        return None;
+    }
+    serde_json::from_str(&message).ok()
+}
+
+#[cfg(unix)]
+fn inherited_lease() -> Option<Lease> {
+    let lock = std::env::args_os().nth(3)?.to_str()?.parse::<i32>().ok()?;
     // SAFETY: adopt the inherited descriptor and make it close on exec by default.
     if lock < 3 || unsafe { libc::fcntl(lock, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-        return;
+        return None;
     }
-    let lock = unsafe { File::from_raw_fd(lock) };
-    let mut message = String::new();
-    if std::io::stdin()
-        .lock()
-        .take(8 * 1024 * 1024)
-        .read_line(&mut message)
-        .is_err()
-    {
-        return;
-    }
-    let Ok(request) = serde_json::from_str::<OwnedRequest>(&message) else {
-        return;
+    Some(unsafe { File::from_raw_fd(lock) })
+}
+
+#[cfg(windows)]
+fn execute_locked(receipt: &Path, request: &Request<'_>) -> Result<(), Fault> {
+    // The helper acquires the lease itself. All checks after the user confirmed are
+    // repeated with this lease, and the ref writer gets a copy before receiving input.
+    let files = Files {
+        lock: receipt.with_extension("lock"),
+        receipt: receipt.to_owned(),
     };
-    // The parent may be gone when we report. The receipt has already been written.
-    let reply = Reply::from_result(execute(&receipt, &request.borrow(), &lock));
-    let _ = serde_json::to_writer(std::io::stdout().lock(), &reply);
+    let lock = files.acquire(true)?;
+    check_prior(receipt)?;
+    execute(receipt, request, &lock)
 }
 
 #[cfg(test)]
@@ -478,19 +600,25 @@ fn crash_helper() {
     let Some(receipt) = std::env::var_os("MOSSBAND_PULL_TEST_RECEIPT") else {
         return;
     };
-    let lock: i32 = std::env::var("MOSSBAND_PULL_TEST_LEASE")
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(
-        unsafe { libc::fcntl(lock, libc::F_SETFD, libc::FD_CLOEXEC) },
-        0
-    );
-    let lock = unsafe { File::from_raw_fd(lock) };
+    #[cfg(unix)]
+    let lock = {
+        let lock: i32 = std::env::var("MOSSBAND_PULL_TEST_LEASE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::fcntl(lock, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+        unsafe { File::from_raw_fd(lock) }
+    };
     let mut request = String::new();
     std::io::stdin().lock().read_line(&mut request).unwrap();
     let request = serde_json::from_str::<OwnedRequest>(&request).unwrap();
+    #[cfg(unix)]
     execute(Path::new(&receipt), &request.borrow(), &lock).unwrap();
+    #[cfg(windows)]
+    execute_locked(Path::new(&receipt), &request.borrow()).unwrap();
     panic!("helper completed without reaching the requested checkpoint");
 }
 
@@ -501,7 +629,7 @@ struct Reply {
     value: Option<String>,
 }
 
-#[cfg(not(test))]
+#[cfg(any(windows, not(test)))]
 const REPLY_CODES: &[Code] = &[
     Code::PullChanged,
     Code::PullCheckout,
@@ -533,7 +661,7 @@ impl Reply {
         }
     }
 
-    #[cfg(not(test))]
+    #[cfg(any(windows, not(test)))]
     fn result(self) -> Result<(), Fault> {
         let Some(error) = self.error else {
             return Ok(());
@@ -566,8 +694,7 @@ pub(super) fn git(cwd: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
-    {
+    for (key, _) in std::env::vars_os().filter(|(key, _)| super::super::process::git_env_key(key)) {
         command.env_remove(key);
     }
     command
@@ -580,7 +707,7 @@ pub(super) fn git(cwd: &Path) -> Command {
     command
 }
 
-fn execute(path: &Path, request: &Request<'_>, lease: &File) -> Result<(), Fault> {
+fn execute(path: &Path, request: &Request<'_>, lease: &Lease) -> Result<(), Fault> {
     let job = Job::default();
     if !super::super::oid(request.old)
         || !super::super::oid(request.tip)
@@ -635,6 +762,8 @@ fn execute(path: &Path, request: &Request<'_>, lease: &File) -> Result<(), Fault
     {
         return Err(Code::PullChanged.into());
     }
+    #[cfg(windows)]
+    let ref_command = super::super::process::windows_ref_command(&job, request.cwd)?;
     let mut checkout = Install::prepare(
         request.cwd,
         request.admin,
@@ -665,9 +794,13 @@ fn execute(path: &Path, request: &Request<'_>, lease: &File) -> Result<(), Fault
     };
     checkout.arm();
     save(path, &receipt)?;
+    #[cfg(all(windows, test))]
+    windows_tests::after_recording();
     recover::checkpoint("recorded");
     let reflog = format!("{LOG} [{}]", receipt.attempt);
-    let mut refs = Refs::new(request.cwd, &reflog, lease)?;
+    #[cfg(unix)]
+    let ref_command = git(request.cwd);
+    let mut refs = Refs::new(ref_command, &reflog, lease)?;
     refs.step("start")?;
     refs.line(&format!("update HEAD {} {}", request.tip, request.old))?;
     refs.line("option no-deref")?;
@@ -735,13 +868,10 @@ fn execute(path: &Path, request: &Request<'_>, lease: &File) -> Result<(), Fault
     }
     recover::checkpoint("ref-committed");
     drop(refs);
-    sync_refs(
-        &job,
-        request.cwd,
-        &recover::common(request.cwd)?,
-        request.branch,
-        request.track,
-    )?;
+    let common = recover::common(request.cwd)?;
+    #[cfg(windows)]
+    let common = crate::workspace::canonical(&common)?;
+    sync_refs(&job, request.cwd, &common, request.branch, request.track)?;
     checkout.settle()?;
     settle(path, &mut receipt, &stage, &mut journal, Outcome::Applied)
 }
@@ -781,7 +911,7 @@ fn git_path(job: &Job, cwd: &Path, name: &str) -> Result<PathBuf, Fault> {
         cwd,
         &["rev-parse", "--path-format=absolute", "--git-path", name],
     )?;
-    Ok(PathBuf::from(path_text(
+    Ok(crate::workspace::from_git(path_text(
         raw.strip_suffix(b"\n").ok_or(Code::PullUnknown)?,
     )?))
 }
@@ -801,11 +931,7 @@ fn sync_refs(job: &Job, cwd: &Path, common: &Path, branch: &str, track: &str) ->
         // A linked checkout can fetch, pack, or delete a shared tracking ref.
         // Recovery never restores the tracking value from the earlier attempt.
         let optional = reference == track || reference == format!("logs/{track}");
-        match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)
-        {
+        match open_ref_for_sync(&path) {
             Ok(file) if file.metadata()?.is_file() => file.sync_all()?,
             Err(error) if optional && error.kind() == io::ErrorKind::NotFound => continue,
             _ => return Err(Code::PullUnknown.into()),
@@ -821,19 +947,47 @@ fn sync_refs(job: &Job, cwd: &Path, common: &Path, branch: &str, track: &str) ->
     Ok(())
 }
 
+#[cfg(unix)]
+use super::open_git_file as open_ref_for_sync;
+
+#[cfg(windows)]
+fn open_ref_for_sync(path: &Path) -> io::Result<File> {
+    use crate::record_file::windows::{no_link, retried};
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    // FlushFileBuffers requires a writable handle, even though we only flush the ref.
+    no_link(retried(|| {
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    })?)
+}
+
 fn check(job: &Job, request: &Request<'_>) -> Result<(), Fault> {
     let cwd = request.cwd;
     let admin = local(job, cwd, &["rev-parse", "--absolute-git-dir"])?;
     let admin = Path::new(path_text(
         admin.strip_suffix(b"\n").ok_or(Code::GitUnreadable)?,
     )?);
-    if fs::canonicalize(admin)? != request.admin
+    if crate::workspace::canonical(admin)? != request.admin
         || branch(job, cwd)?.as_deref() != Some(request.branch)
         || head(job, cwd)?.as_deref() != Some(request.old)
         || Config::read(job, cwd)?.stamp() != request.config
         || guard(job, cwd, request.admin, &request.plan.paths)? != request.plan.guards
     {
         return Err(Code::PullChanged.into());
+    }
+    #[cfg(windows)]
+    for (path, expected) in [
+        (request.cwd, request.root_identity),
+        (request.admin, request.admin_identity),
+        (&recover::common(request.cwd)?, request.common_identity),
+    ] {
+        let folder = held_folder::open(path).map_err(|_| Code::PullChanged)?;
+        if Identity::of_open(&folder).as_ref() != Ok(expected) {
+            return Err(Code::PullChanged.into());
+        }
     }
     Ok(())
 }
@@ -845,35 +999,21 @@ struct Refs {
 }
 
 impl Refs {
-    fn new(cwd: &Path, reflog: &str, lease: &File) -> Result<Self, Fault> {
-        let mut command = git(cwd);
-        let fd = lease.as_raw_fd();
-        // Git must finish or abort its transaction before recovery takes the checkout lease.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = command
+    fn new(mut command: Command, reflog: &str, lease: &Lease) -> Result<Self, Fault> {
+        #[cfg(unix)]
+        command.args(["-c", "core.fsync=reference", "-c", "core.fsyncMethod=fsync"]);
+        command
             .args([
                 "-c",
                 "core.logAllRefUpdates=true",
-                "-c",
-                "core.fsync=reference",
-                "-c",
-                "core.fsyncMethod=fsync",
                 "update-ref",
                 "-m",
                 reflog,
                 "--stdin",
             ])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| Code::GitNotRun)?;
+            .stdout(Stdio::piped());
+        let mut child = spawn_ref_writer(command, lease).map_err(|_| Code::GitNotRun)?;
         let input = child.stdin.take();
         let output = child.stdout.take().ok_or(Code::PullUnknown)?;
         Ok(Self {
@@ -894,6 +1034,10 @@ impl Refs {
         self.output
             .read_line(&mut answer)
             .map_err(|_| Code::PullUnknown)?;
+        #[cfg(windows)]
+        if answer.ends_with("\r\n") {
+            answer.remove(answer.len() - 2);
+        }
         if answer != format!("{step}: ok\n") {
             return Err(Code::PullUnknown.into());
         }
@@ -901,10 +1045,224 @@ impl Refs {
     }
 }
 
+#[cfg(unix)]
+fn spawn_ref_writer(mut command: Command, lease: &Lease) -> io::Result<Child> {
+    let fd = lease.as_raw_fd();
+    // SAFETY: Git gets the existing lease until it commits or aborts and removes its locks.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+#[cfg(windows)]
+fn spawn_ref_writer(command: Command, lease: &Lease) -> io::Result<Child> {
+    lease.spawn(command)
+}
+
 impl Drop for Refs {
     fn drop(&mut self) {
         // EOF aborts a prepared transaction and Git removes its own ref locks.
         self.input.take();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(all(windows, test))]
+mod windows_tests {
+    use super::*;
+    use crate::{
+        record_file::windows::done,
+        workspace::tests::{fixture_git, Fixture},
+    };
+    use std::{
+        os::windows::{
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+            process::CommandExt,
+        },
+        ptr, thread,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::System::{
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        },
+        Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED},
+    };
+
+    const TEST_ROOT: &str = "MOSSBAND_WINDOWS_PULL_TEST_ROOT";
+    const TEST_NAME: &str = "workspace::push::pull::finish::windows_tests";
+
+    fn process(test: &str, root: &Path) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", &format!("{TEST_NAME}::{test}"), "--nocapture"])
+            .env(TEST_ROOT, root);
+        command
+    }
+
+    fn wait_for(condition: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !condition() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "pull test checkpoint timed out"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn job(flags: u32) -> OwnedHandle {
+        // SAFETY: the job is created with default security and no name.
+        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        assert!(!job.is_null());
+        // SAFETY: the job handle is newly owned and the limits buffer is live for the call.
+        let handle = unsafe { OwnedHandle::from_raw_handle(job) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | flags;
+        done(unsafe {
+            SetInformationJobObject(
+                handle.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                ptr::from_ref(&limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+        })
+        .unwrap();
+        handle
+    }
+
+    fn app_in_job(root: &Path, flags: u32) -> (Child, OwnedHandle) {
+        let job = job(flags);
+        let mut app = process("app_process", root)
+            .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        // SAFETY: both owned handles are live and the app has not started.
+        let assigned =
+            done(unsafe { AssignProcessToJobObject(job.as_raw_handle(), app.as_raw_handle()) });
+        if let Err(error) = assigned.and_then(|()| crate::child::resume(app.id())) {
+            let _ = app.kill();
+            let _ = app.wait();
+            panic!("test app could not start inside the job: {error}");
+        }
+        (app, job)
+    }
+
+    #[test]
+    fn app_process() {
+        let Some(root) = std::env::var_os(TEST_ROOT).map(PathBuf::from) else {
+            return;
+        };
+        let request: OwnedRequest =
+            serde_json::from_slice(&fs::read(root.join("request")).unwrap()).unwrap();
+        let mut command = process("helper_process", &root);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        match super::super::super::process::spawn_detached(command) {
+            Ok(child) => {
+                let _ = exchange(child, &request.borrow());
+            }
+            Err(error) => fs::write(root.join("refused"), error.to_string()).unwrap(),
+        }
+    }
+
+    #[test]
+    fn helper_process() {
+        let Some(root) = std::env::var_os(TEST_ROOT).map(PathBuf::from) else {
+            return;
+        };
+        let request = read_request(io::stdin().lock()).unwrap();
+        execute_locked(&root.join("receipt.json"), &request.borrow()).unwrap();
+    }
+
+    pub(super) fn after_recording() {
+        if let Some(root) = std::env::var_os(TEST_ROOT).map(PathBuf::from) {
+            fs::write(root.join("ready"), "ready").unwrap();
+            wait_for(|| root.join("continue").exists());
+        }
+    }
+
+    #[test]
+    fn pull_finishes_after_the_app_job_closes_and_refuses_a_job_it_cannot_leave() {
+        let name = "pull_finishes_after_the_app_job_closes_and_refuses_a_job_it_cannot_leave";
+        if crate::test_support::ran_outside_the_runner(&format!("{TEST_NAME}::{name}")) {
+            return;
+        }
+        let fixture = Fixture::new(true);
+        let root = &fixture.data;
+        fs::create_dir_all(root).unwrap();
+        let job = Job::default();
+        let cwd = &fixture.repo;
+        let old = head(&job, cwd).unwrap().unwrap();
+        fs::write(cwd.join("readme.txt"), "pulled\n").unwrap();
+        fixture_git(cwd, &["commit", "-qam", "remote", "--no-gpg-sign"]);
+        let tip = head(&job, cwd).unwrap().unwrap();
+        fixture_git(cwd, &["reset", "--hard", &old]);
+        let room = fixture.register();
+        let tree = fixture.workspace().resolve(&room.id).unwrap();
+        let changed = incoming(&job, cwd, &old, &tip).unwrap();
+        let plan = Plan {
+            guards: guard(&job, cwd, &tree.admin, &changed.paths).unwrap(),
+            paths: changed.paths,
+            old_paths: changed.old_paths,
+            new_paths: changed.new_paths,
+            local: Local::default(),
+            tracking: None,
+        };
+        let request = Request {
+            cwd,
+            admin: &tree.admin,
+            branch: "main",
+            checkout: &tree.checkout().unwrap(),
+            old: &old,
+            tip: &tip,
+            track: "refs/remotes/origin/main",
+            config: &Config::read(&job, cwd).unwrap().stamp(),
+            plan: &plan,
+            root_identity: &tree.identity,
+            admin_identity: &tree.admin_identity,
+            common_identity: &tree.project.identity,
+        };
+        fs::write(root.join("request"), serde_json::to_vec(&request).unwrap()).unwrap();
+        let receipt = root.join("receipt.json");
+        let (mut app, job_handle) = app_in_job(root, 0);
+        assert!(app.wait().unwrap().success());
+        drop(job_handle);
+        assert!(root.join("refused").exists());
+        assert!(!receipt.exists());
+        assert_eq!(head(&job, cwd).unwrap(), Some(old.clone()));
+        fs::remove_file(root.join("refused")).unwrap();
+
+        let (mut app, job_handle) = app_in_job(root, JOB_OBJECT_LIMIT_BREAKAWAY_OK);
+        wait_for(|| root.join("ready").exists() || root.join("refused").exists());
+        assert!(
+            !root.join("refused").exists(),
+            "the helper could not leave the app job: {:?}",
+            fs::read_to_string(root.join("refused"))
+        );
+        assert!(file_lock::exclusive(&receipt.with_extension("lock"), false)
+            .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock));
+        drop(job_handle);
+        assert!(!app.wait().unwrap().success());
+        fs::write(root.join("continue"), "continue").unwrap();
+        wait_for(|| {
+            record_file::read::<Receipt>(&receipt)
+                .is_ok_and(|record| record.content.outcome == Outcome::Applied)
+        });
+        assert_eq!(head(&job, cwd).unwrap().as_deref(), Some(tip.as_str()));
+        assert_eq!(read_ref(&job, cwd, request.track).unwrap(), Some(tip));
+        assert_eq!(
+            fs::read_to_string(cwd.join("readme.txt"))
+                .unwrap()
+                .trim_end(),
+            "pulled"
+        );
     }
 }

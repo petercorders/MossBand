@@ -11,7 +11,7 @@ use crate::{
     output::Output,
     workspace::Worktree,
 };
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{CommandBuilder, PtySize};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -167,11 +167,8 @@ impl Start {
             if instruction.is_some() || self.resume {
                 return Err(Code::TaskUnavailable.into());
             }
-            let mut command =
-                CommandBuilder::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
-            command.arg("-i");
             return Ok(Prepared {
-                command: Some(command),
+                command: Some(shell_command()),
                 assignment: None,
                 activity: None,
                 claude_activity: None,
@@ -1154,9 +1151,33 @@ fn terminal_error(error: impl std::fmt::Display) -> Fault {
 
 struct Pty {
     output: Output,
-    master: Option<Box<dyn MasterPty + Send>>,
-    child: Box<dyn Child + Send + Sync>,
+    process: crate::pty::Pty,
     size: PtySize,
+    /// The program has exited and the output is reading what is left.
+    released: bool,
+}
+
+#[cfg(unix)]
+fn shell_command() -> CommandBuilder {
+    let mut command =
+        CommandBuilder::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
+    command.arg("-i");
+    command
+}
+
+#[cfg(windows)]
+fn shell_command() -> CommandBuilder {
+    CommandBuilder::new(windows_shell(|name| std::env::var_os(name)))
+}
+
+#[cfg(any(windows, test))]
+fn windows_shell(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    let set = |name| var(name).filter(|value| !value.is_empty());
+    set("COMSPEC").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(set("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+            .join("System32")
+            .join("cmd.exe")
+    })
 }
 
 fn clear_parent_session(command: &mut CommandBuilder) {
@@ -1190,21 +1211,6 @@ impl Pty {
         private: bool,
         agent: Agent,
     ) -> Result<Self, Fault> {
-        let pair = native_pty_system().openpty(size).map_err(terminal_error)?;
-        let fd = pair.master.as_raw_fd().ok_or(Code::Terminal)?;
-        // SAFETY: the owned master keeps fd open. fcntl only changes its I/O mode.
-        let result = unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            if flags < 0 {
-                flags
-            } else {
-                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK)
-            }
-        };
-        if result < 0 {
-            return Err(terminal_error(io::Error::last_os_error()));
-        }
-
         command.cwd(cwd);
         command.env("PWD", cwd);
         command.env("TERM", "xterm-256color");
@@ -1216,112 +1222,91 @@ impl Pty {
             command.env("LANG", "en_US.UTF-8");
         }
         clear_parent_session(&mut command);
-        // Before the program, so that nothing runs that nobody reads. Our own end of the PTY is
-        // open until this returns, so the reader does not take the empty PTY for one that ended.
-        let output =
-            Output::follow_with_news(fd, news, agent == Agent::Codex).map_err(terminal_error)?;
         // Some PTY launch errors include the complete command in their diagnostic context.
-        let child = pair.slave.spawn_command(command).map_err(|error| {
+        let (process, received) = crate::pty::Pty::spawn(command, size).map_err(|error| {
             if private {
                 Fault::from(Code::Terminal)
             } else {
                 terminal_error(error)
             }
         })?;
+        let output = Output::follow_with_news(received, news, agent == Agent::Codex)
+            .map_err(terminal_error)?;
         Ok(Self {
             output,
-            master: Some(pair.master),
-            child,
+            process,
             size,
+            released: false,
         })
     }
 
     fn size(&self) -> PtySize {
-        self.master
-            .as_ref()
-            .and_then(|master| master.get_size().ok())
-            .unwrap_or(self.size)
+        self.process.size().unwrap_or(self.size)
     }
 
     fn poll_child(&mut self) -> io::Result<Option<portable_pty::ExitStatus>> {
-        let status = self.child.try_wait()?;
+        let status = self.process.try_wait()?;
         if status.is_some() {
             self.size = self.size();
-            if let Some(master) = self.master.take() {
-                self.output.drain(master);
+            if let Some(terminal) = self.process.release() {
+                self.released = true;
+                self.output.drain(terminal);
             }
         }
         Ok(status)
     }
 
     fn resize(&mut self, size: PtySize) -> Result<(), Fault> {
-        // The screen may still be displaying the final output when the master starts draining.
-        let Some(master) = &self.master else {
+        // The screen may still be displaying the final output when the terminal starts draining.
+        if self.released {
             return Ok(());
-        };
-        master.resize(size).map_err(terminal_error)?;
+        }
+        self.process.resize(size).map_err(terminal_error)?;
         self.size = size;
         Ok(())
     }
 
     fn write(&self, bytes: &[u8]) -> io::Result<usize> {
-        let fd = self
-            .master
-            .as_ref()
-            .and_then(|master| master.as_raw_fd())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        // SAFETY: master owns fd and bytes is readable for its full length.
-        let length = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
-        if length >= 0 {
-            return Ok(length as usize);
-        }
-        let error = io::Error::last_os_error();
-        match error.kind() {
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(0),
-            _ => Err(error),
-        }
+        self.process.try_write(bytes)
+    }
+
+    /// Whether the program has written something the output has not kept yet.
+    fn output_pending(&self) -> bool {
+        self.process.output_pending()
     }
 }
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            if let Some(group) = self
-                .master
-                .as_ref()
-                .and_then(|master| master.process_group_leader())
-            {
-                // SAFETY: portable-pty reports the foreground group on this controlling tty.
-                unsafe {
-                    libc::kill(-group, libc::SIGHUP);
-                    libc::kill(-group, libc::SIGCONT);
-                }
-            }
-            let _ = self.child.kill();
-        }
-        // The reader uses the descriptor that closes with the master.
+        // Nothing takes output once the tab is closing.
         self.output.stop();
         debug_assert!(self.output.stopped());
-        // Closing the master also hangs up the tty and releases pending I/O.
-        self.master.take();
-        for _ in 0..10 {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(15));
-        }
-        if let Some(pid) = self.child.process_id() {
-            // SAFETY: the child has not been reaped and still owns this PID.
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-        }
-        let _ = self.child.wait();
+        let _ = self.process.stop();
     }
 }
 
+// The fixtures are shell scripts.
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use portable_pty::Child;
     use std::{os::unix::fs::PermissionsExt, time::Instant};
+
+    #[test]
+    fn the_windows_shell_is_comspec_or_cmd_from_system32() {
+        let shell = |set: &[(&str, &str)]| {
+            windows_shell(|name| {
+                let found = set.iter().find(|(known, _)| *known == name);
+                found.map(|(_, value)| value.into())
+            })
+        };
+        assert_eq!(shell(&[("COMSPEC", "other.exe")]), Path::new("other.exe"));
+        let system = Path::new("root").join("System32").join("cmd.exe");
+        assert_eq!(shell(&[("SystemRoot", "root")]), system);
+        assert_eq!(shell(&[("COMSPEC", ""), ("SystemRoot", "root")]), system);
+        assert!(shell(&[]).starts_with(r"C:\Windows"));
+    }
 
     const PTY_SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -1366,7 +1351,7 @@ test "$CODEX_HOME" = fixture
             };
             let mut pty =
                 Pty::spawn_with_news(command, folder.path(), size, None, false, agent).unwrap();
-            let status = pty.child.wait().unwrap();
+            let status = pty.process.child.wait().unwrap();
             assert!(status.success(), "{agent:?}: {status:?}");
         }
     }
@@ -1800,13 +1785,9 @@ test "$CODEX_HOME" = fixture
         shell.arg("-i");
         let repo = tempfile::tempdir().unwrap();
         let cwd = repo.path().canonicalize().unwrap();
-        let pty = Pty::spawn(shell, &cwd, grid(80, 24).unwrap()).unwrap();
-        let pid = pty.child.process_id().unwrap() as libc::pid_t;
-        pty.master
-            .as_ref()
-            .unwrap()
-            .resize(grid(73, 19).unwrap())
-            .unwrap();
+        let mut pty = Pty::spawn(shell, &cwd, grid(80, 24).unwrap()).unwrap();
+        let pid = pty.process.child.process_id().unwrap() as libc::pid_t;
+        pty.resize(grid(73, 19).unwrap()).unwrap();
         pty.write(b"test -t 0 && printf '\\nPWD=%s size=%s\\n' \"$(pwd)\" \"$(stty size)\"\r")
             .unwrap();
         read_until(&pty, &format!("PWD={} size=19 73", cwd.display()));
@@ -2336,7 +2317,7 @@ test "$CODEX_HOME" = fixture
 
         // Its process may be alive, so it is neither forgotten nor said to wait.
         let session = terminals.sessions.get_mut(&second.id).unwrap();
-        let mut child = std::mem::replace(&mut session.pty.child, Box::new(Unreadable));
+        let mut child = std::mem::replace(&mut session.pty.process.child, Box::new(Unreadable));
         assert_eq!(
             ending(&mut terminals),
             serde_json::json!([{ "id": two, "state": "unknown", "waiting": false }])
@@ -2399,12 +2380,18 @@ test "$CODEX_HOME" = fixture
         let mut child = {
             let mut terminals = office.terminal().unwrap();
             let session = terminals.sessions.get_mut(&first.id).unwrap();
-            std::mem::replace(&mut session.pty.child, Box::new(Unreadable))
+            std::mem::replace(&mut session.pty.process.child, Box::new(Unreadable))
         };
         refused(Fault::with(Code::SessionsRunning, 1));
         let mut terminals = office.terminal().unwrap();
         std::mem::swap(
-            &mut terminals.sessions.get_mut(&first.id).unwrap().pty.child,
+            &mut terminals
+                .sessions
+                .get_mut(&first.id)
+                .unwrap()
+                .pty
+                .process
+                .child,
             &mut child,
         );
         drop(terminals);
@@ -2513,7 +2500,7 @@ test "$CODEX_HOME" = fixture
         let swap = |child| {
             let mut terminals = lab.office.terminal().unwrap();
             let session = terminals.sessions.get_mut(&lab.tree.id).unwrap();
-            std::mem::replace(&mut session.pty.child, child)
+            std::mem::replace(&mut session.pty.process.child, child)
         };
         let child = swap(Box::new(Unreadable));
         lab.keeps(Fault::with(Code::WorktreeSession, 1));
@@ -2871,7 +2858,7 @@ mark("descendant-survived-restart")
         // Reap the leader without starting the drain. The descendant must first get a turn to
         // write after the leader's exit, even when this test shares the machine with other tests.
         loop {
-            if let Some(status) = pty.child.try_wait().unwrap() {
+            if let Some(status) = pty.process.child.try_wait().unwrap() {
                 assert!(status.success(), "fixture leader failed: {status}");
                 break;
             }

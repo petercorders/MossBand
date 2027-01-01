@@ -7,14 +7,17 @@ import { emailAddresses, emailMatches } from "./email-addresses.mjs";
 
 const originals = JSON.parse(fs.readFileSync(new URL("../notice-sources/email-notices.json", import.meta.url), "utf8"));
 const { entries } = JSON.parse(fs.readFileSync(new URL("../notices-index.json", import.meta.url), "utf8"));
-const documentIds = new Set(entries.filter(({ kind }) => kind === "npm" || kind === "cargo")
+const documentIds = new Set(entries.filter(({ kind }) => ["npm", "cargo", "component"].includes(kind))
   .flatMap(({ documents }) => documents.map(({ id }) => id)));
 const allowed = new Set();
 for (const [id, original] of Object.entries(originals)) {
   if (!documentIds.has(id) || createHash("sha256").update(original).digest("hex") !== id) {
     throw new Error("An email notice does not match its indexed original");
   }
-  for (const address of emailAddresses(original)) allowed.add(address);
+  // The bundled page holds a text escaped, where an address after a line break reads as `nname@`.
+  for (const text of [original, JSON.stringify(original)]) {
+    for (const address of emailAddresses(text)) allowed.add(address);
+  }
 }
 const userPath = /(?:\/Users\/|\/home\/|[A-Z]:\\Users\\)[^/\\\s"'<>]+/i;
 const ownHome = process.env.HOME;

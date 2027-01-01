@@ -23,13 +23,15 @@ On macOS, install the first release with in-app updates manually if you are usin
 
 Choose **Update** to download and verify the archive. You can cancel during the download. When it is ready, choose **Install and restart** or **Install when I quit**. Mossband asks about unsaved edits and running sessions through the usual quit flow. If you stay, your sessions continue. Installation needs space on the app’s volume and a writable app folder. If you opened Mossband from a disk image, drag it to Applications and open that copy.
 
+On Windows 10 and 11, updates work the same way. Mossband does not install one while it is committing, pushing or pulling; try again when the work is done. Only a copy put there by the installer can update itself.
+
 On Ubuntu, choose **See releases** in **About** and update manually by replacing the AppImage or installing the new deb with Apt.
 
-On macOS, automatic checks read the public GitHub release listing shortly after opening the app, then at most once a day while it stays open. They send no user identifier or project information. Turn them off in **Forest settings** and continue checking manually when you choose.
+On macOS and Windows, automatic checks read the public GitHub release listing shortly after opening the app, then at most once a day while it stays open. They send no user identifier or project information. Turn them off in **Forest settings** and continue checking manually when you choose.
 
 ## Start a session
 
-1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). On macOS 14 or later, pick the `macos-arm64.zip` for Apple Silicon or the `macos-x86_64.zip` for Intel. Open the ZIP and move **Mossband.app** to **Applications**. On Ubuntu 24.04 x86-64, make the `linux-x86_64.AppImage` executable and run it, or install the `linux-x86_64.deb` using `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`.
+1. Find Mossband on the [download page](https://mossband.petercoders.com/download/) or [GitHub Releases](https://github.com/petercorders/MossBand/releases), or [build it from source](../README.md#build-from-source). On macOS 14 or later, pick the `macos-arm64.zip` for Apple Silicon or the `macos-x86_64.zip` for Intel. Open the ZIP and move **Mossband.app** to **Applications**. On Windows 10 or 11, run `windows-x64-setup.exe`, or `windows-arm64-setup.exe` on an ARM64 PC. The installer has no Windows code-signing certificate yet, so if **Windows protected your PC** appears, choose **More info**, then **Run anyway**. You can first compare `Get-FileHash` of the file in PowerShell with its `.sha256` file. Git features need [Git for Windows](https://gitforwindows.org/). On Ubuntu 24.04 x86-64, make the `linux-x86_64.AppImage` executable and run it, or install the `linux-x86_64.deb` using `sudo apt install ./Mossband-X.Y.Z-linux-x86_64.deb`.
 
    On a Mac you can install with [Homebrew](https://brew.sh) instead:
 
@@ -50,6 +52,10 @@ File and content search in a plain folder skip symbolic links, protected files, 
 If the app cannot find a tool, check where the executable is installed. A desktop launcher may give the app a different PATH from your shell. Mossband searches absolute PATH entries and common locations including `~/.local/bin`, `~/.volta/bin`, and `/usr/local/bin`. It also checks `/opt/homebrew/bin` on macOS. It also checks `~/.codex/bin` for Codex. When Codex is ready, the setup card hides a missing Claude Code installation.
 
 On Linux, use Ctrl in place of ⌘ in the app. Press Ctrl+Shift+F to find terminal output. Plain Ctrl chords go to the session while terminal input has focus. Use the session panel controls to move focus back to the forest.
+
+On Windows, press Ctrl where this guide writes ⌘, Alt for ⌥, and Shift for ⇧. Find output is Ctrl+Shift+F and **Open path…** is Ctrl+Shift+O. While the terminal has focus, Ctrl keys go to the session, so click the forest to return to it. Ctrl+C copies selected terminal text and otherwise interrupts; Ctrl+V pastes.
+
+Windows has limits for now. Mossband does not make signed commits, and refuses network folders, whole drives and repositories with `core.filemode=true`. It was tested on Windows 11 and Windows Server with a stand-in agent, not yet with real Codex or Claude Code sessions.
 
 ### Switch between sessions
 
@@ -123,7 +129,7 @@ Open **Needs you** to see waiting residents, longest wait first. Choose a name t
 
 ### Agents running in other apps
 
-Codex and Claude Code sessions started in another terminal, editor or app also appear as residents marked **Running elsewhere**, and the bubble shows their tool, folder and running time. Mossband reads only the tool, folder and start time from the process list, never conversations, arguments, environment variables or activity. If the folder is not registered, choose **Add this folder** in the bubble.
+Codex and Claude Code sessions started in another terminal, editor or app also appear as residents marked **Running elsewhere**, and the bubble shows their tool, folder and running time. Mossband reads only the tool, folder and start time from the process list, never conversations, arguments, environment variables or activity. If the folder is not registered, choose **Add this folder** in the bubble. On Windows the folder is read from the memory of the recognized agent process, and only that text; an agent whose folder cannot be read, such as one run as administrator while Mossband is not, is not shown. The older Claude Code package that runs inside Node.js is not shown either.
 
 ### Catch up after time away
 
@@ -267,7 +273,7 @@ Nearby resting residents can sit together around the campfire on clear evenings 
 
 ## Restore a project list or save diagnostics
 
-Open **About** (ⓘ) for the running version, storage details, notification preferences, saved tasks and **Open-source notices**. **See releases** opens the release list in your browser. The app data folder is `~/Library/Application Support/io.github.petercorders.mossband`. It contains actual checkouts under `worktrees`. Move or finish them and save your drafts before removing any app data.
+Open **About** (ⓘ) for the running version, storage details, notification preferences, saved tasks and **Open-source notices**. **See releases** opens the release list in your browser. The app data folder is `~/Library/Application Support/io.github.petercorders.mossband`. On Windows it is `%APPDATA%\io.github.petercorders.mossband`. It contains actual checkouts under `worktrees`. Move or finish them and save your drafts before removing any app data.
 
 ### Restore missing projects
 

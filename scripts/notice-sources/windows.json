@@ -1,0 +1,18 @@
+[
+  {
+    "name": "Microsoft WebView2Loader",
+    "version": "1.0.3800.47",
+    "license": "BSD-3-Clause",
+    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3800.47/microsoft.web.webview2.1.0.3800.47.nupkg",
+    "file": "WebView2Loader-LICENSE.txt",
+    "sha256": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55"
+  },
+  {
+    "name": "NSIS",
+    "version": "3.13",
+    "license": "Zlib AND bzip2-1.0.6 AND CPL-1.0",
+    "url": "https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip",
+    "file": "NSIS-COPYING.txt",
+    "sha256": "6cc665347be5c84b76bf0fd6f85fbb0c33261e89b3408aa3e3e55dbe95e12d89"
+  }
+]

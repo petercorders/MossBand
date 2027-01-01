@@ -6,14 +6,17 @@
 //! a conversation that was seen to begin and to go on in that folder. Mossband keeps ids and the
 //! turn timestamps used to check recency. It does not keep conversation contents.
 
+#[cfg(windows)]
+use crate::held_folder;
 use crate::record_file;
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime},
@@ -533,11 +536,13 @@ impl Follower {
     }
 }
 
+#[cfg(any(unix, test))]
 fn mark_path(data: &Path, key: &str) -> PathBuf {
     data.join(IN_PROGRESS).join(key)
 }
 
 /// The marker stays in place from before launch through the final write.
+#[cfg(unix)]
 fn create_mark(data: &Path, key: &str) -> io::Result<bool> {
     let dir = data.join(IN_PROGRESS);
     fs::create_dir_all(&dir)?;
@@ -570,12 +575,71 @@ fn create_mark(data: &Path, key: &str) -> io::Result<bool> {
     }
 }
 
+#[cfg(unix)]
 fn clear_mark(data: &Path, key: &str) -> io::Result<()> {
     match fs::remove_file(mark_path(data, key)) {
         Ok(()) => fs::File::open(data.join(IN_PROGRESS))?.sync_all(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(windows)]
+fn mark_directory(data: &fs::File) -> io::Result<fs::File> {
+    let dir = held_folder::open_folder(data, IN_PROGRESS)?;
+    if !held_folder::is_private(&dir)? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(dir)
+}
+
+#[cfg(windows)]
+fn create_mark(data: &Path, key: &str) -> io::Result<bool> {
+    fs::create_dir_all(data)?;
+    let data = held_folder::open(data)?;
+    match held_folder::create_folder(&data, IN_PROGRESS) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error),
+    }
+    let dir = mark_directory(&data)?;
+    match held_folder::create_file(&dir, key) {
+        Ok(file) => {
+            file.sync_all()?;
+            Ok(true)
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && held_folder::kind(&dir, key)? == held_folder::Kind::File =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn clear_mark(data: &Path, key: &str) -> io::Result<()> {
+    let removed = held_folder::open(data)
+        .and_then(|data| mark_directory(&data))
+        .and_then(|dir| held_folder::remove_file(&dir, key));
+    match removed {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(unix)]
+fn open_mark(data: &Path, key: &str) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(mark_path(data, key))
+}
+
+#[cfg(windows)]
+fn open_mark(data: &Path, key: &str) -> io::Result<fs::File> {
+    held_folder::open_file(&mark_directory(&held_folder::open(data)?)?, key)
 }
 
 struct Expected {
@@ -593,11 +657,7 @@ impl Expected {
 }
 
 fn read_mark(data: &Path, key: &str) -> io::Result<Option<Expected>> {
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(mark_path(data, key))
-    {
+    let file = match open_mark(data, key) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -620,6 +680,26 @@ fn read_mark(data: &Path, key: &str) -> io::Result<Option<Expected>> {
     }))
 }
 
+#[cfg(unix)]
+fn truncate_mark(data: &Path, key: &str) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(mark_path(data, key))
+}
+
+#[cfg(windows)]
+fn truncate_mark(data: &Path, key: &str) -> io::Result<fs::File> {
+    let dir = mark_directory(&held_folder::open(data)?)?;
+    let file = held_folder::open_file_to_change(&dir, key)?;
+    if held_folder::links(&file)? != 1 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    file.set_len(0)?;
+    Ok(file)
+}
+
 /// Publish the intended id before writing the list. A mismatch is evidence of an incomplete save.
 fn note_expected(data: &Path, key: &str, thread: Option<Thread>, turn_started: Option<u64>) {
     let current = read_mark(data, key);
@@ -630,11 +710,7 @@ fn note_expected(data: &Path, key: &str, thread: Option<Thread>, turn_started: O
         return;
     }
     let write = || -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(mark_path(data, key))?;
+        let mut file = truncate_mark(data, key)?;
         if let Some(thread) = thread {
             // A partial new marker cannot look like a complete, older UUID-only marker.
             let marker = match turn_started {
@@ -722,6 +798,39 @@ fn held(path: &Path) -> bool {
         .is_err()
 }
 
+#[cfg(windows)]
+fn held(path: &Path) -> bool {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{ReOpenFile, FILE_SHARE_DELETE, FILE_SHARE_READ},
+    };
+
+    let Some((parent, name)) = path.parent().zip(path.file_name()) else {
+        return true;
+    };
+    let file = held_folder::open(parent).and_then(|parent| held_folder::open_file(&parent, name));
+    let file = match file {
+        Ok(file) => file,
+        Err(error) => return error.kind() != io::ErrorKind::NotFound,
+    };
+    // SAFETY: ReOpenFile uses the checked handle and returns a new handle on success.
+    let exclusive = unsafe {
+        ReOpenFile(
+            file.as_raw_handle(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            0,
+        )
+    };
+    if exclusive == INVALID_HANDLE_VALUE {
+        return true;
+    }
+    // SAFETY: the new handle is valid and owned here alone.
+    drop(unsafe { OwnedHandle::from_raw_handle(exclusive) });
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,6 +851,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_restart_does_not_offer_a_conversation_superseded_by_an_unsaved_hook() {
         use std::os::unix::fs::PermissionsExt;
@@ -773,6 +883,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_killed_app_does_not_trust_an_old_marker_when_neither_write_could_succeed() {
         use std::os::unix::fs::PermissionsExt;
@@ -805,10 +916,7 @@ mod tests {
             let parent = (next_folder != "/a").then_some(ONE);
             let newer = rollout_from(&home, TWO, next_folder, parent);
             let marker_written = fs::metadata(&mark).unwrap().modified().unwrap();
-            fs::File::open(newer)
-                .unwrap()
-                .set_modified(marker_written - Duration::from_secs(1))
-                .unwrap();
+            crate::test_support::set_modified(&newer, marker_written - Duration::from_secs(1));
             let mut next = talk(TWO, next_folder, Some(next_folder));
             next.parent = parent.and_then(Thread::parse);
             follower.heard(next);
@@ -900,6 +1008,7 @@ mod tests {
         assert_eq!(Some(saved.thread), Thread::parse(ONE));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_unreadable_recent_rollout_does_not_hide_a_crash_recovery() {
         use std::os::unix::fs::PermissionsExt;
@@ -1007,10 +1116,7 @@ mod tests {
             STARTING,
         )
         .heard(talk(TWO, "/another-worktree", Some("/another-worktree")));
-        fs::File::open(unrelated)
-            .unwrap()
-            .set_modified(SystemTime::now() + Duration::from_secs(1))
-            .unwrap();
+        crate::test_support::set_modified(&unrelated, SystemTime::now() + Duration::from_secs(1));
         let restarted = killed(follower);
         assert_eq!(
             fs::read_to_string(mark_path(data, "a")).unwrap(),
@@ -1039,6 +1145,7 @@ mod tests {
         assert_eq!(restarted.offer(data, "a", proof(&home)), unfinished(ONE));
     }
 
+    #[cfg(unix)]
     #[test]
     fn neither_direction_of_a_one_sided_write_can_offer_a_conversation() {
         use std::{os::unix::fs::PermissionsExt, time::Duration};
@@ -1054,10 +1161,10 @@ mod tests {
                 .unwrap();
             follower.heard(talk(ONE, "/a", Some("/a")));
             let mark = mark_path(data, "a");
-            fs::File::open(previous)
-                .unwrap()
-                .set_modified(SystemTime::now() - Duration::from_secs(10))
-                .unwrap();
+            crate::test_support::set_modified(
+                &previous,
+                SystemTime::now() - Duration::from_secs(10),
+            );
             let (blocked, mode) = if list_fails {
                 (data, 0o500)
             } else {
@@ -1093,18 +1200,13 @@ mod tests {
             .follow_guarded(data, "a".into(), Path::new("/a"), STARTING)
             .unwrap();
         follower.heard(talk(TWO, "/a", Some("/a")));
-        let reopened = fs::File::open(reopened).unwrap();
-        reopened
-            .set_modified(SystemTime::now() - Duration::from_secs(10))
-            .unwrap();
+        crate::test_support::set_modified(&reopened, SystemTime::now() - Duration::from_secs(10));
         let restarted = killed(follower);
         assert_eq!(
             restarted.offer(data, "a", proof(&home)),
             Offer::Interrupted { began: Some(6) }
         );
-        reopened
-            .set_modified(SystemTime::now() + Duration::from_secs(1))
-            .unwrap();
+        crate::test_support::set_modified(&reopened, SystemTime::now() + Duration::from_secs(1));
         assert_eq!(restarted.offer(data, "a", proof(&home)), unfinished(TWO));
     }
 
@@ -1175,6 +1277,7 @@ mod tests {
         all.forget(data, "a").unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_killed_app_does_not_offer_what_an_unsaved_hook_or_another_folder_has_replaced() {
         use std::os::unix::fs::PermissionsExt;
@@ -1239,6 +1342,7 @@ mod tests {
         assert_eq!(offered(&killed(follower), data), (Offer::Newer, None));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_write_hides_the_old_offer_and_retries_the_latest_hook() {
         use std::os::unix::fs::PermissionsExt;
@@ -1264,6 +1368,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_older_conversation_verified_in_this_session_can_be_selected_again() {
         use std::os::unix::fs::PermissionsExt;
@@ -1561,11 +1666,14 @@ mod tests {
             assert_eq!(all.of(data.path(), key), Ok(Thread::parse(id)));
         }
         // No data folder: the session goes on.
-        let lost = all.follow(Path::new("/nowhere"), "a".into(), Path::new("/a"), STARTING);
+        let not_a_folder = data.path().join("not-a-folder");
+        fs::write(&not_a_folder, "").unwrap();
+        let lost = all.follow(&not_a_folder, "a".into(), Path::new("/a"), STARTING);
         lost.heard(talk(ONE, "/a", Some("/a")));
         lost.worked();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_conversation_is_in_use_only_while_its_writer_holds_the_lock() {
         use rustix::fs::{flock, FlockOperation};

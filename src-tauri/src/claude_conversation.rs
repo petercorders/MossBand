@@ -20,9 +20,7 @@ const HISTORY_LIMIT: usize = 32;
 
 pub fn new_id() -> io::Result<Thread> {
     let mut bytes = [0_u8; 16];
-    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    random_bytes(&mut bytes)?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -30,6 +28,42 @@ pub fn new_id() -> io::Result<Thread> {
         .map(|part| &digits[part])
         .join("-");
     Ok(Thread::parse(&uuid).expect("formatted UUID"))
+}
+
+#[cfg(unix)]
+fn random_bytes(bytes: &mut [u8; 16]) -> io::Result<()> {
+    // SAFETY: getentropy fills only the specified 16 writable bytes.
+    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn random_bytes(bytes: &mut [u8; 16]) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::HANDLE;
+
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(algorithm: HANDLE, bytes: *mut u8, len: u32, flags: u32) -> i32;
+    }
+
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+    // SAFETY: the system generator takes a null handle and fills the 16 writable bytes.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::other(format!(
+            "system random generator failed ({status:#x})"
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Default, Deserialize, Serialize)]

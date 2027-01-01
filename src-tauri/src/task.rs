@@ -1,5 +1,7 @@
 //! Keeps instructions that the user confirmed before Git or Codex can change anything.
 
+#[cfg(windows)]
+use crate::held_folder;
 use crate::{
     agent::Agent,
     blocking,
@@ -12,18 +14,24 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::MutexGuard,
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(unix)]
+use std::{
+    fs::OpenOptions,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+};
 use tauri::Manager;
+#[cfg(unix)]
 use tempfile::Builder;
 
 pub const MAX_BYTES: usize = 32 * 1024;
 const MAX_RECORD: u64 = 256 * 1024;
+const STAGE_PREFIX: &str = ".assignment-stage-";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -462,29 +470,49 @@ impl Assignments {
         for attempt in self.accepted.clone() {
             let _ = self.publish_receipt(data, attempt);
         }
-        let dir = folder(data)?;
+        #[cfg(unix)]
+        let entries = fs::read_dir(folder(data)?).map_err(storage)?;
+        #[cfg(windows)]
+        let directory = held_folder::Locked::wait(open_assignments(data)?).map_err(storage)?;
+        #[cfg(windows)]
+        let entries = held_folder::names(&directory).map_err(storage)?;
         let mut drafts = Vec::new();
-        for entry in fs::read_dir(dir).map_err(storage)? {
+        for entry in entries {
             let entry = entry.map_err(storage)?;
+            #[cfg(unix)]
             let filename = entry.file_name();
+            #[cfg(windows)]
+            let filename = entry;
             if filename
                 .to_str()
-                .is_some_and(|name| name.starts_with(".assignment-stage-"))
-                && entry.file_type().map_err(storage)?.is_file()
+                .is_some_and(|name| name.starts_with(STAGE_PREFIX))
             {
                 // Serialized writes leave these behind only when interrupted before publication.
-                fs::remove_file(entry.path()).map_err(storage)?;
-                continue;
+                #[cfg(unix)]
+                if entry.file_type().map_err(storage)?.is_file() {
+                    fs::remove_file(entry.path()).map_err(storage)?;
+                    continue;
+                }
+                #[cfg(windows)]
+                if held_folder::kind(&directory, &filename).map_err(storage)?
+                    == held_folder::Kind::File
+                {
+                    held_folder::remove_file(&directory, &filename).map_err(storage)?;
+                    continue;
+                }
             }
-            let Some(attempt) = entry
-                .path()
+            let Some(attempt) = Path::new(&filename)
                 .file_stem()
                 .and_then(|name| Thread::parse(name.to_str()?))
             else {
                 continue;
             };
             // One unreadable or newer record should not hide the other saved drafts.
-            let Ok(Some(mut draft)) = read(data, attempt) else {
+            #[cfg(unix)]
+            let draft = read(data, attempt);
+            #[cfg(windows)]
+            let draft = read_in(&directory, attempt);
+            let Ok(Some(mut draft)) = draft else {
                 continue;
             };
             if draft.stage == Stage::Retired {
@@ -499,6 +527,9 @@ impl Assignments {
             }
             drafts.push(draft);
         }
+        // Retiring takes the same lock.
+        #[cfg(windows)]
+        drop(directory);
         // Interruption between persisting a replacement and retiring its source can leave both files.
         let replaced: HashSet<_> = drafts
             .iter()
@@ -555,6 +586,7 @@ fn storage(_: io::Error) -> Fault {
     Code::TaskStorage.into()
 }
 
+#[cfg(unix)]
 fn folder(data: &Path) -> Result<PathBuf, Fault> {
     fs::create_dir_all(data).map_err(storage)?;
     let dir = data.join("assignments");
@@ -569,12 +601,17 @@ fn folder(data: &Path) -> Result<PathBuf, Fault> {
     Ok(dir)
 }
 
+#[cfg(unix)]
 fn read(data: &Path, attempt: Thread) -> Result<Option<Draft>, Fault> {
-    let file = match OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(folder(data)?.join(format!("{attempt}.json")))
-    {
+        .open(folder(data)?.join(format!("{attempt}.json")));
+    read_draft(file, attempt)
+}
+
+fn read_draft(file: io::Result<File>, attempt: Thread) -> Result<Option<Draft>, Fault> {
+    let file = match file {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(storage(error)),
@@ -591,10 +628,11 @@ fn read(data: &Path, attempt: Thread) -> Result<Option<Draft>, Fault> {
     Ok(Some(draft))
 }
 
+#[cfg(unix)]
 fn write(data: &Path, draft: &Draft, previous: Option<&Draft>) -> Result<(), Fault> {
     let dir = folder(data)?;
     let mut file = Builder::new()
-        .prefix(".assignment-stage-")
+        .prefix(STAGE_PREFIX)
         .tempfile_in(&dir)
         .map_err(storage)?;
     serde_json::to_writer(file.as_file_mut(), draft).map_err(|_| Code::TaskStorage)?;
@@ -612,6 +650,67 @@ fn write(data: &Path, draft: &Draft, previous: Option<&Draft>) -> Result<(), Fau
             .map_err(|error| storage(error.error))?;
     }
     directory.sync_all().map_err(storage)
+}
+
+#[cfg(windows)]
+fn open_assignments(data: &Path) -> Result<File, Fault> {
+    const DIR: &str = "assignments";
+    fs::create_dir_all(data).map_err(storage)?;
+    let data = held_folder::open(data).map_err(storage)?;
+    match held_folder::create_folder(&data, DIR) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(storage(error)),
+    }
+    let dir = held_folder::open_folder(&data, DIR).map_err(storage)?;
+    if !held_folder::is_private(&dir).map_err(storage)? {
+        return Err(Code::TaskStorage.into());
+    }
+    Ok(dir)
+}
+
+#[cfg(windows)]
+fn read(data: &Path, attempt: Thread) -> Result<Option<Draft>, Fault> {
+    read_in(&open_assignments(data)?, attempt)
+}
+
+#[cfg(windows)]
+fn read_in(dir: &File, attempt: Thread) -> Result<Option<Draft>, Fault> {
+    read_draft(
+        held_folder::open_file(dir, format!("{attempt}.json")),
+        attempt,
+    )
+}
+
+#[cfg(windows)]
+fn write(data: &Path, draft: &Draft, previous: Option<&Draft>) -> Result<(), Fault> {
+    let dir = held_folder::Locked::wait(open_assignments(data)?).map_err(storage)?;
+    let attempt = id(&draft.id)?;
+    let name = format!("{attempt}.json");
+    if let Some(previous) = previous {
+        if read_in(&dir, attempt)?.as_ref() != Some(previous) {
+            return Err(Code::TaskStorage.into());
+        }
+    }
+    let unique = crate::claude_conversation::new_id().map_err(storage)?;
+    let stage = format!("{STAGE_PREFIX}{unique}");
+    let mut file = held_folder::create_file(&dir, &stage).map_err(storage)?;
+    let publish = || -> Result<(), Fault> {
+        serde_json::to_writer(&mut file, draft).map_err(|_| Code::TaskStorage)?;
+        file.sync_all().map_err(storage)?;
+        drop(file);
+        // These held-folder renames write the name through on Windows.
+        if previous.is_some() {
+            held_folder::rename(&dir, &stage, &dir, &name).map_err(storage)
+        } else {
+            held_folder::rename_new(&dir, &stage, &dir, &name).map_err(storage)
+        }
+    };
+    let result = publish();
+    if result.is_err() {
+        let _ = held_folder::remove_file(&dir, &stage);
+    }
+    result
 }
 
 fn retire(data: &Path, attempt: Thread) -> Result<(), Fault> {
@@ -637,6 +736,7 @@ fn retire(data: &Path, attempt: Thread) -> Result<(), Fault> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;

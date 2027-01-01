@@ -1,6 +1,6 @@
 use super::*;
 use crate::workspace::push::pull::move_exclusive;
-use std::{io, os::unix::fs::PermissionsExt};
+use std::io;
 
 mod trash;
 #[cfg(test)]
@@ -49,7 +49,7 @@ impl Move {
         for folder in [&journal, &vault] {
             fs::create_dir_all(folder).map_err(storage_error)?;
         }
-        if fs::canonicalize(&vault).map_err(storage_error)? != vault {
+        if canonical(&vault).map_err(storage_error)? != vault {
             return Err(Code::WorktreeMoveFailed.into());
         }
         let owner = tempfile::Builder::new()
@@ -58,11 +58,12 @@ impl Move {
             .map_err(storage_error)?;
         let id = owner.path().file_name().ok_or(Code::WorktreeMoveFailed)?;
         let record_path = journal.join(id).with_extension("json");
-        let stage = tempfile::Builder::new()
-            .prefix(".mossband-trash-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(parent)
-            .ok();
+        let mut stage = tempfile::Builder::new();
+        stage.prefix(".mossband-trash-");
+        // On Windows it takes the access of the folder around it, as the worktree did.
+        #[cfg(unix)]
+        stage.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let stage = stage.tempdir_in(parent).ok();
         let movement = Self {
             original: tree.path.clone(),
             // A sibling uses the checkout's volume and keeps relative Git pointers valid.
@@ -71,11 +72,11 @@ impl Move {
             admin: tree.admin.clone(),
             parked: vault.join(id).with_extension("checkout"),
             record: tree.admin_identity.clone(),
-            marker: Identity::of(
-                &fs::symlink_metadata(tree.path.join(".git")).map_err(storage_error)?,
-            ),
+            marker: entry_identity(&tree.path.join(".git"), false)
+                .map_err(storage_error)?
+                .ok_or(Code::WorktreeChanged)?,
             owner: owner.path().to_owned(),
-            lock: Identity::of(&owner.as_file().metadata().map_err(storage_error)?),
+            lock: open_identity(owner.as_file()).map_err(storage_error)?,
             parent: Some(directory(parent)?.1),
             vault: Some(directory(&vault)?.1),
             stage: stage.as_ref().and_then(|folder| {
@@ -87,12 +88,7 @@ impl Move {
         let mut pending = tempfile::NamedTempFile::new_in(&journal).map_err(storage_error)?;
         serde_json::to_writer(pending.as_file_mut(), &movement).map_err(storage_error)?;
         pending.as_file().sync_all().map_err(storage_error)?;
-        pending
-            .persist_noclobber(&record_path)
-            .map_err(storage_error)?;
-        File::open(&journal)
-            .and_then(|file| file.sync_all())
-            .map_err(storage_error)?;
+        publish(pending, &record_path).map_err(storage_error)?;
         owner.keep().map_err(storage_error)?;
         if let Some(stage) = stage.filter(|_| movement.stage.is_some()) {
             let _ = stage.keep();
@@ -464,28 +460,71 @@ fn recover_locked(folder: &Path) -> Vec<Fault> {
     notices
 }
 
+/// Which folder, or else which file, is at the path itself. `None` for anything else, so a link or
+/// a junction never passes for what it leads to.
+#[cfg(unix)]
+fn entry_identity(path: &Path, folder: bool) -> io::Result<Option<Identity>> {
+    let entry = fs::symlink_metadata(path)?;
+    let wanted = if folder {
+        entry.is_dir()
+    } else {
+        entry.is_file()
+    };
+    Ok(wanted.then(|| Identity::of(&entry)))
+}
+
+#[cfg(windows)]
+fn entry_identity(path: &Path, folder: bool) -> io::Result<Option<Identity>> {
+    let entry = fs::symlink_metadata(path)?;
+    let found = match folder {
+        true if entry.is_dir() => held_folder::open(path)?,
+        false if entry.is_file() => record_file::windows::open_record(path)?,
+        _ => return Ok(None),
+    };
+    open_identity(&found).map(Some)
+}
+
+#[cfg(unix)]
+fn open_identity(file: &File) -> io::Result<Identity> {
+    file.metadata().map(|of| Identity::of(&of))
+}
+
+#[cfg(windows)]
+fn open_identity(file: &File) -> io::Result<Identity> {
+    Identity::of_open(file).map_err(|_| io::Error::other("no identity"))
+}
+
+/// Puts a record at a free name, and returns once that is on the disk.
+#[cfg(unix)]
+fn publish(record: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    record.persist_noclobber(path)?;
+    File::open(path.parent().ok_or(io::ErrorKind::NotFound)?)?.sync_all()
+}
+
+#[cfg(windows)]
+fn publish(record: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    record_file::windows::place_new(record, path)
+}
+
 fn matches_dir(path: &Path, id: &Identity) -> bool {
     directory(path).is_ok_and(|(canonical, actual)| canonical == path && actual == *id)
 }
 
 fn same_directory(path: &Path, id: &Identity) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(metadata.is_dir() && Identity::of(&metadata) == *id),
+    match entry_identity(path, true) {
+        Ok(found) => Ok(found.as_ref() == Some(id)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
 }
 
 fn matches_file(path: &Path, id: &Identity) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && Identity::of(&metadata) == *id)
+    entry_identity(path, false).is_ok_and(|found| found.as_ref() == Some(id))
 }
 
 fn unlink_owned(path: &Path, id: &Identity) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() && Identity::of(&metadata) == *id => {
-            fs::remove_file(path)
-        }
+    match entry_identity(path, false) {
+        Ok(Some(found)) if found == *id => fs::remove_file(path),
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),

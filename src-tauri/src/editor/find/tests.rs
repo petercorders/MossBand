@@ -1,13 +1,9 @@
 use super::*;
-use std::{
-    fs,
-    os::unix::fs::{symlink, PermissionsExt},
-    path::Path,
-    process::Command,
-};
+use crate::test_support::{self, symlink};
+use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("/usr/bin/git")
+    let output = Command::new(if cfg!(windows) { "git" } else { "/usr/bin/git" })
         .current_dir(root)
         .args(args)
         .output()
@@ -38,8 +34,18 @@ fn contents(text: &str, match_case: bool) -> Query {
     }
 }
 
+// What a search finds does not depend on how busy the computer is; the product's times do.
+const PATIENT: Duration = Duration::from_secs(60);
+
 fn run(root: &Path, query: Query) -> Results {
-    scan(Root::fixture(root), query, Instant::now(), &|| true).unwrap()
+    let limits = Limits {
+        deadline: Instant::now() + PATIENT,
+        inventory_time: PATIENT,
+        inventory_bytes: INVENTORY_BYTES,
+        results: MAX_RESULTS,
+        read_bytes: SCAN_BYTES,
+    };
+    search(Root::fixture(root), query, limits, &|| true).unwrap()
 }
 
 fn paths(results: &Results) -> Vec<&str> {
@@ -187,7 +193,7 @@ fn unreadable_candidates_are_distinct_from_an_empty_search() {
     let (_temp, root) = repo();
     let file = root.join("unreadable.txt");
     fs::write(&file, "find me").unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let _unreadable = test_support::deny_reads(&file);
     let results = run(&root, contents("find me", true));
     if fs::read(&file).is_err() {
         assert!(results.files.is_empty());
@@ -247,6 +253,7 @@ fn limits_are_reported_without_returning_incomplete_names_or_extra_rows() {
             query,
             Limits {
                 deadline: Instant::now() + time,
+                inventory_time: time,
                 inventory_bytes,
                 read_bytes,
                 results,
@@ -256,21 +263,15 @@ fn limits_are_reported_without_returning_incomplete_names_or_extra_rows() {
         .unwrap()
     };
     for query in [files("file"), contents("find me", true)] {
-        let result = limited(query, 1, SCAN_BYTES, INVENTORY_BYTES, SEARCH_TIME);
+        let result = limited(query, 1, SCAN_BYTES, INVENTORY_BYTES, PATIENT);
         assert!(result.limited);
         assert_eq!(result.files.len(), 1);
         assert!(result.files[0].lines.len() <= 1);
     }
-    let result = limited(
-        contents("find me", true),
-        200,
-        17,
-        INVENTORY_BYTES,
-        SEARCH_TIME,
-    );
+    let result = limited(contents("find me", true), 200, 17, INVENTORY_BYTES, PATIENT);
     assert!(result.limited);
     assert_eq!(result.files.len(), 1);
-    let result = limited(files("file"), 200, SCAN_BYTES, 17, SEARCH_TIME);
+    let result = limited(files("file"), 200, SCAN_BYTES, 17, PATIENT);
     assert!(result.limited);
     assert_eq!(paths(&result), ["file-1.txt"]);
     let result = limited(
@@ -389,6 +390,7 @@ fn plain_folder_search_uses_editor_rules_without_git() {
         files("item"),
         Limits {
             deadline: Instant::now() + SEARCH_TIME,
+            inventory_time: INVENTORY_TIME,
             inventory_bytes: 5,
             results: MAX_RESULTS,
             read_bytes: SCAN_BYTES,

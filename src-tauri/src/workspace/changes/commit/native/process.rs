@@ -1,21 +1,34 @@
 use super::*;
 use crate::workspace::hook_output;
 use crate::workspace::push::remote::Redact;
+#[cfg(any(unix, not(test)))]
+use std::process::Stdio;
 use std::{
     io::{self, BufRead, BufReader, Write},
+    sync::mpsc,
+    time::Instant,
+};
+#[cfg(unix)]
+use std::{
     os::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
-    process::{Child, Stdio},
-    sync::mpsc,
-    time::Instant,
+    process::Child,
 };
 
+#[cfg(any(windows, test))]
+mod trace_file;
+#[cfg(windows)]
+mod windows;
+
 const DEADLINE: Duration = Duration::from_secs(15 * 60);
+#[cfg(unix)]
 const SIGNING_DEADLINE: Duration = Duration::from_secs(8);
 const CAPTURE: usize = 8192;
+#[cfg(unix)]
 const TRACE_FD: RawFd = 9;
+const TRACE_LINE_LIMIT: usize = 32 * 1024;
 
 #[derive(Clone, Default)]
 pub(super) struct Progress(Arc<Mutex<Option<HookProgress>>>);
@@ -137,11 +150,13 @@ pub fn not_run(path: &Path, id: &str) -> Result<(), Fault> {
     )
 }
 
-// The helper keeps the checkout flock while Git runs. Closing the request pipe, including
-// after a crash, asks it to stop Git and lets Git's signal handler roll back its own locks.
+// The helper keeps the checkout lock while Git runs. Unix cancels on EOF and
+// lets Git's signal handler clean up. Windows uses a byte for an explicit cancel
+// so losing the app alone lets Git finish with its own locks still intact.
 #[cfg(not(test))]
 pub fn launch(
-    lock: RawFd,
+    #[cfg(unix)] lock: RawFd,
+    #[cfg(windows)] lock: &crate::file_lock::Lock,
     path: &Path,
     request: &Request,
     stop: Arc<AtomicBool>,
@@ -153,14 +168,15 @@ pub fn launch(
         return Ok(report);
     }
     let mut command = Command::new(std::env::current_exe()?);
+    command.arg(HELPER_FLAG).arg(path);
+    #[cfg(unix)]
+    command.arg(lock.to_string());
     command
-        .arg(HELPER_FLAG)
-        .arg(path)
-        .arg(lock.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // SAFETY: modify the inherited descriptor in the child, without allocating.
+    #[cfg(unix)]
     unsafe {
         command.pre_exec(move || {
             if libc::fcntl(lock, libc::F_SETFD, 0) == -1 {
@@ -170,9 +186,11 @@ pub fn launch(
             }
         });
     }
-    let mut child = command
-        .spawn()
-        .map_err(|err| Fault::said(Code::GitNotRun, err))?;
+    #[cfg(unix)]
+    let child = command.spawn();
+    #[cfg(windows)]
+    let child = lock.spawn(command);
+    let mut child = child.map_err(|err| Fault::said(Code::GitNotRun, err))?;
     let updates = child.stdout.take().ok_or(Code::GitNotRun)?;
     thread::spawn(move || {
         for name in BufReader::new(updates).lines().map_while(Result::ok) {
@@ -185,7 +203,12 @@ pub fn launch(
     let mut pipe = sent.then_some(pipe);
     loop {
         if stop.load(Ordering::Relaxed) {
+            #[cfg(unix)]
             pipe.take();
+            #[cfg(windows)]
+            if let Some(mut pipe) = pipe.take() {
+                let _ = pipe.write_all(&[1]);
+            }
         }
         if child.try_wait()?.is_some() {
             break;
@@ -197,7 +220,8 @@ pub fn launch(
 
 #[cfg(test)]
 pub fn launch(
-    _lock: RawFd,
+    #[cfg(unix)] _lock: RawFd,
+    #[cfg(windows)] _lock: &crate::file_lock::Lock,
     path: &Path,
     request: &Request,
     stop: Arc<AtomicBool>,
@@ -211,34 +235,47 @@ pub fn launch(
 }
 
 pub fn helper() -> Result<(), Fault> {
-    let mut args = std::env::args_os().skip(2);
-    let path = PathBuf::from(args.next().ok_or(Code::CommitUnknown)?);
-    let lock: RawFd = args
-        .next()
-        .and_then(|arg| arg.to_str()?.parse().ok())
-        .ok_or(Code::CommitUnknown)?;
-    // SAFETY: prevent Git and hooks from inheriting the helper's copy of the flock.
-    if lock < 3 || unsafe { libc::fcntl(lock, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-        return Err(Code::CommitUnknown.into());
+    let path = PathBuf::from(std::env::args_os().nth(2).ok_or(Code::CommitUnknown)?);
+    #[cfg(unix)]
+    {
+        let lock: RawFd = std::env::args_os()
+            .nth(3)
+            .and_then(|arg| arg.to_str()?.parse().ok())
+            .ok_or(Code::CommitUnknown)?;
+        // SAFETY: prevent Git and hooks from inheriting the helper's copy of the flock.
+        if lock < 3 || unsafe { libc::fcntl(lock, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            return Err(Code::CommitUnknown.into());
+        }
     }
     let mut stdin = BufReader::new(std::io::stdin());
     let mut frame = String::new();
     (&mut stdin).take(MAX_OUTPUT).read_line(&mut frame)?;
     let request: Request = serde_json::from_str(&frame).map_err(|_| Code::CommitUnknown)?;
+    #[cfg(windows)]
+    let owner = windows::Owner::open(request.owner)?;
     let stop = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    if owner.exited()? {
+        stop.store(true, Ordering::Relaxed);
+    }
     let disconnected = stop.clone();
     thread::spawn(move || {
         let mut byte = [0; 1];
-        let _ = stdin.read(&mut byte);
-        disconnected.store(true, Ordering::Relaxed);
+        let read = stdin.read(&mut byte);
+        if cfg!(unix) || matches!(read, Ok(1)) {
+            disconnected.store(true, Ordering::Relaxed);
+        }
     });
     let result = run_report(&request, &stop, DEADLINE, |hook| {
         let _ = writeln!(std::io::stdout(), "{}", hook.unwrap_or_default());
     });
     transaction::store(&path, &result)?;
-    // The inherited checkout lock still excludes other app attempts. If the
-    // owner died, finish the index cleanup here while we have that lock.
-    if unsafe { libc::getppid() } as u32 != request.owner {
+    // If the owner died, finish index cleanup with the checkout lock we already hold.
+    #[cfg(unix)]
+    let orphaned = unsafe { libc::getppid() } as u32 != request.owner;
+    #[cfg(windows)]
+    let orphaned = owner.exited()?;
+    if orphaned {
         recover_orphaned_stage(&path, &request)?;
     }
     Ok(())
@@ -281,28 +318,30 @@ fn run(
     timeout: Duration,
     progress: impl Fn(Option<&str>) + Send + 'static,
 ) -> Result<Report, Fault> {
-    let (trace_input, trace_output) = UnixStream::pair()?;
-    let trace_fd = trace_output.as_raw_fd();
-    let mut command = crate::git_binary::command();
-    command
-        .current_dir(&request.cwd)
-        .args([
-            "--no-pager",
-            "--no-replace-objects",
-            "-c",
-            "core.logAllRefUpdates=true",
-            "-c",
-            "maintenance.auto=false",
-            "-c",
-            "gc.auto=0",
-            "-c",
-            "gpg.ssh.defaultKeyCommand=/usr/bin/false",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
+    #[cfg(windows)]
     {
+        signer::require_unsigned(request.sign.is_some())?;
+        signer::check_unsigned(&request.cwd)?;
+    }
+    let mut command = crate::git_binary::command();
+    command.current_dir(&request.cwd).args([
+        "--no-pager",
+        "--no-replace-objects",
+        "-c",
+        "core.logAllRefUpdates=true",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
+    ]);
+    for (key, _) in std::env::vars_os().filter(|(key, _)| {
+        let key = key.to_string_lossy();
+        key.starts_with("GIT_")
+            || cfg!(windows)
+                && key
+                    .get(..4)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("GIT_"))
+    }) {
         command.env_remove(key);
     }
     command
@@ -311,7 +350,6 @@ fn run(
             transaction::reflog_message(&request.id),
         )
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_TRACE2_EVENT", TRACE_FD.to_string())
         .env("GIT_TRACE2_CONFIG_PARAMS", "")
         .env("GIT_TRACE2_ENV_VARS", "")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -321,27 +359,20 @@ fn run(
         );
     #[cfg(test)]
     command
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("SSH_AUTH_SOCK", request.cwd.join("test-agent.sock"))
         .env("GNUPGHOME", request.cwd.join("test-gnupg"));
+    #[cfg(all(test, unix))]
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+    #[cfg(all(test, windows))]
+    command.env("GIT_CONFIG_GLOBAL", "NUL");
+    signer::prevent_prompts(&mut command, request.sign.is_some());
+    #[cfg(unix)]
     let _signer = request
         .sign
         .as_ref()
         .map(|sign| sign.wrap(&mut command, &request.cwd))
         .transpose()?;
-    if request.sign.is_none() {
-        // If a writer enables signing after review, Git fails instead of launching a
-        // signer the user did not confirm. The reviewed unsigned case uses no signer.
-        command.args([
-            "-c",
-            "gpg.openpgp.program=/usr/bin/false",
-            "-c",
-            "gpg.ssh.program=/usr/bin/false",
-            "-c",
-            "gpg.x509.program=/usr/bin/false",
-        ]);
-    }
     command.args(["commit", "--only", "-F", "-"]);
     if request.sign.is_some() {
         command.arg("--gpg-sign");
@@ -349,20 +380,6 @@ fn run(
     command
         .arg("--")
         .args(request.paths.iter().map(|path| format!(":(literal){path}")));
-    // SAFETY: use only async-signal-safe syscalls. Git is the session and process group leader,
-    // so tools inherit a group that can be ended together and have no controlling terminal.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::setsid() == -1
-                || libc::dup2(trace_fd, TRACE_FD) == -1
-                || libc::fcntl(TRACE_FD, libc::F_SETFD, 0) == -1
-            {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-    }
     let head = git(&request.cwd, &["rev-parse", "--verify", "HEAD"], TIME);
     let branch = git(
         &request.cwd,
@@ -383,23 +400,90 @@ fn run(
             ..Report::default()
         });
     }
+    let message = format!("{}\n", request.message);
+    #[cfg(windows)]
+    let result = windows::run_git(command, message, stop, timeout, progress)?;
+    #[cfg(unix)]
+    let result = run_git(command, message, stop, timeout, progress)?;
+    let signing_failed = (cfg!(windows) || request.sign.is_some())
+        && (result.signing_failed
+            || result
+                .bytes
+                .windows(15)
+                .any(|part| part == b"failed to sign "));
+    Ok(Report {
+        end: result.end,
+        hook: result.hook,
+        signing_failed,
+        output: safe_output(hook_output::strip(&result.bytes).as_bytes()),
+        ..Report::default()
+    })
+}
+
+struct GitResult {
+    end: End,
+    hook: Option<String>,
+    signing_failed: bool,
+    bytes: Vec<u8>,
+}
+
+#[cfg(unix)]
+fn run_git(
+    mut command: Command,
+    message: String,
+    stop: &AtomicBool,
+    timeout: Duration,
+    progress: impl Fn(Option<&str>) + Send + 'static,
+) -> Result<GitResult, Fault> {
+    let (trace_input, trace_output) = UnixStream::pair()?;
+    let trace_fd = trace_output.as_raw_fd();
+    command
+        .env("GIT_TRACE2_EVENT", TRACE_FD.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: use only async-signal-safe syscalls. Git is the session and process group leader,
+    // so tools inherit a group that can be ended together and have no controlling terminal.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1
+                || libc::dup2(trace_fd, TRACE_FD) == -1
+                || libc::fcntl(TRACE_FD, libc::F_SETFD, 0) == -1
+            {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
     let mut child = command
         .spawn()
         .map_err(|err| Fault::said(Code::GitNotRun, err))?;
     drop(trace_output);
-    let mut stdin = child.stdin.take().expect("piped Git input");
-    let message = format!("{}\n", request.message);
-    thread::spawn(move || {
-        let _ = stdin.write_all(message.as_bytes());
-    });
+    feed(child.stdin.take().expect("piped Git input"), message);
     let out = capture(child.stdout.take().expect("piped Git output"));
     let err = capture(child.stderr.take().expect("piped Git errors"));
     let signing = Arc::new(Mutex::new(None));
     let trace = trace(trace_input, signing.clone(), progress);
     let end = supervise(&mut child, stop, timeout, &signing);
-    let (hook, signer_failed) = trace
+    let (hook, signing_failed) = trace
         .recv_timeout(Duration::from_millis(300))
         .unwrap_or_default();
+    Ok(GitResult {
+        end,
+        hook,
+        signing_failed,
+        bytes: collect_output(out, err),
+    })
+}
+
+fn feed(mut stdin: impl Write + Send + 'static, message: String) {
+    thread::spawn(move || {
+        let _ = stdin.write_all(message.as_bytes());
+    });
+}
+
+fn collect_output(out: mpsc::Receiver<Vec<u8>>, err: mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
     let mut bytes = err
         .recv_timeout(Duration::from_millis(300))
         .unwrap_or_default();
@@ -410,16 +494,10 @@ fn run(
         bytes.push(b'\n');
     }
     bytes.extend(stdout);
-    Ok(Report {
-        end,
-        hook,
-        signing_failed: request.sign.is_some()
-            && (signer_failed || bytes.windows(15).any(|part| part == b"failed to sign ")),
-        output: safe_output(hook_output::strip(&bytes).as_bytes()),
-        ..Report::default()
-    })
+    bytes
 }
 
+#[cfg(unix)]
 fn supervise(
     child: &mut Child,
     stop: &AtomicBool,
@@ -504,6 +582,85 @@ fn capture(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
     receive
 }
 
+#[derive(Default)]
+struct TraceEvents {
+    session: Option<String>,
+    hook: Option<(u64, String)>,
+    failed: Option<String>,
+    #[cfg(unix)]
+    signer: Option<u64>,
+    signing_failed: bool,
+}
+
+impl TraceEvents {
+    fn record(
+        &mut self,
+        line: &[u8],
+        progress: &impl Fn(Option<&str>),
+        #[cfg(unix)] signing: &Mutex<Option<Instant>>,
+    ) {
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return;
+        };
+        let Some(sid) = event["sid"].as_str() else {
+            return;
+        };
+        if sid != self.session.get_or_insert_with(|| sid.to_owned()).as_str() {
+            return;
+        }
+        let Some(child) = event["child_id"].as_u64() else {
+            return;
+        };
+        match event["event"].as_str() {
+            Some("child_start")
+                if event["hook_name"]
+                    .as_str()
+                    .is_some_and(|name| COMMIT_HOOKS.contains(&name)) =>
+            {
+                self.hook = event["hook_name"].as_str().map(|name| (child, name.into()));
+                progress(self.hook.as_ref().map(|(_, name)| name.as_str()));
+            }
+            #[cfg(unix)]
+            Some("child_start")
+                if event["argv"][0]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("/mossband-signer")) =>
+            {
+                self.signer = Some(child);
+                if let Ok(mut start) = signing.lock() {
+                    *start = Some(Instant::now());
+                }
+            }
+            Some("child_exit") => {
+                let nonzero = event["code"].as_i64().is_some_and(|code| code != 0);
+                if self.hook.as_ref().is_some_and(|(id, _)| *id == child) {
+                    let active = self.hook.take();
+                    if nonzero {
+                        self.failed = active.map(|(_, name)| name);
+                    }
+                    progress(None);
+                }
+                #[cfg(unix)]
+                if self.signer == Some(child) {
+                    self.signing_failed |= nonzero;
+                    if let Ok(mut start) = signing.lock() {
+                        *start = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(self) -> (Option<String>, bool) {
+        (
+            self.failed.or_else(|| self.hook.map(|(_, name)| name)),
+            self.signing_failed,
+        )
+    }
+}
+
+#[cfg(unix)]
 fn trace(
     input: UnixStream,
     signing: Arc<Mutex<Option<Instant>>>,
@@ -513,71 +670,19 @@ fn trace(
     thread::spawn(move || {
         let mut reader = BufReader::new(input);
         let mut line = Vec::new();
-        let mut session = None;
-        let mut hook = None;
-        let mut failed = None;
-        let mut signer = None;
-        let mut signing_failed = false;
+        let mut events = TraceEvents::default();
         while (&mut reader)
-            .take(32 * 1024)
+            .take(TRACE_LINE_LIMIT as u64)
             .read_until(b'\n', &mut line)
             .is_ok_and(|size| size != 0)
         {
             if !line.ends_with(b"\n") {
                 let _ = reader.skip_until(b'\n');
             }
-            let event = serde_json::from_slice::<serde_json::Value>(&line);
+            events.record(&line, &progress, &signing);
             line.clear();
-            let Ok(event) = event else { continue };
-            let Some(sid) = event["sid"].as_str() else {
-                continue;
-            };
-            if sid != session.get_or_insert_with(|| sid.to_owned()).as_str() {
-                continue;
-            }
-            let child = event["child_id"].as_u64();
-            match event["event"].as_str() {
-                Some("child_start")
-                    if event["hook_name"]
-                        .as_str()
-                        .is_some_and(|name| COMMIT_HOOKS.contains(&name)) =>
-                {
-                    hook = child.zip(event["hook_name"].as_str().map(str::to_owned));
-                    progress(hook.as_ref().map(|(_, name)| name.as_str()));
-                }
-                Some("child_start")
-                    if event["argv"][0]
-                        .as_str()
-                        .is_some_and(|path| path.ends_with("/mossband-signer")) =>
-                {
-                    signer = child;
-                    if let Ok(mut start) = signing.lock() {
-                        *start = Some(Instant::now());
-                    }
-                }
-                Some("child_exit") => {
-                    let nonzero = event["code"].as_i64().is_some_and(|code| code != 0);
-                    if hook.as_ref().is_some_and(|(id, _)| Some(*id) == child) {
-                        if nonzero {
-                            failed = hook.take().map(|(_, name)| name);
-                        }
-                        hook = None;
-                        progress(None);
-                    }
-                    if signer.is_some() && signer == child {
-                        signing_failed |= nonzero;
-                        if let Ok(mut start) = signing.lock() {
-                            *start = None;
-                        }
-                    }
-                }
-                _ => {}
-            }
         }
-        let _ = send.send((
-            failed.or_else(|| hook.map(|(_, name)| name)),
-            signing_failed,
-        ));
+        let _ = send.send(events.finish());
     });
     receive
 }
@@ -625,6 +730,7 @@ pub(super) fn safe_output(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{make_executable, sh_path};
     use crate::workspace::tests::{fixture_git, Fixture};
 
     fn fixture() -> (Fixture, Request) {
@@ -676,9 +782,45 @@ mod tests {
     }
 
     #[test]
-    fn native_timeout_lets_git_clean_its_index_lock() {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(DEADLINE, Duration::from_secs(900));
+    fn windows_preflight_refuses_required_signing_before_the_helper_can_run() {
+        let (repo, _) = fixture();
+        fixture_git(&repo.repo, &["config", "commit.gpgsign", "false"]);
+        signer::check_unsigned(&repo.repo).unwrap();
+        fixture_git(&repo.repo, &["config", "commit.gpgsign", "yes"]);
+        let fault = signer::check_unsigned(&repo.repo).unwrap_err();
+        assert_eq!(fault.code, Code::CommitSigning);
+        assert_eq!(
+            signer::require_unsigned(true).unwrap_err().code,
+            Code::CommitSigning
+        );
+    }
+
+    #[test]
+    fn enabling_signing_after_review_cannot_run_a_signer_or_move_head() {
+        let (repo, request) = fixture();
+        fixture_git(&repo.repo, &["config", "user.name", "Fixture"]);
+        fixture_git(&repo.repo, &["config", "user.email", "fixture"]);
+        let signer = repo.repo.join("unexpected-signer");
+        fs::write(&signer, "#!/bin/sh\ntouch signer-started\n").unwrap();
+        make_executable(&signer);
+        fixture_git(&repo.repo, &["config", "gpg.program", &sh_path(&signer)]);
+        fixture_git(&repo.repo, &["config", "commit.gpgsign", "true"]);
+        let report = run_report(
+            &request,
+            &AtomicBool::new(false),
+            Duration::from_secs(3),
+            |_| {},
+        );
+        assert!(!report.successful());
+        #[cfg(windows)]
+        assert_eq!(report.fault().code, Code::CommitSigning);
+        assert!(!repo.repo.join("signer-started").exists());
+        let head = git(&repo.repo, &["rev-parse", "--verify", "HEAD"], TIME).unwrap();
+        assert_eq!(text_line(&head).unwrap(), request.head);
+    }
+
+    /// A request whose commit runs `script` as its pre-commit hook.
+    fn hooked_fixture(script: &str) -> (Fixture, Request) {
         let (repo, request) = fixture();
         // fixture_git supplies identity only to its own commands. The supervised Git
         // invocation uses the checkout config and runs with global Git config disabled.
@@ -688,17 +830,81 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         fixture_git(&repo.repo, &["config", "core.hooksPath", "slow-hooks"]);
         let path = folder.join("pre-commit");
-        fs::write(&path, "#!/bin/sh\ntouch started\nsleep 120\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(&path, script).unwrap();
+        make_executable(&path);
+        (repo, request)
+    }
+
+    #[test]
+    fn native_timeout_lets_git_clean_its_index_lock() {
+        assert_eq!(DEADLINE, Duration::from_secs(900));
+        let (repo, request) = hooked_fixture("#!/bin/sh\ntouch started\nsleep 120\n");
         let report = run_report(
             &request,
             &AtomicBool::new(false),
-            Duration::from_secs(2),
+            // Windows takes seconds to start a hook's shell.
+            Duration::from_secs(if cfg!(windows) { 15 } else { 2 }),
             |_| {},
         );
         let fault = report.fault();
         assert_eq!(fault.code, Code::CommitRunTimeout, "{fault:?}");
         assert!(repo.repo.join("started").exists());
         assert!(!repo.repo.join(".git/index.lock").exists());
+    }
+
+    #[test]
+    fn a_canceled_commit_leaves_the_repository_ready_for_the_next_one() {
+        // The hook records the Windows numbers of its shell and of what the shell started.
+        let (repo, request) = hooked_fixture(if cfg!(windows) {
+            "#!/bin/sh\nsleep 120 &\nsleep 1\ncat /proc/$$/winpid /proc/$!/winpid > pids\ntouch started\nwait\n"
+        } else {
+            "#!/bin/sh\ntouch started\nsleep 120\n"
+        });
+        let stop = AtomicBool::new(false);
+        let started = repo.repo.join("started");
+        let report = thread::scope(|scope| {
+            scope.spawn(|| {
+                let limit = Instant::now() + Duration::from_secs(60);
+                while !started.exists() && Instant::now() < limit {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            run_report(&request, &stop, Duration::from_secs(90), |_| {})
+        });
+        assert!(started.exists());
+        let fault = report.fault();
+        assert_eq!(fault.code, Code::CommitCanceled, "{fault:?}");
+        assert!(!repo.repo.join(".git/index.lock").exists());
+
+        #[cfg(windows)]
+        {
+            let pids = fs::read_to_string(repo.repo.join("pids")).unwrap();
+            let pids: Vec<u32> = pids
+                .split_whitespace()
+                .map(|pid| pid.parse().unwrap())
+                .collect();
+            assert_eq!(pids.len(), 2);
+            for pid in pids {
+                let process = windows::Owner::open(pid).unwrap();
+                let limit = Instant::now() + Duration::from_secs(10);
+                while !process.exited().unwrap() {
+                    assert!(
+                        Instant::now() < limit,
+                        "the hook's process {pid} is still running"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+
+        fs::remove_file(repo.repo.join("slow-hooks/pre-commit")).unwrap();
+        let next = run_report(
+            &request,
+            &AtomicBool::new(false),
+            Duration::from_secs(60),
+            |_| {},
+        );
+        assert!(next.successful(), "{:?}", next.fault());
     }
 }

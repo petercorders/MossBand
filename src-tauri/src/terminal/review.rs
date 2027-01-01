@@ -1,6 +1,6 @@
 //! Submits a message through the local Codex inbox addressed to the resident's verified conversation.
 
-use super::{Pty, Session, Terminals};
+use super::{Session, Terminals};
 use crate::{
     activity::{Activity, Report},
     attention::Composer,
@@ -12,18 +12,26 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant, SystemTime},
+};
+
+#[cfg(unix)]
+use std::{
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
     },
-    path::{Path, PathBuf},
-    process::{Child, Stdio},
-    time::{Duration, Instant, SystemTime},
+    process::Child,
 };
+#[cfg(any(windows, test))]
+use std::{sync::mpsc, thread};
 
 const MAX_BYTES: usize = 32 * 1024;
 const MAX_REPLY: usize = 512 * 1024;
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITE_TIMEOUT: Duration = Duration::from_millis(150);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -188,7 +196,7 @@ impl ReviewRequest {
         commit: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> Result<(), ReviewReply>,
     ) -> ReviewReply {
         use ReviewReply::*;
-        let Ok((mut rpc, _helper)) = connect() else {
+        let Ok(mut rpc) = connect() else {
             return Unavailable;
         };
         let Ok(reply) = rpc.request(
@@ -224,7 +232,7 @@ pub(super) fn assignment_received(
     observed: u64,
     text: &str,
 ) -> Option<bool> {
-    let (mut rpc, _helper) = connect().ok()?;
+    let mut rpc = connect().ok()?;
     let id = thread.to_string();
     let reply = rpc
         .request(
@@ -316,36 +324,21 @@ impl Session {
 }
 
 /// The resident can use an embedded server. A local stdio app-server can write to the same
-/// persistent inbox without starting or resuming the conversation. The socket pair keeps the
-/// JSON stream private and lets the caller bound both reads and writes.
-fn connect() -> io::Result<(Rpc, InboxServer)> {
+/// persistent inbox without starting or resuming the conversation.
+fn connect() -> io::Result<Rpc> {
     let paths = codex::paths();
     let program = codex::executable(&paths).ok_or(io::ErrorKind::NotFound)?;
-    let (client, server) = UnixStream::pair()?;
-    let stdin: OwnedFd = server.try_clone()?.into();
-    let stdout: OwnedFd = server.into();
-    let child = program
-        .command()
+    let mut command = program.command();
+    command
         .args(["app-server", "--listen", "stdio://"])
         .env(
             "PATH",
             std::env::join_paths(paths).map_err(|_| io::ErrorKind::InvalidInput)?,
         )
-        .stdin(Stdio::from(stdin))
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::null())
-        .spawn()?;
-    let helper = InboxServer(child);
-    Ok((Rpc::initialize(client)?, helper))
-}
-
-struct InboxServer(Child);
-
-impl Drop for InboxServer {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+        .stderr(Stdio::null());
+    let transport = Transport::spawn(&mut command)?;
+    drop(command);
+    Rpc::initialize(transport)
 }
 
 impl Review {
@@ -397,7 +390,7 @@ fn thread_status(result: &Value, expected: &str, tree: &Path) -> ReviewReply {
 }
 
 struct Rpc {
-    stream: BufReader<UnixStream>,
+    transport: Transport,
 }
 
 enum RpcReply {
@@ -418,11 +411,8 @@ fn queue_reply(reply: io::Result<RpcReply>) -> ReviewReply {
 }
 
 impl Rpc {
-    fn initialize(stream: UnixStream) -> io::Result<Self> {
-        stream.set_write_timeout(Some(Duration::from_millis(150)))?;
-        let mut rpc = Self {
-            stream: BufReader::new(stream),
-        };
+    fn initialize(transport: Transport) -> io::Result<Self> {
+        let mut rpc = Self { transport };
         rpc.request(
             1,
             "initialize",
@@ -438,7 +428,7 @@ impl Rpc {
     fn write(&mut self, event: &Value) -> io::Result<()> {
         let mut line = serde_json::to_vec(event)?;
         line.push(b'\n');
-        self.stream.get_mut().write_all(&line)
+        self.transport.write(line)
     }
 
     fn request(&mut self, id: u32, method: &str, params: Value) -> io::Result<Value> {
@@ -457,10 +447,76 @@ impl Rpc {
         let deadline = Instant::now() + RPC_TIMEOUT;
         let mut line = Vec::new();
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(io::ErrorKind::TimedOut.into());
+            self.transport.read_line(deadline, &mut line)?;
+            let reply: Value = serde_json::from_slice(&line)?;
+            if reply["id"].as_u64() == Some(u64::from(id)) {
+                return match (reply.get("result"), reply.get("error")) {
+                    (Some(result), None) => Ok(RpcReply::Result(result.clone())),
+                    (None, Some(error)) if error["message"].is_string() => error["code"]
+                        .as_i64()
+                        .map(RpcReply::Error)
+                        .ok_or_else(|| io::ErrorKind::InvalidData.into()),
+                    _ => Err(io::ErrorKind::InvalidData.into()),
+                };
             }
+            line.clear();
+        }
+    }
+}
+
+/// Append one available chunk and bound the allocation even when a newline never arrives.
+fn append_reply(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+    let bytes = reader.fill_buf()?;
+    let newline = bytes.iter().position(|&byte| byte == b'\n');
+    let count = newline.map_or(bytes.len(), |offset| offset + 1);
+    if count == 0 || line.len() + count > MAX_REPLY {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    line.extend_from_slice(&bytes[..count]);
+    reader.consume(count);
+    Ok(newline.is_some())
+}
+
+fn time_left(deadline: Instant) -> io::Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(left)
+}
+
+#[cfg(unix)]
+struct Transport {
+    stream: BufReader<UnixStream>,
+    _helper: Option<InboxServer>,
+}
+
+#[cfg(unix)]
+impl Transport {
+    fn spawn(command: &mut Command) -> io::Result<Self> {
+        let (client, server) = UnixStream::pair()?;
+        let stdin: OwnedFd = server.try_clone()?.into();
+        let stdout: OwnedFd = server.into();
+        let helper = InboxServer(
+            command
+                .stdin(Stdio::from(stdin))
+                .stdout(Stdio::from(stdout))
+                .spawn()?,
+        );
+        client.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        Ok(Self {
+            stream: BufReader::new(client),
+            _helper: Some(helper),
+        })
+    }
+
+    fn write(&mut self, line: Vec<u8>) -> io::Result<()> {
+        self.stream.get_mut().write_all(&line)
+    }
+
+    fn read_line(&mut self, deadline: Instant, line: &mut Vec<u8>) -> io::Result<()> {
+        loop {
+            let left = time_left(deadline)?;
             if self.stream.buffer().is_empty() {
                 let mut fd = libc::pollfd {
                     fd: self.stream.get_ref().as_raw_fd(),
@@ -482,64 +538,143 @@ impl Rpc {
                     _ => {}
                 }
             }
-            let bytes = self.stream.fill_buf()?;
-            let newline = bytes.iter().position(|&byte| byte == b'\n');
-            let count = newline.map_or(bytes.len(), |offset| offset + 1);
-            if count == 0 || line.len() + count > MAX_REPLY {
-                return Err(io::ErrorKind::InvalidData.into());
+            if append_reply(&mut self.stream, line)? {
+                return Ok(());
             }
-            line.extend_from_slice(&bytes[..count]);
-            self.stream.consume(count);
-            if newline.is_none() {
-                continue;
-            }
-            let reply: Value = serde_json::from_slice(&line)?;
-            if reply["id"].as_u64() == Some(u64::from(id)) {
-                return match (reply.get("result"), reply.get("error")) {
-                    (Some(result), None) => Ok(RpcReply::Result(result.clone())),
-                    (None, Some(error)) if error["message"].is_string() => error["code"]
-                        .as_i64()
-                        .map(RpcReply::Error)
-                        .ok_or_else(|| io::ErrorKind::InvalidData.into()),
-                    _ => Err(io::ErrorKind::InvalidData.into()),
-                };
-            }
-            line.clear();
         }
     }
 }
 
-impl Pty {
-    fn output_pending(&self) -> bool {
-        let Some(fd) = self.master.as_ref().and_then(|master| master.as_raw_fd()) else {
-            return true;
-        };
-        let mut ready = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one initialized pollfd lives for this non-blocking poll.
-        unsafe { libc::poll(&mut ready, 1, 0) != 0 }
+#[cfg(unix)]
+struct InboxServer(Child);
+
+#[cfg(unix)]
+impl Drop for InboxServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
+}
+
+#[cfg(windows)]
+struct Transport {
+    helper: Option<crate::child::Child>,
+    writer: Option<io::PipeWriter>,
+    replies: PipeReplies,
+}
+
+#[cfg(windows)]
+impl Transport {
+    fn spawn(command: &mut Command) -> io::Result<Self> {
+        let (stdin, writer) = io::pipe()?;
+        let (reader, stdout) = io::pipe()?;
+        let replies = PipeReplies::start(reader)?;
+        let helper = crate::child::spawn(command.stdin(stdin).stdout(stdout))?;
+        Ok(Self {
+            helper: Some(helper),
+            writer: Some(writer),
+            replies,
+        })
+    }
+
+    fn write(&mut self, line: Vec<u8>) -> io::Result<()> {
+        let mut writer = self.writer.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let (sent, outcome) = mpsc::sync_channel(1);
+        thread::Builder::new().spawn(move || {
+            let result = writer.write_all(&line);
+            let _ = sent.send((result, writer));
+        })?;
+        match outcome.recv_timeout(WRITE_TIMEOUT) {
+            Ok((result, writer)) => {
+                self.writer = Some(writer);
+                result
+            }
+            Err(error) => {
+                // End the job while the caller still holds its dispatch lock. A blocked write
+                // must not finish later, after the caller lets keyboard input or shutdown through.
+                if let Some(helper) = self.helper.take() {
+                    helper.stop();
+                }
+                Err(pipe_error(error))
+            }
+        }
+    }
+
+    fn read_line(&mut self, deadline: Instant, line: &mut Vec<u8>) -> io::Result<()> {
+        *line = self.replies.receive(deadline)?;
+        Ok(())
+    }
+}
+
+#[cfg(any(windows, test))]
+struct PipeReplies(mpsc::Receiver<io::Result<Vec<u8>>>);
+
+#[cfg(any(windows, test))]
+impl PipeReplies {
+    fn start(reader: io::PipeReader) -> io::Result<Self> {
+        let (send, receive) = mpsc::sync_channel(1);
+        thread::Builder::new().spawn(move || {
+            let mut reader = BufReader::new(reader);
+            loop {
+                let mut line = Vec::new();
+                let result = loop {
+                    match append_reply(&mut reader, &mut line) {
+                        Ok(false) => (),
+                        Ok(true) => break Ok(line),
+                        Err(error) => break Err(error),
+                    }
+                };
+                let failed = result.is_err();
+                if send.send(result).is_err() || failed {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self(receive))
+    }
+
+    fn receive(&self, deadline: Instant) -> io::Result<Vec<u8>> {
+        self.0
+            .recv_timeout(time_left(deadline)?)
+            .map_err(pipe_error)?
+    }
+}
+
+#[cfg(any(windows, test))]
+fn pipe_error(error: mpsc::RecvTimeoutError) -> io::Error {
+    match error {
+        mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
+        mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
+    }
+    .into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    fn socket_rpc(stream: BufReader<UnixStream>) -> Rpc {
+        Rpc {
+            transport: Transport {
+                stream,
+                _helper: None,
+            },
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn rpc_reads_split_lines_until_the_matching_response() {
         let (client, mut server) = UnixStream::pair().unwrap();
-        let mut rpc = Rpc {
-            stream: BufReader::with_capacity(8, client),
-        };
+        let mut rpc = socket_rpc(BufReader::with_capacity(8, client));
         server
             .write_all(b"{\"method\":\"event\"}\n{\"id\":7,\"result\":{\"ok\":true}}\n")
             .unwrap();
         assert_eq!(rpc.receive(7).unwrap(), json!({ "ok": true }));
     }
 
+    #[cfg(unix)]
     #[test]
     fn queue_error_means_nothing_was_sent_and_a_missing_reply_is_uncertain() {
         for (wire, expected) in [
@@ -559,13 +694,41 @@ mod tests {
             ("", ReviewReply::Uncertain),
         ] {
             let (client, mut server) = UnixStream::pair().unwrap();
-            let mut rpc = Rpc {
-                stream: BufReader::new(client),
-            };
+            let mut rpc = socket_rpc(BufReader::new(client));
             server.write_all(wire.as_bytes()).unwrap();
             drop(server);
             assert_eq!(queue_reply(rpc.receive_reply(3)), expected, "{wire:?}");
         }
+    }
+
+    #[test]
+    fn review_pipe_preserves_complete_lines_and_bounds_partial_output() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let replies = PipeReplies::start(reader).unwrap();
+        let received = || replies.receive(Instant::now() + RPC_TIMEOUT);
+        writer.write_all(b"first\nsecond\n").unwrap();
+        assert_eq!(received().unwrap(), b"first\n");
+        assert_eq!(received().unwrap(), b"second\n");
+        writer.write_all(&vec![b'x'; MAX_REPLY]).unwrap();
+        writer.write_all(b"\n").unwrap();
+        assert_eq!(received().unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn review_pipe_times_out_with_an_incomplete_reply() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let replies = PipeReplies::start(reader).unwrap();
+        writer.write_all(b"unfinished").unwrap();
+        let deadline = Instant::now() + Duration::from_millis(50);
+        assert_eq!(
+            replies.receive(deadline).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        writer.write_all(b"\n").unwrap();
+        assert_eq!(
+            replies.receive(Instant::now() + RPC_TIMEOUT).unwrap(),
+            b"unfinished\n"
+        );
     }
 
     #[test]

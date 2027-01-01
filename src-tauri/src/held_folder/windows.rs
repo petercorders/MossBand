@@ -3,6 +3,7 @@
 
 mod metadata;
 
+pub use super::swap::in_steps as swap;
 pub use metadata::{attributes, copy_file_metadata, flush_volume};
 
 use super::{Kind, Stat, LOCK};
@@ -300,6 +301,16 @@ fn since_1970(time: i64) -> (i64, i64) {
 }
 
 pub fn is_private(file: &File) -> io::Result<bool> {
+    guarded(file, false)
+}
+
+/// The same for a folder that Windows or an administrator made, such as the temporary folder:
+/// the system and the Administrators may own it, as they may have access to it.
+pub fn is_private_parent(file: &File) -> io::Result<bool> {
+    guarded(file, true)
+}
+
+fn guarded(file: &File, parent: bool) -> io::Result<bool> {
     let mut owner: PSID = ptr::null_mut();
     let mut list: *mut ACL = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -323,7 +334,11 @@ pub fn is_private(file: &File) -> io::Result<bool> {
     let _descriptor = Descriptor(descriptor);
     let user = user()?;
     // Without a list everybody has access.
-    if list.is_null() || sid_text(owner)? != user {
+    if list.is_null() {
+        return Ok(false);
+    }
+    let owner = sid_text(owner)?;
+    if owner != user && !(parent && ["S-1-5-18", "S-1-5-32-544"].contains(&owner.as_str())) {
         return Ok(false);
     }
     // The last two stand for whoever makes or owns a file, which only those here can.
@@ -419,6 +434,14 @@ pub fn remove_lock(folder: &File) -> io::Result<()> {
 }
 
 pub fn rename(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<()> {
+    renamed(from, name, to, new, true)
+}
+
+pub fn rename_new(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<()> {
+    renamed(from, name, to, new, false)
+}
+
+fn renamed(from: &File, name: &OsStr, to: &File, new: &OsStr, replace: bool) -> io::Result<()> {
     let file = at(from, name, DELETE, FILE_OPEN, FILE_WRITE_THROUGH)?;
     let new: Vec<u16> = new.encode_wide().collect();
     let length = mem::size_of_val(new.as_slice());
@@ -437,6 +460,10 @@ pub fn rename(from: &File, name: &OsStr, to: &File, new: &OsStr) -> io::Result<(
         set(&file, start.cast(), size, class)
     };
     retried(|| {
+        if !replace {
+            // No flag and no byte that says to replace: something at the name is an error.
+            return checked(replacing(0, FileRenameInformation));
+        }
         // Also replaces a file that another program has open, where the file system can do that.
         let flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
         let mut status = replacing(flags, FileRenameInformationEx);

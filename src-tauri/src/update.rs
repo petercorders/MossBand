@@ -27,7 +27,7 @@ pub struct Offer {
     downloaded: bool,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Clone, Serialize)]
 pub struct Progress {
     received: u64,
@@ -36,17 +36,28 @@ pub struct Progress {
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", windows))]
+mod shared;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+use self::windows as platform;
 #[cfg(target_os = "macos")]
-pub use macos::{install, verify_release, Updates};
+use macos as platform;
+#[cfg(any(target_os = "macos", windows))]
+pub use platform::install;
+#[cfg(any(target_os = "macos", windows))]
+pub use shared::{verify_release, Updates};
 
 #[tauri::command]
 pub async fn update_check(app: AppHandle) -> Result<Option<Offer>, Failure> {
-    #[cfg(target_os = "macos")]
-    return tauri::async_runtime::spawn_blocking(move || macos::check(&app))
+    #[cfg(any(target_os = "macos", windows))]
+    return tauri::async_runtime::spawn_blocking(move || shared::check(&app))
         .await
         .map_err(|_| Failure::Release)?;
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = app;
         Err(Failure::Unavailable)
@@ -55,12 +66,12 @@ pub async fn update_check(app: AppHandle) -> Result<Option<Offer>, Failure> {
 
 #[tauri::command]
 pub async fn update_download(app: AppHandle) -> Result<(), Failure> {
-    #[cfg(target_os = "macos")]
-    return tauri::async_runtime::spawn_blocking(move || macos::download(&app))
+    #[cfg(any(target_os = "macos", windows))]
+    return tauri::async_runtime::spawn_blocking(move || shared::download(&app))
         .await
         .map_err(|_| Failure::Network)?;
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = app;
         Err(Failure::Unavailable)
@@ -69,8 +80,8 @@ pub async fn update_download(app: AppHandle) -> Result<(), Failure> {
 
 #[tauri::command]
 pub fn update_cancel(app: AppHandle) {
-    #[cfg(target_os = "macos")]
-    macos::cancel(&app);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "macos", windows))]
+    shared::cancel(&app);
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = app;
 }

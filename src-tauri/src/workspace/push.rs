@@ -842,16 +842,14 @@ fn record_tip(job: &Job, cwd: &Path, target: &Target, commit: &str) -> Result<()
         }
     }
     let absent = "0".repeat(commit.len());
+    let old = old.as_deref().unwrap_or(&absent);
+    #[cfg(windows)]
+    job.record_tracking(cwd, &target.track, commit, old)?;
+    #[cfg(unix)]
     local(
         job,
         cwd,
-        &[
-            "update-ref",
-            "--no-deref",
-            &target.track,
-            commit,
-            old.as_deref().unwrap_or(&absent),
-        ],
+        &["update-ref", "--no-deref", &target.track, commit, old],
     )?;
     Ok(())
 }

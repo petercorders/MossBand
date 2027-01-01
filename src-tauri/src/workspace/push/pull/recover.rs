@@ -1,14 +1,21 @@
-//! A durable record describes each possible location of an inode. Recovery checks the entire
-//! checkout before moving anything, then performs reversible moves which can themselves be retried.
+//! A durable record describes each possible location of an inode. Recovery settles an interrupted
+//! index exchange, checks the entire worktree, then performs reversible moves which can be retried.
+#[cfg(unix)]
+use super::install::swap;
+#[cfg(windows)]
+use super::install::swap_index;
+#[cfg(any(windows, test))]
+use super::install::{settle_index, SWAP_INDEX};
 use super::{
     finish::Outcome,
-    install::{add_suffix, entries, identity, move_exclusive, parent, swap},
+    install::{add_suffix, entries, move_exclusive, open_regular, parent, Stamp},
     *,
 };
 use crate::{record_file, workspace::Identity};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     ffi::OsStr,
-    os::unix::fs::OpenOptionsExt,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -36,18 +43,12 @@ impl Capture {
         parent(root)?;
         let mut contents = Vec::new();
         for (path, meta) in entries(root)? {
-            let file = add_suffix(root, &path);
-            let mode = meta.mode();
-            let inode = (meta.dev(), meta.ino());
-            let size = meta.size();
-            let modified = (meta.mtime(), meta.mtime_nsec());
+            let location = add_suffix(root, &path);
+            let Stamp(inode, mode, size, modified) = Stamp::at(&location, &meta)?;
             let content = if meta.is_file() {
-                let mut file = fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(file)?;
+                let mut file = open_regular(&location, false)?;
                 let opened = file.metadata()?;
-                if !opened.is_file() || identity(opened) != inode {
+                if !opened.is_file() || Stamp::opened(&file, &opened)?.0 != inode {
                     return Err(Code::PullChanged.into());
                 }
                 let mut hash = Sha256::default();
@@ -60,7 +61,8 @@ impl Capture {
                     hash.update(&block[..count]);
                 }
                 let end = file.metadata()?;
-                if end.size() != size || (end.mtime(), end.mtime_nsec()) != modified {
+                let Stamp(_, _, end_size, end_modified) = Stamp::opened(&file, &end)?;
+                if end_size != size || end_modified != modified {
                     return Err(Code::PullChanged.into());
                 }
                 Some(
@@ -72,7 +74,7 @@ impl Capture {
             } else if meta.is_symlink() {
                 Some(format!(
                     "{:?}",
-                    fs::read_link(file)?.as_os_str().as_encoded_bytes()
+                    fs::read_link(location)?.as_os_str().as_encoded_bytes()
                 ))
             } else if meta.is_dir() {
                 None
@@ -102,14 +104,26 @@ impl Capture {
     fn sync_files(&self, root: &Path) -> Result<(), Fault> {
         for entry in self.0.iter().rev() {
             let item = add_suffix(root, &entry.path);
-            if entry.mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32 {
+            #[cfg(unix)]
+            let (folder, file) = (
+                entry.mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32,
+                entry.mode & libc::S_IFMT as u32 == libc::S_IFREG as u32,
+            );
+            #[cfg(windows)]
+            let (folder, file) = {
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+                };
+                if entry.mode & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(Code::PullUnknown.into());
+                }
+                let folder = entry.mode & FILE_ATTRIBUTE_DIRECTORY != 0;
+                (folder, !folder)
+            };
+            if folder {
                 sync_dir(&item)?;
-            } else if entry.mode & libc::S_IFMT as u32 == libc::S_IFREG as u32 {
-                fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(item)?
-                    .sync_all()?;
+            } else if file {
+                sync_file(&item)?;
             }
         }
         Ok(())
@@ -170,7 +184,7 @@ impl Archive {
         };
         let journal = Journal {
             checkout: checkout.to_owned(),
-            archive: Some(Identity::of(&fs::symlink_metadata(archive.path())?)),
+            archive: Some(archive_identity(archive.path())?),
             ..Journal::default()
         };
         journal.store(archive.path())?;
@@ -216,7 +230,7 @@ impl Journal {
     ) -> Result<Self, Fault> {
         Ok(Self {
             checkout: checkout.to_owned(),
-            archive: Some(Identity::of(&fs::symlink_metadata(stage)?)),
+            archive: Some(archive_identity(stage)?),
             folded,
             paths,
             original_index: Some({
@@ -243,7 +257,7 @@ impl Journal {
             "published-paths.json",
             "checkout.txt",
         ] {
-            File::open(stage.join(name))?.sync_all()?;
+            sync_file(&stage.join(name))?;
         }
         sync_dir(&stage.join("new"))?;
         sync_dir(&stage.join("old"))?;
@@ -255,10 +269,13 @@ impl Journal {
     }
 
     pub(super) fn record_refs(&mut self, stage: &Path, paths: Vec<PathBuf>) -> Result<(), Fault> {
-        self.ref_locks = paths
-            .into_iter()
-            .filter_map(|path| ref_identity(&path).map(|id| (path, id)))
-            .collect();
+        let mut locks = Vec::new();
+        for path in paths {
+            if let Some(id) = ref_identity(&path)? {
+                locks.push((path, id));
+            }
+        }
+        self.ref_locks = locks;
         self.store(stage)
     }
 
@@ -287,7 +304,7 @@ impl Journal {
         let archived = &record.content;
         if record.missing
             || record.newer()
-            || archived.archive.as_ref() != Some(&Identity::of(&meta))
+            || archived.archive.as_ref() != Some(&archive_identity(stage)?)
             || archived.paths.iter().any(|pair| {
                 [&pair.before, &pair.after]
                     .into_iter()
@@ -310,7 +327,7 @@ impl Journal {
                 sync_parents(&path, cwd)?;
             }
         }
-        File::open(admin.join("index"))?.sync_all()?;
+        sync_file(&admin.join("index"))?;
         sync_dir(admin)
     }
 
@@ -378,18 +395,22 @@ impl Journal {
         let lock = tree.admin.join("index.lock");
         let old = self.original_index.as_ref().ok_or(Code::PullUnknown)?;
         let new = self.candidate_index.as_ref().ok_or(Code::PullUnknown)?;
-        let index_is_old = old.matches(&index);
-        if !index_is_old && !new.matches(&index) {
-            return Err(Code::PullUnknown.into());
-        }
-        let expect_lock = if index_is_old {
-            new.inode()
-        } else {
-            old.inode()
-        };
-        let lock_exists = present(&lock)?;
-        if lock_exists && lock_inode(&lock) != Some(expect_lock) {
-            return Err(Code::PullUnknown.into());
+        // A conflict in the worktree must not strand the index between exchange steps.
+        #[cfg(any(windows, test))]
+        if present(&stage.join(crate::held_folder::DISPLACED))? {
+            if !stable()? {
+                return Err(Code::PullUnknown.into());
+            }
+            for path in [
+                stage.join(crate::held_folder::DISPLACED),
+                stage.join(SWAP_INDEX),
+                index.clone(),
+            ] {
+                if present(&path)? && !old.matches(&path) && !new.matches(&path) {
+                    return Err(Code::PullUnknown.into());
+                }
+            }
+            settle_index(stage, &index, &lock, old.inode(), new.inode())?;
         }
         // The final entry is the shared tracking lock. Other linked checkouts
         // can fetch it independently and their lock or new tracking value is left alone.
@@ -397,10 +418,14 @@ impl Journal {
             .iter()
             .take(expected_refs.len().saturating_sub(1))
         {
-            if present(path)?
-                && !self.ref_locks.iter().any(|(recorded, id)| {
-                    recorded == path && ref_identity(path).as_ref() == Some(id)
-                })
+            if !present(path)? {
+                continue;
+            }
+            let actual = ref_identity(path)?;
+            if !self
+                .ref_locks
+                .iter()
+                .any(|(recorded, id)| recorded == path && actual.as_ref() == Some(id))
             {
                 return Err(Code::PullUnknown.into());
             }
@@ -415,9 +440,22 @@ impl Journal {
         if !stable()? {
             return Err(Code::PullUnknown.into());
         }
+        let index_is_old = old.matches(&index);
+        if !index_is_old && !new.matches(&index) {
+            return Err(Code::PullUnknown.into());
+        }
+        let expect_lock = if cfg!(windows) || index_is_old {
+            new.inode()
+        } else {
+            old.inode()
+        };
+        let lock_exists = present(&lock)?;
+        if lock_exists && lock_inode(&lock) != Some(expect_lock) {
+            return Err(Code::PullUnknown.into());
+        }
         let actually_swap = applied == index_is_old;
         if !lock_exists && (actually_swap || !applied) {
-            let (copy, captured) = if index_is_old {
+            let (copy, captured) = if cfg!(windows) || index_is_old {
                 ("index", new)
             } else {
                 ("original-index", old)
@@ -440,9 +478,20 @@ impl Journal {
         }
         if actually_swap {
             let (live, pending) = if index_is_old { (old, new) } else { (new, old) };
-            if !stable()? || !live.matches(&index) || !pending.matches(&lock) {
+            #[cfg(windows)]
+            let pending_path = stage.join(SWAP_INDEX);
+            #[cfg(unix)]
+            let pending_path = &lock;
+            if !stable()?
+                || lock_inode(&lock) != Some(expect_lock)
+                || !live.matches(&index)
+                || !pending.matches(pending_path.as_path())
+            {
                 return Err(Code::PullUnknown.into());
             }
+            #[cfg(windows)]
+            swap_index(stage, &index, live.inode(), pending.inode())?;
+            #[cfg(unix)]
             swap(&index, &lock)?;
         }
         self.sync_moves(stage, &tree.path, &tree.admin)?;
@@ -452,10 +501,14 @@ impl Journal {
         release_lock(
             stage,
             &lock,
-            if applied { old.inode() } else { new.inode() },
+            if applied && cfg!(unix) {
+                old.inode()
+            } else {
+                new.inode()
+            },
         )?;
         for (path, id) in &self.ref_locks {
-            if ref_identity(path).as_ref() == Some(id) {
+            if ref_identity(path)?.as_ref() == Some(id) {
                 release_lock(stage, path, (id.device, id.inode))?;
             }
         }
@@ -569,18 +622,50 @@ pub(super) fn present(path: &Path) -> Result<bool, Fault> {
     }
 }
 
-fn ref_identity(path: &Path) -> Option<Identity> {
-    fs::symlink_metadata(path)
-        .ok()
-        .filter(|meta| meta.is_file())
-        .map(|meta| Identity::of(&meta))
+fn archive_identity(path: &Path) -> Result<Identity, Fault> {
+    #[cfg(unix)]
+    {
+        Ok(Identity::of(&fs::symlink_metadata(path)?))
+    }
+    #[cfg(windows)]
+    {
+        let (folder, name) = parent(path)?;
+        Identity::of_open(&crate::held_folder::open_folder(&folder, name)?)
+    }
+}
+
+fn ref_identity(path: &Path) -> Result<Option<Identity>, Fault> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    {
+        Ok(Some(Identity::of(&meta)))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(None);
+        }
+        match open_regular(path, false) {
+            Ok(file) => Ok(Some(Identity::of_open(&file)?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
 }
 
 pub(super) fn lock_inode(path: &Path) -> Option<Inode> {
-    fs::symlink_metadata(path)
+    let meta = fs::symlink_metadata(path)
         .ok()
-        .filter(|meta| meta.is_file())
-        .map(identity)
+        .filter(|meta| meta.is_file())?;
+    Stamp::at(path, &meta).ok().map(|stamp| stamp.0)
 }
 
 pub(super) fn release_lock(stage: &Path, path: &Path, expected: Inode) -> Result<(), Fault> {
@@ -606,8 +691,19 @@ pub(super) fn release_lock(stage: &Path, path: &Path, expected: Inode) -> Result
 }
 
 pub(super) fn sync_dir(path: &Path) -> Result<(), Fault> {
+    #[cfg(unix)]
     File::open(path)?.sync_all()?;
+    #[cfg(windows)]
+    record_file::windows::sync_folder(path)?;
     Ok(())
+}
+
+pub(super) fn sync_file(path: &Path) -> io::Result<()> {
+    let file = open_regular(path, cfg!(windows))?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    file.sync_all()
 }
 
 fn sync_parents(path: &Path, root: &Path) -> Result<(), Fault> {
@@ -683,13 +779,27 @@ fn saved_files(stage: &Path) -> Vec<SavedFile> {
                 && present(&stage.join(saved)).unwrap_or(false)
         })
         .map(|(original, saved)| SavedFile {
-            original: original.to_string_lossy().into_owned(),
-            saved: saved.to_string_lossy().into_owned(),
+            original: super::install::shown(&original),
+            saved: super::install::shown(&saved),
         })
         .collect()
 }
 
 pub(super) fn prune(common: &Path, data: &Path, active: &str) -> Vec<Manual> {
+    let path = common.join(".mossband-pull-retention.lock");
+    #[cfg(windows)]
+    let Ok(_lock) = crate::file_lock::exclusive(&path, false) else {
+        return Vec::new();
+    };
+    #[cfg(unix)]
+    let Ok(_lock) = retention_lock(&path) else {
+        return Vec::new();
+    };
+    collect(common, data, active, seconds(), closed_archive)
+}
+
+#[cfg(unix)]
+fn retention_lock(path: &Path) -> io::Result<File> {
     // One collector per shared Git directory, including linked worktrees. Creation
     // and repair keep unsettled journals until both records are settled.
     let lock = fs::OpenOptions::new()
@@ -698,14 +808,12 @@ pub(super) fn prune(common: &Path, data: &Path, active: &str) -> Vec<Manual> {
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(common.join(".mossband-pull-retention.lock"));
-    let Ok(lock) = lock else { return Vec::new() };
-    if !lock.metadata().is_ok_and(|meta| meta.is_file())
-        || rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err()
-    {
-        return Vec::new();
+        .open(path)?;
+    if !lock.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    collect(common, data, active, seconds(), closed_archive)
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    Ok(lock)
 }
 
 fn collect(
@@ -817,6 +925,8 @@ impl Journal {
                             .file_type()
                             .is_ok_and(|kind| match entry.file_name().to_str() {
                                 Some("old" | "new") => kind.is_dir(),
+                                #[cfg(windows)]
+                                Some(SWAP_INDEX) => kind.is_file(),
                                 Some(
                                     JOURNAL
                                     | "checkout.txt"
@@ -871,8 +981,8 @@ impl Journal {
     }
 }
 
-// Linux process visibility can omit open files owned by other users or confined processes.
-#[cfg(target_os = "linux")]
+// There is no reliable check for every handle open under an archive on these systems.
+#[cfg(any(target_os = "linux", windows))]
 fn closed_archive(_: &Path) -> bool {
     false
 }

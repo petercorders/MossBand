@@ -4,12 +4,23 @@ import path from "node:path";
 
 const base = "https://github.com/petercorders/MossBand/releases/download";
 
+// What each architecture argument names: the released file and the updater platforms it serves.
+const macos = (arch, ...slices) => ({ file: version => `Mossband-${version}-macos-${arch}.app.tar.gz`, platforms: slices.map(slice => `darwin-${slice}`) });
+const windows = (arch, slice) => ({ file: version => `Mossband-${version}-windows-${arch}-setup.exe`, platforms: [`windows-${slice}`] });
+const releases = {
+  arm64: macos("arm64", "aarch64"),
+  x86_64: macos("x86_64", "x86_64"),
+  universal: macos("universal", "aarch64", "x86_64"),
+  "windows-x64": windows("x64", "x86_64"),
+  "windows-arm64": windows("arm64", "aarch64"),
+};
+
 function draft(archive, version, architecture, english, korean) {
   assert.match(version, /^\d+\.\d+\.\d+$/);
-  const slices = { arm64: ["aarch64"], x86_64: ["x86_64"], universal: ["aarch64", "x86_64"] };
-  assert.ok(Object.hasOwn(slices, architecture), "Unknown macOS release architecture");
+  assert.ok(Object.hasOwn(releases, architecture), "Unknown release architecture");
+  const release = releases[architecture];
   const file = path.basename(archive);
-  assert.equal(file, `Mossband-${version}-macos-${architecture}.app.tar.gz`);
+  assert.equal(file, release.file(version));
   assert.ok(fs.statSync(archive).size > 0);
   const signature = fs.readFileSync(`${archive}.sig`, "utf8").trim();
   assert.match(signature, /^[A-Za-z0-9+/]+={0,2}$/);
@@ -21,7 +32,7 @@ function draft(archive, version, architecture, english, korean) {
     version,
     notes: en,
     localizedNotes: { en, ko },
-    platforms: Object.fromEntries(slices[architecture].map(slice => [`darwin-${slice}`, artifact])),
+    platforms: Object.fromEntries(release.platforms.map(platform => [platform, artifact])),
   };
 }
 
