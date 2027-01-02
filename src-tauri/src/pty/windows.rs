@@ -21,12 +21,14 @@ use windows_sys::Win32::{
     System::{
         Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON},
         JobObjects::{
-            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JobObjectBasicAccountingInformation,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Pipes::CreatePipe,
         Threading::{
-            CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+            CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessId,
             InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
             CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
             LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_JOB_LIST,
@@ -145,6 +147,30 @@ impl Pty {
             Err(TrySendError::Full(_)) => Ok(0),
             Err(TrySendError::Disconnected(_)) => Err(io::ErrorKind::BrokenPipe.into()),
         }
+    }
+
+    pub(crate) fn id(&self) -> Option<u32> {
+        // SAFETY: process owns handle.
+        let id = unsafe { GetProcessId(self.process.as_raw_handle()) };
+        (id != 0).then_some(id)
+    }
+
+    /// Nanoseconds of processor time of everything that ran in the job, ended or not.
+    pub(crate) fn processor_time(&self) -> Option<u64> {
+        let session = self.session.lock().ok()?;
+        let job = session.as_ref()?.job.as_ref()?;
+        let mut counts = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the pointer and the size are those of counts, which is what this class takes.
+        let read = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                ptr::from_mut(&mut counts).cast(),
+                size_of_val(&counts) as u32,
+                ptr::null_mut(),
+            )
+        };
+        (read != 0).then(|| (counts.TotalUserTime + counts.TotalKernelTime) as u64 * 100)
     }
 
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {

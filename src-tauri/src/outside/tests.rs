@@ -448,6 +448,30 @@ fn linux_process_files_are_read() {
     assert!(path == folder && still_there(&path, inode));
 }
 
+#[cfg(unix)]
+#[test]
+fn linux_processor_times_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let proc = dir.path();
+    fs::create_dir(proc.join("7")).unwrap();
+    // utime 100, stime 20, cutime 3000, cstime 400, then the start.
+    let stat = "7 (a) b) S 3 7 7 0 -1 0 0 0 0 0 100 20 3000 400 20 0 1 0 500 99 1";
+    fs::write(proc.join("7/stat"), stat).unwrap();
+    let members = linux::family_in(proc).unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(
+        (members[0].key, members[0].parent),
+        (Key { pid: 7, start: 500 }, 3)
+    );
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as u64;
+    assert_eq!(
+        linux::used_in(proc, members[0].key),
+        Some(3520 * 1_000_000_000 / ticks)
+    );
+    let reused = Key { pid: 7, start: 501 };
+    assert_eq!(linux::used_in(proc, reused), None);
+}
+
 /// Prints how long one refresh takes with at least 1,000 processes of this user:
 /// cargo test --release outside::tests::a_thousand -- --ignored --nocapture
 #[cfg(unix)]

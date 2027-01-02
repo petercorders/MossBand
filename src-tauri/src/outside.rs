@@ -26,6 +26,8 @@ use macos as system;
 #[cfg(windows)]
 use windows as system;
 
+pub(crate) use system::{family, used};
+
 #[cfg(unix)]
 type Pid = libc::pid_t;
 #[cfg(windows)]
@@ -33,9 +35,15 @@ type Pid = u32;
 
 /// The system can give a number to another process, but not with the same start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Key {
-    pid: Pid,
-    start: u64,
+pub(crate) struct Key {
+    pub pid: Pid,
+    pub start: u64,
+}
+
+/// A process and who started it, for the processor time of a tree.
+pub(crate) struct Member {
+    pub key: Key,
+    pub parent: Pid,
 }
 
 struct Process {
@@ -72,6 +80,23 @@ impl Agents {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let processes = system::processes()?;
         Ok(state.find(std::process::id() as Pid, &processes, folder))
+    }
+
+    /// The agents of the latest answer, by the names it gave them.
+    pub(crate) fn listed(&self) -> Vec<(String, Key)> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .folders
+            .keys()
+            .filter_map(|id| {
+                let (pid, start) = id.split_once('-')?;
+                let key = Key {
+                    pid: pid.parse().ok()?,
+                    start: start.parse().ok()?,
+                };
+                Some((id.clone(), key))
+            })
+            .collect()
     }
 
     pub fn folder(&self, id: &str) -> Option<PathBuf> {

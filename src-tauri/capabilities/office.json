@@ -15,6 +15,7 @@
     "allow-project-unregister",
     "allow-outside-agents",
     "allow-outside-register",
+    "allow-session-load",
     "allow-projects-damage",
     "allow-projects-restore",
     "allow-readiness",
