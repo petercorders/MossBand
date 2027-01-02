@@ -201,10 +201,25 @@ export async function loweredRaces() {
   await p.ok("over", p.count, null);
   assert.equal((await p.see(3)).mark, undefined);
 
+  // The row that calls for the user makes the forest lower. Who stands there, and the card with them,
+  // move at the next picture, which the paused clock may not have reached yet.
+  const pictured = async () => {
+    await page.evaluate(() => {
+      window.pictured = false;
+      // Observers hear in the order they were made, so the forest has asked for its picture first.
+      new ResizeObserver((_, observer) => {
+        observer.disconnect();
+        requestAnimationFrame(() => { window.pictured = true; });
+      }).observe(document.querySelector("#floor"));
+    });
+    await p.ok("the forest is drawn at its size", () => page.evaluate(() => window.pictured));
+  };
+
   // Start an activation on one displayed request and release it over its replacement.
   for (const input of ["pointer", "Space"]) {
     await p.wait(3, "permission", 70);
     await p.ok("old request shown", () => label(p), "확인 필요 · 1분째");
+    await pictured();
     await lower(p).focus();
     const before = await page.evaluate(() => fake.nudgeLowered.length);
     if (input === "pointer") {
