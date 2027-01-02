@@ -637,7 +637,7 @@ function placeBubble(): SignBox | undefined {
   setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds))
     : assigned ? t.taskAssigned : activityUnknown ? "" : t.doingNow);
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
-  robotTask.title = waiting ? "" : work.hint;
+  robotTask.title = waiting || outside ? "" : work.hint;
   if (outside) {
     const minutes = Math.max(0, Math.floor((Date.now() - outside.started) / 60_000));
     setText(robotTaskLabel, t.outside.running(Math.floor(minutes / 60), minutes % 60));
@@ -1081,8 +1081,9 @@ function renderActivity() {
 }
 
 function condition({ id, state, agent, sessionId, outside }: Room, key = id) {
+  // Whoever runs outside works while their process runs. Nothing says what it does.
+  if (outside) return { sessionId, activityUnknown: false, resting: false };
   // Residents whose activity is not known stand quietly at their place.
-  if (outside) return { sessionId, activityUnknown: true, resting: false };
   const waiting = activity.waiting(key);
   const report = activity.activity(key);
   const claude = state === "running" && agent === "claude-code";
