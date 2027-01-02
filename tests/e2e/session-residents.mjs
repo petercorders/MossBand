@@ -245,3 +245,42 @@ async function naming(locale) {
 
 export const sessionResidentsNamesEnglish = () => naming("en-US");
 export const sessionResidentsNamesKorean = () => naming("ko-KR");
+
+async function ageing(locale) {
+  const p = await open({ ...sessionForest(2, locale), reducedMotion: "reduce", controlledTime: true });
+  const { page } = p;
+  const ko = locale === "ko-KR";
+  const ages = () => Promise.all([0, 1].map((i) => resident(page, i).getAttribute("data-age")));
+  await ready(p, 2);
+  await p.ok("both are new", ages, ["0", "0"]);
+  // The light of a later hour would draw a new picture by itself.
+  await page.evaluate(() => document.querySelector("#always-day").click());
+  // Nothing happens but the clock, and nothing moves in this forest.
+  await page.clock.fastForward("04:00:00");
+  await p.ok("both look older", ages, ["1", "1"]);
+  await page.reload({ waitUntil: "commit" });
+  await ready(p, 2);
+  await p.ok("a restart keeps their ages", ages, ["1", "1"]);
+  await resident(page, 1).click();
+  await p.ok("the bubble says the age", () => page.locator("#robot-status").textContent(),
+    `Codex · ${ko ? "4시간째 실행 중" : "Running for 4 hr"}`);
+  const again = async (button) => {
+    await page.click("#robot-open");
+    await p.has("w0.1");
+    await page.keyboard.type("exit");
+    await page.keyboard.press("Enter");
+    await page.locator(button).click();
+    await p.has(button === "#terminal-resume" ? "RESUMED w0.1" : "SESSION w0.1");
+    await page.click("#terminal-close");
+    await page.keyboard.press("Escape");
+  };
+  await page.evaluate(() => { fake.offers["w0.1"] = "ready"; });
+  await again("#terminal-resume");
+  await p.ok("resuming keeps the age", ages, ["1", "1"]);
+  await resident(page, 1).click();
+  await again("#terminal-start");
+  await p.ok("a new conversation begins again", ages, ["1", "0"]);
+}
+
+export const sessionResidentsAgeEnglish = () => ageing("en-US");
+export const sessionResidentsAgeKorean = () => ageing("ko-KR");

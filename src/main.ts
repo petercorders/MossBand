@@ -36,6 +36,7 @@ import { finishUpdateQuit, installUpdate, showUpdates, stopUpdateDownload, updat
 import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
+import { sessionSince } from "./age";
 import { sessionName } from "./session-names";
 import {
   describeReservations, isOutside, outsideSeat, parseReservations, reserveOutsideSeats, reserveSeats, reserveSessionSeats, type WorkKind,
@@ -619,8 +620,6 @@ function placeBubble(): SignBox | undefined {
   setText(robotPlace, outside ? shortFolder(outside.folder)
     : section.room.git === false ? section.room.name : `${section.room.project} · ${branchName(section.room)}`);
   robotPlace.title = section.room.path;
-  const status = outside ? t.outside.mark : t.states[section.desk.state];
-  setText(robotStatus, section.desk.agent ? `${section.desk.agent} · ${status}` : status);
   bubble.toggleAttribute("data-activity-unknown", !outside && !!section.desk.activityUnknown);
   bubble.toggleAttribute("data-outside", !!outside);
   const started = section.desk.state !== "idle";
@@ -679,6 +678,13 @@ function placeBubble(): SignBox | undefined {
   setSize("--bubble-space", cardSpace);
   bubble.toggleAttribute("data-short", cardSpace < 120);
   setSize("--bubble-limit", limit);
+  // How long a session has run takes the place of saying that its process runs, so that no line is added.
+  // The short card has no width to spare for it.
+  const ran = !outside && section.desk.state === "running" && section.since !== undefined && !bubble.hasAttribute("data-short")
+    ? Math.floor((Date.now() - section.since) / 60_000) : 0;
+  const status = outside ? t.outside.mark
+    : ran > 0 ? t.outside.running(Math.floor(ran / 60), ran % 60) : t.states[section.desk.state];
+  setText(robotStatus, section.desk.agent ? `${section.desk.agent} · ${status}` : status);
   const scrolls = robotDetails.clientHeight > 0 && robotDetails.scrollHeight > robotDetails.clientHeight;
   if (scrolls) robotDetails.tabIndex = 0;
   else robotDetails.removeAttribute("tabindex");
@@ -1246,6 +1252,9 @@ function renderResidents(data: Snapshot) {
     if (first && !first.signName) {
       displayed.set(id, { ...first, place, signName: given, room: { ...first.room, name: `${place.name} · ${given}` } });
     }
+  }
+  for (const [key, section] of displayed) {
+    if (section.sessionKey || section.room.state !== "idle") displayed.set(key, { ...section, since: sessionSince(key) });
   }
   const outside = outsideNumbers.group(outsideWatch.agents, data.rooms);
   reservations = reserveOutsideSeats(reservations, outside.map(({ key, agents }) => ({

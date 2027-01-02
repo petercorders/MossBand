@@ -39,7 +39,7 @@ import * as season from "./season.mjs";
 import * as sessions from "./sessions.mjs";
 import { sessionResidentsEnglish, sessionResidentsKorean, sessionResidentsGrowEnglish, sessionResidentsGrowKorean,
   sessionResidentsKeepSeatsEnglish, sessionResidentsKeepSeatsKorean,
-    sessionResidentsNamesEnglish, sessionResidentsNamesKorean } from "./session-residents.mjs";
+    sessionResidentsNamesEnglish, sessionResidentsNamesKorean, sessionResidentsAgeEnglish, sessionResidentsAgeKorean } from "./session-residents.mjs";
 import * as setup from "./setup.mjs";
 import * as stroll from "./stroll.mjs";
 import * as terminal from "./terminal.mjs";
@@ -56,7 +56,7 @@ const scenarios = [
   nudge, output, outside, projects, quit, remove, residentColors, restore, resume, search, season, sessions,
   { sessionResidentsEnglish, sessionResidentsKorean, sessionResidentsGrowEnglish, sessionResidentsGrowKorean,
     sessionResidentsKeepSeatsEnglish, sessionResidentsKeepSeatsKorean,
-    sessionResidentsNamesEnglish, sessionResidentsNamesKorean },
+    sessionResidentsNamesEnglish, sessionResidentsNamesKorean, sessionResidentsAgeEnglish, sessionResidentsAgeKorean },
   setup, stroll, terminal, terminalFind, walking, wildlife, workRoles, weather, dressingRoom, editorPreview, update,
 ].flatMap((suite) => Object.entries(suite));
 const all = Object.fromEntries(scenarios);

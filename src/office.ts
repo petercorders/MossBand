@@ -1,5 +1,6 @@
 import * as T from "three";
 import { outsideColor, states, type SeatedSection, type Section } from "./model";
+import { ageAt, type Age, type Look } from "./age";
 import { buildCast, buildResident, colorResidentLight } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWaysideFlowers,
@@ -80,6 +81,7 @@ interface Parcel {
   residentInView?: boolean;
   lift: number;
   model?: ReturnType<typeof buildResident>;
+  age?: Age;
   // While they answer the user's own resident.
   glance?: Glance;
 }
@@ -1583,11 +1585,14 @@ export class OfficeScene {
         this.hideResident(parcel);
         continue;
       }
+      const look = lookOf(parcel.section, Date.now());
       if (!parcel.model) {
-        parcel.model = buildResident(slot);
+        parcel.model = buildResident(slot, look);
         this.residents.add(parcel.model.group);
       }
       const { model } = parcel;
+      if (model.wear(look)) this.renderer.shadowMap.needsUpdate = true;
+      if (parcel.age !== look.age) button.dataset.age = String(parcel.age = look.age);
       const calls = callsOut(parcel);
       this.lookAtSelf(parcel, position);
       const sway = model.pose(position, time, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls, parcel.glance);
@@ -1884,6 +1889,11 @@ export class OfficeScene {
 }
 
 // Whether the resident raises a hand for the user.
+// Whoever runs outside is as old as the process.
+function lookOf({ room: { outside }, since }: SeatedSection, now: number): Look {
+  return { age: ageAt(outside?.started ?? since, now) };
+}
+
 function callsOut({ section: { desk: { waiting, lowered } } }: Parcel) {
   return !!waiting && !lowered;
 }
