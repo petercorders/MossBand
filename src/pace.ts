@@ -54,32 +54,23 @@ export class WorkClock {
   }
 }
 
-// Asks for the processor time while somebody can see it, one question at a time.
-export class LoadWatch {
-  private before?: Load;
-  private used?: Cores;
-  private heard = 0;
+// Asks something again and again while somebody can see it, one question at a time.
+export class Watch {
   private asking = false;
   private pauses = 0;
   private timer?: ReturnType<typeof setTimeout>;
 
-  private readonly ask: () => Promise<Load>;
+  private readonly question: (current: () => boolean) => Promise<void>;
   private readonly wanted: () => boolean;
-  private readonly changed: () => void;
-  private readonly now: () => number;
   private readonly every: number;
-  private readonly lasts: number;
+  private readonly rested: () => void;
 
-  // `changed` is told when somebody's pace is another one. An answer is believed for `lasts`, and one
-  // that took longer is not believed at all.
-  constructor(ask: () => Promise<Load>, wanted: () => boolean, changed: () => void,
-    now = () => performance.now(), every = 3000, lasts = 7000) {
-    this.ask = ask;
+  // `current` tells a question whether nothing paused while it was out.
+  constructor(question: (current: () => boolean) => Promise<void>, wanted: () => boolean, every: number, rested = () => {}) {
+    this.question = question;
     this.wanted = wanted;
-    this.changed = changed;
-    this.now = now;
     this.every = every;
-    this.lasts = lasts;
+    this.rested = rested;
   }
 
   // Starts or stops asking, as `wanted` says. It goes on by itself after that.
@@ -88,34 +79,57 @@ export class LoadWatch {
     else if (!this.asking && this.timer === undefined) void this.poll();
   }
 
-  pace(of: keyof Cores, key: string) {
-    return this.used && this.now() - this.heard <= this.lasts ? paceFor(this.used[of][key]) : 1;
-  }
-
   private rest() {
     clearTimeout(this.timer);
     this.timer = undefined;
-    // What was used during a pause says nothing about now.
-    this.before = this.used = undefined;
     this.pauses++;
+    this.rested();
   }
 
   private async poll() {
     this.asking = true;
-    const asked = this.now(), pauses = this.pauses;
-    const reading = await this.ask().catch(() => undefined);
+    const pauses = this.pauses;
+    await this.question(() => pauses === this.pauses).catch(() => undefined);
     this.asking = false;
-    if (pauses === this.pauses && reading && this.now() - asked <= this.lasts) {
-      const before = this.used;
-      this.used = cores(this.before, reading);
-      this.before = reading;
-      this.heard = this.now();
-      if (differs(before, this.used)) this.changed();
-    }
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.wake();
     }, this.every);
+  }
+}
+
+// Asks for the processor time.
+export class LoadWatch extends Watch {
+  private before?: Load;
+  private used?: Cores;
+  private heard = 0;
+
+  private readonly now: () => number;
+  private readonly lasts: number;
+
+  // `changed` is told when somebody's pace is another one. An answer is believed for `lasts`, and one
+  // that took longer is not believed at all.
+  constructor(ask: () => Promise<Load>, wanted: () => boolean, changed: () => void,
+    now = () => performance.now(), every = 3000, lasts = 7000) {
+    super(async (current) => {
+      const asked = now();
+      const reading = await ask();
+      if (!current() || now() - asked > lasts) return;
+      const before = this.used;
+      this.used = cores(this.before, reading);
+      this.before = reading;
+      this.heard = now();
+      if (differs(before, this.used)) changed();
+    }, wanted, every, () => {
+      // What was used during a pause says nothing about now.
+      this.before = this.used = undefined;
+    });
+    this.now = now;
+    this.lasts = lasts;
+  }
+
+  pace(of: keyof Cores, key: string) {
+    return this.used && this.now() - this.heard <= this.lasts ? paceFor(this.used[of][key]) : 1;
   }
 }
 

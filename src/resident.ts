@@ -1,5 +1,6 @@
 import * as T from "three";
 import type { Age, Look } from "./age";
+import { muscle } from "./strength";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight } from "./forest";
 import { capColors, celadon, clayPot, combCell, honey, jar, mushroomCap, strawColor, terracotta, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
@@ -522,7 +523,7 @@ const direction = new T.Vector3();
 // Points an arm at something, a little longer or shorter so that the hand is there.
 export function aim(arm: T.Group, x: number, y: number, z: number) {
   direction.set(x, y, z).sub(arm.position);
-  arm.scale.y = T.MathUtils.clamp(direction.length() / armLength, 0.82, 1.48);
+  arm.scale.y = T.MathUtils.clamp(direction.length() / armLength, 0.82, arm.userData.longest ?? 1.48);
   arm.quaternion.setFromUnitVectors(down, direction.normalize());
 }
 
@@ -658,17 +659,21 @@ export function buildContact(group: T.Group) {
   return contact;
 }
 
-export function buildLegs(root: T.Group) {
+const thighPart = (k: number): [string, Piece[]] => [`thigh ${k}`,
+  [[oval, trouser, [0.124 + 0.034 * k, 0.229, 0.119 + 0.03 * k], [0, -0.133, 0]]]];
+const bootPart = (k: number): [string, Piece[]] => [`boot ${k}`, [
+  [oval, trouser, [0.109 + 0.028 * k, 0.185, 0.102 + 0.025 * k], [0, -0.127, 0]],
+  [box, shoes, [0.221 + 0.025 * k, 0.155, 0.303], [0, -0.301, 0.057]],
+  [box, hair, [0.225 + 0.025 * k, 0.054, 0.312], [0, -0.348, 0.06]],
+]];
+
+export function buildLegs(root: T.Group, k = 0) {
   return [-1, 1].map((side) => {
-    const hip = joint(root, side * 0.126, 0.68, 0);
+    const hip = joint(root, side * (0.126 + 0.018 * k), 0.68, 0);
     const shin = joint(hip, 0, -thighLength, 0);
-    part(hip, "thigh", [[oval, trouser, [0.124, 0.229, 0.119], [0, -0.133, 0]]]);
-    part(shin, "boot", [
-      [oval, trouser, [0.109, 0.185, 0.102], [0, -0.127, 0]],
-      [box, shoes, [0.221, 0.155, 0.303], [0, -0.301, 0.057]],
-      [box, hair, [0.225, 0.054, 0.312], [0, -0.348, 0.06]],
-    ]);
-    return { hip, shin };
+    const thigh = part(hip, ...thighPart(k));
+    const boot = part(shin, ...bootPart(k));
+    return { hip, shin, thigh, boot };
   });
 }
 
@@ -745,17 +750,45 @@ const hairColors = [hair, 0x93867e, 0xbbb8b2, 0xeeebe3];
 const spectacles = 0x2f2a28;
 const glassRim = new T.TorusGeometry(1, 0.17, 4, 12);
 
-function coatPieces(shade: number, age: Age): Piece[] {
+// What the most muscle adds. The shoulders go up and out, the neck gets longer and the legs do too.
+const broader = { out: 0.1, up: 0.06, neck: 0.11, legs: 0.17 };
+// From the hips to the soles.
+const legLength = 0.663;
+
+function coatPieces(shade: number, age: Age, k: number): Piece[] {
   const coat = departmentColors[shade];
+  // The chest grows and the waist stays, so that the body narrows downward.
+  const front = 0.23 + 0.05 * k;
   return [
-    [oval, coat, [0.36, 0.39, 0.23], [0, 0.29, 0]],
+    [oval, coat, [0.36 + 0.145 * k, 0.39 + 0.055 * k, front], [0, 0.29 + 0.05 * k, 0]],
     [box, coat, [0.45, 0.17, 0.29], [0, 0.015, 0]],
-    [oval, linen, [0.269, 0.115, 0.249], [0, 0.57, 0.003]],
-    [box, linen, [0.11, 0.27, 0.075], [0.18, 0.43, 0.17], -0.15],
-    [oval, linen, [0.03, 0.03, 0.025], [-0.02, 0.34, 0.23]],
-    [oval, linen, [0.03, 0.03, 0.025], [-0.02, 0.20, 0.225]],
+    [oval, linen, [0.269 + 0.045 * k, 0.115, 0.249], [0, 0.57 + broader.up * k, 0.003]],
+    [box, linen, [0.11, 0.27, 0.075], [0.18, 0.43 + 0.05 * k, 0.17 + 0.04 * k], -0.15],
+    [oval, linen, [0.03, 0.03, 0.025], [-0.02, 0.34 + 0.02 * k, front]],
+    [oval, linen, [0.03, 0.03, 0.025], [-0.02, 0.20, front - 0.005]],
+    ...k ? [
+      [cylinder, skinColors[shade], [0.11 + 0.065 * k, 0.17, 0.11 + 0.055 * k], [0, 0.585 + 0.1 * k, 0.012]],
+      [oval, coat, [0.17 + 0.07 * k, 0.07 + 0.06 * k, 0.17], [-0.15 - 0.03 * k, 0.49 + 0.07 * k, -0.005], 0],
+      [oval, coat, [0.17 + 0.07 * k, 0.07 + 0.06 * k, 0.17], [0.15 + 0.03 * k, 0.49 + 0.07 * k, -0.005], 0],
+    ] as Piece[] : [],
     // The rounded back of the oldest.
-    ...age === 3 ? [[oval, coat, [0.33, 0.27, 0.23], [0, 0.40, -0.13]] as Piece] : [],
+    ...age === 3 ? [[oval, coat, [0.33 + 0.08 * k, 0.27, 0.23 + 0.04 * k], [0, 0.40 + 0.05 * k, -0.13]] as Piece] : [],
+  ];
+}
+
+function armPieces(shade: number, k: number): Piece[] {
+  const coat = departmentColors[shade];
+  const skin = skinColors[shade];
+  const thick = 1 + 0.55 * k;
+  return [
+    [oval, coat, [0.123 * thick, 0.256, 0.119 * thick], [0, -0.16, 0]],
+    [oval, skin, [0.099 * (1 + 0.2 * k), 0.108, 0.099 * (1 + 0.2 * k)], [0, -0.365, 0.02]],
+    ...k ? [
+      // Shoulder, upper arm and a forearm with its sleeve rolled up.
+      [oval, coat, [0.11 + 0.1 * k, 0.09 + 0.06 * k, 0.11 + 0.08 * k], [0, -0.035, 0]],
+      [oval, coat, [0.11 + 0.12 * k, 0.125, 0.11 + 0.11 * k], [0, -0.13, 0.01]],
+      [oval, skin, [0.08 + 0.1 * k, 0.115, 0.08 + 0.09 * k], [0, -0.275, 0.014]],
+    ] as Piece[] : [],
   ];
 }
 
@@ -801,29 +834,15 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
   const { shade } = slot;
   const role = workRole(slot.kind, slot.seat);
   const chore = hasToolLoop(role) ? role : undefined;
-  const coat = departmentColors[shade];
-  const skin = skinColors[shade];
   const group = new T.Group();
   const contact = buildContact(group);
   const root = joint(group, 0, forestFloor, 0);
   const upper = joint(root, 0, hips, 0);
   const head = joint(upper, 0, 0.59, 0);
-  let worn: Age | undefined;
+  let worn = "";
+  // How much muscle they show.
+  let k = 0;
   let body: T.Mesh[] = [];
-  // Changes the coat and the head where they are. The joints keep their pose, so whoever works goes on.
-  const wear = ({ age }: Look) => {
-    if (age === worn) return false;
-    worn = age;
-    for (const mesh of body) mesh.removeFromParent();
-    body = [
-      part(upper, `coat${shade}${age === 3 ? " stooped" : ""}`, coatPieces(shade, age)),
-      part(head, `head${shade} ${age}`, headPieces(shade, age)),
-    ];
-    // A stoop is in the shape of the body, not in its joints, so that it fits every pose.
-    head.position.set(0, age === 3 ? 0.545 : 0.59, age === 3 ? 0.085 : 0);
-    return true;
-  };
-  wear(look);
   const crownHeight = 0.70;
   const crown = joint(head, 0, crownHeight, 0);
   const feet = joint(group, 0, forestFloor + 0.03, 0);
@@ -831,13 +850,35 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
   const right = joint(upper, shoulders.x, shoulders.y, shoulders.z);
   let cover: ReturnType<typeof rainGear> | undefined;
   let scarf: T.Mesh | undefined;
-  for (const arm of [left, right]) {
-    part(arm, `arm${shade}`, [
-      [oval, coat, [0.123, 0.256, 0.119], [0, -0.16, 0]],
-      [oval, skin, [0.099, 0.108, 0.099], [0, -0.365, 0.02]],
-    ]);
-  }
   const legs = buildLegs(root);
+  // Changes the body where it is. The joints keep their pose, so whoever works goes on.
+  const wear = ({ age, strength = 0 }: Look) => {
+    if (`${age} ${strength}` === worn) return false;
+    worn = `${age} ${strength}`;
+    k = muscle(strength);
+    for (const mesh of body) mesh.removeFromParent();
+    body = [
+      part(upper, `coat${shade} ${strength}${age === 3 ? " stooped" : ""}`, coatPieces(shade, age, k)),
+      part(head, `head${shade} ${age}`, headPieces(shade, age)),
+      ...[left, right].map((arm) => part(arm, `arm${shade} ${strength}`, armPieces(shade, k))),
+    ];
+    for (const [side, arm] of [[-1, left], [1, right]] as const) {
+      // Broader shoulders are farther from what the hands hold.
+      arm.userData.longest = 1.48 + 0.5 * k;
+      arm.position.set(side * (shoulders.x + broader.out * k), shoulders.y + broader.up * k, shoulders.z);
+    }
+    for (const [index, { hip, thigh, boot }] of legs.entries()) {
+      hip.position.x = (index ? 1 : -1) * (0.126 + 0.018 * k);
+      thigh.removeFromParent();
+      boot.removeFromParent();
+      legs[index].thigh = part(hip, ...thighPart(k));
+      legs[index].boot = part(legs[index].shin, ...bootPart(k));
+    }
+    // A stoop is in the shape of the body, not in its joints, so that it fits every pose.
+    head.position.set(0, (age === 3 ? 0.545 : 0.59) + broader.neck * k, age === 3 ? 0.085 : 0);
+    return true;
+  };
+  wear(look);
   let ripples: T.Mesh | undefined;
   let cup: T.Mesh | undefined, stick: T.Mesh | undefined;
   // What stays level or rests in the pot does not lean with the body.
@@ -945,6 +986,7 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
         scarf.removeFromParent();
         scarf = undefined;
       }
+      scarf?.position.setY(broader.up * k);
       if (!now) return false;
       if (rain > 0) cover ??= rainGear(upper, head, left);
       return cover?.(position, rain, resting, waiting, now, winter || steady) ?? false;
@@ -977,7 +1019,20 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
       const sitDrop = bentToSit ? T.MathUtils.lerp(bentToSit.drop, 0.56, leanBack) : 0;
       // Weight goes forward over the feet halfway down to a seat.
       const tip = Math.sin(sit * Math.PI) * 0.42;
-      const { bent, folded, back, drop } = crouched(crouch);
+      const sitting = crouched(crouch);
+      const { bent, folded } = sitting;
+      // The legs are longer only as far as they stand. A seat and the ground under it stay where they are.
+      const stretch = 1 + broader.legs * k * (1 - Math.max(sit, knees));
+      const raise = legLength * (stretch - 1);
+      const back = sitting.back * stretch;
+      const drop = sitting.drop * stretch;
+      // What the upper body holds stays where the work is, however tall they are.
+      upper.position.y = hips + raise;
+      for (const { hip, shin, thigh, boot } of legs) {
+        hip.position.y = 0.68 + raise;
+        shin.position.y = -thighLength * stretch;
+        thigh.scale.y = boot.scale.y = stretch;
+      }
       let sway = 0;
 
       contact.position.set(x, forestFloor + Math.max(0, y) + 0.035, z);
@@ -1004,7 +1059,7 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
         if (position.snack === "tea") {
           cup ??= part(upper, "enamel mug", teaCup);
           cup.visible = true;
-          const height = 0.28 + lift * 0.33;
+          const height = 0.28 + lift * 0.33 + broader.neck * k * lift;
           cup.position.set(0, height, 0.415);
           cup.rotation.x = -0.12 - lift * 0.35;
           aim(left, -0.156, height - 0.03, 0.40);
@@ -1051,7 +1106,8 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
         out.scale.y = 1 + 0.30 * crouch;
       }
       tool.visible = working && !waving && (role !== "carry" || !!carrying);
-      if (tool.visible) tackle?.pose(fishingPose(time - started, slot.index, steady), targetDistance, time - started);
+      if (tool.visible) tackle?.pose(fishingPose(time - started, slot.index, steady), targetDistance, time - started,
+        { x: 0.15, y: -raise, z: 0.29 });
       else tackle?.hide();
       if (!tool.visible) handline?.hide();
       drops?.hide();
@@ -1132,12 +1188,12 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
           const lift = (steady ? 0.18 : chopLift(time - started, slot.index)) * busy;
           upper.rotation.x = 0.20 - 0.29 * lift;
           head.rotation.x = 0.16 - 0.17 * lift;
-          tool.position.set(0.01, 0.16 + 0.59 * lift, 0.42 - 0.36 * lift);
+          tool.position.set(0.01, 0.16 + 0.59 * lift - raise, 0.42 - 0.36 * lift);
           tool.rotation.x = 1.44 - 2.07 * lift;
           aim(left, tool.position.x - 0.049, tool.position.y, tool.position.z + 0.024);
           aim(right, tool.position.x + 0.056, tool.position.y + 0.066 * lift, tool.position.z);
         } else if (role === "carry") {
-          tool.position.set(0, 0.03 + lift * 0.19, 0.35 - lift * 0.04);
+          tool.position.set(0, 0.03 + lift * 0.19 - raise, 0.35 - lift * 0.04 + 0.04 * k);
           tool.rotation.set(0.12 * (1 - lift), 0, stride * 0.06);
           aim(left, -0.24, tool.position.y - 0.075, tool.position.z + 0.03);
           aim(right, 0.24, tool.position.y - 0.075, tool.position.z + 0.03);
@@ -1184,7 +1240,7 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
           const watering = wateringPose(time - started, slot.index, steady);
           const [pour, flow] = [watering.pour * busy, watering.flow * busy];
           sway = watering.sway * busy;
-          pourPose(upper, tool, pour);
+          pourPose(upper, tool, pour, { y: 0.16 - raise, z: 0.34 });
           head.rotation.x = 0.23 * pour;
           aim(right, tool.position.x, tool.position.y, tool.position.z);
           aim(left, -0.14, tool.position.y - 0.08, tool.position.z + 0.04);
@@ -1230,7 +1286,7 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
           const bootAngle = hip.rotation.x + shin.rotation.x;
           const reach = Math.sin(bootAngle) * (bootAngle > 0 ? 0.216 : -0.096);
           // The heel or toe supports the descent as the knees fold.
-          sole = Math.max(sole, thighLength * Math.cos(hip.rotation.x) + 0.375 * Math.cos(bootAngle) + reach - hip.position.y);
+          sole = Math.max(sole, (thighLength * Math.cos(hip.rotation.x) + 0.375 * Math.cos(bootAngle)) * stretch + reach - hip.position.y);
         }
       });
       if (bentToSit || atBasketSeat) root.position.y = Math.max(root.position.y, forestFloor + (onMat ? 0.032 : 0.02) + sole);

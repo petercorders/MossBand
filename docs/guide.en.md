@@ -59,7 +59,7 @@ Windows has limits for now. Mossband does not make signed commits, and refuses n
 
 ### Switch between sessions
 
-You can run several agents and terminals in the same workspace. Choose **Add session** in the session panel and pick a tool. Switch using the tabs or choose a resident in the forest. Each session has its own resident, who looks older the longer the conversation has run: greying after 4 hours, with grey hair from a day and white hair and a slight stoop from 3 days. To name a session, double-click its tab, or press F2 on the tab or the **✎** button; its resident shows the name too. An empty name brings back the automatic one. To end a session from its terminal, enter `/quit` in Codex, `/exit` in Claude Code, or `exit` in a shell.
+You can run several agents and terminals in the same workspace. Choose **Add session** in the session panel and pick a tool. Switch using the tabs or choose a resident in the forest. Each session has its own resident, who looks older the longer the conversation has run: greying after 4 hours, with grey hair from a day and white hair and a slight stoop from 3 days. The more tokens the conversation has used, the broader, more muscular and taller the resident gets, little by little from 300,000 tokens to 30 million. To name a session, double-click its tab, or press F2 on the tab or the **✎** button; its resident shows the name too. An empty name brings back the automatic one. To end a session from its terminal, enter `/quit` in Codex, `/exit` in Claude Code, or `exit` in a shell.
 
 | To do this | In the forest or session panel |
 | --- | --- |
@@ -284,7 +284,7 @@ Mossband keeps the three latest nonempty saved project lists and tracks an empty
 
 ### Know what you share
 
-Mossband keeps tool choices in `worktree-agents.json`, Codex IDs in `conversations.json` and Claude Code IDs in `claude-conversations.json`. The CLIs manage their own histories and may send requests and code to their providers. Session hooks use local sockets for activity and conversation information. Codex task verification can read conversation turns locally. While the forest is in front, Mossband also reads the processor time of each session and outside agent, with everything they started, to set how fast residents work; it does not save it.
+Mossband keeps tool choices in `worktree-agents.json`, Codex IDs in `conversations.json` and Claude Code IDs in `claude-conversations.json`. The CLIs manage their own histories and may send requests and code to their providers. Session hooks use local sockets for activity and conversation information. Codex task verification can read conversation turns locally. While the forest is in front, Mossband also reads the processor time of each session and outside agent, with everything they started, to set how fast residents work; it does not save it. Mossband reads the usage numbers from the record file of the sessions it runs and keeps no text of it.
 
 Saved tasks, editing drafts, recovery files, notes and Git operation records can contain private text or code. WebKit also stores preferences, notes and commit message drafts. See the [privacy summary](../README.md#privacy).
 

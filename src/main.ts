@@ -917,7 +917,7 @@ try {
       const fresh = forestNotebook.discover(id);
       if (fresh && announce) announcer.sayOnce(t.notebookFound(t.notebookFinds[id].name));
       return fresh;
-    }, wardrobe.current, garden, refreshGardenStatus, () => invoke<Load>("session_load"));
+    }, wardrobe.current, garden, refreshGardenStatus, () => invoke<Load>("session_load"), () => invoke<Record<string, number>>("session_tokens"));
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);
