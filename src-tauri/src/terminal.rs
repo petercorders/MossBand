@@ -948,6 +948,19 @@ impl Terminals {
             .collect()
     }
 
+    /// The conversation meter of every running session that has one, for its tokens.
+    pub fn meters(&self) -> Vec<(String, crate::tokens::Meter)> {
+        self.sessions
+            .iter()
+            .filter(|(_, session)| !session.pty.released)
+            .filter_map(|(key, session)| {
+                let codex = session.activity.as_ref().map(|one| &one.meter);
+                let claude = session.claude_activity.as_ref().map(|one| &one.meter);
+                Some((key.clone(), codex.or(claude)?.clone()))
+            })
+            .collect()
+    }
+
     /// The process of every running session, for its processor time.
     pub fn processes(&self) -> Vec<crate::load::Session> {
         self.sessions

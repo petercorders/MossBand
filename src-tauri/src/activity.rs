@@ -1,11 +1,13 @@
 //! Tracks what a resident is doing from the activity messages of its PTY session.
 //!
 //! The hook process sends fixed names and numbers to the session's socket. This includes the
-//! conversation ID and carries no request text, command, path, or terminal output.
+//! conversation ID and the path of its record file, and carries no request text, command, or
+//! terminal output.
 
 use crate::{
     conversation::{Follower, Talk, Thread},
     signal_pipe,
+    tokens::{self, Meter},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,7 +20,8 @@ use std::{
 };
 
 // A tool message can hold two conversation ids and a turn timestamp.
-const MAX_SIGNAL: usize = 384;
+/// The most a Unix datagram carries on macOS.
+pub(crate) const MAX_SIGNAL: usize = 2048;
 /// A finished tool stays named briefly, because most tools end before anyone could read it.
 const LINGER: Duration = Duration::from_secs(5);
 /// Codex sends nothing when a turn ends in an error, so silence ends what is shown.
@@ -58,6 +61,9 @@ pub(crate) struct Message {
     pub signal: Signal,
     pub start_ms: Option<u64>,
     pub talk: Option<Talk>,
+    /// The record file of the conversation, for its usage numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
 }
 
 /// The one value the window receives. It has a fixed sentence for each.
@@ -133,6 +139,7 @@ impl Tracker {
             signal,
             start_ms,
             talk,
+            record: _,
         } = message;
         let (Signal::Prompt { turn }
         | Signal::Tool { turn, .. }
@@ -262,6 +269,7 @@ impl Tracker {
 
 /// Listens for one PTY. Another PTY has another socket, so signals cannot mix.
 pub struct Activity {
+    pub(crate) meter: Meter,
     tracker: Arc<Mutex<Tracker>>,
     address: PathBuf,
     worked: Arc<std::sync::atomic::AtomicBool>,
@@ -298,6 +306,8 @@ impl Activity {
         let shared = Arc::downgrade(&tracker);
         let work = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reported = work.clone();
+        let meter = Meter::new(tokens::Tool::Codex);
+        let told = meter.clone();
         let (finish, finishing) = mpsc::channel::<Finished>();
         let thread = thread::Builder::new()
             .name("codex-activity".into())
@@ -358,6 +368,7 @@ impl Activity {
                         continue;
                     };
                     let talk = message.talk;
+                    let record = message.record.clone();
                     let start_ms = message.start_ms;
                     match tracker.lock().map(|mut tracker| {
                         let receipt = tracker.apply(message, Instant::now());
@@ -368,13 +379,20 @@ impl Activity {
                         }
                         receipt
                     }) {
-                        Ok(Receipt::Current) if talk.is_some() => heard(talk, start_ms),
+                        Ok(Receipt::Current) if talk.is_some() => {
+                            if let (Some(talk), Some(record)) = (talk, &record) {
+                                // A hook names no record for a side chat, which leaves the main one in place.
+                                told.follow(&talk.thread.to_string(), Some(record));
+                            }
+                            heard(talk, start_ms)
+                        }
                         Ok(Receipt::Uncertain) => heard(None, None),
                         _ => {}
                     };
                 }
             })?;
         Ok(Self {
+            meter,
             tracker,
             address,
             worked: work,
@@ -497,6 +515,7 @@ pub mod tests {
                     signal,
                     start_ms: None,
                     talk: None,
+                    record: None,
                 },
                 now,
             );
@@ -551,6 +570,7 @@ pub mod tests {
                     signal,
                     start_ms: Some(start_ms),
                     talk: None,
+                    record: None,
                 },
                 now,
             );
@@ -705,6 +725,7 @@ pub mod tests {
             },
             start_ms: Some(u64::MAX),
             talk: Some(talk),
+            record: None,
         };
         let path = activity.socket_path();
         activity.tracker.lock().unwrap().turn = Some(Turn {
@@ -751,6 +772,7 @@ pub mod tests {
                     parent: None,
                     side: false,
                 }),
+                record: None,
             };
             assert!(signal_pipe::send(
                 &path,

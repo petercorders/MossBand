@@ -13,6 +13,7 @@ fn main() {
             "project_unregister",
             "outside_agents",
             "session_load",
+            "session_tokens",
             "outside_register",
             "projects_damage",
             "projects_restore",
