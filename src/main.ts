@@ -748,7 +748,7 @@ for (const key of document.querySelectorAll<HTMLElement>("[data-primary-key]")) 
 // the page wants one of these keys has taken it before it arrives here.
 if (windows) window.addEventListener("keydown", (event) => {
   const browser = event.key === "F3" || event.key === "F5" ||
-    (event.ctrlKey && !event.altKey && ["f", "g", "p", "r"].includes(event.key.toLowerCase()));
+    (event.ctrlKey && !event.altKey && ["f", "g", "j", "p", "r"].includes(event.key.toLowerCase()));
   if (browser) event.preventDefault();
 });
 
@@ -756,12 +756,13 @@ if (windows) window.addEventListener("keydown", (event) => {
 window.addEventListener("keydown", (event) => {
   if (!primaryShortcut(event) || event.altKey || event.shiftKey) return;
   if (!mac && (event.target as Element | null)?.closest?.(".xterm")) return;
-  if (!["Digit1", "Digit2", "Digit3", "Digit4"].includes(event.code)) return;
+  if (!["Digit1", "Digit2", "Digit3", "Digit4", "KeyJ"].includes(event.code)) return;
   if (event.target instanceof Element && event.target.closest("dialog.editor[open]")) return;
   event.preventDefault();
   event.stopPropagation();
   if (document.querySelector("dialog[open]")) return;
-  if (event.code === "Digit1") focusForest();
+  if (event.code === "KeyJ") nextWaiting(event);
+  else if (event.code === "Digit1") focusForest();
   else if (event.code === "Digit2") focusSession();
   else {
     const from = document.activeElement instanceof HTMLElement ? document.activeElement : map;
@@ -769,6 +770,20 @@ window.addEventListener("keydown", (event) => {
     else forestNotebook.open(from);
   }
 }, true);
+
+function nextWaiting(event: KeyboardEvent) {
+  // Held down it would run through everybody. A syllable being put together in a field of the app
+  // stays there; in the terminal it goes to its session, as with the mouse.
+  const composing = (event.isComposing || event.keyCode === 229) && !(event.target as Element).closest?.(".xterm");
+  if (event.repeat || composing || attention.next(selectedId)) return;
+  eventMessage = nobodyWaiting;
+  renderNotice(false);
+  announcer.say(nobodyWaiting);
+}
+
+function nobodyWaiting() {
+  return t.nobodyWaiting;
+}
 
 robotOpen.addEventListener("click", () => {
   const section = findSection(selectedId);
@@ -1088,10 +1103,16 @@ function condition({ id, state, agent, sessionId, outside }: Room, key = id) {
 
 function renderAttention() {
   terminal.refreshActivity(findSection(terminal.sessionKey ?? terminal.roomId)?.desk);
-  attention.show(longestFirst(sections.flatMap(({ room: { id, name }, activityKey = id }) => {
+  const callers = longestFirst(sections.flatMap(({ room: { id, name }, activityKey = id }) => {
     const waiting = activity.waiting(activityKey);
     return waiting ? [{ id, name, ...waiting, lowered: lowered.has(id, waiting) }] : [];
-  })));
+  }));
+  attention.show(callers);
+  // Somebody waits now, so it is no longer so.
+  if (callers.length && eventMessage === nobodyWaiting) {
+    eventMessage = undefined;
+    renderNotice(false);
+  }
   forestNews.showWaiting(longestFirst(sections.flatMap(({ room, slot, activityKey = room.id }) => {
     const resident = newsResident(room);
     const wait = activity.waiting(activityKey);
