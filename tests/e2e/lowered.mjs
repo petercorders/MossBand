@@ -56,6 +56,10 @@ export async function loweredHand() {
   assert.deepEqual(await p.rows(), ["고사리 승인을 기다리는 중 · 1분째 · 잠시 내림"]);
   await p.shot("lowered-2-list");
   await page.keyboard.press("Escape");
+  // The key goes to whoever the list shows, a lowered hand too.
+  await page.keyboard.press("Meta+j");
+  await p.ok("lowered, by key", async () => [await page.locator("#robot-title").textContent(), await p.focus()], ["고사리", "robot-open"]);
+  await page.keyboard.press("Escape");
   // Neither a failed read nor a new list raises it.
   await page.evaluate(() => { fake.fail = true; });
   await p.ok("unread", p.count, null);
