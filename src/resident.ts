@@ -955,7 +955,7 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
       drops?.dispose();
       steam?.dispose();
     },
-    pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false, met?: Glance) {
+    pose(position: ResidentPosition, time: number, started: number, steady: boolean, waving = false, met?: Glance, round = time) {
       const { x, y, z, face, action, stride = 0, carrying, lift = 0, stoop = 0, seat,
         sit = 0, doze = 0, nod = 0, tilt = 0, gaze = 0, swing = 0, recline = 0 } = position;
       const working = action === "work";
@@ -1154,7 +1154,7 @@ export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
           handful!.position.copy(from(hold, hand));
           reach(near > 0 ? right : left, hold);
         } else if (steam) {
-          const { end, hold: { x, y, z }, lean, roll, look } = stirringPose(time - started, time, slot.index, face, steady);
+          const { end, hold: { x, y, z }, lean, roll, look } = stirringPose(time - started, round, slot.index, face, steady);
           upper.rotation.set(lean, 0, roll);
           head.rotation.set(look - lean, 0, 0);
           tool.position.set(end.x, end.y, targetDistance + end.z);

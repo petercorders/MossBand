@@ -130,7 +130,7 @@ Open **Needs you** to see waiting residents, longest wait first. Choose a name t
 
 ### Agents running in other apps
 
-Codex and Claude Code sessions started in another terminal, editor or app also appear as residents marked **Running elsewhere**, and the bubble shows their tool, folder and running time. While one runs, its resident is shown working. Mossband reads only the tool, folder and start time from the process list, never conversations, arguments, environment variables or activity. If the folder is not registered, choose **Add this folder** in the bubble. On Windows the folder is read from the memory of the recognized agent process, and only that text; an agent whose folder cannot be read, such as one run as administrator while Mossband is not, is not shown. The older Claude Code package that runs inside Node.js is not shown either.
+Codex and Claude Code sessions started in another terminal, editor or app also appear as residents marked **Running elsewhere**, and the bubble shows their tool, folder and running time. While one runs, its resident is shown working. The harder a session or one of these agents works the computer, the faster its resident works in the forest. Mossband reads only the tool, folder, start time and processor time from the process list, never conversations, arguments, environment variables or activity. If the folder is not registered, choose **Add this folder** in the bubble. On Windows the folder is read from the memory of the recognized agent process, and only that text; an agent whose folder cannot be read, such as one run as administrator while Mossband is not, is not shown. The older Claude Code package that runs inside Node.js is not shown either.
 
 ### Catch up after time away
 
@@ -284,7 +284,7 @@ Mossband keeps the three latest nonempty saved project lists and tracks an empty
 
 ### Know what you share
 
-Mossband keeps tool choices in `worktree-agents.json`, Codex IDs in `conversations.json` and Claude Code IDs in `claude-conversations.json`. The CLIs manage their own histories and may send requests and code to their providers. Session hooks use local sockets for activity and conversation information. Codex task verification can read conversation turns locally.
+Mossband keeps tool choices in `worktree-agents.json`, Codex IDs in `conversations.json` and Claude Code IDs in `claude-conversations.json`. The CLIs manage their own histories and may send requests and code to their providers. Session hooks use local sockets for activity and conversation information. Codex task verification can read conversation turns locally. While the forest is in front, Mossband also reads the processor time of each session and outside agent, with everything they started, to set how fast residents work; it does not save it.
 
 Saved tasks, editing drafts, recovery files, notes and Git operation records can contain private text or code. WebKit also stores preferences, notes and commit message drafts. See the [privacy summary](../README.md#privacy).
 
