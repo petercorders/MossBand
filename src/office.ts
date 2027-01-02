@@ -1,4 +1,6 @@
 import * as T from "three";
+import type { Load } from "./load";
+import { LoadWatch } from "./pace";
 import { outsideColor, states, type SeatedSection, type Section } from "./model";
 import { ageAt, type Age, type Look } from "./age";
 import { buildCast, buildResident, colorResidentLight } from "./resident";
@@ -181,6 +183,7 @@ export class OfficeScene {
   private lastHop = 0;
   private stopTimer = 0;
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  private readonly loads: LoadWatch;
   private readonly point = new T.Vector3();
   private placed = new Set<Parcel>();
   private readonly nearby = new Set<Parcel>();
@@ -253,7 +256,10 @@ export class OfficeScene {
     outfit: Outfit,
     private readonly garden: Garden,
     private readonly gardenStatus: () => void,
+    askLoad: () => Promise<Load>,
   ) {
+    this.loads = new LoadWatch(askLoad, () => this.inView && !document.hidden && document.hasFocus() && !this.reduced && !this.lost &&
+      this.motionParcels.some((parcel) => this.works(parcel)), () => this.wake());
     this.selfModel = buildSelf(outfit);
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
     this.findCue = new FindCue(overlay);
@@ -520,6 +526,8 @@ export class OfficeScene {
 
   // Read only while audio is running. A silent window does not inspect workers or project positions.
   soundScene(): ForestSoundScene {
+    const now = performance.now();
+    const clock = this.reduced ? now / 1000 : forestSoundClock(this.time, this.lastDraw, this.nap, now);
     const workers: SoundWorker[] = [];
     for (const parcel of this.motionParcels) {
       const { model, section: { room: { id }, desk, slot } } = parcel;
@@ -528,12 +536,11 @@ export class OfficeScene {
       if (position.action !== "work") continue;
       const { x, y } = model.crown.getWorldPosition(this.point).project(this.camera);
       workers.push({ id, kind: slot.kind, index: slot.index, started: this.grove.workStarted(id), face: position.face,
-        pan: x * 0.83, level: Math.max(0.19, 0.78 - Math.abs(x) * 0.26 - (y + 1) * 0.18) });
+        clock: this.reduced ? clock : this.grove.workClock(id, clock), pan: x * 0.83, level: Math.max(0.19, 0.78 - Math.abs(x) * 0.26 - (y + 1) * 0.18) });
     }
-    const now = performance.now();
     return {
       season: this.season.current, precipitation: this.weather.colors.rain, night: this.light.colors.lamp,
-      clock: this.reduced ? now / 1000 : forestSoundClock(this.time, this.lastDraw, this.nap, now), steady: this.reduced, workers,
+      clock, steady: this.reduced, workers,
     };
   }
 
@@ -1595,7 +1602,9 @@ export class OfficeScene {
       if (parcel.age !== look.age) button.dataset.age = String(parcel.age = look.age);
       const calls = callsOut(parcel);
       this.lookAtSelf(parcel, position);
-      const sway = model.pose(position, time, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls, parcel.glance);
+      const worked = position.action === "work" && !steady ? this.grove.workClock(id, time) : time;
+      const sway = model.pose(position, worked, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls,
+        parcel.glance, time);
       if (model.dress(position, rain, this.winter, resting, !!waiting, dressTime, dressSteady)) this.dressing = true;
       this.squares.get(slot.site)?.sway(slot.index, sway);
       // Whoever runs outside stays with the sign of their worksite.
@@ -1715,6 +1724,7 @@ export class OfficeScene {
     }
     const reach = this.size.halfWidth + 3;
     const focused = document.hasFocus();
+    this.loads.wake();
     const near = this.reduced || !focused ? []
       : this.motionParcels.filter((parcel) => this.isNear(parcel, reach));
     const moves = (parcel: Parcel) => !!parcel.glance || (this.walks(parcel) && this.isSeen(parcel));
@@ -1734,6 +1744,7 @@ export class OfficeScene {
       const wasDressing = this.dressing;
       if (animateResidents) {
         this.time += Math.min(elapsed, 100 + this.nap) / 1000;
+        this.grove.quicken(this.time, (id) => this.paceOf(this.parcels.get(id)));
         this.grove.advance(this.time, (id) => ids.has(id));
       }
       // While nobody in view looks different, the last picture stays on screen.
@@ -1783,6 +1794,19 @@ export class OfficeScene {
     } else this.lastDraw = undefined;
   };
 
+  // Who works at something now, and so may do it faster.
+  private works(parcel: Parcel) {
+    const { state, resting, waiting, activityUnknown } = parcel.section.desk;
+    return state === "running" && !resting && !waiting && !activityUnknown;
+  }
+
+  private paceOf(parcel: Parcel | undefined) {
+    if (!parcel || !this.works(parcel)) return 1;
+    const { sessionKey, room: { outside } } = parcel.section;
+    // The first session of a worktree goes by the worktree itself.
+    return outside ? this.loads.pace("outside", outside.id) : this.loads.pace("sessions", sessionKey ?? parcel.section.room.id);
+  }
+
   private walks({ section: { room: { id } } }: Parcel) {
     return this.grove.moving(id, this.time) && this.grove.pausesUntil(id, this.time) === undefined;
   }
@@ -1802,7 +1826,7 @@ export class OfficeScene {
     if (this.grove.moving(id, this.time)) return this.grove.pausesUntil(id, this.time) ?? this.time;
     if (resting || activityUnknown || state !== "running" || (waiting && lowered)) return Infinity;
     return waiting ? nextWavePicture(slot.index, this.posed)
-      : nextWorkPicture(slot.kind, slot.index, this.grove.workStarted(id), this.posed);
+      : this.grove.workDue(id, this.posed, (clock) => nextWorkPicture(slot.kind, slot.index, this.grove.workStarted(id), clock));
   }
 
   // Who works in the forest often does not move for a while, and then the picture rests as well.

@@ -482,6 +482,17 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           fake.outsideOpen--;
           return now;
         }
+        // Like load.rs: processor time that only grows, here by the cores a scenario says are in use.
+        if (cmd === "session_load") {
+          fake.loadCalls = (fake.loadCalls ?? 0) + 1;
+          const at = performance.now();
+          const passed = at - (fake.loadAt ?? at);
+          fake.loadAt = at;
+          const used = (fake.loadTimes ??= { sessions: {}, outside: {} });
+          for (const of of ["sessions", "outside"])
+            for (const [key, cores] of Object.entries(fake.cores?.[of] ?? {})) used[of][key] = (used[of][key] ?? 0) + cores * passed;
+          return { at, ...structuredClone(used) };
+        }
         if (cmd === "outside_register") {
           fake.outsideRegisters.push(structuredClone(args));
           await fake.held["outside register"];

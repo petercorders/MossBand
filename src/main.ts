@@ -29,6 +29,7 @@ import "./information";
 import { Lowered } from "./lowered";
 import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
 import { openModal } from "./modal";
+import type { Load } from "./load";
 import { folderName, OutsideNumbers, OutsideWatch, shortFolder, type OutsideAgent } from "./outside";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
@@ -916,7 +917,7 @@ try {
       const fresh = forestNotebook.discover(id);
       if (fresh && announce) announcer.sayOnce(t.notebookFound(t.notebookFinds[id].name));
       return fresh;
-    }, wardrobe.current, garden, refreshGardenStatus);
+    }, wardrobe.current, garden, refreshGardenStatus, () => invoke<Load>("session_load"));
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);

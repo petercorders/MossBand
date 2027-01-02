@@ -1,3 +1,4 @@
+import { WorkClock } from "./pace.ts";
 import {
   basketStumpHeight, benchSpot, bridgeLift, bridgeX, creekLedge, fireSeats, logBench, logPlace, picnicSeats, restPlaces, shelterYard,
   siteLength, stillRestPlace, treeBench, treeWalkFront, walkZ, workPlace,
@@ -205,7 +206,9 @@ function passed(before: number, after: number, cycle: number, beat: number) {
 
 // Check for the contact within the same work cycle the drawings use. A long discontinuity (returning
 // to the view, for example) does not replay the sounds of actions that already happened.
-export function workSoundCue(kind: WorkKind, index: number, started: number, before: number, after: number, face: number): WorkSound | undefined {
+// `round` are the same two moments by the forest's time, which all ladles in a pot go round by.
+export function workSoundCue(kind: WorkKind, index: number, started: number, before: number, after: number, face: number,
+  round = [before, after]): WorkSound | undefined {
   if (before < started || after - before > 0.55 || after <= before) return;
   const a = before - started, b = after - started;
   const crosses = (cycle: number, offset: number, beat: number) => passed(a + offset, b + offset, cycle, beat);
@@ -224,7 +227,7 @@ export function workSoundCue(kind: WorkKind, index: number, started: number, bef
     case "stir": {
       const phase = inCycle(b, index, stirringCycle);
       const offset = face * stirTurn / (2 * Math.PI);
-      return phase >= 1.5 && phase < 6.1 && passed(before + offset, after + offset, stirTurn, 0) ? "stir" : undefined;
+      return phase >= 1.5 && phase < 6.1 && passed(round[0] + offset, round[1] + offset, stirTurn, 0) ? "stir" : undefined;
     }
   }
 }
@@ -416,6 +419,7 @@ interface Pose {
 }
 
 interface Walker extends Resident {
+  clock: WorkClock;
   frames: Frame[];
   work: Place;
   standingWork?: Place;
@@ -579,7 +583,7 @@ function reachOf(frames: Frame[], from: number) {
 // After a walk, wait for the next pickup instead of joining in the middle of a haul.
 const firstHaul = (started: number) => Math.ceil(started / haulCycle) * haulCycle;
 
-function atWork({ slot, state, frames, waiting: calling, greeting }: Walker, time: number, steady: boolean): ResidentPosition {
+function atWork({ slot, state, frames, clock, waiting: calling, greeting }: Walker, time: number, steady: boolean): ResidentPosition {
   const { worker, target, origin } = slot;
   const { x, z, basketSeat, face } = frames.at(-1)!;
   if (state === "unobserved" && !basketSeat) return { x, z, face, y: 0, action: "stand" };
@@ -587,8 +591,9 @@ function atWork({ slot, state, frames, waiting: calling, greeting }: Walker, tim
   // Whoever needs the user turns to the front.
   if (calling) return { x, z, face: 0, y: 0, action: "wave" };
   if (greeting) return { x, z, face, y: 0, action: "stand", greeting: true };
-  const phase = time % haulCycle;
-  const waiting = time < firstHaul(arrival(frames));
+  const worked = clock.read(arrival(frames), time);
+  const phase = worked % haulCycle;
+  const waiting = worked < firstHaul(arrival(frames));
   const carrier = slot.kind === "haul" && workRole(slot.kind, slot.seat) === "carry";
   if (steady && carrier && state === "running") return { x, z, face, y: 0, action: "work", carrying: true, lift: 1 };
   if (!carrier || state !== "running" || waiting) {
@@ -902,6 +907,22 @@ export class Grove {
     return false;
   }
 
+  // The time by which the work of this resident goes: pose, next picture and sounds.
+  workClock(id: string, time: number) {
+    const { clock, frames } = this.walkers.get(id)!;
+    return clock.read(arrival(frames), time);
+  }
+
+  quicken(time: number, paceOf: (id: string) => number) {
+    for (const [id, { clock, frames }] of this.walkers) clock.advance(arrival(frames), time, paceOf(id));
+  }
+
+  // The forest's time at which the work, drawn at `drawn`, reaches the clock that `next` names.
+  workDue(id: string, drawn: number, next: (clock: number) => number) {
+    const { clock, frames } = this.walkers.get(id)!;
+    return clock.due(arrival(frames), drawn, next);
+  }
+
   workStarted(id: string) {
     return arrival(this.walkers.get(id)!.frames);
   }
@@ -987,7 +1008,7 @@ export class Grove {
     const standingWork = last.basketSeat || clearOfTools
       ? { ...work, key: `${work.key}/standing`, face: 0, approach: work.approach.slice(0, -1) } : undefined;
     const walker: Walker = {
-      ...resident, work, standingWork, frames: [], next: time + between(2, 8, this.random()), recent: [], strolls: 0,
+      ...resident, work, standingWork, clock: new WorkClock(), frames: [], next: time + between(2, 8, this.random()), recent: [], strolls: 0,
     };
     this.stop(walker, workDestination(walker), time);
     const seat = logPlace(resident.slot.site, resident.slot.bench);
