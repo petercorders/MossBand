@@ -36,6 +36,7 @@ import { finishUpdateQuit, installUpdate, showUpdates, stopUpdateDownload, updat
 import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
+import { sessionName } from "./session-names";
 import {
   describeReservations, isOutside, outsideSeat, parseReservations, reserveOutsideSeats, reserveSeats, reserveSessionSeats, type WorkKind,
 } from "./seats";
@@ -1207,7 +1208,7 @@ function renderResidents(data: Snapshot) {
     const extraKeys = residents.flatMap(({ key }) => key === id ? [] : [key]);
     if (open && (extraKeys.length || withSessionSeats.has(id))) reservations = reserveSessionSeats(reservations, id, extraKeys);
     for (const { key, number, checkout, agent, state, sessionId } of residents) {
-      const signName = key === id ? undefined : `${agentName(agent) ?? t.sessionTabs} ${number}`;
+      const signName = sessionName(key) ?? (key === id ? undefined : `${agentName(agent) ?? t.sessionTabs} ${number}`);
       const name = signName ? `${place.name} · ${signName}` : place.name;
       const room = { ...place, id: key, name, state, agent, sessionId, checkoutKey: checkout || place.checkoutKey };
       displayed.set(key, { room, place, sessionKey: key, activityKey: "@" + key, signName });
@@ -1217,6 +1218,12 @@ function renderResidents(data: Snapshot) {
       displayed.set(id, { room: place, sessionKey: place.state === "exited" && !residents.length ? id : undefined });
     }
     if (!displayed.has(id) && !residents.length) displayed.set(id, { room: { ...place, state: "idle", sessionId: null } });
+    // The first session has no resident entry of its own while it is the only one.
+    const given = sessionName(id);
+    const first = given ? displayed.get(id) : undefined;
+    if (first && !first.signName) {
+      displayed.set(id, { ...first, place, signName: given, room: { ...first.room, name: `${place.name} · ${given}` } });
+    }
   }
   const outside = outsideNumbers.group(outsideWatch.agents, data.rooms);
   reservations = reserveOutsideSeats(reservations, outside.map(({ key, agents }) => ({

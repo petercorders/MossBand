@@ -59,7 +59,7 @@ Windows has limits for now. Mossband does not make signed commits, and refuses n
 
 ### Switch between sessions
 
-You can run several agents and terminals in the same workspace. Choose **Add session** in the session panel and pick a tool. Switch using the tabs or choose a resident in the forest. Each session has its own resident. To end a session from its terminal, enter `/quit` in Codex, `/exit` in Claude Code, or `exit` in a shell.
+You can run several agents and terminals in the same workspace. Choose **Add session** in the session panel and pick a tool. Switch using the tabs or choose a resident in the forest. Each session has its own resident. To name a session, double-click its tab, or press F2 on the tab or the **✎** button; its resident shows the name too. An empty name brings back the automatic one. To end a session from its terminal, enter `/quit` in Codex, `/exit` in Claude Code, or `exit` in a shell.
 
 | To do this | In the forest or session panel |
 | --- | --- |

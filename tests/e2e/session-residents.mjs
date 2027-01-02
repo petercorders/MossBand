@@ -151,3 +151,97 @@ async function closeAndReload(locale) {
 
 export const sessionResidentsKeepSeatsEnglish = () => closeAndReload("en-US");
 export const sessionResidentsKeepSeatsKorean = () => closeAndReload("ko-KR");
+
+async function naming(locale) {
+  const p = await open({ ...sessionForest(2, locale), reducedMotion: "reduce" });
+  const { page } = p;
+  const ko = locale === "ko-KR";
+  const given = ko ? "로그인 고치기" : "Fix login";
+  const tab = (i) => page.locator(`#session-tab-${i}`);
+  const heading = (i) => tab(i).locator("span").textContent();
+  const field = page.locator("#session-tabs input");
+  const plate = (i) => sign(page, i).locator(".desk-label > :last-child").textContent();
+  await ready(p, 2);
+  await resident(page, 1).click();
+  await selected(p, 1);
+  await p.has("SESSION w0.1");
+
+  await tab(1).focus();
+  await page.keyboard.press("F2");
+  await p.ok("the field holds the current name", () => field.inputValue(), "Codex · 2");
+  assert.equal(await field.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd)), "Codex · 2");
+  await page.keyboard.type(`  ${given}  `);
+  await field.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await field.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  assert.equal(await field.count(), 1, "Enter that ends a composition does not save");
+  await page.keyboard.press("Enter");
+  await p.ok("the tab has the name", () => heading(1), given);
+  assert.equal(await field.count(), 0);
+  await p.ok("the nameplate has the name", () => plate(1), given);
+  assert.match(await tab(1).getAttribute("aria-label"), new RegExp(`^${given} · Codex · `));
+  assert.match(await sign(page, 1).getAttribute("title"), new RegExp(`${roomName} · ${given}`));
+  assert.doesNotMatch(await p.output(), new RegExp(given));
+
+  await tab(1).dblclick();
+  await field.fill("Something else");
+  await page.keyboard.press("Escape");
+  assert.equal(await field.count(), 0);
+  assert.equal(await heading(1), given);
+  assert.equal(await page.locator("#terminal-close").isVisible(), true, "Escape closes only the field");
+
+  // The first session, from a tab that is not selected. Leaving the field saves.
+  const long = "W".repeat(60);
+  await tab(0).dblclick();
+  await field.fill(long);
+  await page.click("#session-content");
+  await p.ok("cut to 40", () => heading(0), "W".repeat(40));
+  await p.ok("first nameplate", () => plate(0), "W".repeat(40));
+  // Saving a shorter name moves the buttons while the pointer is pressing one.
+  await tab(0).dblclick();
+  await field.fill("A");
+  const add = await page.locator("#session-add").boundingBox();
+  await page.mouse.move(add.x + add.width / 2, add.y + add.height / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  await p.ok("one click opens the picker", () => page.locator("#session-picker").isVisible());
+  await p.ok("and saves the name", () => heading(0), "A");
+  await page.click("#session-add");
+  await tab(0).click();
+  await page.click("#session-rename");
+  await field.fill(ko ? "결제 확인" : "Check payment");
+  // A click on another tab while the field is open still arrives.
+  await tab(1).click();
+  await selected(p, 1);
+  await p.ok("saved on the way", () => heading(0), ko ? "결제 확인" : "Check payment");
+  if (process.env.MOSSBAND_CAPTURE_RESIDENT_SESSIONS) await p.shot(`renamed-session-${locale}`);
+
+  await page.click("#terminal-close");
+  await page.keyboard.press("Escape");
+  // The header is still making room for the longer name, so a pointer could miss the button.
+  await page.locator("#search-worktrees").press("Enter");
+  await page.fill("#search-query", given);
+  await p.ok("search finds the given name", () => page.locator("#search-results [role=option]").count(), 1);
+  await page.locator("#search-query").press("Enter");
+  await p.ok("the speech bubble has the name", () => page.locator("#robot-title").textContent(), `${roomName} · ${given}`);
+
+  await page.reload({ waitUntil: "commit" });
+  await ready(p, 2);
+  await p.ok("the name is back after a restart", () => plate(1), given);
+  await resident(page, 1).click();
+  await selected(p, 1);
+  await page.click("#session-rename");
+  await field.fill("   ");
+  await page.keyboard.press("Enter");
+  await p.ok("an empty name is the automatic one", () => heading(1), "Codex · 2");
+  await p.ok("automatic nameplate", () => plate(1), "Codex 2");
+
+  // The tab goes while its field is open.
+  await page.click("#session-rename");
+  await page.evaluate(() => document.querySelector("#session-end").click());
+  await page.locator('#session-end-dialog button[value="end"]').click();
+  await p.ok("no field is left", () => field.count(), 0);
+  await p.ok("one tab is left", () => page.locator("#session-tabs [role=tab]").count(), 1);
+}
+
+export const sessionResidentsNamesEnglish = () => naming("en-US");
+export const sessionResidentsNamesKorean = () => naming("ko-KR");
