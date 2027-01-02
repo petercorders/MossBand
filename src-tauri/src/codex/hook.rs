@@ -1,7 +1,7 @@
 //! Encodes hook options and reduces Codex hook input to local activity messages.
 
 use crate::{
-    activity::{Message, Signal, Step},
+    activity::{Message, Signal, Step, MAX_SIGNAL},
     conversation::{beginning, number, Talk, Thread},
     signal_pipe,
 };
@@ -57,6 +57,42 @@ mod tests {
         );
         assert_eq!(command.get_argv().len(), 1);
         assert_eq!(command.get_env(SOCKET), None);
+    }
+
+    #[test]
+    fn the_session_learns_the_record_of_its_main_conversation() {
+        let folder = tempfile::tempdir().unwrap();
+        let (send, heard) = std::sync::mpsc::channel();
+        let activity =
+            crate::activity::Activity::listen(move |_, _| send.send(()).unwrap(), || {}).unwrap();
+        let id = "01980f8f-9670-7baf-833a-e0f4ee9a79ef";
+        let other = "01980f8f-9670-7baf-833a-e0f4ee9a79ee";
+        // Returns once the app has dealt with the hook.
+        let hook = |turn: u8, id: &str, file: &str, place: serde_json::Value| {
+            let path = folder.path().join(file);
+            let line = json!({"type":"session_meta","payload":place});
+            fs::write(&path, line.to_string()).unwrap();
+            let turn = format!("01980f8f-967{turn}-7000-8000-000000000000");
+            let event = json!({"hook_event_name":"UserPromptSubmit", "session_id":id,
+                "cwd":"/fixture", "turn_id":turn, "transcript_path":path});
+            forward(&mut event.to_string().as_bytes(), &activity.socket_path());
+            heard
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            activity.meter.record()
+        };
+        let main = folder.path().join("main");
+        let place = json!({"id":id,"cwd":"/fixture"});
+        assert_eq!(hook(1, id, "main", place.clone()).as_ref(), Some(&main));
+        // Neither a side chat nor a file of another conversation takes its place.
+        let side = json!({"id":other,"cwd":"/fixture","thread_source":"tui_side_chat"});
+        assert_eq!(hook(2, other, "side", side).as_ref(), Some(&main));
+        assert_eq!(hook(3, other, "wrong", place).as_ref(), Some(&main));
+        let next = json!({"id":other,"cwd":"/fixture"});
+        assert_eq!(
+            hook(4, other, "next", next),
+            Some(folder.path().join("next"))
+        );
     }
 
     #[test]
@@ -216,7 +252,13 @@ impl Event {
         })
     }
 
+    #[cfg(test)]
     fn talk(&self) -> Option<Talk> {
+        self.heard().map(|(talk, _)| talk)
+    }
+
+    /// The talk, and the record file if it is that of this main conversation.
+    fn heard(&self) -> Option<(Talk, Option<&str>)> {
         let thread = Thread::parse(&self.session_id)?;
         let beginning = self
             .transcript_path
@@ -226,7 +268,7 @@ impl Event {
         let parent = beginning
             .as_ref()
             .and_then(|one| one.forked_from_id.as_deref());
-        Some(Talk {
+        let talk = Talk {
             thread,
             folder: number(&self.cwd),
             born: beginning.as_ref().map(|one| number(&one.cwd)),
@@ -236,7 +278,12 @@ impl Event {
                 .as_ref()
                 .and_then(|one| one.thread_source.as_deref())
                 == Some("tui_side_chat"),
-        })
+        };
+        let record = beginning
+            .filter(|one| !talk.side && !one.from_subagent())
+            .and(self.transcript_path.as_deref())
+            .and_then(Path::to_str);
+        Some((talk, record))
     }
 }
 
@@ -259,14 +306,24 @@ pub(crate) fn forward(input: &mut impl Read, socket: &Path) {
     let message = serde_json::from_slice::<Event>(&bytes)
         .ok()
         .and_then(|event| {
-            Some(Message {
-                signal: event.signal()?,
+            let signal = event.signal()?;
+            let (talk, record) = event.heard().unzip();
+            let mut message = Message {
+                signal,
                 // Codex uses the turn's submission UUIDv7, even when an old conversation resumes.
                 start_ms: Thread::parse(&event.turn_id).and_then(Thread::began),
-                talk: event.talk(),
-            })
+                talk,
+                record: record.flatten().map(str::to_owned),
+            };
+            let bytes = serde_json::to_vec(&message).ok()?;
+            if bytes.len() <= MAX_SIGNAL {
+                return Some(bytes);
+            }
+            // A path too long for one message must not cost the signal.
+            message.record = None;
+            serde_json::to_vec(&message).ok()
         });
-    if let Some(message) = message.and_then(|message| serde_json::to_vec(&message).ok()) {
+    if let Some(message) = message {
         let _ = signal_pipe::send(socket, &message);
     }
 }

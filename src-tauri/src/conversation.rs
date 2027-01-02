@@ -23,7 +23,7 @@ use std::{
 };
 
 mod transcript;
-pub(crate) use transcript::{beginning, Recovery};
+pub(crate) use transcript::{beginning, open_rollout, Recovery};
 
 const FILE: &str = "conversations.json";
 const IN_PROGRESS: &str = "conversations-in-progress";
@@ -58,7 +58,7 @@ impl fmt::Display for Thread {
     }
 }
 
-/// Text is compared by this number, so that no path leaves the hook.
+/// Text is compared by this number, so that a folder's path does not leave the hook.
 pub fn number(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
