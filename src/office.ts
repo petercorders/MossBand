@@ -1593,7 +1593,7 @@ export class OfficeScene {
       const sway = model.pose(position, time, this.grove.workStarted(id), steady || resting || activityUnknown || state !== "running", calls, parcel.glance);
       if (model.dress(position, rain, this.winter, resting, !!waiting, dressTime, dressSteady)) this.dressing = true;
       this.squares.get(slot.site)?.sway(slot.index, sway);
-      // Whoever runs outside always stands at the worksite, which has their sign.
+      // Whoever runs outside stays with the sign of their worksite.
       const outing = !outside && position.action !== "work" && position.action !== "wave" && !position.greeting;
       const seated = resting && (position.action === "rest" || (position.recline ?? 0) > 0.5);
       const showOuting = outing && !seated;
