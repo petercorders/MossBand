@@ -1,3 +1,4 @@
+import { beginSession, forgetPlaceSessions, forgetSession } from "./age";
 import { forgetPlaceNames, sessionName, setSessionName } from "./session-names";
 import { mac, primaryShortcut, shortcutModifier, windows } from "./platform";
 import { clipboardKey } from "./terminal-keys";
@@ -559,6 +560,7 @@ export class WorktreeTerminal {
       this.adding = this.addTool.disabled = true;
       try {
         await invoke("terminal_reopen", { worktreeId: choice });
+        forgetSession(choice);
         this.tabReads.delete(room.id);
         this.closed.delete(choice);
         const tab = this.tabs.get(room.id)?.find(({ key }) => key === choice);
@@ -779,6 +781,7 @@ export class WorktreeTerminal {
       this.tabReads.delete(room.id);
       this.closed.add(key);
       setSessionName(key, "");
+      forgetSession(key);
       if (session?.agent === "shell") {
         this.tabs.set(room.id, (this.tabs.get(room.id) ?? []).filter((tab) => tab.key !== key));
       }
@@ -887,6 +890,7 @@ export class WorktreeTerminal {
     this.worktrees.delete(id);
     this.tabs.delete(id);
     forgetPlaceNames(id);
+    forgetPlaceSessions(id);
     this.endedFirst.delete(id);
     this.firstAgents.delete(id);
     for (const session of this.sessions.values()) if (session.roomId === id) this.release(session);
@@ -1214,6 +1218,8 @@ export class WorktreeTerminal {
         cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
         ...(task ? { assignment: { kind: "new", ...task } } : {}),
       });
+      // A new conversation begins again. A plain terminal is as old as its tab.
+      if (!resume && agent !== "shell" && opened.id !== previous?.id && !this.closed.has(worktreeId)) beginSession(worktreeId);
       if (this.worktrees.get(selection.room.id) !== room || this.closed.has(worktreeId)) return;
       const session = this.accept(room, opened, worktreeId);
       const tab = this.tabs.get(room.id)?.find(({ key }) => key === worktreeId);

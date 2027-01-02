@@ -1,4 +1,5 @@
 import * as T from "three";
+import type { Age, Look } from "./age";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { box, cylinder, forestFloor, matte, oval, patchFlowerHeight } from "./forest";
 import { capColors, celadon, clayPot, combCell, honey, jar, mushroomCap, strawColor, terracotta, wick, wickerBand, wickerHandle, wickerShell, willowColor } from "./craft-shapes";
@@ -739,27 +740,32 @@ function rainGear(upper: T.Group, head: T.Group, hand: T.Group) {
   };
 }
 
-export function buildResident(slot: WorkSlot) {
-  const { shade } = slot;
-  const role = workRole(slot.kind, slot.seat);
-  const chore = hasToolLoop(role) ? role : undefined;
+// Brown, then greying, grey and white.
+const hairColors = [hair, 0x93867e, 0xbbb8b2, 0xeeebe3];
+const spectacles = 0x2f2a28;
+const glassRim = new T.TorusGeometry(1, 0.17, 4, 12);
+
+function coatPieces(shade: number, age: Age): Piece[] {
   const coat = departmentColors[shade];
-  const skin = skinColors[shade];
-  const group = new T.Group();
-  const contact = buildContact(group);
-  const root = joint(group, 0, forestFloor, 0);
-  const upper = joint(root, 0, hips, 0);
-  part(upper, `coat${shade}`, [
+  return [
     [oval, coat, [0.36, 0.39, 0.23], [0, 0.29, 0]],
     [box, coat, [0.45, 0.17, 0.29], [0, 0.015, 0]],
     [oval, linen, [0.269, 0.115, 0.249], [0, 0.57, 0.003]],
     [box, linen, [0.11, 0.27, 0.075], [0.18, 0.43, 0.17], -0.15],
     [oval, linen, [0.03, 0.03, 0.025], [-0.02, 0.34, 0.23]],
     [oval, linen, [0.03, 0.03, 0.025], [-0.02, 0.20, 0.225]],
-  ]);
-  const head = joint(upper, 0, 0.59, 0);
-  part(head, `head${shade}`, [
-    [oval, hair, [0.34, 0.38, 0.307], [0, 0.29, -0.047]],
+    // The rounded back of the oldest.
+    ...age === 3 ? [[oval, coat, [0.33, 0.27, 0.23], [0, 0.40, -0.13]] as Piece] : [],
+  ];
+}
+
+// From a day on, neighbours differ: a beard for one shade, round glasses and a bun for the next.
+function headPieces(shade: number, age: Age): Piece[] {
+  const coat = departmentColors[shade];
+  const skin = skinColors[shade];
+  const locks = hairColors[age];
+  const pieces: Piece[] = [
+    [oval, locks, [0.34, 0.38, 0.307], [0, 0.29, -0.047]],
     [oval, skin, [0.30, 0.32, 0.273], [0, 0.24, 0.046]],
     [oval, skin, [0.065, 0.085, 0.055], [-0.287, 0.21, 0.012]],
     [oval, skin, [0.065, 0.085, 0.055], [0.287, 0.21, 0.012]],
@@ -770,7 +776,54 @@ export function buildResident(slot: WorkSlot) {
     [cylinder, coat, [0.37, 0.079, 0.331], [0, 0.407, 0.016], 0.08],
     [oval, coat, [0.23, 0.050, 0.18], [0, 0.407, 0.215], 0.12],
     [box, linen, [0.088, 0.071, 0.025], [0.13, 0.412, 0.288]],
-  ]);
+  ];
+  if (!age) return pieces;
+  for (const side of [-1, 1]) pieces.push([oval, locks, [0.062, 0.022, 0.024], [side * 0.112, 0.313, 0.292]]);
+  if (age === 1) return pieces;
+  const long = age === 3;
+  if (shade % 2 === 0) {
+    pieces.push(
+      [oval, locks, long ? [0.215, 0.20, 0.115] : [0.205, 0.105, 0.105], long ? [0, 0.005, 0.225] : [0, 0.075, 0.22]],
+      [oval, locks, [0.095, 0.033, 0.036], [-0.066, 0.138, 0.305]],
+      [oval, locks, [0.095, 0.033, 0.036], [0.066, 0.138, 0.305]],
+    );
+  } else {
+    for (const side of [-1, 1]) pieces.push([glassRim, spectacles, [0.078, 0.078, 0.078], [side * 0.112, 0.238, 0.32]]);
+    pieces.push(
+      [box, spectacles, [0.07, 0.014, 0.014], [0, 0.25, 0.325]],
+      [oval, locks, long ? [0.225, 0.215, 0.19] : [0.165, 0.155, 0.14], long ? [0, 0.22, -0.40] : [0, 0.24, -0.36]],
+    );
+  }
+  return pieces;
+}
+
+export function buildResident(slot: WorkSlot, look: Look = { age: 0 }) {
+  const { shade } = slot;
+  const role = workRole(slot.kind, slot.seat);
+  const chore = hasToolLoop(role) ? role : undefined;
+  const coat = departmentColors[shade];
+  const skin = skinColors[shade];
+  const group = new T.Group();
+  const contact = buildContact(group);
+  const root = joint(group, 0, forestFloor, 0);
+  const upper = joint(root, 0, hips, 0);
+  const head = joint(upper, 0, 0.59, 0);
+  let worn: Age | undefined;
+  let body: T.Mesh[] = [];
+  // Changes the coat and the head where they are. The joints keep their pose, so whoever works goes on.
+  const wear = ({ age }: Look) => {
+    if (age === worn) return false;
+    worn = age;
+    for (const mesh of body) mesh.removeFromParent();
+    body = [
+      part(upper, `coat${shade}${age === 3 ? " stooped" : ""}`, coatPieces(shade, age)),
+      part(head, `head${shade} ${age}`, headPieces(shade, age)),
+    ];
+    // A stoop is in the shape of the body, not in its joints, so that it fits every pose.
+    head.position.set(0, age === 3 ? 0.545 : 0.59, age === 3 ? 0.085 : 0);
+    return true;
+  };
+  wear(look);
   const crownHeight = 0.70;
   const crown = joint(head, 0, crownHeight, 0);
   const feet = joint(group, 0, forestFloor + 0.03, 0);
@@ -885,7 +938,7 @@ export function buildResident(slot: WorkSlot) {
   const lookAngles = new T.Euler(0, 0, 0, "YXZ");
 
   return {
-    group, crown, feet,
+    group, crown, feet, wear,
     dress(position: ResidentPosition, rain: number, winter: boolean, resting: boolean, waiting: boolean, now: number, steady: boolean) {
       if (winter) scarf ??= warmScarf(upper);
       else if (scarf) {

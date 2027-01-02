@@ -897,3 +897,32 @@ test("the picture may rest exactly while nothing moves at the creek and the flow
     assert(still > 100, kind);
   }
 });
+
+test("age changes the look where the resident is, in every pose, with shapes that are shared", () => {
+  for (const [kind, seat] of [["chop", 0], ["gather", 0], ["cook", 0], ["fish", 0]]) {
+    const slot = workSlot({ kind, site: 0, seat });
+    const [model, other] = [buildResident(slot), buildResident(slot, { age: 3 })];
+    const meshes = ({ group }) => {
+      const found = [];
+      group.traverse((object) => { if (object.isMesh) found.push(object); });
+      return found;
+    };
+    const joints = () => {
+      const found = [];
+      model.group.traverse((object) => { if (!object.isMesh) found.push(...object.position.toArray(), ...object.quaternion.toArray()); });
+      return found;
+    };
+    model.pose(workingAt(slot), 3, 0, false);
+    const young = meshes(model).length;
+    const posed = joints();
+    assert.equal(model.wear({ age: 0 }), false);
+    assert.equal(model.wear({ age: 3 }), true);
+    assert.equal(meshes(model).length, young);
+    // Only the head has moved, forward and down.
+    assert.equal(joints().filter((value, index) => value !== posed[index]).length, 2, kind);
+    const shared = new Set(meshes(other).map(({ geometry }) => geometry));
+    model.pose(workingAt(slot), 3, 0, false);
+    other.pose(workingAt(slot), 3, 0, false);
+    assert.equal(meshes(model).filter(({ geometry }) => shared.has(geometry)).length, meshes(other).length, kind);
+  }
+});
