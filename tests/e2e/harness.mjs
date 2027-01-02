@@ -221,7 +221,7 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
       readiness: { git: { state: "ready", detail: "git version 2.50.1" }, codex: { state: "ready", detail: "codex-cli 0.180.0" }, claudeCode: { state: "missing" } },
       agentChoices: {},
       // Agents that other apps started. `minutes` is how long each has been running.
-      outside: [], outsideCalls: 0, outsideOpen: 0, outsideMost: 0, outsideRegisters: [],
+      outside: [], outsideCalls: 0, outsideOpen: 0, outsideMost: 0, outsideRegisters: [], tokenCalls: 0,
     };
     window.runOutside = (agents) => {
       fake.outside = agents.map(({ minutes = 0, ...one }) => ({ ...one, started: fake.outside.find(({ id }) => id === one.id)?.started
@@ -492,6 +492,12 @@ export async function open({ desktopPlatform, first, sessions, slow, states, sea
           for (const of of ["sessions", "outside"])
             for (const [key, cores] of Object.entries(fake.cores?.[of] ?? {})) used[of][key] = (used[of][key] ?? 0) + cores * passed;
           return { at, ...structuredClone(used) };
+        }
+        if (cmd === "session_tokens") {
+          fake.tokenCalls = (fake.tokenCalls ?? 0) + 1;
+          const now = structuredClone(fake.tokens ?? {});
+          await fake.held.tokens;
+          return now;
         }
         if (cmd === "outside_register") {
           fake.outsideRegisters.push(structuredClone(args));

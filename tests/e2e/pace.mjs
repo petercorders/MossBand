@@ -5,7 +5,7 @@ import { silentAudio } from "./forest-audio.mjs";
 import { open } from "./harness.mjs";
 
 // A strike of wood has a low knock, which no other sound here has.
-function countStrikes() {
+export function countStrikes() {
   window.strikes = [];
   const make = BaseAudioContext.prototype.createOscillator;
   BaseAudioContext.prototype.createOscillator = function () {

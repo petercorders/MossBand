@@ -1,8 +1,9 @@
 import * as T from "three";
 import type { Load } from "./load";
-import { LoadWatch } from "./pace";
+import { LoadWatch, Watch } from "./pace";
 import { outsideColor, states, type SeatedSection, type Section } from "./model";
-import { ageAt, type Age, type Look } from "./age";
+import { ageAt, recordTokens, sessionTokens, tokenMark, type Age, type Look } from "./age";
+import { muscle, strengthFor } from "./strength";
 import { buildCast, buildResident, colorResidentLight } from "./resident";
 import {
   batchStatic, buildCommons, buildForestEdge, buildForestPaths, buildLogBench, buildMeadow, buildTreeBench, buildWaysideFlowers,
@@ -84,6 +85,7 @@ interface Parcel {
   lift: number;
   model?: ReturnType<typeof buildResident>;
   age?: Age;
+  strength?: number;
   // While they answer the user's own resident.
   glance?: Glance;
 }
@@ -184,6 +186,7 @@ export class OfficeScene {
   private stopTimer = 0;
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly loads: LoadWatch;
+  private readonly tokens: Watch;
   private readonly point = new T.Vector3();
   private placed = new Set<Parcel>();
   private readonly nearby = new Set<Parcel>();
@@ -257,9 +260,16 @@ export class OfficeScene {
     private readonly garden: Garden,
     private readonly gardenStatus: () => void,
     askLoad: () => Promise<Load>,
+    askTokens: () => Promise<Record<string, number>>,
   ) {
-    this.loads = new LoadWatch(askLoad, () => this.inView && !document.hidden && document.hasFocus() && !this.reduced && !this.lost &&
-      this.motionParcels.some((parcel) => this.works(parcel)), () => this.wake());
+    const watched = () => this.inView && !document.hidden && document.hasFocus() && !this.reduced && !this.lost &&
+      this.motionParcels.some((parcel) => this.works(parcel));
+    this.loads = new LoadWatch(askLoad, watched, () => this.wake());
+    // An answer holds after a pause too, for what was used is never taken back.
+    this.tokens = new Watch(async () => {
+      const mark = tokenMark();
+      if (recordTokens(await askTokens(), mark)) this.invalidate();
+    }, watched, 30_000);
     this.selfModel = buildSelf(outfit);
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
     this.findCue = new FindCue(overlay);
@@ -1503,8 +1513,9 @@ export class OfficeScene {
     let resident: SignBox | undefined;
     if (id !== undefined) {
       const position = this.grove.position(id, this.time, this.reduced);
-      const { kind, seat } = this.parcels.get(id)!.section.slot;
-      resident = box(position, 1.98, 0.62);
+      const { section: { slot: { kind, seat } }, strength = 0 } = this.parcels.get(id)!;
+      const k = muscle(strength);
+      resident = box(position, 1.98 + 0.23 * k, 0.62 + 0.14 * k);
       if (position.action === "work" && hasToolLoop(workRole(kind, seat))) {
         // Leave room on the side they bend into throughout the work, without following each bend.
         const lean = Math.sin(position.face) * 0.82 * this.pixelsPerUnit;
@@ -1600,6 +1611,7 @@ export class OfficeScene {
       const { model } = parcel;
       if (model.wear(look)) this.renderer.shadowMap.needsUpdate = true;
       if (parcel.age !== look.age) button.dataset.age = String(parcel.age = look.age);
+      if (parcel.strength !== look.strength) button.dataset.strength = String(parcel.strength = look.strength);
       const calls = callsOut(parcel);
       this.lookAtSelf(parcel, position);
       const worked = position.action === "work" && !steady ? this.grove.workClock(id, time) : time;
@@ -1632,7 +1644,7 @@ export class OfficeScene {
       const y = (1 - crown.y) * height / 2;
       const feet = model.feet.getWorldPosition(this.point).project(this.camera);
       const bottom = (1 - feet.y) * height / 2;
-      const targetWidth = Math.max(minTarget, (seated ? 0.88 : 1.02) * this.pixelsPerUnit);
+      const targetWidth = Math.max(minTarget, (seated ? 0.88 : 1.02) * (1 + 0.24 * muscle(parcel.strength ?? 0)) * this.pixelsPerUnit);
       const targetHeight = Math.min(height, Math.max(minTarget, bottom - y));
       // A visible sliver can still raise a hand, even when its full click target must be hidden.
       parcel.residentInView = x >= -targetWidth / 2 && x <= width + targetWidth / 2 && bottom >= 0 && y <= height;
@@ -1725,6 +1737,7 @@ export class OfficeScene {
     const reach = this.size.halfWidth + 3;
     const focused = document.hasFocus();
     this.loads.wake();
+    this.tokens.wake();
     const near = this.reduced || !focused ? []
       : this.motionParcels.filter((parcel) => this.isNear(parcel, reach));
     const moves = (parcel: Parcel) => !!parcel.glance || (this.walks(parcel) && this.isSeen(parcel));
@@ -1913,9 +1926,9 @@ export class OfficeScene {
 }
 
 // Whether the resident raises a hand for the user.
-// Whoever runs outside is as old as the process.
-function lookOf({ room: { outside }, since }: SeatedSection, now: number): Look {
-  return { age: ageAt(outside?.started ?? since, now) };
+// Whoever runs outside is as old as the process, and nothing is known of what they used.
+function lookOf({ room: { id, outside }, sessionKey, since }: SeatedSection, now: number): Look {
+  return { age: ageAt(outside?.started ?? since, now), strength: outside ? 0 : strengthFor(sessionTokens(sessionKey ?? id)) };
 }
 
 function callsOut({ section: { desk: { waiting, lowered } } }: Parcel) {
