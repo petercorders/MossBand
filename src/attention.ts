@@ -1,4 +1,5 @@
 import { describeWait, waitedText, type Waiting } from "./activity";
+import { shortcutLabel, shortcutModifier } from "./platform";
 import { t } from "./text";
 
 export interface Caller extends Waiting {
@@ -18,6 +19,8 @@ interface Row {
 // itself, so it moves the focus only when the focus was on something that goes away.
 export class AttentionList {
   private readonly rows = new Map<string, Row>();
+  // Whom the key took the user to last.
+  private keyed?: string;
   private readonly outside = (event: Event) => {
     if (!this.root.contains(event.target as Node)) this.setOpen(false);
   };
@@ -43,6 +46,7 @@ export class AttentionList {
       this.setOpen(!!list.hidden);
     });
     root.addEventListener("keydown", (event) => this.key(event));
+    toggle.setAttribute("aria-keyshortcuts", `${shortcutModifier}+J`);
   }
 
   show(callers: Caller[]) {
@@ -62,6 +66,7 @@ export class AttentionList {
     }
     const label = t.needYou(callers.length);
     setText(this.toggle, label);
+    this.toggle.title = t.nextWaitingKey(shortcutLabel("J"));
     this.root.hidden = !callers.length;
     if (!callers.length) this.setOpen(false);
     if (!active || active === document.activeElement && !this.root.hidden) return;
@@ -77,6 +82,25 @@ export class AttentionList {
     return true;
   }
 
+  // The same as picking a name in the list: the one who has waited longest, then, while that one is
+  // still chosen, the next. False when nobody waits.
+  next(chosen?: string) {
+    const ids = this.buttons().map((button) => button.dataset.caller!);
+    if (!ids.length) return false;
+    // Someone chosen by hand is not where the key was, so it starts at the top, and passes them
+    // if that is who they are.
+    const from = chosen === this.keyed || chosen === ids[0] ? ids.indexOf(chosen!) : -1;
+    this.keyed = ids[(from + 1) % ids.length];
+    this.pick(this.keyed);
+    return true;
+  }
+
+  private pick(id: string) {
+    this.toggle.focus({ preventScroll: true });
+    this.setOpen(false);
+    this.find(id);
+  }
+
   private newRow(id: string): Row {
     const item = document.createElement("li");
     const button = document.createElement("button");
@@ -87,11 +111,7 @@ export class AttentionList {
     name.className = "caller-name";
     reason.className = "caller-reason";
     button.append(name, reason);
-    button.addEventListener("click", () => {
-      this.toggle.focus({ preventScroll: true });
-      this.setOpen(false);
-      this.find(id);
-    });
+    button.addEventListener("click", () => this.pick(id));
     item.append(button);
     const row = { item, button, name, reason };
     this.rows.set(id, row);

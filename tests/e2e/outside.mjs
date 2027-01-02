@@ -261,3 +261,37 @@ export async function outsideChosenWithoutFocus() {
   await p.ok("the bubble", () => page.locator("#robot-bubble").isVisible());
   assert.equal(await text(page, "#robot-title"), "recipes");
 }
+
+// They work while their process runs. Whoever runs here with an unknown activity still stands.
+export async function outsideResidentsWork() {
+  const p = await forest("en-US", [recipes], { controlledTime: "paused", reducedMotion: "no-preference", forestSeed: 7 });
+  const { page, t } = p;
+  await page.evaluate(() => {
+    fake.sessions.w0 = { id: 900, state: "running", agent: "claude-code", queue: [], input: "" };
+    fake.reports[0] = null;
+  });
+  await p.seenAgain();
+  await p.present(1);
+  const inside = page.locator('.resident[data-desk="w0"]');
+  await p.ok("unknown inside", async () => (await inside.getAttribute("aria-label")).includes(sentences.en.activityUnknown));
+  assert((await resident(page, "12-5").getAttribute("aria-label")).includes(t.mark));
+  assert(!(await resident(page, "12-5").getAttribute("aria-label")).includes(sentences.en.states.running));
+  await page.addStyleTag({ content: "#placards { visibility: hidden !important; }" });
+  // Whether the figure changes over a few moments, once the view and the resident have come to rest.
+  const moves = async (room) => {
+    await page.selectOption("#room-select", room);
+    await page.clock.runFor(8000);
+    // Signs are hidden, and the box of the figure holds little of the trees around it.
+    const clip = await page.locator(`.resident[data-desk="${room}"]`).boundingBox();
+    const picture = async () => (await page.screenshot({ clip })).toString("base64");
+    const before = await picture();
+    for (let moment = 0; moment < 5; moment++) {
+      await page.clock.runFor(330);
+      if (await picture() !== before) return true;
+    }
+    return false;
+  };
+  assert.equal(await moves("w0"), false, "the unknown one inside stands");
+  assert.equal(await moves(id("12-5")), true, "the one outside works");
+  await page.locator("#floor").screenshot({ path: `${process.env.MOSSBAND_SHOTS}/outside-at-work.png` });
+}

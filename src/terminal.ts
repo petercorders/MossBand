@@ -1,3 +1,5 @@
+import { beginSession, forgetPlaceSessions, forgetSession } from "./age";
+import { forgetPlaceNames, sessionName, setSessionName } from "./session-names";
 import { mac, primaryShortcut, shortcutModifier, windows } from "./platform";
 import { clipboardKey } from "./terminal-keys";
 import { invoke } from "@tauri-apps/api/core";
@@ -140,6 +142,9 @@ export class WorktreeTerminal {
   private readonly tablist = byId("session-tabs");
   private readonly addTab = byId<HTMLButtonElement>("session-add");
   private readonly endTab = byId<HTMLButtonElement>("session-end");
+  private readonly renameTab = byId<HTMLButtonElement>("session-rename");
+  private tabButtons = new Map<string, HTMLButtonElement>();
+  private renaming?: { key: string; input: HTMLInputElement; finish: (save: boolean, focus: boolean) => void };
   private readonly picker = byId("session-picker");
   private readonly addTool = byId<HTMLSelectElement>("session-add-tool");
   private readonly addTask = byId<HTMLTextAreaElement>("session-add-task");
@@ -195,14 +200,33 @@ export class WorktreeTerminal {
       if (find) this.findOutput();
       else this.openPath();
     }, true);
+    // Saving may move these buttons. The field keeps the focus until the click has arrived.
+    for (const button of [this.addTab, this.renameTab, this.endTab]) {
+      button.addEventListener("mousedown", (event) => {
+        if (this.renaming) event.preventDefault();
+      });
+    }
     this.addTab.addEventListener("click", () => {
+      this.renaming?.finish(true, false);
       const selection = this.selection;
       this.togglePicker(this.picker.hidden === true);
       if (selection && !this.picker.hidden) void this.loadTabs(selection.room);
     });
     this.addTool.addEventListener("change", () => void this.addSession());
-    this.endTab.addEventListener("click", () => void this.closeSession());
+    this.endTab.addEventListener("click", () => {
+      this.renaming?.finish(true, false);
+      void this.closeSession();
+    });
+    this.renameTab.addEventListener("click", () => {
+      if (this.renaming) this.renaming.finish(true, false);
+      else if (this.selection) this.startRename(this.selection.key);
+    });
     this.tablist.addEventListener("keydown", (event) => {
+      if (event.key === "F2") {
+        event.preventDefault();
+        if (this.selection) this.startRename(this.selection.key);
+        return;
+      }
       if (event.key === "Delete") {
         event.preventDefault();
         if (!this.endTab.hidden && !this.endTab.disabled) void this.closeSession();
@@ -536,6 +560,7 @@ export class WorktreeTerminal {
       this.adding = this.addTool.disabled = true;
       try {
         await invoke("terminal_reopen", { worktreeId: choice });
+        forgetSession(choice);
         this.tabReads.delete(room.id);
         this.closed.delete(choice);
         const tab = this.tabs.get(room.id)?.find(({ key }) => key === choice);
@@ -611,43 +636,110 @@ export class WorktreeTerminal {
       const state = session?.state === "running" && waiting ? t.waits[waiting.kind].reason
         : session?.state === "running" && session.condition?.report === "done" ? t.activity.done
         : t.states[session?.state ?? "idle"];
-      const heading = [agentName(tool) || t.sessionTabs, title].filter(Boolean).join(" · ");
-      return { key, heading, state, label: [heading, state].join(" · ") };
+      const given = sessionName(key);
+      const automatic = [agentName(tool) || t.sessionTabs, title].filter(Boolean).join(" · ");
+      const label = (given ? [given, agentName(tool), state] : [automatic, state]).filter(Boolean).join(" · ");
+      return { key, heading: given ?? automatic, state, label };
     });
+  }
+
+  private tabButton(key: string) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.role = "tab";
+    button.setAttribute("aria-controls", "session-content");
+    button.append(document.createElement("span"), document.createElement("small"));
+    const choose = () => {
+      const selection = this.selection;
+      if (selection && selection.key !== key) this.select(selection.room, selection.desk, key, true);
+    };
+    button.addEventListener("click", choose);
+    // Saving the field moves the tabs, so a click that began while it was open might not arrive.
+    button.addEventListener("mousedown", (event) => {
+      if (!this.renaming || event.button !== 0) return;
+      event.preventDefault();
+      this.renaming.finish(true, false);
+      choose();
+    });
+    button.addEventListener("dblclick", () => this.startRename(key));
+    return button;
+  }
+
+  private startRename(key: string) {
+    const selection = this.selection;
+    const button = this.tabButtons.get(key);
+    if (!selection || !button?.isConnected || this.renaming || this.endTab.hidden) return;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 40;
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.value = sessionName(key) ?? button.querySelector("span")!.textContent ?? "";
+    input.ariaLabel = t.sessionName;
+    const initial = input.value;
+    const finish = (save: boolean, focus: boolean) => {
+      if (this.renaming?.input !== input) return;
+      this.renaming = undefined;
+      // Leaving the automatic name as it was gives no name.
+      if (save && input.value !== initial) {
+        setSessionName(key, input.value);
+        this.tabsChanged();
+      }
+      if (input.isConnected) input.replaceWith(button);
+      this.render();
+      if (focus) this.tablist.querySelector<HTMLButtonElement>("[aria-selected=true]")?.focus();
+    };
+    this.renaming = { key, input, finish };
+    input.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      // Enter and Escape may belong to an input method that is still composing.
+      if (event.isComposing || event.keyCode === 229 || (event.key !== "Enter" && event.key !== "Escape")) return;
+      event.preventDefault();
+      finish(event.key === "Enter", true);
+    });
+    input.addEventListener("blur", () => finish(true, false));
+    button.replaceWith(input);
+    input.focus();
+    input.select();
   }
 
   private renderTabs(selection: Selection) {
     const entries = this.entries(selection).filter(({ key }) => !this.closed.has(key));
     const signature = JSON.stringify([selection.key, entries]);
-    if (signature !== this.tabSignature) {
+    const renaming = this.renaming;
+    // The tab or its panel may go while the field is open. Until then the field stays as it is.
+    if (renaming && (renaming.key !== selection.key || !entries.some(({ key }) => key === renaming.key))) {
+      renaming.finish(entries.some(({ key }) => key === renaming.key), false);
+      return;
+    }
+    if (signature !== this.tabSignature && !renaming) {
       this.tabSignature = signature;
       const focused = this.tablist.contains(document.activeElement);
-      this.tablist.replaceChildren(...entries.map(({ key, heading, state, label }, index) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.role = "tab";
+      const known = this.tabButtons;
+      this.tabButtons = new Map();
+      // A button stays the same one, so that a click that began on it still arrives after a name is saved.
+      const buttons = entries.map(({ key, heading, state, label }, index) => {
+        const button = known.get(key) ?? this.tabButton(key);
+        this.tabButtons.set(key, button);
         button.id = `session-tab-${index}`;
-        button.setAttribute("aria-controls", "session-content");
         if (key === selection.key) byId("session-content").setAttribute("aria-labelledby", button.id);
-        const name = document.createElement("span");
-        const status = document.createElement("small");
-        name.textContent = heading;
-        status.textContent = state;
-        button.append(name, status);
+        button.querySelector("span")!.textContent = heading;
+        button.querySelector("small")!.textContent = state;
         button.title = button.ariaLabel = label;
         button.ariaSelected = String(key === selection.key);
         button.tabIndex = key === selection.key ? 0 : -1;
-        button.addEventListener("click", () => {
-          if (this.selection?.key !== key) this.select(selection.room, this.selection?.desk ?? selection.desk, key, true);
-        });
         return button;
-      }));
+      });
+      if (buttons.length !== this.tablist.children.length || buttons.some((button, index) => this.tablist.children[index] !== button)) {
+        this.tablist.replaceChildren(...buttons);
+      }
       if (focused) this.tablist.querySelector<HTMLButtonElement>("[aria-selected=true]")?.focus();
     }
     this.addTab.disabled = this.adding || !selection.verified;
     this.endTab.hidden = selection.key === selection.room.id && entries.length < 2
       && !this.visibleSession() && !resumable(selection.offer);
     this.endTab.disabled = this.starts.has(selection.key) || this.ending.has(selection.key);
+    this.renameTab.hidden = this.endTab.hidden || !entries.some(({ key }) => key === selection.key);
   }
 
   private confirmEnd(selection: Selection) {
@@ -688,6 +780,8 @@ export class WorktreeTerminal {
       if (key === room.id) this.endedFirst.delete(key);
       this.tabReads.delete(room.id);
       this.closed.add(key);
+      setSessionName(key, "");
+      forgetSession(key);
       if (session?.agent === "shell") {
         this.tabs.set(room.id, (this.tabs.get(room.id) ?? []).filter((tab) => tab.key !== key));
       }
@@ -791,9 +885,12 @@ export class WorktreeTerminal {
   }
 
   forgetWorktree(id: string) {
+    this.renaming?.finish(false, false);
     if (this.selection?.room.id === id) this.close();
     this.worktrees.delete(id);
     this.tabs.delete(id);
+    forgetPlaceNames(id);
+    forgetPlaceSessions(id);
     this.endedFirst.delete(id);
     this.firstAgents.delete(id);
     for (const session of this.sessions.values()) if (session.roomId === id) this.release(session);
@@ -1121,6 +1218,8 @@ export class WorktreeTerminal {
         cols: previous?.terminal.cols ?? 80, rows: previous?.terminal.rows ?? 24,
         ...(task ? { assignment: { kind: "new", ...task } } : {}),
       });
+      // A new conversation begins again. A plain terminal is as old as its tab.
+      if (!resume && agent !== "shell" && opened.id !== previous?.id && !this.closed.has(worktreeId)) beginSession(worktreeId);
       if (this.worktrees.get(selection.room.id) !== room || this.closed.has(worktreeId)) return;
       const session = this.accept(room, opened, worktreeId);
       const tab = this.tabs.get(room.id)?.find(({ key }) => key === worktreeId);

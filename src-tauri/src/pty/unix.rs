@@ -120,6 +120,16 @@ impl Pty {
         self.child.try_wait()
     }
 
+    /// The number of the program, until its end has been collected.
+    pub(crate) fn id(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
+    /// Only Windows counts the processor time of a whole terminal itself.
+    pub(crate) fn processor_time(&self) -> Option<u64> {
+        None
+    }
+
     /// Hands the terminal to whoever reads the last output. Dropping it closes the terminal.
     pub(crate) fn release(&mut self) -> Option<Drain> {
         Some(Drain {

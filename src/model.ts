@@ -65,6 +65,8 @@ export interface Section {
   sessionKey?: string;
   activityKey?: string;
   signName?: string;
+  // When the conversation of an open session began.
+  since?: number;
 }
 
 // An open session has a seat. An inactive workspace waits at the edge of the forest.

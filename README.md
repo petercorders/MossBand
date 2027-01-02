@@ -18,13 +18,14 @@
 
 Mossband is an open-source desktop app available in English and Korean. The screenshots use sample projects.
 
-## New in 0.4.0
+## New in 0.5.0
 
-- **Mossband for Windows.** Installers for Windows 10 and 11, on x64 and ARM64. Workspaces, sessions, the editor, commits, pushes and pulls work there, and so do updates inside the app. Read about the [installer warning and current limits](#before-you-start) first.
-- **Agents outside Mossband on Windows too.** Codex and Claude Code sessions in other apps show up in the forest.
-- **Fixed:** the forest moves to the resident you choose even when Mossband’s window does not have the keyboard.
+- **Residents that show how a session is going.** They grow more muscular as the session uses more tokens, work faster when it works your computer harder, and look older the longer it has been open.
+- **Name a session.** Double-click its tab, press F2 or use the pencil. The name also shows on the resident.
+- **Go to whoever needs you.** Press ⌘J on a Mac, or Ctrl+J on Windows and Ubuntu, to reach the resident who has waited longest. Press it again for the next one.
+- **Agents outside Mossband at work.** They now work in the forest while their program is running.
 
-**On a Mac with 0.2.0 or later,** choose **Check for updates** in the Mossband menu. Version 0.1.0 has to be replaced by hand once. See the [release notes](https://github.com/petercorders/MossBand/releases) for every version.
+**On a Mac with 0.2.0 or later, or on Windows with 0.4.0,** choose **Check for updates** in the Mossband menu. Version 0.1.0 has to be replaced by hand once. See the [release notes](https://github.com/petercorders/MossBand/releases) for every version.
 
 ## Before you start
 

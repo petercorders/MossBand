@@ -385,3 +385,63 @@ export async function keyboardRingLeavesWithTheFirstStep() {
   await tabToForest(page);
   assert.equal(await ringShown(page), true, "after clicks the keyboard still shows it");
 }
+
+export async function keyboardNextWaiting() {
+  const p = await start({ 0: "running", 1: "running", 2: "running" });
+  const { page } = p;
+  const chosen = () => page.evaluate(() => document.querySelector("#robot-bubble").hidden
+    ? null : document.querySelector("#robot-title").textContent);
+  const notice = () => page.evaluate(() => document.querySelector("#notice").hidden
+    ? "" : document.querySelector("#notice-text").textContent);
+  const nobody = "기다리는 주민이 없습니다.";
+
+  await page.locator("#room-select").focus();
+  await page.keyboard.press("Meta+j");
+  await p.ok("nobody is said", async () => (await notice()).includes(nobody));
+  assert((await page.locator("#announcements").textContent()).includes(nobody));
+  assert.deepEqual([await chosen(), await p.focus()], [null, "room-select"]);
+
+  await p.wait(1, "question", 100);
+  await p.wait(2, "permission", 300);
+  await p.wait(3, "permission", 200);
+  await p.ok("three wait", p.count, "확인 필요 3");
+  await p.ok("the message leaves", async () => (await notice()).includes(nobody), false);
+  const names = await page.locator("#attention-list .caller-name").allTextContents();
+  assert.equal(await page.locator("#attention-toggle").getAttribute("aria-keyshortcuts"), "Meta+J");
+  assert((await page.locator("#attention-toggle").getAttribute("title")).startsWith("⌘J"));
+
+  // From the terminal, round the list and back to the first, and answered without the mouse.
+  await p.resident(0).focus();
+  await page.keyboard.press("Meta+2");
+  const inTerminal = () => page.evaluate(() => !!document.activeElement.closest("#terminal-panel .xterm"));
+  await p.ok("in the terminal", inTerminal);
+  for (const [step, name] of [...names, names[0]].entries()) {
+    await page.keyboard.press("Meta+j");
+    await p.ok(`press ${step + 1}`, async () => [await chosen(), await p.focus()], [name, "robot-open"]);
+  }
+  await page.keyboard.press("Enter");
+  await p.ok("their session", () => page.locator("#terminal-title").textContent(), names[0]);
+  await p.ok("ready to answer", inTerminal);
+  await p.shot("next-waiting-panel");
+
+  // Held down it moves once.
+  await page.keyboard.down("Meta");
+  for (let n = 0; n < 3; n++) await page.keyboard.down("j");
+  await page.keyboard.up("j");
+  await page.keyboard.up("Meta");
+  assert.equal(await chosen(), names[1]);
+
+  // A syllable being put together in a name field stays there.
+  await page.click("#session-rename");
+  await page.evaluate(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown",
+    { key: "j", code: "KeyJ", metaKey: true, isComposing: true, bubbles: true })));
+  assert.deepEqual([await chosen(), await page.evaluate(() => document.activeElement.tagName)], [names[1], "INPUT"]);
+  await page.keyboard.press("Escape");
+
+  await page.click("#information");
+  await p.ok("dialog", () => page.locator("#information-dialog").isVisible());
+  const before = await chosen();
+  await page.keyboard.press("Meta+j");
+  assert.equal(await chosen(), before);
+  assert.equal(await page.locator("#information-dialog").isVisible(), true);
+}

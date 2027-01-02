@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { open } from "./harness.mjs";
 
-function silentAudio() {
+export function silentAudio() {
   // No device is opened, even if the app mistakes this stand-in for a live context.
   const probe = window.audioProbe = { contexts: 0, resumes: 0, suspends: 0, closes: 0, updates: 0, levels: [] };
   const instances = [];

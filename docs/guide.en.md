@@ -59,13 +59,14 @@ Windows has limits for now. Mossband does not make signed commits, and refuses n
 
 ### Switch between sessions
 
-You can run several agents and terminals in the same workspace. Choose **Add session** in the session panel and pick a tool. Switch using the tabs or choose a resident in the forest. Each session has its own resident. To end a session from its terminal, enter `/quit` in Codex, `/exit` in Claude Code, or `exit` in a shell.
+You can run several agents and terminals in the same workspace. Choose **Add session** in the session panel and pick a tool. Switch using the tabs or choose a resident in the forest. Each session has its own resident, who looks older the longer the conversation has run: greying after 4 hours, with grey hair from a day and white hair and a slight stoop from 3 days. The more tokens the conversation has used, the broader, more muscular and taller the resident gets, little by little from 300,000 tokens to 30 million. To name a session, double-click its tab, or press F2 on the tab or the **✎** button; its resident shows the name too. An empty name brings back the automatic one. To end a session from its terminal, enter `/quit` in Codex, `/exit` in Claude Code, or `exit` in a shell.
 
 | To do this | In the forest or session panel |
 | --- | --- |
 | Find a workspace, including one where no session has started | Use the magnifying glass or ⌘F in the forest. Type part of a name, branch or project. Use ↑, ↓ and Return. |
 | Go from the terminal to the forest | Press ⌘1. The panel stays open. |
 | Open the focused workspace’s session | Press ⌘2 or choose **Open session** in its bubble. |
+| Go to who has waited longest | Press ⌘J anywhere, and again for the next one. It is the same as picking a name in **Needs you**; Return then opens that session. Mossband says so when nobody is waiting. |
 | Find terminal output | Press ⌘F in the session panel. Use Enter or Shift+Enter to move between matches, and Escape to return to your previous scroll position. You can also search a finished session. |
 | Open files and links | Hover over a path or a web link to see its destination, then ⌘-click. To use the keyboard, copy a path from the output, choose **Open path…** (⌘⇧O), paste it and press Enter. Paths start at the workspace and can include a line and column, such as `src/main.ts:12:5`. |
 | Read output with a screen reader | Find **Terminal output**. Tab and Escape in the terminal go to the CLI. |
@@ -129,7 +130,7 @@ Open **Needs you** to see waiting residents, longest wait first. Choose a name t
 
 ### Agents running in other apps
 
-Codex and Claude Code sessions started in another terminal, editor or app also appear as residents marked **Running elsewhere**, and the bubble shows their tool, folder and running time. Mossband reads only the tool, folder and start time from the process list, never conversations, arguments, environment variables or activity. If the folder is not registered, choose **Add this folder** in the bubble. On Windows the folder is read from the memory of the recognized agent process, and only that text; an agent whose folder cannot be read, such as one run as administrator while Mossband is not, is not shown. The older Claude Code package that runs inside Node.js is not shown either.
+Codex and Claude Code sessions started in another terminal, editor or app also appear as residents marked **Running elsewhere**, and the bubble shows their tool, folder and running time. While one runs, its resident is shown working. The harder a session or one of these agents works the computer, the faster its resident works in the forest. Mossband reads only the tool, folder, start time and processor time from the process list, never conversations, arguments, environment variables or activity. If the folder is not registered, choose **Add this folder** in the bubble. On Windows the folder is read from the memory of the recognized agent process, and only that text; an agent whose folder cannot be read, such as one run as administrator while Mossband is not, is not shown. The older Claude Code package that runs inside Node.js is not shown either.
 
 ### Catch up after time away
 
@@ -283,7 +284,7 @@ Mossband keeps the three latest nonempty saved project lists and tracks an empty
 
 ### Know what you share
 
-Mossband keeps tool choices in `worktree-agents.json`, Codex IDs in `conversations.json` and Claude Code IDs in `claude-conversations.json`. The CLIs manage their own histories and may send requests and code to their providers. Session hooks use local sockets for activity and conversation information. Codex task verification can read conversation turns locally.
+Mossband keeps tool choices in `worktree-agents.json`, Codex IDs in `conversations.json` and Claude Code IDs in `claude-conversations.json`. The CLIs manage their own histories and may send requests and code to their providers. Session hooks use local sockets for activity and conversation information. Codex task verification can read conversation turns locally. While the forest is in front, Mossband also reads the processor time of each session and outside agent, with everything they started, to set how fast residents work; it does not save it. Mossband reads the usage numbers from the record file of the sessions it runs and keeps no text of it.
 
 Saved tasks, editing drafts, recovery files, notes and Git operation records can contain private text or code. WebKit also stores preferences, notes and commit message drafts. See the [privacy summary](../README.md#privacy).
 

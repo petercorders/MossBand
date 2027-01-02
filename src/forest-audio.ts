@@ -28,6 +28,8 @@ export interface SoundWorker {
   face: number;
   pan: number;
   level: number;
+  // The clock of their work, where it differs from the forest's.
+  clock?: number;
 }
 
 export interface ForestSoundScene extends ForestAmbience {
@@ -44,10 +46,11 @@ export function forestSoundClock(clock: number, drawnAt: number | undefined, nap
 
 export function workSounds(before: ForestSoundScene | undefined, after: ForestSoundScene): ForestVoice[] {
   if (!before || before.steady !== after.steady || before.clock === after.clock) return [];
-  return after.workers.flatMap(({ id, kind, index, started, face, pan, level }) => {
+  return after.workers.flatMap(({ id, kind, index, started, face, pan, level, clock = after.clock }) => {
     const previous = before.workers.find((worker) => worker.id === id);
     if (!previous || previous.kind !== kind || previous.index !== index || previous.started !== started) return [];
-    const sound = workSoundCue(kind, index, started, before.clock, after.clock, face);
+    const sound = workSoundCue(kind, index, started, previous.clock ?? before.clock, clock, face,
+      [before.clock, after.clock]);
     return sound ? [{ sound, pan, level }] : [];
   });
 }

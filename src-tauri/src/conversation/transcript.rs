@@ -27,8 +27,14 @@ pub(crate) struct Place {
     source: serde_json::Value,
 }
 
+impl Place {
+    pub fn from_subagent(&self) -> bool {
+        self.source.get("subagent").is_some()
+    }
+}
+
 #[cfg(unix)]
-fn open_rollout(record: &Path) -> Option<File> {
+pub(crate) fn open_rollout(record: &Path) -> Option<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -37,7 +43,7 @@ fn open_rollout(record: &Path) -> Option<File> {
 }
 
 #[cfg(windows)]
-fn open_rollout(record: &Path) -> Option<File> {
+pub(crate) fn open_rollout(record: &Path) -> Option<File> {
     use crate::held_folder;
 
     let parent = record.parent()?;
@@ -130,7 +136,7 @@ impl Recovery<'_> {
                 } else if (Path::new(&header.cwd).starts_with(self.folder)
                     || header.forked_from_id.as_deref().and_then(Thread::parse) == Some(saved))
                     && header.thread_source.as_deref() != Some("tui_side_chat")
-                    && header.source.get("subagent").is_none()
+                    && !header.from_subagent()
                 {
                     return false;
                 }

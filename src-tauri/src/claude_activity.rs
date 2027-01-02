@@ -6,6 +6,7 @@ use crate::{
     conversation::{self, Thread},
     forest_news::{self, Reporter},
     signal_pipe,
+    tokens::{self, Meter},
 };
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
@@ -28,7 +29,7 @@ const QUIET: Duration = Duration::from_secs(3 * 60);
 const TASK_SIGNAL_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 const INPUT_LIMIT: u64 = 512 * 1024;
-const PACKET_LIMIT: usize = 1024;
+const PACKET_LIMIT: usize = 2048;
 const ITEM_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -99,6 +100,9 @@ struct Signal {
     prompt_id: Option<String>,
     #[serde(default)]
     assignment_matches: bool,
+    /// The record file of the conversation, for its usage numbers.
+    #[serde(default)]
+    record: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +123,7 @@ struct Hook {
     final_message: Option<bool>,
     prompt: Option<String>,
     prompt_id: Option<String>,
+    transcript_path: Option<String>,
 }
 
 impl Hook {
@@ -148,6 +153,9 @@ impl Hook {
         {
             return None;
         }
+        let record = self
+            .transcript_path
+            .filter(|path| tokens::claude_record(Path::new(path), &self.session_id));
         Some(Signal {
             event: self.hook_event_name,
             session: self.session_id,
@@ -175,6 +183,7 @@ impl Hook {
                 .prompt_id
                 .filter(|value| Thread::parse(value).is_some()),
             assignment_matches: false,
+            record,
         })
     }
 }
@@ -183,6 +192,18 @@ impl Hook {
 struct Packet {
     stamp: u64,
     signal: Option<Signal>,
+}
+
+impl Packet {
+    fn bytes(&mut self) -> Option<Vec<u8>> {
+        let bytes = serde_json::to_vec(self).ok()?;
+        if bytes.len() < PACKET_LIMIT {
+            return Some(bytes);
+        }
+        // A path too long for one message must not cost the signal.
+        self.signal.as_mut()?.record = None;
+        serde_json::to_vec(self).ok()
+    }
 }
 
 #[cfg(unix)]
@@ -296,8 +317,8 @@ pub fn run_hook() {
     if let Some(signal) = &mut signal {
         signal.assignment_matches &= first;
     }
-    let packet = Packet { stamp, signal };
-    let Ok(bytes) = serde_json::to_vec(&packet) else {
+    let mut packet = Packet { stamp, signal };
+    let Some(bytes) = packet.bytes() else {
         return;
     };
     let _ = signal_pipe::send(Path::new(&address), &bytes);
@@ -404,6 +425,7 @@ struct Tracker {
     turn_prompt: Option<String>,
     first_display: Option<u64>,
     stopped_prompt: Option<String>,
+    meter: Meter,
 }
 
 enum Receipt {
@@ -443,6 +465,7 @@ impl Default for Tracker {
             turn_prompt: None,
             first_display: None,
             stopped_prompt: None,
+            meter: Meter::new(tokens::Tool::ClaudeCode),
         }
     }
 }
@@ -535,6 +558,26 @@ impl Tracker {
     }
 
     fn apply(&mut self, packet: Packet, now: Instant) -> Option<forest_news::Kind> {
+        // A subagent's hook names nothing that is read.
+        let told = packet
+            .signal
+            .as_ref()
+            .filter(|signal| !signal.child)
+            .map(|signal| (signal.session.clone(), signal.record.clone()));
+        let news = self.admit_packet(packet, now);
+        match &self.session {
+            Some(held) => {
+                let record = told
+                    .filter(|(session, _)| session == held)
+                    .and_then(|(_, record)| record);
+                self.meter.follow(held, record.as_deref());
+            }
+            None => self.meter.forget(),
+        }
+        news
+    }
+
+    fn admit_packet(&mut self, packet: Packet, now: Instant) -> Option<forest_news::Kind> {
         let Some(signal) = packet.signal else {
             self.lost();
             return None;
@@ -939,6 +982,7 @@ impl View {
 }
 
 pub struct Activity {
+    pub(crate) meter: Meter,
     view: Arc<Mutex<View>>,
     ending: Arc<AtomicBool>,
     listener: Option<thread::JoinHandle<()>>,
@@ -996,6 +1040,7 @@ impl Activity {
             receipt: expected.map(|_| Receipt::FirstPrompt),
             ..Tracker::default()
         };
+        let meter = tracker.meter.clone();
         let view = Arc::new(Mutex::new(tracker.view()));
         let shared = view.clone();
         let ending = Arc::new(AtomicBool::new(false));
@@ -1077,6 +1122,7 @@ impl Activity {
         command.arg("--settings");
         command.arg(settings);
         Ok(Self {
+            meter,
             view,
             ending,
             listener: Some(listener),

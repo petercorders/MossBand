@@ -29,6 +29,7 @@ import "./information";
 import { Lowered } from "./lowered";
 import { canOpenNudge, lowerOutside, watchNudges } from "./nudge";
 import { openModal } from "./modal";
+import type { Load } from "./load";
 import { folderName, OutsideNumbers, OutsideWatch, shortFolder, type OutsideAgent } from "./outside";
 import { ProjectList } from "./projects";
 import { QuitGuard, type EndingSession } from "./quit";
@@ -36,6 +37,8 @@ import { finishUpdateQuit, installUpdate, showUpdates, stopUpdateDownload, updat
 import { RemoveQuestion } from "./remove";
 import { RestoreQuestion } from "./restore";
 import { WorktreeSearch } from "./search";
+import { sessionSince } from "./age";
+import { sessionName } from "./session-names";
 import {
   describeReservations, isOutside, outsideSeat, parseReservations, reserveOutsideSeats, reserveSeats, reserveSessionSeats, type WorkKind,
 } from "./seats";
@@ -618,8 +621,6 @@ function placeBubble(): SignBox | undefined {
   setText(robotPlace, outside ? shortFolder(outside.folder)
     : section.room.git === false ? section.room.name : `${section.room.project} · ${branchName(section.room)}`);
   robotPlace.title = section.room.path;
-  const status = outside ? t.outside.mark : t.states[section.desk.state];
-  setText(robotStatus, section.desk.agent ? `${section.desk.agent} · ${status}` : status);
   bubble.toggleAttribute("data-activity-unknown", !outside && !!section.desk.activityUnknown);
   bubble.toggleAttribute("data-outside", !!outside);
   const started = section.desk.state !== "idle";
@@ -636,7 +637,7 @@ function placeBubble(): SignBox | undefined {
   setText(robotTaskLabel, waiting ? t.needsYouFor(waitedText(waiting.seconds))
     : assigned ? t.taskAssigned : activityUnknown ? "" : t.doingNow);
   setText(robotTaskText, waiting ? describeWait(waiting.kind).reason : assigned ?? work.text);
-  robotTask.title = waiting ? "" : work.hint;
+  robotTask.title = waiting || outside ? "" : work.hint;
   if (outside) {
     const minutes = Math.max(0, Math.floor((Date.now() - outside.started) / 60_000));
     setText(robotTaskLabel, t.outside.running(Math.floor(minutes / 60), minutes % 60));
@@ -678,6 +679,13 @@ function placeBubble(): SignBox | undefined {
   setSize("--bubble-space", cardSpace);
   bubble.toggleAttribute("data-short", cardSpace < 120);
   setSize("--bubble-limit", limit);
+  // How long a session has run takes the place of saying that its process runs, so that no line is added.
+  // The short card has no width to spare for it.
+  const ran = !outside && section.desk.state === "running" && section.since !== undefined && !bubble.hasAttribute("data-short")
+    ? Math.floor((Date.now() - section.since) / 60_000) : 0;
+  const status = outside ? t.outside.mark
+    : ran > 0 ? t.outside.running(Math.floor(ran / 60), ran % 60) : t.states[section.desk.state];
+  setText(robotStatus, section.desk.agent ? `${section.desk.agent} · ${status}` : status);
   const scrolls = robotDetails.clientHeight > 0 && robotDetails.scrollHeight > robotDetails.clientHeight;
   if (scrolls) robotDetails.tabIndex = 0;
   else robotDetails.removeAttribute("tabindex");
@@ -747,7 +755,7 @@ for (const key of document.querySelectorAll<HTMLElement>("[data-primary-key]")) 
 // the page wants one of these keys has taken it before it arrives here.
 if (windows) window.addEventListener("keydown", (event) => {
   const browser = event.key === "F3" || event.key === "F5" ||
-    (event.ctrlKey && !event.altKey && ["f", "g", "p", "r"].includes(event.key.toLowerCase()));
+    (event.ctrlKey && !event.altKey && ["f", "g", "j", "p", "r"].includes(event.key.toLowerCase()));
   if (browser) event.preventDefault();
 });
 
@@ -755,12 +763,13 @@ if (windows) window.addEventListener("keydown", (event) => {
 window.addEventListener("keydown", (event) => {
   if (!primaryShortcut(event) || event.altKey || event.shiftKey) return;
   if (!mac && (event.target as Element | null)?.closest?.(".xterm")) return;
-  if (!["Digit1", "Digit2", "Digit3", "Digit4"].includes(event.code)) return;
+  if (!["Digit1", "Digit2", "Digit3", "Digit4", "KeyJ"].includes(event.code)) return;
   if (event.target instanceof Element && event.target.closest("dialog.editor[open]")) return;
   event.preventDefault();
   event.stopPropagation();
   if (document.querySelector("dialog[open]")) return;
-  if (event.code === "Digit1") focusForest();
+  if (event.code === "KeyJ") nextWaiting(event);
+  else if (event.code === "Digit1") focusForest();
   else if (event.code === "Digit2") focusSession();
   else {
     const from = document.activeElement instanceof HTMLElement ? document.activeElement : map;
@@ -768,6 +777,20 @@ window.addEventListener("keydown", (event) => {
     else forestNotebook.open(from);
   }
 }, true);
+
+function nextWaiting(event: KeyboardEvent) {
+  // Held down it would run through everybody. A syllable being put together in a field of the app
+  // stays there; in the terminal it goes to its session, as with the mouse.
+  const composing = (event.isComposing || event.keyCode === 229) && !(event.target as Element).closest?.(".xterm");
+  if (event.repeat || composing || attention.next(selectedId)) return;
+  eventMessage = nobodyWaiting;
+  renderNotice(false);
+  announcer.say(nobodyWaiting);
+}
+
+function nobodyWaiting() {
+  return t.nobodyWaiting;
+}
 
 robotOpen.addEventListener("click", () => {
   const section = findSection(selectedId);
@@ -894,7 +917,7 @@ try {
       const fresh = forestNotebook.discover(id);
       if (fresh && announce) announcer.sayOnce(t.notebookFound(t.notebookFinds[id].name));
       return fresh;
-    }, wardrobe.current, garden, refreshGardenStatus);
+    }, wardrobe.current, garden, refreshGardenStatus, () => invoke<Load>("session_load"), () => invoke<Record<string, number>>("session_tokens"));
   forestOptions.listen(element<HTMLCanvasElement>("floor"), () => scene!.soundScene());
 } catch (error) {
   console.warn("WebGL unavailable", error);
@@ -1065,8 +1088,9 @@ function renderActivity() {
 }
 
 function condition({ id, state, agent, sessionId, outside }: Room, key = id) {
+  // Whoever runs outside works while their process runs. Nothing says what it does.
+  if (outside) return { sessionId, activityUnknown: false, resting: false };
   // Residents whose activity is not known stand quietly at their place.
-  if (outside) return { sessionId, activityUnknown: true, resting: false };
   const waiting = activity.waiting(key);
   const report = activity.activity(key);
   const claude = state === "running" && agent === "claude-code";
@@ -1087,10 +1111,16 @@ function condition({ id, state, agent, sessionId, outside }: Room, key = id) {
 
 function renderAttention() {
   terminal.refreshActivity(findSection(terminal.sessionKey ?? terminal.roomId)?.desk);
-  attention.show(longestFirst(sections.flatMap(({ room: { id, name }, activityKey = id }) => {
+  const callers = longestFirst(sections.flatMap(({ room: { id, name }, activityKey = id }) => {
     const waiting = activity.waiting(activityKey);
     return waiting ? [{ id, name, ...waiting, lowered: lowered.has(id, waiting) }] : [];
-  })));
+  }));
+  attention.show(callers);
+  // Somebody waits now, so it is no longer so.
+  if (callers.length && eventMessage === nobodyWaiting) {
+    eventMessage = undefined;
+    renderNotice(false);
+  }
   forestNews.showWaiting(longestFirst(sections.flatMap(({ room, slot, activityKey = room.id }) => {
     const resident = newsResident(room);
     const wait = activity.waiting(activityKey);
@@ -1207,7 +1237,7 @@ function renderResidents(data: Snapshot) {
     const extraKeys = residents.flatMap(({ key }) => key === id ? [] : [key]);
     if (open && (extraKeys.length || withSessionSeats.has(id))) reservations = reserveSessionSeats(reservations, id, extraKeys);
     for (const { key, number, checkout, agent, state, sessionId } of residents) {
-      const signName = key === id ? undefined : `${agentName(agent) ?? t.sessionTabs} ${number}`;
+      const signName = sessionName(key) ?? (key === id ? undefined : `${agentName(agent) ?? t.sessionTabs} ${number}`);
       const name = signName ? `${place.name} · ${signName}` : place.name;
       const room = { ...place, id: key, name, state, agent, sessionId, checkoutKey: checkout || place.checkoutKey };
       displayed.set(key, { room, place, sessionKey: key, activityKey: "@" + key, signName });
@@ -1217,6 +1247,15 @@ function renderResidents(data: Snapshot) {
       displayed.set(id, { room: place, sessionKey: place.state === "exited" && !residents.length ? id : undefined });
     }
     if (!displayed.has(id) && !residents.length) displayed.set(id, { room: { ...place, state: "idle", sessionId: null } });
+    // The first session has no resident entry of its own while it is the only one.
+    const given = sessionName(id);
+    const first = given ? displayed.get(id) : undefined;
+    if (first && !first.signName) {
+      displayed.set(id, { ...first, place, signName: given, room: { ...first.room, name: `${place.name} · ${given}` } });
+    }
+  }
+  for (const [key, section] of displayed) {
+    if (section.sessionKey || section.room.state !== "idle") displayed.set(key, { ...section, since: sessionSince(key) });
   }
   const outside = outsideNumbers.group(outsideWatch.agents, data.rooms);
   reservations = reserveOutsideSeats(reservations, outside.map(({ key, agents }) => ({

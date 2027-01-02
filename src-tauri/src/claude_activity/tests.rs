@@ -1074,14 +1074,17 @@ fn background_idle_requires_the_same_root_and_no_new_processing_or_open_tool() {
 
 #[test]
 fn wire_payload_keeps_only_event_metadata() {
+    let record = std::env::temp_dir().join("s1.jsonl");
     let hook: Hook = serde_json::from_value(json!({
         "hook_event_name":"PreToolUse", "session_id":"s1", "tool_use_id":"t1",
         "tool_name":"AskUserQuestion", "tool_input":{"command":"private-command"},
         "prompt":"private-prompt", "response":"private-response", "cwd":"/private-path",
-        "transcript_path":"/private-transcript"
+        "transcript_path":record
     }))
     .unwrap();
     let bytes = serde_json::to_string(&hook.signal().unwrap()).unwrap();
+    // The one path that goes to the app, over its own socket, to read usage numbers.
+    assert!(bytes.contains(&format!("\"record\":{}", json!(record))));
     assert!(!bytes.contains("private"));
     assert!(!bytes.contains("AskUserQuestion"));
     assert!(bytes.contains("\"question\":true"));
@@ -1267,4 +1270,59 @@ fn a_confirmed_task_survives_quit_before_any_frontend_poll() {
         saved.is_empty(),
         "confirmed task remained after clean shutdown"
     );
+}
+
+#[test]
+fn only_the_main_conversations_own_record_is_learned() {
+    let folder = tempfile::tempdir().unwrap();
+    let named = |id: &str| folder.path().join(format!("{id}.jsonl"));
+    let mut case = ConversationReplay::new(false);
+    let meter = case.replay.tracker.meter.clone();
+    case.event(
+        "SessionStart",
+        FORKED,
+        json!({"source":"startup", "transcript_path":named(ORIGINAL)}),
+    );
+    assert_eq!(meter.record(), None);
+    case.event(
+        "UserPromptSubmit",
+        FORKED,
+        json!({"transcript_path":named(FORKED)}),
+    );
+    assert_eq!(meter.record(), Some(named(FORKED)));
+    for (id, fields) in [
+        (OTHER, json!({"transcript_path":named(OTHER)})),
+        (
+            FORKED,
+            json!({"agent_id":"helper", "transcript_path":folder.path().join("x").join(format!("{FORKED}.jsonl"))}),
+        ),
+    ] {
+        case.event("PreToolUse", id, fields);
+        assert_eq!(meter.record(), Some(named(FORKED)));
+    }
+    case.event("SessionEnd", FORKED, json!({"reason":"clear"}));
+    assert_eq!(meter.record(), None);
+    case.event(
+        "SessionStart",
+        OTHER,
+        json!({"source":"clear", "transcript_path":named(OTHER)}),
+    );
+    assert_eq!(meter.record(), Some(named(OTHER)));
+}
+
+#[test]
+fn a_path_too_long_for_a_message_is_left_out_of_it() {
+    let hook = json!({"hook_event_name":"Stop", "session_id":ORIGINAL,
+        "transcript_path":std::env::temp_dir()
+            .join("x".repeat(PACKET_LIMIT))
+            .join(format!("{ORIGINAL}.jsonl"))});
+    let mut packet = Packet {
+        stamp: 1,
+        signal: serde_json::from_value::<Hook>(hook).unwrap().signal(),
+    };
+    assert!(packet.signal.as_ref().unwrap().record.is_some());
+    let bytes = packet.bytes().unwrap();
+    assert!(bytes.len() < PACKET_LIMIT);
+    let sent: Packet = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(sent.signal.unwrap().record, None);
 }

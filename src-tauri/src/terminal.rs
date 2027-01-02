@@ -948,6 +948,35 @@ impl Terminals {
             .collect()
     }
 
+    /// The conversation meter of every running session that has one, for its tokens.
+    pub fn meters(&self) -> Vec<(String, crate::tokens::Meter)> {
+        self.sessions
+            .iter()
+            .filter(|(_, session)| !session.pty.released)
+            .filter_map(|(key, session)| {
+                let codex = session.activity.as_ref().map(|one| &one.meter);
+                let claude = session.claude_activity.as_ref().map(|one| &one.meter);
+                Some((key.clone(), codex.or(claude)?.clone()))
+            })
+            .collect()
+    }
+
+    /// The process of every running session, for its processor time.
+    pub fn processes(&self) -> Vec<crate::load::Session> {
+        self.sessions
+            .iter()
+            // An ended program's number may go to another process.
+            .filter(|(_, session)| !session.pty.released)
+            .filter_map(|(key, session)| {
+                Some(crate::load::Session {
+                    key: key.clone(),
+                    pid: session.pty.process.id()?,
+                    used: session.pty.process.processor_time(),
+                })
+            })
+            .collect()
+    }
+
     pub fn activity(&mut self) -> HashMap<String, Condition> {
         let mut visible: HashMap<String, Condition> = HashMap::new();
         for (key, state) in self.activity_by_session() {
@@ -1768,6 +1797,8 @@ test "$CODEX_HOME" = fixture
             });
             let opened = terminals.finish_start(&start, &mut prepared).unwrap();
             assert_eq!(opened.agent, agent);
+            let listed = terminals.processes();
+            assert_eq!((listed.len(), &listed[0].key), (1, &room.id));
             let session = terminals.sessions.get(&room.id).unwrap();
             assert!(read_until(&session.pty, folder.to_str().unwrap()).contains("field notes"));
         }

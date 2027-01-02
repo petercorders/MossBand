@@ -653,7 +653,8 @@ kbd {
 #session-tabs small { margin-top: 2px; color: #ced8ca; font-size: 0.625rem; }
 #session-tabs button[aria-selected=true] { border-color: #f6cf92; background: #3c4b35; }
 .session-bar button:hover:not(:disabled) { background: #3a5748; }
-#session-add, #session-end { flex: none; min-width: 32px; font: inherit; }
+#session-tabs input { flex: none; width: 9.25rem; min-width: 0; font: inherit; }
+#session-add, #session-rename, #session-end { flex: none; min-width: 32px; font: inherit; }
 #session-picker { padding: 4px 16px 8px; font-size: 0.75rem; }
 #session-picker label { display: inline-flex; align-items: center; gap: 6px; margin: 2px 8px 2px 0; }
 #session-picker :is(select, textarea) { max-width: 100%; padding: 4px 6px; color-scheme: dark; }

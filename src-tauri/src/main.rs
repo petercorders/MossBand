@@ -20,6 +20,7 @@ mod file_lock;
 mod forest_news;
 mod git_binary;
 mod held_folder;
+mod load;
 mod menu;
 #[cfg(target_os = "macos")]
 mod migration;
@@ -42,6 +43,7 @@ mod task;
 mod terminal;
 #[cfg(test)]
 mod test_support;
+mod tokens;
 mod tools;
 mod update;
 mod workspace;
@@ -670,6 +672,31 @@ async fn outside_agents(app: tauri::AppHandle) -> Result<Vec<outside::Outside>, 
             .outside
             .list()
             .map_err(|error| Fault::said(Code::System, error))
+    })
+    .await
+}
+
+/// The processor time of every session and outside agent, with everything each one started.
+#[tauri::command]
+async fn session_load(app: tauri::AppHandle) -> Result<load::Load, Fault> {
+    blocking(move || {
+        let office = app.state::<Office>();
+        let outside = office.outside.listed();
+        load::read(|| Ok(office.terminal()?.processes()), outside)
+    })
+    .await
+}
+
+/// The tokens the conversation of each running session has used, for the sessions whose record
+/// is known. The records are read after the terminals are let go.
+#[tauri::command]
+async fn session_tokens(app: tauri::AppHandle) -> Result<HashMap<String, u64>, Fault> {
+    blocking(move || {
+        let meters = app.state::<Office>().terminal()?.meters();
+        Ok(meters
+            .into_iter()
+            .filter_map(|(key, meter)| Some((key, meter.used()?)))
+            .collect())
     })
     .await
 }
@@ -2026,6 +2053,8 @@ fn main() {
             project_register,
             project_unregister,
             outside_agents,
+            session_load,
+            session_tokens,
             outside_register,
             projects_damage,
             projects_restore,

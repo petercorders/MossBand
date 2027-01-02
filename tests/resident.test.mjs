@@ -897,3 +897,73 @@ test("the picture may rest exactly while nothing moves at the creek and the flow
     assert(still > 100, kind);
   }
 });
+
+test("age changes the look where the resident is, in every pose, with shapes that are shared", () => {
+  for (const [kind, seat] of [["chop", 0], ["gather", 0], ["cook", 0], ["fish", 0]]) {
+    const slot = workSlot({ kind, site: 0, seat });
+    const [model, other] = [buildResident(slot), buildResident(slot, { age: 3 })];
+    const meshes = ({ group }) => {
+      const found = [];
+      group.traverse((object) => { if (object.isMesh) found.push(object); });
+      return found;
+    };
+    const joints = () => {
+      const found = [];
+      model.group.traverse((object) => { if (!object.isMesh) found.push(...object.position.toArray(), ...object.quaternion.toArray()); });
+      return found;
+    };
+    model.pose(workingAt(slot), 3, 0, false);
+    const young = meshes(model).length;
+    const posed = joints();
+    assert.equal(model.wear({ age: 0 }), false);
+    assert.equal(model.wear({ age: 3 }), true);
+    assert.equal(meshes(model).length, young);
+    // Only the head has moved, forward and down.
+    assert.equal(joints().filter((value, index) => value !== posed[index]).length, 2, kind);
+    const shared = new Set(meshes(other).map(({ geometry }) => geometry));
+    model.pose(workingAt(slot), 3, 0, false);
+    other.pose(workingAt(slot), 3, 0, false);
+    assert.equal(meshes(model).filter(({ geometry }) => shared.has(geometry)).length, meshes(other).length, kind);
+  }
+});
+
+test("however strong, the hands meet the work, the tools stay where it is and the feet stay on the ground", () => {
+  const worst = { hand: 0, tool: 0, sole: 0 };
+  const heights = [];
+  for (const kind of workKinds) for (let seat = 0; seat < 4; seat++) {
+    const slot = workSlot({ kind, site: 0, seat });
+    const measured = [0, 8].map((strength) => {
+      const model = buildResident(slot);
+      const [, root] = model.group.children;
+      const [upper] = root.children.filter(({ type }) => type === "Group");
+      const arms = upper.children.filter(({ position }) => Math.abs(position.x) === shoulders.x);
+      const [tool] = [...root.children, ...upper.children].filter(({ type, name }) => type === "Group" && name);
+      const hips = root.children.filter(({ position, type }) => type === "Group" && position.y === 0.68);
+      assert.deepEqual([arms.length, hips.length], [2, 2]);
+      model.wear({ age: 3, strength });
+      const position = workingAt(slot);
+      return Array.from({ length: 24 }, (_, i) => {
+        model.pose(position, 10 + i * 0.37, 0, false);
+        model.group.updateMatrixWorld(true);
+        return {
+          hands: arms.map((arm) => arm.localToWorld(new Vector3(0, -0.365, 0.02))),
+          holding: tool.visible,
+          tool: tool.visible ? tool.getWorldPosition(new Vector3()) : new Vector3(),
+          soles: hips.map((hip) => new Box3().setFromObject(hip.children.find(({ type }) => type === "Group").children[0]).min.y),
+          crown: model.crown.getWorldPosition(new Vector3()).y,
+        };
+      });
+    });
+    measured[0].forEach((before, i) => {
+      const after = measured[1][i];
+      // With nothing in them yet the arms hang from wider shoulders.
+      if (before.holding) before.hands.forEach((hand, side) => worst.hand = Math.max(worst.hand, hand.distanceTo(after.hands[side])));
+      worst.tool = Math.max(worst.tool, before.tool.distanceTo(after.tool));
+      before.soles.forEach((sole, side) => worst.sole = Math.max(worst.sole, Math.abs(sole - after.soles[side])));
+      if (!workingAt(slot).sit) heights.push((after.crown - forestFloor) / (before.crown - forestFloor));
+    });
+  }
+  assert.ok(worst.hand < 0.08 && worst.tool < 0.08 && worst.sole < 0.035, JSON.stringify(worst));
+  const tallest = Math.max(...heights);
+  assert.ok(tallest > 1.09 && tallest < 1.17, String(tallest));
+});

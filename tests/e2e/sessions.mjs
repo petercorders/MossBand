@@ -485,3 +485,25 @@ export async function closedTabsStayClosedAfterReload() {
   await page.locator("#terminal-resume").click();
   await p.has("RESUMED w0");
 }
+
+// A closed conversation that is opened again has the same ID as before.
+export async function sessionForgetsName() {
+  const p = await forest({ reducedMotion: "reduce" });
+  const { page } = p;
+  await p.run(0);
+  const tab = page.locator("#session-tab-0");
+  const heading = () => tab.locator("span").textContent();
+  await tab.waitFor();
+  const automatic = await heading();
+  await tab.dblclick();
+  await page.locator("#session-tabs input").fill("Fix login");
+  await page.keyboard.press("Enter");
+  await p.ok("named", heading, "Fix login");
+  await page.locator("#session-end").click();
+  await page.locator('#session-end-dialog button[value="end"]').click();
+  await p.ok("the tab is gone", () => page.locator("#terminal-start").isVisible());
+  await page.locator("#session-add").click();
+  await page.locator("#session-add-tool").selectOption("w0");
+  await p.ok("the tab is back without the old name", heading, automatic);
+  assert.equal(await page.evaluate(() => localStorage.getItem("mossband-session-names")), "{}");
+}

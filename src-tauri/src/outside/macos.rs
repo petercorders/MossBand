@@ -1,4 +1,4 @@
-use super::{agent, Key, Process};
+use super::{agent, Key, Member, Process};
 use std::{
     ffi::{CStr, OsStr},
     io,
@@ -13,6 +13,63 @@ const PROC_PIDLISTTHREADS: libc::c_int = 6;
 const ENDED: u32 = 5;
 
 pub fn processes() -> io::Result<Vec<Process>> {
+    let (user, pids) = own_pids()?;
+    Ok(pids
+        .into_iter()
+        .filter_map(|pid| process(pid, user))
+        .collect())
+}
+
+pub fn family() -> io::Result<Vec<Member>> {
+    let (user, pids) = own_pids()?;
+    Ok(pids
+        .into_iter()
+        .filter_map(|pid| {
+            let facts = facts(pid)?;
+            (facts.pbi_uid == user && facts.pbi_status != ENDED).then(|| Member {
+                key: Key {
+                    pid,
+                    start: start_of(&facts),
+                },
+                parent: facts.pbi_ppid as libc::pid_t,
+            })
+        })
+        .collect())
+}
+
+/// Nanoseconds of processor time of a process and of the children it has collected.
+#[allow(deprecated)] // libc points to another crate for the time base.
+pub fn used(key: Key) -> Option<u64> {
+    let mut usage = MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: the buffer is the structure this flavour writes.
+    let read =
+        unsafe { libc::proc_pid_rusage(key.pid, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) };
+    // The process may have ended meanwhile and its number belong to another one.
+    if read != 0 || start(key.pid) != Some(key.start) {
+        return None;
+    }
+    // SAFETY: the call filled it, and any bytes are valid for it.
+    let usage = unsafe { usage.assume_init() };
+    let ticks = [
+        usage.ri_user_time,
+        usage.ri_system_time,
+        usage.ri_child_user_time,
+        usage.ri_child_system_time,
+    ]
+    .into_iter()
+    .fold(0u64, u64::saturating_add);
+    // These are Mach time units, which are not nanoseconds on Apple Silicon.
+    let (scale, known) = unsafe {
+        let mut scale = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: the structure is what the call fills.
+        let known = libc::mach_timebase_info(&mut scale) == 0;
+        (scale, known)
+    };
+    (known && scale.denom != 0)
+        .then(|| (u128::from(ticks) * u128::from(scale.numer) / u128::from(scale.denom)) as u64)
+}
+
+fn own_pids() -> io::Result<(libc::uid_t, Vec<libc::pid_t>)> {
     // SAFETY: geteuid has no arguments and cannot fail.
     let user = unsafe { libc::geteuid() };
     // SAFETY: a null buffer only asks for the size.
@@ -35,11 +92,8 @@ pub fn processes() -> io::Result<Vec<Process>> {
         return Err(io::Error::last_os_error());
     }
     pids.truncate(read as usize / size_of::<libc::pid_t>());
-    Ok(pids
-        .into_iter()
-        .filter(|pid| *pid > 0)
-        .filter_map(|pid| process(pid, user))
-        .collect())
+    pids.retain(|pid| *pid > 0);
+    Ok((user, pids))
 }
 
 fn process(pid: libc::pid_t, user: libc::uid_t) -> Option<Process> {
