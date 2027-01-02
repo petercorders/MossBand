@@ -20,6 +20,7 @@ mod file_lock;
 mod forest_news;
 mod git_binary;
 mod held_folder;
+mod load;
 mod menu;
 #[cfg(target_os = "macos")]
 mod migration;
@@ -670,6 +671,17 @@ async fn outside_agents(app: tauri::AppHandle) -> Result<Vec<outside::Outside>, 
             .outside
             .list()
             .map_err(|error| Fault::said(Code::System, error))
+    })
+    .await
+}
+
+/// The processor time of every session and outside agent, with everything each one started.
+#[tauri::command]
+async fn session_load(app: tauri::AppHandle) -> Result<load::Load, Fault> {
+    blocking(move || {
+        let office = app.state::<Office>();
+        let outside = office.outside.listed();
+        load::read(|| Ok(office.terminal()?.processes()), outside)
     })
     .await
 }
@@ -2026,6 +2038,7 @@ fn main() {
             project_register,
             project_unregister,
             outside_agents,
+            session_load,
             outside_register,
             projects_damage,
             projects_restore,

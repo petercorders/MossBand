@@ -2,7 +2,7 @@
 //! works. That one text is read from the process parameters of a recognised agent of this user and
 //! session, and nothing else of its memory is.
 
-use super::{Key, Pid, Process};
+use super::{Key, Member, Pid, Process};
 use crate::{agent::Agent, single::windows::user_of};
 use std::{
     collections::HashMap,
@@ -108,6 +108,11 @@ pub(crate) fn image(process: &OwnedHandle) -> Option<PathBuf> {
 
 /// When it started, in hundreds of nanoseconds since 1601.
 fn created(process: &OwnedHandle) -> Option<u64> {
+    times(process).map(|(created, _)| created)
+}
+
+/// When it started, and the nanoseconds of processor time it has used, user and system together.
+fn times(process: &OwnedHandle) -> Option<(u64, u64)> {
     let [mut created, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
     // SAFETY: the four times are what the call fills.
     let read = unsafe {
@@ -119,7 +124,9 @@ fn created(process: &OwnedHandle) -> Option<u64> {
             &mut user,
         )
     };
-    (read != 0).then(|| u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+    let whole =
+        |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    (read != 0).then(|| (whole(created), (whole(kernel) + whole(user)) * 100))
 }
 
 fn milliseconds_since_1970(created: u64) -> u64 {
@@ -133,9 +140,9 @@ fn session(pid: Pid) -> Option<u32> {
 }
 
 /// The processes of this Windows session that this account may ask about.
-pub(super) fn processes() -> io::Result<Vec<Process>> {
+fn open_processes() -> io::Result<Vec<(Entry, OwnedHandle, u64)>> {
     let own = session(std::process::id()).ok_or_else(io::Error::last_os_error)?;
-    let open: Vec<_> = snapshot()?
+    Ok(snapshot()?
         .into_iter()
         .filter(|entry| session(entry.pid) == Some(own))
         .filter_map(|entry| {
@@ -143,12 +150,46 @@ pub(super) fn processes() -> io::Result<Vec<Process>> {
             let start = created(&handle)?;
             Some((entry, handle, start))
         })
-        .collect();
-    let by_pid: HashMap<Pid, usize> = open
-        .iter()
+        .collect())
+}
+
+/// Where each process stands among them, by its number.
+fn by_number(open: &[(Entry, OwnedHandle, u64)]) -> HashMap<Pid, usize> {
+    open.iter()
         .enumerate()
         .map(|(at, (entry, ..))| (entry.pid, at))
-        .collect();
+        .collect()
+}
+
+pub fn family() -> io::Result<Vec<Member>> {
+    let open = open_processes()?;
+    let by_pid = by_number(&open);
+    Ok(open
+        .iter()
+        .map(|(entry, _, start)| Member {
+            key: Key {
+                pid: entry.pid,
+                start: *start,
+            },
+            // Windows gives the number of an ended parent to a newer process.
+            parent: by_pid
+                .get(&entry.parent)
+                .filter(|&&at| open[at].2 <= *start)
+                .map_or(0, |_| entry.parent),
+        })
+        .collect())
+}
+
+/// Nanoseconds of processor time of a process. Windows adds nothing of its children to it.
+pub fn used(key: Key) -> Option<u64> {
+    let process = open(key.pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let (created, used) = times(&process)?;
+    (created == key.start).then_some(used)
+}
+
+pub(super) fn processes() -> io::Result<Vec<Process>> {
+    let open = open_processes()?;
+    let by_pid = by_number(&open);
     Ok(open
         .iter()
         .map(|(entry, handle, start)| {

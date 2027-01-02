@@ -12,6 +12,7 @@ fn main() {
             "project_register",
             "project_unregister",
             "outside_agents",
+            "session_load",
             "outside_register",
             "projects_damage",
             "projects_restore",
